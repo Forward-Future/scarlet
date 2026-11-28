@@ -58,22 +58,31 @@ export type Effect = z.infer<typeof Effect>;
 
 /**
  * How the picture moves from the clip before to this one, centred on the join between them. A dip passes through a
- * colour; the others play the incoming picture over the outgoing one, using the footage either side of the join,
- * so with little footage to spare they run shorter (the render reports it). Sound is untouched: the join's audio stays
- * as it was.
+ * colour; light/burn and overlay packs can play across the join even without spare handles; the others play the
+ * incoming picture over the outgoing one using footage either side of the join, so with little footage to spare they
+ * run shorter (the render reports it). Sound is untouched: the join's audio stays as it was.
  */
-export const TransitionType = z.enum(["dissolve", "dip", "push", "slide", "whip"]);
+export const TransitionType = z.enum([
+  "dissolve", "dip", "push", "slide", "whip",
+  "zoom", "blur", "light", "burn", "wipe", "spin", "pack",
+]);
 export type TransitionType = z.infer<typeof TransitionType>;
-export const TransitionDirection = z.enum(["left", "right", "up", "down"]);
+export const TransitionDirection = z.enum(["left", "right", "up", "down", "in", "out"]);
 export type TransitionDirection = z.infer<typeof TransitionDirection>;
+export const TransitionPackMode = z.enum(["alpha", "luma", "screen"]);
+export type TransitionPackMode = z.infer<typeof TransitionPackMode>;
 export const Transition = z.object({
   type: TransitionType,
   /** Seconds, centred on the join. */
   duration: z.number().positive().max(10),
-  /** push, slide and whip: the way the picture travels ("left" brings the next picture in from the right). */
+  /** push, slide, whip, wipe, spin, zoom: the way the picture travels ("left" brings the next picture in from the right; zoom uses "in" or "out"). */
   direction: TransitionDirection.default("left"),
   /** dip: the colour it passes through (default black). */
   color: RenderColor.optional(),
+  /** pack: imported custom transition video pack id, display name and compositing mode. */
+  packId: z.string().max(128).optional(),
+  packName: z.string().max(120).optional(),
+  packMode: TransitionPackMode.optional(),
   /** Earlier builds named the saved template a transition came from. Kept so those timelines still open. */
   template: z.string().max(64).optional(),
 });

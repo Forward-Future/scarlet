@@ -1,4 +1,4 @@
-import { clipRange, splitEditWords, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
+import { clipRange, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
 import type { EditKind } from "@scarlet/shared";
 
 type Op = Record<string, unknown>;
@@ -62,12 +62,62 @@ const voiceWords = (effects: unknown) => {
   const mix = cleanup.params?.mix;
   return typeof mix === "number" && mix < 1 ? `at ${percent(Math.max(0, mix))}` : "";
 };
-const transitionWords = (t: Partial<Transition>) => {
-  if (!t.type) return;
-  const name = t.type[0]!.toUpperCase() + t.type.slice(1);
-  const way = t.type === "push" || t.type === "slide" || t.type === "whip" ? ` ${t.direction ?? "left"}` : "";
-  return typeof t.duration === "number" ? `${name}${way}, ${seconds(t.duration)}` : `${name}${way}`;
-};
+const transitionWords = (t: Partial<Transition>) => transitionDetailLabel(t, ", ");
+
+/** The join timestamp for a transition edit: `edit.at` when located by the server, else the range midpoint. */
+const transitionJoinAt = (edit: { range: TimeRange; at?: number }) =>
+  edit.at ?? (edit.range.start + edit.range.end) / 2;
+
+/** Resolve the specific transition data for a transition edit from its change ops or the timeline. */
+export function findEditTransition(
+  change: Pick<Change, "ops"> | undefined,
+  edit: { kind?: EditKind; range: TimeRange; at?: number },
+  timeline?: Timeline | null,
+): Partial<Transition> | undefined {
+  if (edit.kind !== "transition") return undefined;
+  const joinAt = transitionJoinAt(edit);
+  const clips = new Map<string, Clip>();
+  for (const track of timeline?.tracks ?? []) {
+    for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
+  }
+  const ops = (change?.ops ?? []) as Op[];
+  const found: { tx: Partial<Transition>; dist?: number }[] = [];
+  for (const op of ops) {
+    if (op.op !== "updateClip") continue;
+    const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : undefined;
+    const tx = patch?.transitionIn && typeof patch.transitionIn === "object" ? patch.transitionIn as Partial<Transition> : undefined;
+    if (!tx?.type) continue;
+    const clip = typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;
+    const dist = clip?.kind === "media" ? Math.abs(clip.timelineIn - joinAt) : undefined;
+    found.push({ tx, dist });
+  }
+  const matched = found
+    .filter((f): f is { tx: Partial<Transition>; dist: number } => f.dist !== undefined && f.dist <= SLACK)
+    .sort((a, b) => a.dist - b.dist);
+  if (matched.length) return matched[0]!.tx;
+  if (found.length === 1) return found[0]!.tx;
+  let bestClip: { tx: Partial<Transition>; dist: number } | undefined;
+  for (const track of timeline?.tracks ?? []) {
+    if (track.kind !== "video") continue;
+    for (const clip of track.clips) {
+      if (clip.kind === "media" && clip.transitionIn) {
+        const dist = Math.abs(clip.timelineIn - joinAt);
+        if (dist <= SLACK && (!bestClip || dist < bestClip.dist)) bestClip = { tx: clip.transitionIn, dist };
+      }
+    }
+  }
+  if (bestClip) return bestClip.tx;
+  return found[0]?.tx;
+}
+
+/** Specific transition style label for a transition edit (e.g. "Whip pan", "Dissolve", "Film burn", "Ink sweep"). */
+export function editTransitionWord(
+  edit: { kind?: EditKind; range: TimeRange; at?: number },
+  change?: Pick<Change, "ops">,
+  timeline?: Timeline | null,
+): string | undefined {
+  return transitionKindLabel(findEditTransition(change, edit, timeline));
+}
 
 /**
  * One plain line that says exactly what an edit did, from the steps of the change that made it: the words a caption
@@ -75,9 +125,13 @@ const transitionWords = (t: Partial<Transition>) => {
  * leads or trails its picture. None when the steps say nothing a line can name, or the edit is a cut, whose words are
  * read from its transcript. `fps` lets a split edit under a second read in frames.
  */
-export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange },
+export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
   { timeline, before, media, fps }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number }): string | undefined {
   if (!change?.ops?.length || !edit.kind || !DETAILED.has(edit.kind)) return;
+  if (edit.kind === "transition") {
+    const tx = findEditTransition(change, edit, timeline);
+    if (tx) return transitionWords(tx);
+  }
   const ops = change.ops as Op[];
   const clips = new Map<string, Clip>();
   const trackOf = new Map<string, { kind: string; name: string }>();

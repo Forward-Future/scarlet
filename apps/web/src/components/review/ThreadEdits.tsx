@@ -7,7 +7,9 @@ import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { errorMessage } from "../../lib/client";
 import { asksEditor, editGroups, listPlaces, noEdits, pressAdd, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, type ListedEdit } from "./threadEditState";
 import { clock as clockLabel } from "../../lib/format";
+import { editTransitionWord } from "../../lib/editDetail";
 import { editRowWord } from "../../lib/editKind";
+import { changeForEdit } from "../../lib/editRowTooltip";
 import { editKey, keepEdits, unkeepEdits } from "../../lib/keptEdits";
 import { isWorkingTask } from "../../lib/taskRun";
 import { recordUndo } from "../../lib/undo";
@@ -290,7 +292,9 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
       const decided = isKept && !isRevising;
       // In Needs review, a handled edit says how it was decided (Kept, or Done for a marker).
       // Otherwise every edit ends on a consistent word for what it did (Cut, Audio, B-roll, Edit…).
-      const value = only && decided ? (edit.marker ? "Done" : "Kept") : editRowWord(edit);
+      const value = only && decided
+        ? (edit.marker ? "Done" : "Kept")
+        : ((edit.kind === "transition" ? editTransitionWord(edit, changeForEdit(thread, edit.changeId), timeline) : undefined) ?? editRowWord(edit));
       const check = asks || (places > 1 ? needs > 0 : !!edit.check && !isRevising);
       const title = (edit.reason && edit.summary) || edit.label;
       // One that came back revised with no reason from Scarlet keeps its type tag beside v2 rather than replacing it.

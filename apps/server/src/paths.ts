@@ -67,6 +67,10 @@ export class Paths {
   get skills() {
     return join(this.root, "skills");
   }
+  /** Global imported custom video transition packs shared across all projects. */
+  get transitions() {
+    return join(this.root, "transitions");
+  }
   /** Reusable visual style guides: assets (fonts, logos, references) and rendered previews. */
   get styleGuidesLibrary() {
     return join(this.root, "style-guides");
@@ -153,6 +157,7 @@ export class Paths {
     }
     ensureDirectory(this.tmp);
     ensureDirectory(this.skills);
+    ensureDirectory(this.transitions);
     ensureDirectory(this.styleGuidesLibrary);
   }
 }

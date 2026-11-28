@@ -16,6 +16,7 @@ import { badRequest } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { ffmpeg, ffprobe } from "../render/ffmpeg.js";
 import { safeFileName } from "./fileName.js";
+import { getTransitionPack } from "./transitions.js";
 
 interface ProbedStream {
   codec_type?: string;
@@ -72,9 +73,13 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const base = safeFileName(folder.split(/[\\/]/).filter(Boolean).pop() || project.name).trim() || "Scarlet";
   const assets = usedMedia(project, timeline);
   const colors = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
+  const packIds = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip =>
+    clip.kind === "media" && clip.transitionIn?.type === "pack" && clip.transitionIn.packId ? [clip.transitionIn.packId] : [])))];
+  const packs = packIds.map(id => getTransitionPack(ctx, id)).filter((hit): hit is NonNullable<typeof hit> => !!hit);
   const names = handoffFileNames([
     ...assets.map(a => extname(a.name) ? a.name : `${a.name}${extname(a.path)}`),
     ...colors.map(color => `Solid ${color.replace(/^#/, "")}.png`),
+    ...packs.map(({ pack }) => extname(pack.fileName) ? pack.fileName : `${pack.name}${extname(pack.path)}`),
   ]);
   const mediaUrl = (name: string) => pathToFileURL(join(folder, "Media", name)).href;
   const files: HandoffFile[] = [];
@@ -126,6 +131,15 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       return png.length;
     });
     files.push({ path: `Media/${name}`, source: still, size });
+  }
+
+  // Imported transition pack files are copied into Media so editors can drop them onto the join in DaVinci Resolve.
+  for (const [i, { file }] of packs.entries()) {
+    const name = names[assets.length + colors.length + i]!;
+    const size = await stat(file).then(s => s.size, () => undefined);
+    if (size === undefined) continue;
+    mediaBytes += size;
+    files.push({ path: `Media/${name}`, source: file, size });
   }
 
   const fcpxml = `${base}.fcpxml`, otio = `${base}.otio`;

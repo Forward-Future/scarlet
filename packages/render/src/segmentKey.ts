@@ -17,7 +17,7 @@ import { motionsIn, planTransitions, type TransitionMotion } from "./transitions
 export const RENDER_REVISION = 5;
 export const PROXY_CLOCK_REVISION = 3;
 export const DELIVERY_AUDIO_REVISION = 4;
-export const TRANSITION_RENDER_REVISION = 1;
+export const TRANSITION_RENDER_REVISION = 2;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 
 export interface SegmentKeyOptions {

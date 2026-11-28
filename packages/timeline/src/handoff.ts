@@ -4,11 +4,12 @@
  * show as Scarlet does.
  */
 import type { MediaAsset } from "./mediaSchema.js";
-import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
 import { clock } from "./time.js";
+import { transitionKindLabel } from "./transitions.js";
 
 /** A frame rate as a fraction: `num / den` frames a second. 29.97 is 30000/1001. */
 export interface ExactRate { num: number; den: number }
@@ -147,9 +148,12 @@ function clipName(clip: MediaClip, media: Map<string, MediaAsset>) {
   return clip.label || media.get(clip.mediaId)?.name || "a clip";
 }
 
+/** Standard transitions that map directly to native DaVinci Resolve / Final Cut Pro transitions on export. */
+const NATIVE_HANDOFF_TRANSITIONS = new Set<Transition["type"]>(["dissolve", "dip", "push", "slide", "wipe"]);
+
 /**
- * What the timeline files can't carry: transitions, effects, rounded corners, eased zooms, caption styling and
- * recordings with several audio streams. The editor reads this before they finish the edit.
+ * What the timeline files can't carry cleanly: stylized transitions (exported as their closest native equivalent),
+ * effects, rounded corners, eased zooms, caption styling and recordings with several audio streams.
  */
 export function handoffLosses(project: Project, timeline: Timeline, sources?: Map<string, HandoffSource>): HandoffLoss[] {
   const media = new Map(project.media.map(m => [m.id, m]));
@@ -158,9 +162,13 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   for (const { track, clip } of clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
     const name = clipName(clip, media);
-    // Neither timeline file carries Scarlet's transitions: each join comes in as a straight cut.
-    if (clip.transitionIn && track.kind === "video" && !track.hidden) {
-      losses.push({ at: clip.timelineIn, what: `The ${clip.transitionIn.type} into “${name}” (it comes in as a straight cut)` });
+    // Standard transitions (dissolve, dip, push, slide, wipe) export natively in FCPXML and OTIO.
+    // Stylized Scarlet transitions export as their nearest native fallback and are noted here.
+    if (clip.transitionIn && track.kind === "video" && !track.hidden && !NATIVE_HANDOFF_TRANSITIONS.has(clip.transitionIn.type)) {
+      const label = transitionKindLabel(clip.transitionIn) ?? clip.transitionIn.type;
+      const fallback = clip.transitionIn.type === "whip" || clip.transitionIn.type === "spin" ? "Slide" : "Cross Dissolve";
+      const extra = clip.transitionIn.type === "pack" ? `; its video file is in the Media folder` : "";
+      losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (exported as ${fallback}${extra})` });
     }
     for (const effect of clip.effects.filter(e => e.enabled !== false)) {
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });

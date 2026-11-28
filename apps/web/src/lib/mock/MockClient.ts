@@ -781,6 +781,33 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return this.latency({ skills: this.store.db.skills }, 150);
   }
+  async transitions(): Promise<{ packs: import("@scarlet/shared").TransitionPack[] }> {
+    this.requireAuth();
+    return this.latency({ packs: [] }, 40);
+  }
+  async importTransitionPack(file: Blob | { path: string }, opts?: { name?: string; mode?: import("@scarlet/timeline").TransitionPackMode }): Promise<{ pack: import("@scarlet/shared").TransitionPack }> {
+    this.requireAuth();
+    const rawName = opts?.name ?? (file instanceof Blob ? (typeof File !== "undefined" && file instanceof File ? file.name : "transition.mov") : file.path.split(/[\\/]/).pop() || "transition.mov");
+    const stem = rawName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Custom transition";
+    const pack: import("@scarlet/shared").TransitionPack = {
+      id: newId("txp"),
+      name: stem.charAt(0).toUpperCase() + stem.slice(1),
+      fileName: rawName,
+      path: `${newId("txp")}.mov`,
+      mode: opts?.mode ?? "alpha",
+      duration: 0.6,
+      hasAlpha: true,
+      createdAt: new Date().toISOString(),
+    };
+    return this.latency({ pack }, 80);
+  }
+  async deleteTransitionPack(): Promise<Record<string, never>> {
+    this.requireAuth();
+    return this.latency({}, 40);
+  }
+  transitionPackMediaUrl(packId: string): string {
+    return `/api/transitions/${encodeURIComponent(packId)}/media`;
+  }
   // --- attachments ----------------------------------------------------------------------
   async uploadAttachment(projectId: string, file: Blob | { path: string }, name?: string): Promise<{ attachment: TaskAttachment }> {
     this.requireAuth();
@@ -1022,7 +1049,14 @@ export class MockClient implements ScarletApi {
   async updateSettings(body: Partial<ServerSettings>): Promise<{ settings: ServerSettings }> {
     this.requireAuth();
     const previous = this.store.db.settings.render;
-    this.store.db.settings = { ...this.store.db.settings, ...body, transcription: { ...this.store.db.settings.transcription, ...body.transcription }, noteCleanup: { ...this.store.db.settings.noteCleanup, ...body.noteCleanup }, render: { ...this.store.db.settings.render, ...body.render } };
+    this.store.db.settings = {
+      ...this.store.db.settings,
+      ...body,
+      transcription: { ...this.store.db.settings.transcription, ...body.transcription },
+      noteCleanup: { ...this.store.db.settings.noteCleanup, ...body.noteCleanup },
+      render: { ...this.store.db.settings.render, ...body.render },
+      alphaFeatures: { ...this.store.db.settings.alphaFeatures, ...body.alphaFeatures },
+    };
     if (previous.hwaccel !== this.store.db.settings.render.hwaccel || previous.previewHeight !== this.store.db.settings.render.previewHeight) this.store.emit({ type: "render.settings.updated" });
     return this.latency({ settings: this.store.db.settings }, 250);
   }

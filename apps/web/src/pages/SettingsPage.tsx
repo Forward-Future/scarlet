@@ -1,4 +1,5 @@
 import { AboutSettings } from "../components/shell/AboutSettings";
+import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { WorkspaceLayoutSettings } from "../components/shell/WorkspaceLayoutSettings";
@@ -58,11 +59,6 @@ const transcriptionLanguages: { value: string; label: string }[] = [
   { value: "sv", label: "Swedish" },
 ];
 
-const previewHeights = [360, 480, 540, 720, 1080].map(value => ({
-  value,
-  label: value === 540 ? "540p (default)" : `${value}p`,
-}));
-
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
   const [settings, setSettings] = useState<ServerSettings | null>(null);
@@ -74,12 +70,16 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const localStatus = useLocalModelStatus(busy ? undefined : settings?.transcription);
   const showCrisperSetup = useNeedsCrisperSetup(localStatus);
 
+  const show = (next: ServerSettings) => {
+    setSettings(next);
+    if (next.alphaFeatures) useUiStore.getState().setAlphaFeatures(next.alphaFeatures);
+  };
   const load = () => {
     // A retry starts clean, so the failure leaves the page once the settings arrive.
     setError(null);
     return api
       .settings()
-      .then((r) => setSettings(r.settings))
+      .then((r) => show(r.settings))
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => void load(), []);
@@ -137,7 +137,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           whisperCppPath: clearable(customValue("whisperCppPath").trim() || undefined),
         },
       });
-      setSettings(r.settings);
+      show(r.settings);
       setCustomDraft({});
       return true;
     } catch (e2) {
@@ -155,7 +155,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setSavingImmediate(true);
     try {
       const r = await api.updateSettings(wire);
-      setSettings(r.settings);
+      show(r.settings);
     } catch (e2) {
       setSettings(previous);
       setSaveError(errorMessage(e2));
@@ -224,22 +224,6 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
                   { transcription: { ...tr, language: value || undefined } },
                   { transcription: { ...tr, language: clearable(value || undefined) } },
                 )}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-            <div className="min-w-0">
-              <label className="block text-[13px] font-medium text-fg" htmlFor="rd-height">Preview quality</label>
-              <p className="mt-0.5 text-[12px] text-muted">Resolution while editing. Exports always use full quality.</p>
-            </div>
-            <div className="sm:w-48 shrink-0">
-              <PreferenceSelect
-                id="rd-height"
-                value={rd.previewHeight}
-                disabled={busy}
-                options={previewHeights}
-                onChange={value => void choose({ render: { ...rd, previewHeight: value } })}
               />
             </div>
           </div>
@@ -392,6 +376,7 @@ export function SettingsPage() {
         {tab === "about" && <AboutSettings />}
         {tab === "advanced" && (
           <>
+            <AlphaSettings />
             <ExportLogs />
             <ServerSettingsForm section="advanced" />
             <DesktopDiagnostics />

@@ -78,7 +78,7 @@ describe("parsing a portable style definition file", () => {
     expect(parse([{ description: "in an array" }])).toBeNull();
     expect(parse({ name: "only-a-name", version: 1 })).toBeNull();
     // A definition-looking file whose sections don't validate is left for Scarlet to read in chat.
-    expect(parse({ transitions: [{ name: "Spin", type: "spin" }] })).toBeNull();
+    expect(parse({ transitions: [{ name: "Star wipe", type: "starwipe" }] })).toBeNull();
     expect(parse({ sounds: [{ name: "Loud", builtInId: "soft-whoosh", volumeDb: 20 }] })).toBeNull();
   });
 

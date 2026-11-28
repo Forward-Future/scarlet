@@ -57,7 +57,7 @@ import {
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { hasIndexedAvc, isImagePath, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
-import { motionFilters, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
+import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 export {
   atempoFactors,
@@ -79,6 +79,8 @@ export interface GraphOptions extends FontOptions {
   directPicture?: boolean;
   /** When the timeline was sliced after planning, use the original transitions and picture-only layers. */
   transitions?: Pick<TransitionPlan, "motions" | "layers">;
+  /** Map of imported custom transition pack id -> absolute video path on disk. */
+  transitionPacks?: Readonly<Record<string, string>>;
   /** Reuse probed movie headers for seeks when the caller supports discovery fallback. */
   indexedInputs?: boolean;
   /**
@@ -203,6 +205,78 @@ async function writeFilterGraph(
   timeline = transitions.timeline;
   const motionsOf = (id: string): TransitionMotion[] => motionsIn(transitions.motions.get(id), R0, R1);
 
+  // Lazy fallback resolver for imported global transition packs when callers didn't pass `transitionPacks` explicitly.
+  let libraryPacks: Map<string, string> | undefined;
+  const packFileFor = async (packId: string | undefined): Promise<string | undefined> => {
+    if (!packId) return undefined;
+    if (opts.transitionPacks && packId in opts.transitionPacks) return opts.transitionPacks[packId];
+    if (!libraryPacks) {
+      libraryPacks = new Map();
+      const txDir = path.resolve(opts.mediaRoot, "../../../transitions");
+      const raw = await fs.readFile(path.join(txDir, "index.json"), "utf8").catch(() => "");
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Array<{ id?: string; path?: string }>;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (typeof item?.id === "string" && typeof item?.path === "string") {
+                libraryPacks.set(item.id, path.join(txDir, item.path));
+              }
+            }
+          }
+        } catch { /* ignore invalid manifest */ }
+      }
+    }
+    return libraryPacks.get(packId);
+  };
+  const packDurations = new Map<string, number>();
+  const packDurationFor = async (file: string): Promise<number | undefined> => {
+    if (packDurations.has(file)) return packDurations.get(file);
+    try {
+      const probed = await probeMedia(file, { ffprobePath: opts.ffprobePath, signal: opts.signal });
+      if (probed.duration && probed.duration > 0) {
+        packDurations.set(file, probed.duration);
+        return probed.duration;
+      }
+    } catch { /* fallback to join duration */ }
+    return undefined;
+  };
+  const packStreamCache = new Map<string, string>();
+  const preparePackStream = async (m: TransitionMotion, mode: "alpha" | "screen" | "luma"): Promise<string | undefined> => {
+    const file = await packFileFor(m.packId);
+    if (!file) return undefined;
+    const cacheKey = `${mode}:${m.packId}:${fnum(m.start)}:${fnum(m.end)}`;
+    if (packStreamCache.has(cacheKey)) return packStreamCache.get(cacheKey);
+    const joinDur = Math.max(1 / fps, m.end - m.start);
+    const packDur = (await packDurationFor(file)) ?? joinDur;
+    const visStart = Math.max(0, m.start);
+    const visEnd = Math.min(D, m.end);
+    if (visEnd <= visStart) return undefined;
+    const speedRatio = packDur / joinDur;
+    const seekPack = Math.max(0, (visStart - m.start) * speedRatio);
+    const readPack = Math.max(1 / fps, Math.min(packDur - seekPack, (visEnd - visStart) * speedRatio + 1 / fps));
+    const idx = addInput([...(seekPack > 0 ? ["-ss", fnum(seekPack)] : []), "-t", fnum(readPack)], file);
+    const fmt = mode === "alpha" ? "yuva444p" : mode === "luma" ? "gray" : "gbrp";
+    const out = label("pk");
+    const padFilters: string[] = [];
+    if (mode === "screen") {
+      // `blend` pairs inputs from t=0; pad with black before visStart and after visEnd so screen blend stays aligned on any segment.
+      const lead = visStart > 0 ? `start_duration=${fnum(visStart)}:start_mode=add:` : "";
+      const tail = D - visEnd > 0 ? `stop_duration=${fnum(D - visEnd)}:stop_mode=add:` : "";
+      if (lead || tail) padFilters.push(`tpad=${lead}${tail}color=black`);
+      lines.push(
+        `[${idx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)},fps=${fnum(fps)}${padFilters.length ? `,${padFilters.join(",")}` : ""},format=${fmt}${out}`,
+      );
+    } else {
+      const shiftExpr = visStart > 0 ? `+${fnum(visStart)}/TB` : "";
+      lines.push(
+        `[${idx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)}${shiftExpr},fps=${fnum(fps)},format=${fmt}${out}`,
+      );
+    }
+    packStreamCache.set(cacheKey, out);
+    return out;
+  };
+
   const inputs: string[] = [];
   const inputArgs: string[] = [];
   const opened = new Map<string, number>();
@@ -268,7 +342,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, toneMap, tf, smooth, source, opaque }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, toneMap, tf, smooth, source, opaque }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const moves = motionsOf(clip.id);
     const chain: string[] = [];
@@ -340,14 +414,21 @@ async function writeFilterGraph(
     if (clip.opacity < 1) chain.push(`format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
     // Clip-local → output time.
     if (shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
-    // A transition's fades and blur run on the output clock, across the clip and the layer that continues it.
-    chain.push(...motionFilters(moves, W, c => ffColor(c)));
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
     if (filled && !smooth) chain.push(`fps=${fnum(fps)}`);
-    const lbl = label("v");
-    lines.push(`[${idx}:v]${chain.join(",")}${lbl}`);
+    const rawLbl = label("v");
+    lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    // Prepare any luma matte pack masks needed by incoming clips on this layer.
+    const lumaMasks = new Map<TransitionMotion, string>();
+    for (const m of moves) {
+      if (m.type === "pack" && m.role === "in" && m.packMode === "luma") {
+        const mask = await preparePackStream(m, "luma");
+        if (mask) lumaMasks.set(m, mask);
+      }
+    }
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m));
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
     overlay(lbl, pos, moves, p, overlayFilled);
   };
@@ -363,9 +444,9 @@ async function writeFilterGraph(
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
     const moves = motionsOf(clip.id);
-    chain.push(...motionFilters(moves, W, c => ffColor(c)));
-    const lbl = label("c");
-    lines.push(`${chain.join(",")}${lbl}`);
+    const rawLbl = label("c");
+    lines.push(`${chain.join(",")}${rawLbl}`);
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines);
     overlay(lbl, overlayPosition(tf, "t"), moves, p);
   };
 
@@ -519,7 +600,7 @@ async function writeFilterGraph(
           : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
           : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, visible.vis * speed);
         const firstLayer = stack === "[base]";
-        videoForMedia(clip, idx, visible, {
+        await videoForMedia(clip, idx, visible, {
           still,
           cudaScale: cudaScale && !proxy,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
@@ -556,6 +637,33 @@ async function writeFilterGraph(
           resolveAudioTrack(selectedTrack, streamCount),
           selectedTrack !== undefined,
         );
+      }
+    }
+    // Join-level transition overlays on this track (light leaks, film burns, alpha/screen imported packs).
+    if (!opts.audioOnly && track.kind === "video" && !track.hidden) {
+      const seenJoins = new Set<string>();
+      const trackOverlays: TransitionMotion[] = [];
+      for (const clip of track.clips) {
+        if (clip.enabled === false) continue;
+        for (const m of motionsOf(clip.id)) {
+          if (m.role !== "in") continue;
+          if (m.type !== "light" && m.type !== "burn" && !(m.type === "pack" && (m.packMode === "alpha" || m.packMode === "screen"))) continue;
+          const k = `${m.type}:${fnum(m.start)}:${fnum(m.end)}:${m.packId ?? ""}:${m.packMode ?? ""}`;
+          if (seenJoins.has(k)) continue;
+          seenJoins.add(k);
+          trackOverlays.push(m);
+        }
+      }
+      if (trackOverlays.length) {
+        directPicture = undefined;
+        const packStreams = new Map<TransitionMotion, { label: string; mode: "alpha" | "screen" }>();
+        for (const m of trackOverlays) {
+          if (m.type === "pack" && (m.packMode === "alpha" || m.packMode === "screen")) {
+            const streamLbl = await preparePackStream(m, m.packMode);
+            if (streamLbl) packStreams.set(m, { label: streamLbl, mode: m.packMode });
+          }
+        }
+        stack = applyJoinOverlays(stack, trackOverlays, W, H, label, lines, m => packStreams.get(m));
       }
     }
   }
