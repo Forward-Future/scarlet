@@ -3,10 +3,11 @@ import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { firstIndexBy } from "./intervals.js";
+import { mediaClipDuration, mediaSourceAt, mediaSourceToTimeline } from "./speedRamp.js";
 
 export function clipDuration(clip: Clip): number {
   if (clip.kind === "media") {
-    return Math.max(0, (clip.sourceOut - clip.sourceIn) / (clip.speed ?? 1));
+    return mediaClipDuration(clip);
   }
   return Math.max(0, clip.timelineOut - clip.timelineIn);
 }
@@ -75,13 +76,12 @@ export function snapToFrame(seconds: number, fps: number): number {
 
 /** Map a timeline time inside a media clip to a source time. */
 export function timelineToSource(clip: MediaClip, t: number): number {
-  const rel = Math.max(0, t - clip.timelineIn);
-  return clip.sourceIn + rel * (clip.speed ?? 1);
+  return mediaSourceAt(clip, Math.max(clip.timelineIn, t));
 }
 
 /** Map a timeline time to a media clip's source time without clamping at `timelineIn`. */
 export function sourceAt(clip: MediaClip, t: number): number {
-  return clip.sourceIn + (t - clip.timelineIn) * (clip.speed ?? 1);
+  return mediaSourceAt(clip, t);
 }
 
 /** Locate a clip by id across all tracks, returning its track, clip index, and clip. */
@@ -112,7 +112,7 @@ export function isGlobalRippleDelete(op: Record<string, unknown>): op is { op: "
 
 /** Map a source time to where a media clip plays it on the timeline. Times outside the clip are not clamped. */
 export function sourceToTimeline(clip: MediaClip, sourceSeconds: number): number {
-  return clip.timelineIn + (sourceSeconds - clip.sourceIn) / (clip.speed ?? 1);
+  return mediaSourceToTimeline(clip, sourceSeconds);
 }
 
 /** An audio file, or a video not known to be silent. */
@@ -273,15 +273,16 @@ export function sourceClockAnchors(timeline: Timeline, seconds: number, limit = 
   if (issue) throw new TimelinePlanningError(issue);
   const out: number[] = [];
   for (const clip of main.clips) {
-    if (clip.kind !== "media" || clip.enabled === false) continue;
-    const speed = clip.speed || 1;
+    if (clip.kind !== "media" || clip.enabled === false || clip.freezeFrame) continue;
     const end = clipEnd(clip);
     const stop = Math.ceil(clip.sourceOut / seconds);
+    const clipAnchors: number[] = [];
     for (let k = Math.floor(clip.sourceIn / seconds) + 1; k < stop; k++) {
-      const t = clip.timelineIn + (k * seconds - clip.sourceIn) / speed;
-      if (t >= end) break;
-      if (t > clip.timelineIn) out.push(t);
+      const t = sourceToTimeline(clip, k * seconds);
+      if (t > clip.timelineIn && t < end) clipAnchors.push(t);
     }
+    if (clip.reverse) clipAnchors.reverse();
+    out.push(...clipAnchors);
   }
   return out;
 }

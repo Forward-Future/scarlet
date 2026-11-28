@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { mediaSourceWindow, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, resolveLutFile } from "./effects.js";
 import { captionRendererKind } from "./chromeCaptions.js";
@@ -83,7 +83,7 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
 
 /** Fingerprint times at the precision passed to FFmpeg. Include sample offsets
  * separately: adelay rounds to samples before formatting its argument. */
-function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted">, format: SegmentKeyOptions,
+function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, format: SegmentKeyOptions,
   motions?: readonly TransitionMotion[], chromeCaptions = false) {
   const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
   if (!p) return undefined;
@@ -93,11 +93,13 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const motion = moving.length ? moving : undefined;
   const source = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
   const still = !!source && isStillAsset(source);
+  const freeze = clip.kind === "media" && Boolean(clip.freezeFrame);
+  const win = clip.kind === "media" ? mediaSourceWindow(clip, p.local0, p.vis) : undefined;
   // As the graph places it: a clip is in a section for a frame of its picture or, with less than that, for a sample
   // of sound that is heard, from a file that has some.
-  const heard = clip.kind === "media" && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
-    (source.kind === "audio" || source.hasAudio !== false) && holdsSample(p.vis * (clip.speed ?? 1), settings.sampleRate);
-  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still) && !heard) return undefined;
+  const heard = clip.kind === "media" && !freeze && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
+    (source.kind === "audio" || source.hasAudio !== false) && holdsSample(win!.duration, settings.sampleRate);
+  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still || freeze) && !heard) return undefined;
   const { id: _id, label: _label, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
@@ -112,31 +114,32 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
   const asset = media.get(rest.mediaId);
+  const mergedEffects = track.effects?.length ? [...rest.effects, ...track.effects] : rest.effects;
   // Footage off the project's frames is drawn filled to them. Saying so here sets its sections apart from the ones
   // cached before it was, and leaves every other clip's part of the key as it has been.
   const frameFill = (track.kind === "video" && !track.hidden && !!asset && fillsFrames(rest, asset, settings.fps)) || undefined;
   // A sound an effect plays late used to end that much early in each section. Saying so sets these sections apart
   // from the ones cached then, and leaves every other clip's part of the key as it has been.
-  const lateTail = (heard && audioEffectDelay(rest.effects) > 0) || undefined;
+  const lateTail = (heard && audioEffectDelay(mergedEffects) > 0) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
   const smoothTransform = track.kind === "video" && !track.hidden
     ? (usesExtendedMotion(rest) ? MOTION_TRANSFORM_REVISION : hasAnimatedTransform(rest) ? SMOOTH_TRANSFORM_REVISION : undefined)
     : undefined;
-  if (!asset?.hash || rest.effects.some(effect => effect.enabled && effect.type === "lut")) {
+  if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
     return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, motion, smoothTransform };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
-  const videoStart = videoClockStart(rest, p.local0);
+  const videoStart = videoClockStart(rest, p.local0, track.effects);
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps ? fnum(start) : undefined;
   };
   return { ...input, placement, media: mediaFingerprint(asset, format),
-    seek: fnum(sourceIn + p.local0 * rest.speed), sourceDuration: fnum(p.vis * rest.speed),
+    seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
     videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, motion, smoothTransform };
 }
@@ -163,10 +166,16 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
       const clips = t.clips.filter(c => c.enabled !== false)
         .map(c => segmentClip(c, range, media, project.settings, t, o,
           legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions)).filter(c => c !== undefined);
-      return { kind: t.kind, muted: t.muted, hidden: t.hidden, captionStyle: t.captionStyle, clips };
+      const trackEffects = t.effects?.length
+        ? (o.pictureOnly ? t.effects.filter(e => effectKind(e.type) !== "audio") : t.effects)
+        : [];
+      return { kind: t.kind, muted: t.muted, hidden: t.hidden, captionStyle: t.captionStyle, ...(trackEffects.length ? { effects: trackEffects } : {}), clips };
     })
     .filter((t) => t.clips.length > 0);
   const hasVisibleCaption = tracks.some(track => track.kind === "caption" && !track.hidden && track.clips.length > 0);
+  const masterAudioEffects = !o.pictureOnly && timeline.audioEffects?.length
+    ? timeline.audioEffects.filter(e => e.enabled !== false && effectKind(e.type) === "audio")
+    : [];
   return createHash("sha256").update(stableStringify({
     v: RENDER_REVISION,
     captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
@@ -177,6 +186,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     settings: o.pictureOnly ? { width: project.settings.width, height: project.settings.height, fps: project.settings.fps } : project.settings,
     background: timeline.background,
     captionStyle: timeline.captionStyle ?? null,
+    ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects } : {}),
     quality: o.quality,
     height: o.height ?? null,
     encoder: o.encoder ?? null,
@@ -197,20 +207,27 @@ export function deliveryPicture(project: Project, timeline: Timeline): Timeline 
           ...clip, volume: 0, volumeKeyframes: undefined, audioFadeIn: 0, audioFadeOut: 0,
           effects: clip.effects.filter(effect => effectKind(effect.type) !== "audio"),
         });
-      return { ...track, muted: false, clips };
+      const effects = track.effects?.filter(effect => effectKind(effect.type) !== "audio");
+      return { ...track, muted: false, ...(track.effects !== undefined ? { effects } : {}), clips };
     });
-  return { ...timeline, tracks };
+  return { ...timeline, audioEffects: undefined, tracks };
 }
 
 /** A LUT is an external file rather than an immutable media row. Include its current identity in cached pictures. */
 export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[]) {
   const names = new Set<string>();
-  for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind !== "media" || clip.enabled === false) continue;
-    for (const effect of clip.effects) {
-      if (effect.type !== "lut" || !effect.enabled) continue;
+  const collect = (effects: readonly { type: string; enabled?: boolean; params: Record<string, unknown> }[] | undefined) => {
+    for (const effect of effects ?? []) {
+      if (effect.type !== "lut" || effect.enabled === false) continue;
       const name = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
       if (typeof name === "string") names.add(name);
+    }
+  };
+  for (const track of timeline.tracks) {
+    collect(track.effects);
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false) continue;
+      collect(clip.effects);
     }
   }
   return [...names].sort().map(name => {

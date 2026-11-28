@@ -18,14 +18,21 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type {
-  ColorClip,
-  MediaAsset,
-  MediaClip,
-  Project,
-  Timeline,
-  TimeRange,
-  TransitionPlan,
+import {
+  mediaSourceWindow,
+  speedAt,
+  speedRampSlices,
+  type BlendMode,
+  type ColorClip,
+  type Effect,
+  type MediaAsset,
+  type MediaClip,
+  type Project,
+  type SourceWindow,
+  type SpeedRampSlice,
+  type Timeline,
+  type TimeRange,
+  type TransitionPlan,
 } from "@scarlet/timeline";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, ffmpegMajor, fnum, requireDrawtext } from "./exec.js";
@@ -52,6 +59,7 @@ import {
   resolveTransform,
   signed,
   smoothTransformStages,
+  speedRampPtsExpr,
   transformChain,
   usesCanvasStage,
   videoClockStart,
@@ -165,6 +173,12 @@ interface MediaPicture {
   smooth: boolean;
   /** Source metadata used for smooth working-size and canvas-coverage checks. */
   source?: { width?: number; height?: number; hasAlpha?: boolean; sar?: number };
+  /** Merged clip + track effects. */
+  effects: Effect[];
+  /** Exact source window `[start, end]` read for this visible placement. */
+  sourceWindow?: SourceWindow;
+  /** Precomputed speed-ramp slices when `clip.speedKeyframes` is active. */
+  rampSlices?: SpeedRampSlice[];
 }
 
 export async function buildFilterGraph(
@@ -202,9 +216,11 @@ async function writeFilterGraph(
   const warn = (m: string) => {
     if (!warnings.includes(m)) warnings.push(m);
   };
+  let labelN = 0;
+  const label = (p: string) => `[${p}${labelN++}]`;
   const media = new Map(project.media.map((m) => [m.id, m]));
   const probes = opts.probes ?? new Map<string, ProbeResult>();
-  const effectCtx = { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, warn };
+  const effectCtx = { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, nextLabel: (p: string) => `${p}${labelN++}`, warn };
   // Transitions add picture-only layers around their joins and move the clips either side.
   const transitions = opts.transitions
     ? { timeline, motions: opts.transitions.motions, layers: opts.transitions.layers }
@@ -298,8 +314,6 @@ async function writeFilterGraph(
   };
 
   const lines: string[] = [];
-  let labelN = 0;
-  const label = (p: string) => `[${p}${labelN++}]`;
 
   const mediaPath = (asset: MediaAsset) =>
     path.isAbsolute(asset.path) ? asset.path : path.join(opts.mediaRoot, asset.path);
@@ -332,48 +346,84 @@ async function writeFilterGraph(
   const includeAudio = !opts.singleFrame && !opts.pictureOnly;
   let directPicture: FilterGraph["directPicture"];
 
+  const BLEND_MODE_FFMPEG: Record<Exclude<BlendMode, "normal">, string> = {
+    screen: "screen",
+    multiply: "multiply",
+    overlay: "overlay",
+    add: "addition",
+  };
+
   /** Lay `layer` over the stack where its transform, at `localT`, and its transition `moves` put it. */
-  const overlay = (layer: string, pos: { x: string; y: string }, moves: TransitionMotion[], p: Placement, filled = false) => {
+  const overlay = (layer: string, pos: { x: string; y: string }, moves: TransitionMotion[], p: Placement, filled = false, blendMode?: BlendMode) => {
     directPicture = undefined;
     const moved = motionOffsets(moves, W, H);
     const x = moved.x ? (pos.x === "0" ? moved.x : `${pos.x}+${moved.x}`) : pos.x;
     const y = moved.y ? (pos.y === "0" ? moved.y : `${pos.y}+${moved.y}`) : pos.y;
+    const enable = `between(t,${fnum(p.pos - FRAME_SLACK)},${fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0))})`;
     const out = label("s");
+    if (blendMode && blendMode !== "normal") {
+      const ffMode = BLEND_MODE_FFMPEG[blendMode];
+      const tb = label("bt");
+      const topRgb = label("blr");
+      const topA = label("bla");
+      const topC = label("blc");
+      const alphaM = label("blm");
+      const botOrig = label("bo");
+      const botC0 = label("bc0");
+      const botC = label("bc");
+      const blended = label("bm");
+      const blendedA = label("bma");
+      lines.push(`color=c=black@0:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},format=rgba${tb}`);
+      lines.push(`${tb}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}':format=auto,split=2${topRgb}${topA}`);
+      lines.push(`${topRgb}format=gbrp${topC}`);
+      lines.push(`${topA}alphaextract${alphaM}`);
+      lines.push(`${stack}split=2${botOrig}${botC0}`);
+      lines.push(`${botC0}format=gbrp${botC}`);
+      lines.push(`${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}',format=yuva420p${blended}`);
+      lines.push(`${blended}${alphaM}alphamerge${blendedA}`);
+      lines.push(`${botOrig}${blendedA}overlay=0:0:eof_action=pass:enable='${enable}'${out}`);
+      stack = out;
+      return;
+    }
     // The layer's own end stops it. Its start needs the test: overlay shows a layer from the base frame
     // nearest its first picture, which can be the frame before. A filled layer holds its last picture for as
     // long as its source showed it, which can be past the clip, so its window also ends on the clip's last
     // frame, as a caption's does. Any other layer keeps the frame it has when its clip ends just after one.
     lines.push(
-      `${stack}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='between(t,${fnum(p.pos - FRAME_SLACK)},${fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0))})'${out}`,
+      `${stack}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}'${out}`,
     );
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, toneMap, tf, smooth, source, opaque }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, toneMap, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
+    const freeze = Boolean(clip.freezeFrame);
+    const reversed = Boolean(clip.reverse) && !freeze;
+    const ramped = !freeze && Boolean(rampSlices?.length);
+    const srcDur = sourceWindow?.duration ?? (still ? p.vis : p.vis * speed);
     const moves = motionsOf(clip.id);
     const chain: string[] = [];
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
-    const localStart = videoClockStart(clip, p.local0);
+    const localStart = videoClockStart(clip, p.local0, clipEffects);
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
-    const offset = (seconds: number) => still ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)` : signed(seconds, "/TB");
+    const offset = (seconds: number) => (still || freeze) ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)` : signed(seconds, "/TB");
     const shift = p.pos - localStart;
     // A still's output clock rounds `p.pos` to the nearest frame tick; carry that same fractional offset into
     // `perspective`'s clip-local start time so segments stitch cleanly even when `timelineIn` is off-grid.
-    const smoothStart = still && !opts.singleFrame
+    const smoothStart = (still || freeze) && !opts.singleFrame
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
     let overlayFilled = filled;
 
-    if (smooth && still) {
-      // Static image with animated zoom/pan: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad),
+    if (smooth && (still || freeze)) {
+      // Static image or freeze frame with animated zoom/pan: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad),
       // then loop that single prepared frame and apply subpixel `perspective` per project frame.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, nextName: () => `tf${labelN++}` });
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
-      chain.push(...effectFilters(clip.effects, "video", effectCtx));
+      chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
-      chain.push("setsar=1");
+      if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
       chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
       chain.push(`trim=duration=${fnum(p.vis)}`);
@@ -382,20 +432,37 @@ async function writeFilterGraph(
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, nextName: () => `tf${labelN++}` });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
-      chain.push(sharedStart === undefined ? `trim=duration=${fnum(p.vis * speed)}`
-        : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
-      chain.push(`setpts=(PTS-STARTPTS)${div}`);
-      if (!opts.singleFrame) {
-        chain.push(`fps=${fnum(fps)}`);
-        overlayFilled = true;
+      if (opts.singleFrame && (reversed || ramped)) {
+        chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
+      } else {
+        chain.push(sharedStart === undefined ? `trim=duration=${fnum(srcDur)}`
+          : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
+        if (reversed) chain.push("setpts=PTS-STARTPTS", "reverse", "setpts=PTS-STARTPTS");
+        if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
+        else chain.push(`setpts=(PTS-STARTPTS)${div}`);
+        if (!opts.singleFrame) {
+          chain.push(`fps=${fnum(fps)}`);
+          if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
+          overlayFilled = true;
+        }
       }
       if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
       chain.push(...toneMap);
-      chain.push(...effectFilters(clip.effects, "video", effectCtx));
+      chain.push(...effectFilters(clipEffects, "video", effectCtx));
       chain.push(...stages.prepare);
       chain.push(...stages.animate);
+    } else if (freeze) {
+      // Freeze frame without animated zoom: process frame 0 once, then repeat for the clip's visible duration.
+      chain.push("trim=end_frame=1");
+      chain.push(...toneMap);
+      chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      if (!opts.singleFrame) {
+        chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
+      }
+      chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
     } else {
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.
       if (held) chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
@@ -403,12 +470,26 @@ async function writeFilterGraph(
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       // Source → clip-local time (speed applied, shifted so the first visible frame
       // sits at local0, which keeps fades and keyframes in clip time).
-      chain.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
-        : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
-      chain.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
+      if (opts.singleFrame && (reversed || ramped)) {
+        chain.push("trim=end_frame=1", `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
+      } else if (reversed || ramped) {
+        chain.push(`trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
+        if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
+        if (ramped && rampSlices) {
+          chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
+          overlayFilled = true;
+        } else {
+          chain.push(`setpts=(PTS-STARTPTS)${div}`);
+        }
+        if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+      } else {
+        chain.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
+          : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
+        chain.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
+      }
       // An HDR picture becomes SDR before anything else is done to it, so effects, looks and the canvas see what a normal screen shows.
       chain.push(...toneMap);
-      chain.push(...effectFilters(clip.effects, "video", effectCtx));
+      chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
@@ -424,7 +505,7 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    if (filled && !smooth) chain.push(`fps=${fnum(fps)}`);
+    if (filled && !smooth && !(ramped && !opts.singleFrame)) chain.push(`fps=${fnum(fps)}`);
     const rawLbl = label("v");
     lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
     // Prepare any luma matte pack masks needed by incoming clips on this layer.
@@ -437,28 +518,31 @@ async function writeFilterGraph(
     }
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m));
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
-    overlay(lbl, pos, moves, p, overlayFilled);
+    overlay(lbl, pos, moves, p, overlayFilled, clip.blendMode);
   };
 
-  const videoForColor = (clip: ColorClip, p: Placement) => {
+  const videoForColor = (clip: ColorClip, p: Placement, trackEffects?: Effect[]) => {
     const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask }, warn);
     // Pin an alpha format right at the source so the colour's alpha survives negotiation.
     const identity = !tf.base.x && !tf.base.y && tf.base.scale === 1 && !tf.base.rotation &&
-      !tf.base.cropLeft && !tf.base.cropRight && !tf.base.cropTop && !tf.base.cropBottom && !tf.base.cornerRadius;
+      !tf.base.cropLeft && !tf.base.cropRight && !tf.base.cropTop && !tf.base.cropBottom &&
+      !tf.base.cornerRadius && !tf.base.flipX && !tf.base.flipY && !tf.base.borderWidth && !tf.base.shadow;
     let body: string[];
-    let canvasAligned = identity;
-    if (identity) {
-      body = tf.mask ? [maskFilter(tf.mask)] : [];
+    let canvasAligned = false;
+    if (tf.mask && identity) {
+      body = [maskFilter(tf.mask)];
+      canvasAligned = true;
     } else if (tf.mask) {
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: 0, source: { width: W, height: H, hasAlpha: true } });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: 0, source: { width: W, height: H, hasAlpha: true }, nextName: () => `tf${labelN++}` });
       body = [...stages.prepare, ...stages.animate];
       canvasAligned = true;
     } else {
-      body = transformChain(tf, W, H);
+      body = transformChain(tf, W, H, { opaque: false, name: () => `round${labelN++}` });
     }
     const chain = [
       `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
       "format=yuva420p",
+      ...(trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : []),
       ...body,
     ];
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
@@ -467,31 +551,28 @@ async function writeFilterGraph(
     const rawLbl = label("c");
     lines.push(`${chain.join(",")}${rawLbl}`);
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines);
-    overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p);
+    overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, false, clip.blendMode);
   };
 
-  const audioForMedia = (clip: MediaClip, idx: number, p: Placement, skip: number, track: ResolvedAudioTrack, explicitTrack: boolean) => {
+  const audioForMedia = (
+    clip: MediaClip,
+    idx: number,
+    p: Placement,
+    skip: number,
+    track: ResolvedAudioTrack,
+    explicitTrack: boolean,
+    clipEffects: Effect[],
+    srcDur: number,
+    rampSlices?: SpeedRampSlice[],
+  ) => {
     const speed = clip.speed ?? 1;
+    const reversed = Boolean(clip.reverse);
+    const ramped = Boolean(rampSlices?.length);
     // Keep a delayed microphone on the input seek clock. Fill its leading
     // silence before trimming, changing speed or mixing it with other clips.
     // An effect that plays the sound late reads that much more of it, and the late start is dropped after it.
-    const late = audioEffectDelay(clip.effects);
-    const chain: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum((p.vis + late) * speed)}`, "asetpts=PTS-STARTPTS"];
-    for (const f of atempoFactors(speed)) chain.push(`atempo=${fnum(f)}`);
-    chain.push(...effectFilters(clip.effects, "audio", effectCtx));
-    if (late) chain.push(`atrim=start=${fnum(late)}`, "asetpts=PTS-STARTPTS");
-    chain.push(...levelFilters(clip, p.local0));
-    if (clip.audioFadeIn > 0 || clip.audioFadeOut > 0) {
-      if (p.local0 > 0) chain.push(`asetpts=PTS+${fnum(p.local0)}/TB`);
-      if (clip.audioFadeIn > 0) chain.push(`afade=t=in:st=0:d=${fnum(clip.audioFadeIn)}`);
-      if (clip.audioFadeOut > 0) {
-        chain.push(`afade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.audioFadeOut))}:d=${fnum(clip.audioFadeOut)}`);
-      }
-      chain.push("asetpts=PTS-STARTPTS");
-    }
-    chain.push(`aformat=sample_rates=${SR}:channel_layouts=${layout}`);
-    if (p.pos > 0) chain.push(`adelay=${Math.round(p.pos * SR)}S:all=1`);
-    const lbl = label("a");
+    const late = audioEffectDelay(clipEffects);
+    let srcPad: string;
     if (track.mode === "mix") {
       const mixed = `amix_${labelN++}`;
       lines.push(audioMixStreamsFilter(idx, track.count, {
@@ -500,10 +581,55 @@ async function writeFilterGraph(
         outLabel: mixed,
         prefix: `as_${labelN++}_`,
       }));
-      lines.push(`[${mixed}]${chain.join(",")}${lbl}`);
+      srcPad = `[${mixed}]`;
     } else {
-      const pad = track.stream === 0 && !explicitTrack ? `[${idx}:a]` : `[${idx}:a:${track.stream}]`;
-      lines.push(`${pad}${chain.join(",")}${lbl}`);
+      srcPad = track.stream === 0 && !explicitTrack ? `[${idx}:a]` : `[${idx}:a:${track.stream}]`;
+    }
+
+    const postChain: string[] = [];
+    if (late && (reversed || ramped)) postChain.push(`apad=pad_dur=${fnum(late)}`);
+    postChain.push(...effectFilters(clipEffects, "audio", effectCtx));
+    if (late) postChain.push(`atrim=start=${fnum(late)}`, "asetpts=PTS-STARTPTS");
+    postChain.push(...levelFilters(clip, p.local0));
+    if (clip.audioFadeIn > 0 || clip.audioFadeOut > 0) {
+      if (p.local0 > 0) postChain.push(`asetpts=PTS+${fnum(p.local0)}/TB`);
+      if (clip.audioFadeIn > 0) postChain.push(`afade=t=in:st=0:d=${fnum(clip.audioFadeIn)}`);
+      if (clip.audioFadeOut > 0) {
+        postChain.push(`afade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.audioFadeOut))}:d=${fnum(clip.audioFadeOut)}`);
+      }
+      postChain.push("asetpts=PTS-STARTPTS");
+    }
+    postChain.push(`aformat=sample_rates=${SR}:channel_layouts=${layout}`);
+    if (p.pos > 0) postChain.push(`adelay=${Math.round(p.pos * SR)}S:all=1`);
+    const lbl = label("a");
+
+    if (ramped && rampSlices && rampSlices.length > 1) {
+      const ordered = label("aro");
+      const prep: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
+      if (reversed) prep.push("areverse", "asetpts=PTS-STARTPTS");
+      lines.push(`${srcPad}${prep.join(",")}${ordered}`);
+      const splitOuts = rampSlices.map(() => label("ars"));
+      lines.push(`${ordered}asplit=${rampSlices.length}${splitOuts.join("")}`);
+      const sliceOuts: string[] = [];
+      for (let i = 0; i < rampSlices.length; i++) {
+        const s = rampSlices[i]!;
+        const outS = label("art");
+        const tempos = atempoFactors(s.speed).map(f => `atempo=${fnum(f)}`);
+        const sChain = [`atrim=start=${fnum(s.srcStart)}:end=${fnum(s.srcEnd)}`, "asetpts=PTS-STARTPTS", ...tempos];
+        lines.push(`${splitOuts[i]}${sChain.join(",")}${outS}`);
+        sliceOuts.push(outS);
+      }
+      const cat = label("arc");
+      lines.push(`${sliceOuts.join("")}concat=n=${sliceOuts.length}:v=0:a=1${cat}`);
+      lines.push(`${cat}${postChain.join(",")}${lbl}`);
+    } else {
+      const effectiveSpeed = ramped && rampSlices?.length === 1 ? rampSlices[0]!.speed : speed;
+      const trimDur = reversed || ramped ? srcDur : (p.vis + late) * speed;
+      const chain: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
+      if (reversed) chain.push("areverse", "asetpts=PTS-STARTPTS");
+      for (const f of atempoFactors(effectiveSpeed)) chain.push(`atempo=${fnum(f)}`);
+      chain.push(...postChain);
+      lines.push(`${srcPad}${chain.join(",")}${lbl}`);
     }
     audioLabels.push(lbl);
   };
@@ -545,7 +671,7 @@ async function writeFilterGraph(
       const showVideo = !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
 
       if (clip.kind === "color") {
-        if (showVideo) videoForColor(clip, p);
+        if (showVideo) videoForColor(clip, p, track.effects);
         continue;
       }
       if (clip.kind !== "media") continue;
@@ -557,18 +683,27 @@ async function writeFilterGraph(
       }
       const file = mediaPath(asset);
       const still = isStillAsset(asset, file);
-      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still);
+      const freeze = Boolean(clip.freezeFrame);
+      const reversed = Boolean(clip.reverse) && !freeze;
+      const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
+      const clipEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
+      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still || freeze);
       const speed = clip.speed ?? 1;
-      const wantAudio = includeAudio && !track.muted && clip.volume > 0 && !transitions.layers.has(clip.id) && holdsSample(p.vis * speed, SR) && (await hasAudio(asset, file));
+      const win = mediaSourceWindow(clip, p.local0, p.vis);
+      const audioSrcDur = still || freeze ? 0 : win.duration;
+      const wantAudio = includeAudio && !freeze && !track.muted && clip.volume > 0 && !transitions.layers.has(clip.id) && holdsSample(audioSrcDur, SR) && (await hasAudio(asset, file));
       if (!wantVideo && !wantAudio) continue;
 
-      const srcStart = clip.sourceIn + p.local0 * speed;
+      const srcStart = freeze ? clip.sourceIn : win.start;
       const firstPicture = still || asset.kind === "audio" ? 0 :
         asset.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart ?? 0;
       // A timeline frame can land between source frames, including just past the
       // last source frame's timestamp. Seek to the frame displayed at that time.
-      const seek = opts.singleFrame && asset.fps && srcStart >= firstPicture
-        ? firstPicture + Math.floor((srcStart - firstPicture) * asset.fps + 1e-7) / asset.fps : srcStart;
+      const singleTarget = opts.singleFrame && reversed
+        ? Math.max(clip.sourceIn, win.end - (asset.fps ? 1 / asset.fps : 0))
+        : srcStart;
+      const seek = opts.singleFrame && asset.fps && singleTarget >= firstPicture
+        ? firstPicture + Math.floor((singleTarget - firstPicture) * asset.fps + 1e-7) / asset.fps : singleTarget;
       // Import records carry the probed video codec in their playback MIME type.
       const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
       const accelerate = opts.decoder && wantVideo && asset.kind === "video" && codec &&
@@ -577,7 +712,8 @@ async function writeFilterGraph(
       // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
       const cudaScale = !!accelerate && opts.decoder === "cuda" && asset.hasAlpha === false &&
         !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-        !clip.transform && !clip.mask && !clip.keyframes?.length && !clip.effects.length && !hdr && await assetStoredAsShown(asset);
+        !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
+        (!clip.blendMode || clip.blendMode === "normal") && !hdr && await assetStoredAsShown(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       // A clip a transition moves reads its own picture: the shared read assumes plain cuts.
@@ -593,12 +729,14 @@ async function writeFilterGraph(
           rowThreads && input === file ? ["-thread_type", "slice"] : []),
         ...(start > 0 ? ["-ss", fnum(start)] : []), "-t", fnum(duration),
       ], input);
-      const pictureDelay = still ? 0 : Math.max(0, firstPicture - srcStart) / speed;
+      const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, firstPicture - srcStart) / speed;
       if (wantVideo && pictureDelay < p.vis) {
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
+        const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
+        const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
         const pictureSeek = Math.max(seek, firstPicture);
         let proxy: { file: string; start: number } | undefined;
-        if (opts.pictureSource && !still) {
+        if (opts.pictureSource && !still && !freeze && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H);
           if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + visible.vis * speed, needed);
         }
@@ -615,10 +753,15 @@ async function writeFilterGraph(
         // movie, with no loop option), a movie holding one picture, or an animated still (pre-scaled once before
         // looping into `perspective`), is read once and repeated in the graph.
         const held = still && (smooth || !isImagePath(file) || /\.(gif|heic|avif)$/i.test(file));
+        const readDur = freeze
+          ? Math.max(0.5, 4 / (asset.fps || fps))
+          : opts.singleFrame && (reversed || ramped)
+            ? Math.max(0.2, 4 / (asset.fps || fps))
+            : visWin.duration;
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
           : still ? addInput(["-loop", "1", "-framerate", fnum(fps), "-t", fnum(p.vis)], file)
           : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
-          : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, visible.vis * speed);
+          : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, readDur);
         const firstLayer = stack === "[base]";
         await videoForMedia(clip, idx, visible, {
           still,
@@ -633,29 +776,44 @@ async function writeFilterGraph(
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
           // A single frame has no frames to share a mask with.
-          opaque: !opts.singleFrame && asset.hasAlpha === false && !clip.effects.length,
+          opaque: !opts.singleFrame && asset.hasAlpha === false && !clipEffects.length,
+          effects: clipEffects,
+          sourceWindow: visWin,
+          rampSlices,
         });
         if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !motionsOf(clip.id).length &&
-            directExportPicture(clip, visible, asset, await verifiedProbe(asset), W, H, fps, D)) {
+            directExportPicture(clip, visible, asset, await verifiedProbe(asset), W, H, fps, D, track.effects)) {
           directPicture = { file, start: pictureSeek, frames: Math.round(D * fps) };
         }
       }
       if (wantAudio) {
         // Seeking before a movie's first video keyframe can discard earlier
         // audio packets. Read that prefix from the beginning and trim by PTS.
-        const skip = srcStart < firstPicture ? srcStart : 0;
         const selectedTrack = clip.audioTrack ?? asset.audioTrack;
         const streamCount = asset.audioStreams?.length
           ?? (selectedTrack !== undefined ? (await verifiedProbe(asset))?.audioStreams?.length : undefined);
         // An effect that plays the sound late reads that much more of it (`audioForMedia`), so the input runs on too.
-        const late = audioEffectDelay(clip.effects);
+        const late = audioEffectDelay(clipEffects);
+        const audioRampSlices = ramped ? speedRampSlices(clip, p.local0, p.vis) : undefined;
+        const endSpeed = ramped ? speedAt(clip, p.local0 + p.vis) : speed;
+        const lateSrc = late * endSpeed;
+        const audioSeek = reversed ? Math.max(0, win.start - lateSrc) : win.start;
+        const skip = audioSeek < firstPicture ? audioSeek : 0;
+        const readAudioDur = reversed
+          ? win.end - audioSeek
+          : ramped
+            ? win.duration + lateSrc
+            : (p.vis + late) * speed;
         audioForMedia(
           clip,
-          open(file, srcStart - skip, true, (p.vis + late) * speed + skip),
+          open(file, audioSeek - skip, true, readAudioDur + skip),
           p,
           skip,
           resolveAudioTrack(selectedTrack, streamCount),
           selectedTrack !== undefined,
+          clipEffects,
+          readAudioDur,
+          audioRampSlices,
         );
       }
     }
@@ -764,8 +922,12 @@ async function writeFilterGraph(
 
   if (!opts.audioOnly) lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,format=yuv420p${opts.pictureFilter ? "," + opts.pictureFilter : ""}[vout]`);
 
-  // Audio mix, padded/trimmed to the exact duration.
-  if (includeAudio) lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples));
+  // Audio mix, padded/trimmed to the exact duration, with optional master bus effects.
+  if (includeAudio) {
+    const masterAudioFilters = effectFilters(timeline.audioEffects, "audio", effectCtx);
+    const masterLate = audioEffectDelay(timeline.audioEffects);
+    lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples, masterAudioFilters, masterLate));
+  }
 
   const graph = lines.join(";\n") + "\n";
   const scriptPath = path.join(tmp, "graph.txt");
@@ -794,17 +956,33 @@ async function writeFilterGraph(
 }
 
 /**
- * The line that sums the clips' sound (`labels`) into `[aout]`, padded and trimmed to `duration`, or to exactly
- * `samples` samples when given. Silence when no clip sounds.
+ * The line that sums the clips' sound (`labels`) into `[aout]`, applies optional master bus effects once across the
+ * combined mix, and pads/trims to `duration`, or to exactly `samples` samples when given. Silence when no clip sounds.
  */
-function audioMixLine(labels: string[], sampleRate: number, layout: string, duration: number, samples: number | undefined): string {
+function audioMixLine(
+  labels: string[],
+  sampleRate: number,
+  layout: string,
+  duration: number,
+  samples: number | undefined,
+  masterEffects: string[] = [],
+  masterLate = 0,
+): string {
   // Recompute monotonic sample timestamps with NB_CONSUMED_SAMPLES/SR/TB: adelay leading silence can emit AV_NOPTS_VALUE through amix.
   const tail = samples !== undefined ? `apad,atrim=end_sample=${samples},asetpts=NB_CONSUMED_SAMPLES/SR/TB[aout]` : `apad=whole_dur=${fnum(duration)},atrim=duration=${fnum(duration)},asetpts=PTS-STARTPTS[aout]`;
   if (labels.length === 0) {
     return samples === undefined ? `anullsrc=r=${sampleRate}:cl=${layout}:d=${fnum(duration)}[aout]` : `anullsrc=r=${sampleRate}:cl=${layout},${tail}`;
   }
-  if (labels.length === 1) return `${labels[0]}${tail}`;
-  return `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest:dropout_transition=0,${tail}`;
+  const bus: string[] = [];
+  if (masterEffects.length) {
+    bus.push(`apad=whole_dur=${fnum(duration + masterLate)}`, `atrim=duration=${fnum(duration + masterLate)}`, "asetpts=PTS-STARTPTS");
+    bus.push(...masterEffects);
+    if (masterLate > 0) bus.push(`atrim=start=${fnum(masterLate)}`, "asetpts=PTS-STARTPTS");
+    bus.push(`aformat=sample_rates=${sampleRate}:channel_layouts=${layout}`);
+  }
+  const suffix = [...bus, tail].join(",");
+  if (labels.length === 1) return `${labels[0]}${suffix}`;
+  return `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest:dropout_transition=0,${suffix}`;
 }
 
 /**

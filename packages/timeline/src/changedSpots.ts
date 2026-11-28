@@ -68,6 +68,7 @@ function indexedLayers(timeline: Timeline) {
   return indexTracks(timeline).map(({ track, candidates }) => {
     const keys = new Map<Clip, string>();
     const captionStyle = track.kind === "caption" ? stableStringify(track.captionStyle ?? {}) : "";
+    const trackEffects = track.effects?.length ? stableStringify(track.effects) : "";
     const keyFor = (c: Clip) => {
       let key = keys.get(c);
       if (key !== undefined) return key;
@@ -76,13 +77,21 @@ function indexedLayers(timeline: Timeline) {
         const { id, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, ...rest } = c;
         // Splitting a clip shifts its local keyframe times while retaining the
         // same animation at each source frame.
-        const onSource = <K extends { time: number }>(keys: K[]) => keys.map(k => ({ ...k, time: roundedTime(sourceIn + k.time * c.speed) }));
-        key = stableStringify({ ...rest, ...(rest.keyframes?.length && { keyframes: onSource(rest.keyframes) }),
-          ...(rest.volumeKeyframes?.length && { volumeKeyframes: onSource(rest.volumeKeyframes) }) });
+        const onSource = <K extends { time: number }>(keys: K[]) => keys.map(k => ({
+          ...k,
+          time: c.freezeFrame ? roundedTime(k.time) : roundedTime(sourceAt(c, timelineIn + k.time)),
+        }));
+        key = stableStringify({
+          ...rest,
+          ...(rest.keyframes?.length && { keyframes: onSource(rest.keyframes) }),
+          ...(rest.volumeKeyframes?.length && { volumeKeyframes: onSource(rest.volumeKeyframes) }),
+          ...(rest.speedKeyframes?.length && { speedKeyframes: onSource(rest.speedKeyframes) }),
+          ...(trackEffects && { trackEffects }),
+        });
       } else if (c.kind === "caption") {
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify(c.style ?? {})}`;
       } else {
-        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, opacity: c.opacity })}`;
+        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, opacity: c.opacity, blendMode: c.blendMode, ...(trackEffects && { trackEffects }) })}`;
       }
       keys.set(c, key);
       return key;
@@ -170,7 +179,9 @@ export interface ChangedSpot {
 export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: number; fps?: number } = {}): ChangedSpot[] {
   const { gap = 0.5, fps = 30 } = opts;
   const identicalTracks = sameTracks(before, after);
-  const sameCanvas = before.background === after.background && stableStringify(before.captionStyle ?? {}) === stableStringify(after.captionStyle ?? {});
+  const sameCanvas = before.background === after.background
+    && stableStringify(before.captionStyle ?? {}) === stableStringify(after.captionStyle ?? {})
+    && stableStringify(before.audioEffects ?? []) === stableStringify(after.audioEffects ?? []);
   if (identicalTracks && sameCanvas) return [];
   const identity: TimeMap = t => t;
   const toBefore = identicalTracks ? identity : sourceTimeMap(after, before, fps);
