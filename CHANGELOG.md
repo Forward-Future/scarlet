@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- Project settings now keeps your resolution when switching aspect ratios (such as 4K 16:9 to 4K 9:16), and lets you choose a resolution preset (4K, 1440p, 1080p, or 720p).
 - The sample project is now a real 44-second clip, already transcribed and cut to about 30 seconds, and you can open it straight from the sign-in screen with Try a sample project.
 - Four new skills: /clean-up-audio takes out hiss, hum and echo, /even-levels keeps voices steady and hits the platform's loudness, /hook suggests a cold open, and /transitions adds dissolves and dips only where something changes.
 
