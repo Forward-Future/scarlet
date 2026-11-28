@@ -547,7 +547,8 @@ export class RenderQueue {
       const onWarning = (warning: string) => this.ctx.log(`[render] ${id} warning: ${clip(warning, 300)}`);
       const lutRoots = [this.ctx.paths.styleGuidesLibrary];
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
-      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
+      const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
+      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
       if (render.kind === "full" || render.kind === "export") {
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,

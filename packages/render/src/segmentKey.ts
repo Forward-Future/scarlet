@@ -7,6 +7,7 @@ import path from "node:path";
 import { sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, resolveLutFile } from "./effects.js";
+import { captionRendererKind } from "./chromeCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
 import { clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, videoClockStart } from "./graphTransform.js";
@@ -19,6 +20,7 @@ export const PROXY_CLOCK_REVISION = 3;
 export const DELIVERY_AUDIO_REVISION = 4;
 export const TRANSITION_RENDER_REVISION = 2;
 export const SMOOTH_TRANSFORM_REVISION = 1;
+export const CAPTION_RENDER_REVISION = 1;
 
 export interface SegmentKeyOptions {
   quality: RenderQuality;
@@ -28,6 +30,8 @@ export interface SegmentKeyOptions {
   pictureOnly?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
+  /** Caption renderer used for caption tracks in this segment. */
+  captionRenderer?: "chrome" | "drawtext";
 }
 
 export interface SegmentInfo {
@@ -79,7 +83,7 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
 /** Fingerprint times at the precision passed to FFmpeg. Include sample offsets
  * separately: adelay rounds to samples before formatting its argument. */
 function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted">, format: SegmentKeyOptions,
-  motions?: readonly TransitionMotion[]) {
+  motions?: readonly TransitionMotion[], chromeCaptions = false) {
   const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
   if (!p) return undefined;
   // A transition's movement in this section, on the section's own clock. Absent for every clip none moves, so their
@@ -97,6 +101,11 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
     const { timelineOut: _out, ...visual } = rest;
+    if (visual.kind === "caption" && chromeCaptions) {
+      const words = visual.words?.filter(w => w.end >= range.start - 0.5 && w.start <= range.end + 0.5)
+        .map(w => ({ text: w.text, start: fnum(w.start - range.start), end: fnum(w.end - range.start) }));
+      return { ...visual, ...(words ? { words } : {}), local0: fnum(p.local0), clipDur: fnum(p.clipDur), placement, motion };
+    }
     return { ...visual, placement, motion };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
@@ -144,16 +153,19 @@ export function segmentKey(
 
 function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRange, o: SegmentKeyOptions,
   media: Map<string, MediaAsset>, transitions: TransitionPlan, legacyTransitions = false): string {
+  const useChromeCaptions = (o.captionRenderer ?? captionRendererKind()) === "chrome";
   const tracks = timeline.tracks
     .map((t) => {
       const clips = t.clips.filter(c => c.enabled !== false)
         .map(c => segmentClip(c, range, media, project.settings, t, o,
-          legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id))).filter(c => c !== undefined);
+          legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions)).filter(c => c !== undefined);
       return { kind: t.kind, muted: t.muted, hidden: t.hidden, captionStyle: t.captionStyle, clips };
     })
     .filter((t) => t.clips.length > 0);
+  const hasVisibleCaption = tracks.some(track => track.kind === "caption" && !track.hidden && track.clips.length > 0);
   return createHash("sha256").update(stableStringify({
     v: RENDER_REVISION,
+    captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
     transitions: !legacyTransitions && tracks.some(track => track.clips.some(clip => clip.motion)) ? TRANSITION_RENDER_REVISION : undefined,
     proxyClock: o.allowProxy && o.quality === "preview" && !o.pictureOnly && usesRevisedProxyClock(project, timeline, range, o.height, media) ? PROXY_CLOCK_REVISION : undefined,
     pictureOnly: o.pictureOnly || undefined,

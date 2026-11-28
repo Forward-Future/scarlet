@@ -15,3 +15,4 @@ export * from "./inspection.js";
 export * from "./soundPicture.js";
 export * from "./lipSync.js";
 export * from "./graphic.js";
+export * from "./chromeCaptions.js";

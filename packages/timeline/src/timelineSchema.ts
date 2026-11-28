@@ -141,8 +141,14 @@ export const CaptionStyle = z.object({
   fontSize: z.number().positive().default(0.05), // fraction of canvas height
   color: RenderColor.default("#FFFFFF"),
   backgroundColor: RenderColor.optional(), // e.g. "#000000AA"
+  /** Corner rounding of the caption pill in ems (fraction of fontSize). 0 keeps square corners; omitted uses a soft pill radius. */
+  borderRadius: z.number().min(0).max(1).optional(),
+  /** Frosted-glass blur radius (px at 1080p, scaled with output height) applied to the video behind the caption pill. */
+  backdropBlur: z.number().min(0).max(40).optional(),
   outlineColor: RenderColor.optional(),
   outlineWidth: z.number().min(0).default(0),
+  /** Soft drop shadow behind caption text (auto-enabled when no background pill or outline is set). */
+  shadow: z.boolean().optional(),
   /** Vertical position as fraction of canvas height from the top. */
   y: z.number().min(0).max(1).default(0.85),
   align: z.enum(["left", "center", "right"]).default("center"),
@@ -150,6 +156,10 @@ export const CaptionStyle = z.object({
   uppercase: z.boolean().default(false),
   /** Highlight the currently spoken word (needs word timings). */
   highlightColor: RenderColor.optional(),
+  /** How `highlightColor` emphasizes the active spoken word ("color", "pill", or "pop"). */
+  highlightStyle: z.enum(["color", "pill", "pop"]).optional(),
+  /** Cue entrance/exit animation ("none", "fade", or "pop" with smooth cubic-bezier easing). */
+  animation: z.enum(["none", "fade", "pop"]).optional(),
 });
 export type CaptionStyle = z.infer<typeof CaptionStyle>;
 
@@ -159,6 +169,7 @@ export const CaptionWord = z.object({
   start: Seconds,
   end: Seconds,
 });
+export type CaptionWord = z.infer<typeof CaptionWord>;
 
 export const CaptionClip = ClipBase.extend({
   kind: z.literal("caption"),

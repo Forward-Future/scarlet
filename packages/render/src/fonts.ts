@@ -24,6 +24,7 @@ export interface ResolvedFont {
 }
 
 const FONT_EXTS = new Set([".ttf", ".otf", ".ttc"]);
+const WEB_FONT_EXTS = new Set([".woff2", ".woff", ".ttf", ".otf", ".ttc"]);
 
 const FALLBACKS = [
   "arial.ttf",
@@ -78,9 +79,10 @@ function defaultFontDirs(): string[] {
 const indexCache = new Map<string, Map<string, string>>();
 
 /** Lower-cased basename → full path for every font file under `dir` (4 levels deep, covering style guide asset dirs). */
-function indexDir(dir: string, cache = true): Map<string, string> {
+function indexDir(dir: string, cache = true, exts: ReadonlySet<string> = FONT_EXTS): Map<string, string> {
+  const cacheKey = exts === FONT_EXTS ? dir : `${dir}\0web`;
   if (cache) {
-    const cached = indexCache.get(dir);
+    const cached = indexCache.get(cacheKey);
     if (cached) return cached;
   }
   const index = new Map<string, string>();
@@ -95,20 +97,20 @@ function indexDir(dir: string, cache = true): Map<string, string> {
       const full = path.join(d, e.name);
       if (e.isDirectory()) {
         if (depth < 4) walk(full, depth + 1);
-      } else if (FONT_EXTS.has(path.extname(e.name).toLowerCase())) {
+      } else if (exts.has(path.extname(e.name).toLowerCase())) {
         const key = e.name.toLowerCase();
         if (!index.has(key)) index.set(key, full);
       }
     }
   };
   walk(dir, 0);
-  if (cache) indexCache.set(dir, index);
+  if (cache) indexCache.set(cacheKey, index);
   return index;
 }
 
-function lookup(dirs: Array<{ dir: string; cache: boolean }>, names: string[]): string | undefined {
+function lookup(dirs: Array<{ dir: string; cache: boolean }>, names: string[], exts: ReadonlySet<string> = FONT_EXTS): string | undefined {
   for (const { dir, cache } of dirs) {
-    const index = indexDir(dir, cache);
+    const index = indexDir(dir, cache, exts);
     for (const n of names) {
       const hit = index.get(n);
       if (hit) {
@@ -151,7 +153,7 @@ function inferredWeight(family: string, weight?: CaptionFontWeight): { stem: str
 }
 
 /** Candidate file names for a family and optional weight, e.g. ("Inter", "bold") → inter-bold.ttf, interbold.ttf, ... */
-function candidates(family: string, weight?: CaptionFontWeight): string[] {
+function candidates(family: string, weight?: CaptionFontWeight, exts: readonly string[] = [".ttf", ".otf", ".ttc"]): string[] {
   const raw = family.trim().toLowerCase();
   const { stem, weight: effective } = inferredWeight(family, weight);
   const base = stem.toLowerCase();
@@ -163,12 +165,12 @@ function candidates(family: string, weight?: CaptionFontWeight): string[] {
   // If the caller already named a hyphenated/compound file stem (e.g. "Montserrat-Bold"), try it directly first.
   if (raw !== base) {
     for (const s of new Set([raw, raw.replace(/\s+/g, "-"), raw.replace(/\s+/g, "")])) {
-      for (const ext of [".ttf", ".otf", ".ttc"]) add(`${s}${ext}`);
+      for (const ext of exts) add(`${s}${ext}`);
     }
   }
   for (const s of new Set([base, compact, hyphen])) {
     for (const suffix of suffixes) {
-      for (const ext of [".ttf", ".otf", ".ttc"]) add(`${s}${suffix}${ext}`);
+      for (const ext of exts) add(`${s}${suffix}${ext}`);
     }
   }
   return out;
@@ -205,6 +207,33 @@ export function resolveFontFile(
   // A Latin fallback has no CJK or Thai glyphs, and drawtext can't borrow them from another font: they'd be boxes.
   const fallback = (wideScript && lookup(dirs, WIDE_FALLBACKS)) || lookup(dirs, FALLBACKS);
   return fallback ? { file: fallback, exact: false } : undefined;
+}
+
+const WEB_CANDIDATE_EXTS = [".woff2", ".woff", ".ttf", ".otf", ".ttc"] as const;
+
+/**
+ * Find a custom font file (including `.woff2` and `.woff`) in explicit `fontFile` / `fontDirs`
+ * for Chrome caption rendering. System fonts are left to Chrome's native font resolver (which
+ * also provides full CJK and color emoji fallback).
+ */
+export function resolveWebFontFile(
+  family: string,
+  opts: FontOptions = {},
+  weight?: CaptionFontWeight,
+): string | undefined {
+  if (opts.fontFile) return opts.fontFile;
+  const customDirs = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir), cache: false }));
+  if (!customDirs.length) return undefined;
+  const ext = path.extname(family).toLowerCase();
+  if (WEB_FONT_EXTS.has(ext)) {
+    for (const { dir } of customDirs) {
+      const file = fileInDirectory(dir, family);
+      if (file) return file;
+    }
+    const byName = lookup(customDirs, [path.basename(family).toLowerCase()], WEB_FONT_EXTS);
+    if (byName) return byName;
+  }
+  return lookup(customDirs, candidates(family, weight, WEB_CANDIDATE_EXTS), WEB_FONT_EXTS);
 }
 
 /** Font argument for FFmpeg's `drawtext` filter (`fontfile=...` or fallback `font=sans`). */
