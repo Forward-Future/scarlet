@@ -21,6 +21,7 @@ import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { measuredLoudness, type Loudness } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { transitionPackFileMap } from "../services/transitions.js";
 
 /** Index visible clip intervals once so one still stats only the files that can contribute to its pixels. */
 function frameSources(timeline: Timeline) {
@@ -183,6 +184,7 @@ export function renderRoutes(ctx: Ctx) {
           decoder,
           lutRoots,
           fontDirs,
+          transitionPacks: transitionPackFileMap(ctx),
           pictureSource: async (asset, ...args) => {
             const picture = await pictures(asset, ...args);
             if (picture) usedProxy = true;
@@ -192,7 +194,7 @@ export function renderRoutes(ctx: Ctx) {
       } catch (error) {
         if ((!usedProxy && !decoder) || signal.aborted) throw error;
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs });
+        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, transitionPacks: transitionPackFileMap(ctx) });
       }
     }, sameFormat ? `"${key}"` : undefined);
   });

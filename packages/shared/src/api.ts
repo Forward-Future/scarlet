@@ -136,6 +136,7 @@
  *   WS     /ws?token=<token>        server pushes WsEvent; client may send { type: "subscribe", projectId }
  */
 import { z } from "zod/v3";
+import { AlphaFeatures } from "./alpha.js";
 import { CheckIn } from "./checkIn.js";
 import { DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelType } from "./taskModels.js";
 
@@ -540,6 +541,8 @@ export const ServerSettings = z.object({
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
    */
   taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
+  /** Unfinished alpha features opted into for testing (all off by default for public releases). */
+  alphaFeatures: AlphaFeatures,
 });
 export type ServerSettings = z.infer<typeof ServerSettings>;
 

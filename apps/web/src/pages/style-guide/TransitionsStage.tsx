@@ -36,6 +36,13 @@ const TYPE_LABEL: Record<TransitionType, string> = {
   push: "Push",
   slide: "Slide",
   whip: "Whip",
+  zoom: "Smooth zoom",
+  blur: "Blur dissolve",
+  light: "Light leak",
+  burn: "Film burn",
+  wipe: "Diagonal wipe",
+  spin: "Whip spin",
+  pack: "Custom pack",
 };
 
 function easeInOut(p: number): number {

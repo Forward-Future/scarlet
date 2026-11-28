@@ -36,7 +36,7 @@ export interface Listening { changeId: string; index: number; cut: TimeRange; si
 /** After, played from the version the cut made, where the join is inside the rendered media. */
 export interface JoinedListen { version: string; timeline: Timeline; clock: JoinClock }
 
-export type Panel = "media" | "export" | "learnings" | null;
+export type Panel = "media" | "export" | "learnings" | "transitions" | null;
 
 /** Where a call stands: approved, skipped, still open, or being revised. */
 type CallState = "approved" | "skipped" | "open" | "revising";

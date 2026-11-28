@@ -29,6 +29,7 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 export interface RenderOptions extends FontOptions {
   pictureSource?: GraphOptions["pictureSource"];
   transitions?: GraphOptions["transitions"];
+  transitionPacks?: GraphOptions["transitionPacks"];
   pictureOnly?: boolean;
   /** Absolute directory that relative media paths resolve against. */
   mediaRoot: string;
@@ -156,6 +157,7 @@ export async function renderRange(
   const graph = await buildFilterGraph(project, timeline, snapped, {
     directPicture: !!device,
     transitions: opts.transitions,
+    transitionPacks: opts.transitionPacks,
     indexedInputs: opts.indexedInputs ?? true,
     rowThreads: opts.editorWaiting,
     signal: opts.signal,

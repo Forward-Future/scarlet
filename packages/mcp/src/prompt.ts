@@ -71,6 +71,8 @@ export interface PromptContext {
    */
   earlier?: EarlierRequest[];
   skills: Skill[];
+  /** Imported custom video transition packs available when the Transitions alpha feature is on. */
+  transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
   /** The skill a skill_edit task revises. Such a task edits no video, so its prompt is about the skill alone. */
   editSkill?: Skill;
   /** The style guide a style_guide_edit task designs or updates. Edits no video. */
@@ -698,6 +700,10 @@ export function buildSystemPrompt(ctx: PromptContext): string {
 
   if (ctx.libraryStyleGuides?.length) parts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides));
   if (ctx.styleGuide) parts.push(styleGuideSection(ctx.styleGuide));
+  if (ctx.transitionPacks?.length) {
+    const packLines = ctx.transitionPacks.map(p => `- "${p.name}" (packId: ${p.id}, ${p.mode}, ${p.duration} s)`);
+    parts.push(`# Imported transition packs\n\nThe editor has imported custom video transitions you can apply with \`timeline_transition\` (type: "pack", packId or packName):\n${packLines.join("\n")}`);
+  }
   if (ctx.talkingToYou?.trim()) parts.push(talkingToYouSection(ctx.talkingToYou));
 
   // Notes

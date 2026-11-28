@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { clipsAt, type Timeline } from "@scarlet/timeline";
-import { AgentId, type EditRef } from "@scarlet/shared";
+import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatureId, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
 
@@ -97,6 +97,18 @@ const RUN_TOKENS_KEY = "scarlet.runTokens";
 const NEW_LAYOUT_KEY = "scarlet.newLayout";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
+const ALPHA_UNLOCKED_KEY = "scarlet.alphaUnlocked";
+
+/** True only in published release builds (`stable`, `early-access`, `linux-preview`); false in local dev builds. */
+export function isPublicReleaseBuild(): boolean {
+  return typeof __SCARLET_RELEASE_CHANNEL__ === "string" && __SCARLET_RELEASE_CHANNEL__.length > 0;
+}
+
+/** Alpha settings stay hidden on public builds until unlocked (5 clicks on Version in Settings → About); local builds unlock automatically. */
+export function readAlphaUnlocked(): boolean {
+  if (!isPublicReleaseBuild()) return true;
+  try { return localStorage.getItem(ALPHA_UNLOCKED_KEY) === "1"; } catch { return false; }
+}
 
 function loadFirstEditHint() {
   try { return localStorage.getItem(FIRST_EDIT_HINT_KEY); } catch { return null; }
@@ -196,6 +208,14 @@ interface UiState {
   /** Use the three-column workspace layout. On by default unless the editor switches to the classic layout in Settings → General. */
   newLayout: boolean;
   setNewLayout(v: boolean): void;
+
+  /** Whether the hidden Alpha features card is visible in Settings → Advanced (auto-unlocked on local builds, or via 5 clicks on Version in About). */
+  alphaUnlocked: boolean;
+  unlockAlpha(): void;
+  lockAlpha(): void;
+  /** Per-feature alpha switches synced from ServerSettings (all off by default). */
+  alphaFeatures: AlphaFeatures;
+  setAlphaFeatures(features: Partial<AlphaFeatures>): void;
 
   /** Context pinned to the next agent instruction (from transcript span, note popover, etc). */
   draftOwner: string | null;
@@ -337,6 +357,22 @@ export const useUiStore = create<UiState>((set, get) => ({
       else localStorage.setItem(NEW_LAYOUT_KEY, "0");
     } catch { /* Keep the choice for this session. */ }
     set({ newLayout: v });
+  },
+
+  alphaUnlocked: readAlphaUnlocked(),
+  unlockAlpha: () => {
+    try { localStorage.setItem(ALPHA_UNLOCKED_KEY, "1"); } catch { /* Keep for this session. */ }
+    set({ alphaUnlocked: true });
+  },
+  lockAlpha: () => {
+    try { localStorage.removeItem(ALPHA_UNLOCKED_KEY); } catch { /* Keep for this session. */ }
+    set({ alphaUnlocked: !isPublicReleaseBuild() });
+  },
+  alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },
+  setAlphaFeatures: (features) => {
+    const merged: AlphaFeatures = { ...DEFAULT_ALPHA_FEATURES, ...get().alphaFeatures, ...features };
+    const anyOn = (Object.keys(merged) as AlphaFeatureId[]).some(k => merged[k]);
+    set(s => ({ alphaFeatures: merged, ...(anyOn && !s.alphaUnlocked ? { alphaUnlocked: true } : {}) }));
   },
 
   draftOwner: null,

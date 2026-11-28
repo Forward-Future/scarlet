@@ -3,6 +3,7 @@ import {
   boundedRippleOps,
   cutScope,
   DEFAULT_RESULT_CHARS,
+  PUBLIC_TRANSITION_TYPES,
   rippleDrift,
   selectedRange,
   type AgentCapabilities,
@@ -15,6 +16,7 @@ import {
   audioCrossfadeOps,
   carriesAudio,
   clipsAt,
+  defaultTransitionDuration,
   emptyTimeline,
   introducedDoubledSound,
   pictureSyncOps,
@@ -24,6 +26,9 @@ import {
   timelineDuration,
   timelineToSource,
   Transition,
+  TransitionDirection,
+  TransitionPackMode,
+  TransitionType,
   WritableTimeline,
   type Change,
   type LouderDoubledSound,
@@ -353,27 +358,72 @@ ${OPS_DOC}`,
 
   tool(
     "timeline_transition",
-    "Put a transition on joins between clips on a video track, or take it off (none). A transition is how the picture moves from one clip to the next, centred on the join: dissolve, dip (through a colour), push, slide or whip (a push with a sideways blur). The sound at the join is not changed. Give its type and duration. By their usual names, unless the editor or a skill gives another length: a swipe is a push of 0.4 s, a whip pan a whip of 0.3 s, a slide 0.4 s, a dissolve 0.5 s, and a dip to black a dip of 0.6 s. Find a join by the clip it leads into (clipId) or by its time on the track (at, timeline seconds; the bottom video track unless trackId). A transition shows a little more footage either side of the join, from each clip's own source; with less footage than half its length on a side it runs shorter, and with none it stays a straight cut: the result says what each join got. All joins form one proposal.",
+    "Put a transition on joins between clips on a video track, or take it off (none). A transition is how the picture moves from one clip to the next, centred on the join. Built-in types: dissolve (0.5 s), dip (through a colour, 0.6 s), push / swipe (0.4 s), slide (0.4 s), whip / whip pan (fast push with directional motion blur, 0.3 s), zoom / smooth zoom (optical zoom punch with radial blur and mirrored edges, direction in/out, 0.4 s), blur / blur dissolve (soft Gaussian defocus ramp, 0.4 s), light / light leak (warm organic exposure bloom, 0.5 s), burn / film burn (amber-red analog flash sweep, 0.5 s), wipe / diagonal wipe (angled feathered reveal, 0.4 s), spin / whip spin (rotational whip with motion blur, direction left/right, 0.35 s), or pack (an imported custom video transition pack, named by packId or packName). The sound at the join is not changed. Find a join by the clip it leads into (clipId) or by its time on the track (at, timeline seconds; the bottom video track unless trackId). Most transitions use footage either side of the join (dip, light, burn, and alpha/screen packs also work without spare handles); if handles are shorter than half its length on a side it runs shorter, and with none it stays a straight cut: the result says what each join got. All joins form one proposal.",
     {
       intent: intentInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
-      type: z.enum(["dissolve", "dip", "push", "slide", "whip"]).optional(),
+      type: TransitionType.optional(),
       duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join"),
-      direction: z.enum(["left", "right", "up", "down"]).optional().describe("push, slide and whip: the way the picture travels; left brings the next picture in from the right"),
+      direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out"),
       color: z.string().optional().describe("dip: the colour it passes through, default black"),
+      packId: z.string().optional().describe("pack: id of an imported transition pack"),
+      packName: z.string().optional().describe("pack: name of an imported transition pack (resolved automatically if packId is omitted)"),
+      packMode: TransitionPackMode.optional().describe("pack: optional compositing override (alpha, luma, or screen)"),
       none: z.boolean().optional().describe("Take the transition off: the join is a straight cut again"),
       description: z.string().min(1).default("Transition between clips"),
       batchTitle: z.string().trim().min(1).max(80).optional().describe("Short plain-English group title for the edits list when adding transitions to multiple joins (e.g. '4 cross dissolves between sections')"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, joins, type, duration, direction, color, none, description, batchTitle, reason, noteIds }) => {
+    async ({ intent, joins, type, duration, direction, color, packId, packName, packMode, none, description, batchTitle, reason, noteIds }) => {
       const { project } = await getProject();
       const before = await baseTimeline();
       let style: Transition | null = null;
       if (!none) {
-        if (!type) throw new Error("Give the transition's type and duration.");
-        style = Transition.parse({ type, duration: duration ?? 0.5, ...(direction && { direction }), ...(color && { color }) });
+        let resolvedType = type;
+        let resolvedPackId = packId;
+        let resolvedPackName = packName;
+        let resolvedPackMode = packMode;
+        let resolvedDuration = duration;
+        const isAlphaStyle = resolvedType === "pack"
+          || !!resolvedPackId
+          || !!resolvedPackName
+          || (resolvedType !== undefined && !PUBLIC_TRANSITION_TYPES.has(resolvedType));
+        if (isAlphaStyle) {
+          const alphaOn = await client.settings().then(r => !!r.settings.alphaFeatures?.transitions, () => false);
+          if (!alphaOn) {
+            throw new Error(
+              "That transition style is an alpha feature and is currently off (enable it in Settings → Advanced → Alpha features). Use dissolve, dip, push, slide, or whip instead.",
+            );
+          }
+        }
+        if (resolvedType === "pack" || resolvedPackId || resolvedPackName) {
+          resolvedType = "pack";
+          const { packs } = await client.transitions();
+          const needle = (resolvedPackId ?? resolvedPackName ?? "").trim().toLowerCase();
+          const match = packs.find(p => p.id === resolvedPackId)
+            ?? packs.find(p => p.name.trim().toLowerCase() === needle)
+            ?? (needle ? packs.find(p => p.name.trim().toLowerCase().includes(needle)) : undefined);
+          if (!match) {
+            const avail = packs.length ? ` Available imported packs: ${packs.map(p => `${p.name} (${p.id})`).join(", ")}.` : " No transition packs have been imported yet.";
+            throw new Error(`No imported transition pack matches “${resolvedPackName ?? resolvedPackId ?? ""}”.${avail}`);
+          }
+          resolvedPackId = match.id;
+          resolvedPackName = match.name;
+          resolvedPackMode = resolvedPackMode ?? match.mode;
+          resolvedDuration = resolvedDuration ?? match.duration;
+        }
+        if (!resolvedType) throw new Error("Give the transition's type (or an imported pack name/id).");
+        const defaultDir = resolvedType === "zoom" ? "in" : "left";
+        style = Transition.parse({
+          type: resolvedType,
+          duration: resolvedDuration ?? defaultTransitionDuration(resolvedType),
+          direction: direction ?? defaultDir,
+          ...(color && { color }),
+          ...(resolvedPackId && { packId: resolvedPackId }),
+          ...(resolvedPackName && { packName: resolvedPackName }),
+          ...(resolvedPackMode && { packMode: resolvedPackMode }),
+        });
       }
       const { ops, report } = transitionOps(before, project.media, project.settings.fps, joins, style);
       const result = await propose({ intent, ops, description, ...(batchTitle && { batchTitle }), reason, noteIds }, before);

@@ -67,7 +67,7 @@ function said(sentence: string | undefined, words: string) {
 export function editFocus(edit: ThreadEdit, duration: number, name?: string, key?: string): ProgressFocus | undefined {
   const word = editKindWord(edit);
   // A marker at a point took nothing out, so it isn't drawn or named as a cut.
-  if (edit.at !== undefined) return focusAround({ start: edit.at, end: edit.at }, duration, word ?? (edit.marker ? undefined : "Cut"),
+  if (edit.at !== undefined) return focusAround({ start: edit.at, end: edit.at }, duration, name ?? word ?? (edit.marker ? undefined : "Cut"),
     edit.marker ? { tone: "kept", key } : { key });
   const restored = edit.kind === "restore";
   // A moment is named as its card is ("2 edits"), and an assembly or a mix as its row is ("Edit"): a band is never blank.

@@ -1,4 +1,4 @@
-import { clipRange, splitEditWords, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
+import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
 import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
 import { editKindWord } from "./editKind";
@@ -67,10 +67,11 @@ const levelWords = (keys: unknown, volume: number) => {
   return `${down ? "lowered" : "raised"} to ${decibels(base + (down ? low : high))}`;
 };
 const transitionWords = (t: Partial<Transition>) => {
-  if (!t.type) return;
-  const name = t.type[0]!.toUpperCase() + t.type.slice(1);
-  const way = t.type === "push" || t.type === "slide" || t.type === "whip" ? ` ${t.direction ?? "left"}` : "";
-  return typeof t.duration === "number" ? `${name}${way} transition · ${seconds(t.duration)}` : `${name}${way} transition`;
+  const detail = transitionDetailLabel(t, ", ");
+  if (!detail) return;
+  const m = /^(.+?),\s*(\d+(?:\.\d+)?\s*s)$/.exec(detail);
+  if (m) return `${m[1]} transition · ${m[2]}`;
+  return /\btransition\b/i.test(detail) ? detail : `${detail} transition`;
 };
 const speedWords = (rate: number) => {
   const clean = Math.round(rate * 100) / 100;
@@ -368,15 +369,21 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
   }
 
   if (kind === "transition") {
+    const joinAt = edit.at ?? (edit.range.start + edit.range.end) / 2;
+    let best: { words: string; dist: number } | undefined;
     for (const track of timeline.tracks) {
       if (track.kind !== "video") continue;
       for (const clip of track.clips) {
-        if (clip.kind === "media" && clip.transitionIn && Math.abs(clip.timelineIn - edit.range.start) <= SLACK) {
-          const words = transitionWords(clip.transitionIn);
-          if (words) return { detail: words };
+        if (clip.kind === "media" && clip.transitionIn) {
+          const dist = Math.abs(clip.timelineIn - joinAt);
+          if (dist <= SLACK && (!best || dist < best.dist)) {
+            const words = transitionWords(clip.transitionIn);
+            if (words) best = { words, dist };
+          }
         }
       }
     }
+    if (best) return { detail: best.words };
   }
 
   if (kind === "split") {
