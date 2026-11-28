@@ -9,6 +9,9 @@ Every project uses the same library. A skill command pins its guide to the task.
 | Story and pacing | [Speed through waits](speed-through-waits/SKILL.md) | Play installs, builds, renders and loading fast instead of cutting them, with every track in sync and speech at normal speed. |
 | Story and pacing | [Split edits](split-edits/SKILL.md) | J and L cuts: let the next voice lead into its shot, or a line carry on over the listener, in interviews, conversations and reactions. |
 | Story and pacing | [Multi-camera editing](multi-cam/SKILL.md) | Sync multiple cameras and audio tracks, match speakers to angles, and switch shots with natural pacing for podcasts and interviews. |
+| Story and pacing | [Hook](hook/SKILL.md) | Suggest the strongest moment from later in the video as a cold open at the very start, for the editor to keep or send back for another. |
+| Sound | [Clean up audio](clean-up-audio/SKILL.md) | Take out hiss, hum, rumble and a roomy echo so the voice sounds clear and natural, without the processing being heard. |
+| Sound | [Even out the levels](even-levels/SKILL.md) | Keep every voice at one steady level and bring the finished mix to the loudness the platform expects. |
 | Sound | [Music under speech](music-under-speech/SKILL.md) | Dip music under speech so every word is clear, and let it swell back up in the pauses and where nobody speaks. |
 | Picture and graphics | [Frame the screen on what I'm doing](frame-screen/SKILL.md) | Frame tight on the pane or passage being used or read, with smooth zooms in and out as the subject changes. |
 | Picture and graphics | [Punch-ins on a talking head](punch-in/SKILL.md) | Cut between the wide framing and a tighter one across jump cuts and on lines that deserve weight, with the face placed from where it actually is. |
@@ -16,6 +19,7 @@ Every project uses the same library. A skill command pins its guide to the task.
 | Picture and graphics | [Motion graphics](motion-graphics/SKILL.md) | Lower thirds, titles and callouts that read well on the footage, in the project's style guide or the look the editor has approved. |
 | Picture and graphics | [B-roll and graphics](b-roll/SKILL.md) | Describe what should be on screen at each spot first, as To dos, then find footage or make a graphic only for the ones you ask for. |
 | Picture and graphics | [Color matching and camera looks](color-match/SKILL.md) | Match exposure, white balance and contrast across cameras, or apply a style guide's saved color look consistently across the edit. |
+| Picture and graphics | [Transitions](transitions/SKILL.md) | Use a dissolve, dip or push only where something changes, such as time, place or chapter, and keep the style consistent. |
 | Examples | [Matt’s talking-head edit](matt-talking-head/SKILL.md) | Example talking-head style built on the dialogue pass, screen framing and punch-ins: tight joins, spoken notes to the editor acted on, and two-frame audio crossfades. Installed switched off: an example style to read or copy. |
 
 The built-in `/tighten-pauses-here` command limits the request to local pauses. The dialogue guide sets the defaults for what to cut, what to review and how much space to leave around speech. It uses straight cuts. Editors can request audio smoothing separately. Project context, permissions and scope belong to Scarlet. [Skill and tool ownership](../docs/skills-and-tools.md)
