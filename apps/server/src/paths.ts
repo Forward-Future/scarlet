@@ -60,6 +60,10 @@ export class Paths {
   get telemetryExported() {
     return join(this.root, "telemetry-exported");
   }
+  /** Which project and request the sample became, once it was made (see services/sampleProject.ts). */
+  get sampleProject() {
+    return join(this.root, "sample-project.json");
+  }
   get skills() {
     return join(this.root, "skills");
   }

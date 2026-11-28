@@ -136,6 +136,8 @@ export interface ServerOptions {
   desktopPid?: number;
   /** Directory of `<name>/SKILL.md` folders to seed on first run. */
   skillsSeedDir?: string;
+  /** The folder holding the sample project's sample.json and video, shipped with the desktop app. */
+  sampleDir?: string;
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
   render?: RenderAdapter;

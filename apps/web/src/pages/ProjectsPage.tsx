@@ -236,19 +236,25 @@ export function ProjectsPage() {
   const [sampleError, setSampleError] = useState("");
   // The sample clip is made with FFmpeg: until it is installed, the banner above asks for it and the button waits.
   const ffmpegMissing = useFfmpegMissing();
-  const openSampleProject = async () => {
+  const openSampleProject = async (fromSignIn = false) => {
     if (creatingSample) return;
     setCreatingSample(true);
     setSampleError("");
     try {
       const project = await createSampleProject();
       navigate(`/p/${project.id}`);
+      // Opened instead of signing in: back at the library, the sample is there and signing in can wait.
+      if (fromSignIn) setSignInLater(true);
     } catch (e) {
       setSampleError(errorMessage(e));
+      // From signing in, the empty library still offers a project of the editor's own, and says why the sample didn't open.
+      if (fromSignIn) lookAround();
     } finally {
       setCreatingSample(false);
     }
   };
+  // Signing in offers the sample in place of looking around, once FFmpeg is there to play it.
+  const firstLook = !adding && empty && !ffmpegMissing;
 
   const newProject = <button type="button" className="btn-primary" onClick={() => begin([])}>
     <Icon name="plus" size={15} /> New project
@@ -285,7 +291,8 @@ export function ProjectsPage() {
           <FfmpegSetupBanner />
           <InlineError>{dropError}</InlineError>
           {signIn ? (
-            <FirstSignIn adding={adding} later={lookAround} laterLabel={adding ? "Done" : empty ? "Look around first" : "Back to projects"} />
+            <FirstSignIn adding={adding} later={firstLook ? () => void openSampleProject(true) : lookAround} laterBusy={creatingSample}
+              laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
           ) : ((status === "loading" || status === "idle") && !list.length) || (empty && needsSignIn && !hostsKnown && !signInLater) ? (
             // Wait for the library, and for whether a model is ready, before offering a first project.
             <Loading />
