@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## November 28, 2026
+
+- Four new skills: /clean-up-audio takes out hiss, hum and echo, /even-levels keeps voices steady and hits the platform's loudness, /hook suggests a cold open, and /transitions adds dissolves and dips only where something changes.
+
 ## November 27, 2026
 
 - Export now offers the standard smaller sizes for vertical, square and 4:5 videos, such as 1080 × 1920 from a 4K vertical video.

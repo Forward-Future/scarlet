@@ -75,7 +75,11 @@ Prefer the old two-column view? Turn on **Classic workspace layout** in **Settin
 | `/split-edits` | J and L cuts so the next voice leads into its shot, or a line carries over the listener. |
 | `/multi-cam` | Syncs cameras and mics, matches speakers to angles and switches shots at a natural pace. |
 | `/color-match` | Evens out exposure, white balance and contrast across cameras, or applies your saved look. |
+| `/transitions` | Dissolves, dips and pushes only where time, place or chapter changes, in one consistent style. |
+| `/hook` | Suggests the strongest later moment as a cold open, for you to keep or swap. |
 | `/speed-through-waits` | Speeds through installs, builds and loading screens, keeping speech at normal speed. |
+| `/clean-up-audio` | Takes out hiss, hum, rumble and echo while keeping the voice natural. |
+| `/even-levels` | Keeps every voice at one steady level and hits the platform's loudness target. |
 | `/music-under-speech` | Dips music under every word and brings it back up in the gaps. |
 | `/fit-length` | Trims to a target runtime, least essential parts first. |
 | `/tighten-pauses-here` | Tightens pauses in a selected passage or around the playhead. |
