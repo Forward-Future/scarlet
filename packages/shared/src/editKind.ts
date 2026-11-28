@@ -61,7 +61,7 @@ type MarkerFields = { time?: unknown; text?: unknown; kind?: unknown; resolved?:
 
 const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
 /** Effects that change only sound. Any other effect changes the picture. */
-const AUDIO_EFFECTS = new Set(["denoise", "expander", "eq", "compressor", "limiter", "loudnorm", "voiceCleanup"]);
+const AUDIO_EFFECTS = new Set(["denoise", "deesser", "declick", "pan", "reverb", "expander", "eq", "compressor", "limiter", "loudnorm", "voiceCleanup"]);
 type EffectFields = { type?: unknown; enabled?: unknown; params?: unknown };
 const cleansVoice = (effects: unknown) => Array.isArray(effects) && (effects as EffectFields[]).some(e => e?.type === "voiceCleanup" && e.enabled !== false);
 const FRAMING_KEYS = new Set(["transform", "keyframes", "mask"]);
@@ -74,7 +74,8 @@ function framingFacet(patch: Record<string, unknown>, key: string): "zoom" | "re
   return keyframes.some(k => scaledUp(k.transform?.scale)) ? "zoom" : "reframe";
 }
 const TEXT_KEYS = new Set(["text", "words", "style"]);
-const OVERLAY_KEYS = new Set(["opacity", "videoFadeIn", "videoFadeOut", "color"]);
+const OVERLAY_KEYS = new Set(["opacity", "videoFadeIn", "videoFadeOut", "color", "blendMode"]);
+const SPEED_KEYS = new Set(["speed", "speedKeyframes", "reverse", "freezeFrame"]);
 /** Trims and moves that follow a cut or a restore, and the label, say nothing on their own. */
 const NEUTRAL_KEYS = new Set(["sourceIn", "sourceOut", "timelineIn", "timelineOut", "label", "enabled"]);
 /** A change this close to the old length kept it. */
@@ -307,7 +308,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
             }
             return { facet: "other" as const, range: at, ...(clipId && { clipId }) };
           }
-          if (key === "speed") return { facet: "speed" as const, range: at, ...(clipId && { clipId }) };
+          if (SPEED_KEYS.has(key)) return { facet: "speed" as const, range: at, ...(clipId && { clipId }) };
           // A transition is at its join, the clip's start, not along the clip.
           if (key === "transitionIn") return { facet: "transition" as const, range: found ? { start: found.clip.timelineIn, end: found.clip.timelineIn } : at, ...(clipId && { clipId }) };
           if (key === "effects") {
@@ -324,8 +325,22 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         });
       }
       case "updateTrack": {
-        const patch = op.patch && typeof op.patch === "object" ? Object.keys(op.patch) : [];
+        const patchObj = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
+        const patch = Object.keys(patchObj);
+        if (patch.includes("effects")) {
+          const eff = Array.isArray(patchObj.effects) ? patchObj.effects as EffectFields[] : [];
+          const tk = trackKind(op.trackId);
+          const sound = eff.length > 0 && eff.every(e => typeof e?.type === "string" && AUDIO_EFFECTS.has(e.type));
+          if (cleansVoice(eff)) return [{ facet: "voice" }];
+          return [{ facet: sound || tk === "audio" ? "audio" : "overlay" }];
+        }
         return patch.every(k => k === "muted" || k === "name") && patch.includes("muted") ? [{ facet: "audio" }] : [{ facet: "neutral" }];
+      }
+      case "setTimeline": {
+        const patchObj = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
+        const keys = Object.keys(patchObj);
+        if (keys.length === 1 && keys[0] === "audioEffects") return [{ facet: "audio" }];
+        return [{ facet: "other" }];
       }
       case "moveClip": {
         const clipId = typeof op.clipId === "string" ? op.clipId : undefined;

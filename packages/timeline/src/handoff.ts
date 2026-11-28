@@ -139,9 +139,12 @@ export function captionTracks(timeline: Timeline): Array<{ track: Track; cues: C
 export interface HandoffLoss { at?: number; what: string }
 
 const EFFECT_NAMES: Record<string, string> = {
-  blur: "Blur", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation", color: "Color adjustment",
-  sharpen: "Sharpen", lut: "LUT", denoise: "Noise reduction", expander: "Expander", eq: "EQ", compressor: "Compressor",
-  limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
+  blur: "Blur", spotBlur: "Spot blur", pixelate: "Pixelate", flip: "Flip", vignette: "Vignette", grain: "Film grain",
+  videoDenoise: "Video denoise", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation",
+  exposure: "Exposure", whiteBalance: "White balance", shadowsHighlights: "Shadows & highlights", colorBalance: "Color balance",
+  color: "Color adjustment", sharpen: "Sharpen", lut: "LUT",
+  denoise: "Noise reduction", deesser: "De-esser", declick: "Click removal", pan: "Stereo pan", reverb: "Reverb",
+  expander: "Expander", eq: "EQ", compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
 };
 
 function clipName(clip: MediaClip, media: Map<string, MediaAsset>) {
@@ -178,9 +181,30 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
       losses.push({ at: clip.timelineIn, what: `Animated crop on “${name}”` });
     }
+    if (clip.transform?.flipX || clip.transform?.flipY) losses.push({ at: clip.timelineIn, what: `Flipped framing on “${name}”` });
+    if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: `Layer border on “${name}”` });
+    if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: `Drop shadow on “${name}”` });
+    if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on “${name}”` });
+    if (clip.reverse) losses.push({ at: clip.timelineIn, what: `Reverse playback on “${name}”` });
+    if (clip.freezeFrame) losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}”` });
+    if (clip.speedKeyframes?.length) losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}”` });
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });
     }
+  }
+  for (const track of timeline.tracks) {
+    for (const effect of (track.effects ?? []).filter(e => e.enabled !== false)) {
+      losses.push({ what: `${EFFECT_NAMES[effect.type] ?? effect.type} on track “${track.name}”` });
+    }
+    for (const clip of track.clips) {
+      if (clip.kind !== "color" || clip.enabled === false) continue;
+      if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });
+      if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: "Layer border on a color card" });
+      if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: "Drop shadow on a color card" });
+    }
+  }
+  for (const effect of (timeline.audioEffects ?? []).filter(e => e.enabled !== false)) {
+    losses.push({ what: `Master ${EFFECT_NAMES[effect.type] ?? effect.type} on the final audio mix` });
   }
   if (captionTracks(timeline).length) {
     const styled = timeline.captionStyle || timeline.tracks.some(t => t.kind === "caption" && (t.captionStyle ||

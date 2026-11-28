@@ -191,7 +191,7 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
       const name = mediaName(clip);
       const lines: (string | undefined)[] = [];
-      const transform = patch.transform as { scale?: unknown; rotation?: unknown } | undefined;
+      const transform = patch.transform as { scale?: unknown; rotation?: unknown; flipX?: unknown; flipY?: unknown; borderWidth?: unknown; shadow?: unknown } | undefined;
       const rawKfs = Array.isArray(patch.keyframes)
         ? (patch.keyframes as { transform?: { scale?: unknown; rotation?: unknown; cropLeft?: unknown; cropRight?: unknown; cropTop?: unknown; cropBottom?: unknown }; mask?: Record<string, unknown> }[])
         : [];
@@ -223,6 +223,14 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
         lines.push(maskWords(maskObj, maskKfs.length > 1));
       }
+      if (transform?.flipX && transform?.flipY) lines.push("Flipped horizontally & vertically");
+      else if (transform?.flipX) lines.push("Flipped horizontally");
+      else if (transform?.flipY) lines.push("Flipped vertically");
+      const hasBorder = typeof transform?.borderWidth === "number" && transform.borderWidth > 0;
+      const hasShadow = Boolean(transform?.shadow);
+      if (hasBorder && hasShadow) lines.push("Border & drop shadow");
+      else if (hasBorder) lines.push("Border");
+      else if (hasShadow) lines.push("Drop shadow");
       if (typeof patch.volume === "number") lines.push(`${name ? `${name} ` : "Sound "}${gain(patch.volume)}`);
       if ("volumeKeyframes" in patch) {
         const volume = typeof patch.volume === "number" ? patch.volume : clip?.kind === "media" ? clip.volume ?? 1 : 1;
@@ -238,9 +246,34 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         const cleaned = voiceWords(patch.effects);
         if (cleaned !== undefined) lines.push(`Voice cleanup${name ? ` on ${name}` : ""}${cleaned ? ` ${cleaned}` : ""}`);
       }
+      if ("effects" in patch && Array.isArray(patch.effects)) {
+        const types = new Set((patch.effects as { type?: unknown; enabled?: unknown }[])
+          .filter(e => e?.enabled !== false && typeof e?.type === "string").map(e => e.type as string));
+        if (types.has("spotBlur")) lines.push("Blurs a region");
+        if (types.has("pixelate")) lines.push("Pixelates a region");
+        if (types.has("flip")) lines.push("Flipped");
+        if (types.has("deesser")) lines.push("De-esser");
+        if (types.has("declick")) lines.push("Click removal");
+      }
       if (typeof patch.audioFadeIn === "number" && patch.audioFadeIn > 0) lines.push(`Sound fades in over ${seconds(patch.audioFadeIn)}`);
       if (typeof patch.audioFadeOut === "number" && patch.audioFadeOut > 0) lines.push(`Sound fades out over ${seconds(patch.audioFadeOut)}`);
-      if (typeof patch.speed === "number") lines.push(`${Math.round(patch.speed * 100) / 100}× speed`);
+      if (patch.freezeFrame === true) lines.push("Freeze frame");
+      if (patch.reverse === true) lines.push("Reversed");
+      if (Array.isArray(patch.speedKeyframes) && patch.speedKeyframes.length > 0) {
+        const sp = (patch.speedKeyframes as { speed?: unknown }[]).map(k => k?.speed).filter((s): s is number => typeof s === "number");
+        if (sp.length >= 2) {
+          const lo = Math.round(Math.min(...sp) * 100) / 100;
+          const hi = Math.round(Math.max(...sp) * 100) / 100;
+          lines.push(lo !== hi ? `Speed ramp ${lo}× – ${hi}×` : `${lo}× speed`);
+        } else if (sp.length === 1) {
+          lines.push(`${Math.round(sp[0]! * 100) / 100}× speed`);
+        }
+      } else if (typeof patch.speed === "number") {
+        lines.push(`${Math.round(patch.speed * 100) / 100}× speed`);
+      }
+      if (typeof patch.blendMode === "string" && patch.blendMode !== "normal") {
+        lines.push(`${patch.blendMode[0]!.toUpperCase()}${patch.blendMode.slice(1)} blend`);
+      }
       if (typeof patch.text === "string") lines.push(quote(patch.text));
       if (patch.transitionIn && typeof patch.transitionIn === "object") lines.push(transitionWords(patch.transitionIn as Partial<Transition>));
       if (typeof patch.opacity === "number") lines.push(`${name ? `${name} at ` : ""}${percent(patch.opacity)} opacity`);
@@ -253,6 +286,17 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const track = typeof op.trackId === "string" ? trackOf.get(op.trackId) : undefined;
       if (patch.muted === true) return [`Muted ${track?.name || "a track"}`];
       if (patch.muted === false) return [`Unmuted ${track?.name || "a track"}`];
+      if ("effects" in patch) {
+        const eff = Array.isArray(patch.effects) ? patch.effects : [];
+        return [eff.length ? `Track effects on ${track?.name || "a track"}` : `Cleared effects on ${track?.name || "a track"}`];
+      }
+    }
+    if (op.op === "setTimeline") {
+      const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
+      if ("audioEffects" in patch) {
+        const eff = Array.isArray(patch.audioEffects) ? patch.audioEffects : [];
+        return [eff.length ? "Master audio mix effects" : "Cleared master audio effects"];
+      }
     }
     return [];
   };

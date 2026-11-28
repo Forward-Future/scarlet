@@ -22,7 +22,7 @@ A viewer should never reach for the volume. Every speaker and every recording si
   - online video, such as YouTube, Instagram or TikTok: about -14 LUFS integrated;
   - podcasts: about -16 LUFS;
   - broadcast: -23 or -24 LUFS, as the broadcaster asks.
-- Keep the loudest peaks at -1 dBTP or lower. Catch the few moments that go over with a limiter rather than turning the whole video down.
+- Keep the loudest peaks at -1 dBTP or lower. Catch the few moments that go over with a master limiter (`setTimeline` `audioEffects`) across the final combined mix rather than turning the whole video down.
 
 ## Check it
 
@@ -30,4 +30,4 @@ Listen at the loudest and the quietest moments, and across each cut between reco
 
 Evening out the voices is one edit; bringing the mix to its target is another.
 
-`media_profile` measures each recording's speech level and loudness, and `render_status` with `inspectFile` measures a render of the finished mix. `timeline_propose` (`volume`, `volumeKeyframes`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.
+`media_profile` measures each recording's speech level and loudness, and `render_status` with `inspectFile` measures a render of the finished mix. `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.

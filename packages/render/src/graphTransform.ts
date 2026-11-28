@@ -16,9 +16,11 @@ import type {
   Clip,
   ClipMask,
   KeyframeEase,
+  LayerShadow,
   MaskShape,
   MediaAsset,
   MediaClip,
+  SpeedRampSlice,
   TimeRange,
   Transform,
   TransformKeyframe,
@@ -54,14 +56,21 @@ export function clipPlacement(clip: Clip, range: TimeRange, minimum: number): Pl
 
 /** Plain clips can run entirely in segment time after the input seek. Keeping
  * their old clip origin would introduce two unnecessary PTS rounding steps. */
-export function videoClockStart(clip: Pick<MediaClip, "keyframes" | "videoFadeIn" | "videoFadeOut" | "effects">, localStart: number): number {
-  return clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut || clip.effects.some(effect => effect.enabled)
+export function videoClockStart(
+  clip: Pick<MediaClip, "keyframes" | "videoFadeIn" | "videoFadeOut" | "effects">,
+  localStart: number,
+  extraEffects?: readonly { enabled?: boolean }[],
+): number {
+  return clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut ||
+    clip.effects.some(effect => effect.enabled) || extraEffects?.some(effect => effect.enabled !== false)
     ? localStart : 0;
 }
 
 /** Smallest source picture that preserves the layer at this canvas size. */
 export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number): number | undefined {
-  if (!asset.width || !asset.height || clip.keyframes?.length || clip.effects.length) return;
+  if (!asset.width || !asset.height || clip.keyframes?.length || clip.effects.length ||
+      clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length ||
+      clip.transform?.borderWidth || clip.transform?.shadow) return;
   const t = clip.transform;
   // Crops that add up to the whole frame or more leave the 1 percent the render draws (`transformChain`), not less.
   const croppedWidth = Math.max(0.01, 1 - (t?.cropLeft ?? 0) - (t?.cropRight ?? 0));
@@ -86,8 +95,43 @@ export function holdsSample(seconds: number, sampleRate: number): boolean {
 /** Footage has one picture for each of the project's frames only at the project's rate and at normal speed. At any
  * other rate or speed it has too few or too many, so its layer is filled: one picture on every frame, each held until
  * the next. A file with no rate on record is taken to be at the project's. The graph and its cache key share this. */
-export function fillsFrames(clip: Pick<MediaClip, "speed">, asset: Pick<MediaAsset, "kind" | "path" | "fps">, fps: number): boolean {
-  return isMovingAsset(asset) && ((clip.speed ?? 1) !== 1 || (asset.fps !== undefined && asset.fps !== fps));
+export function fillsFrames(
+  clip: Pick<MediaClip, "speed" | "speedKeyframes" | "reverse" | "freezeFrame">,
+  asset: Pick<MediaAsset, "kind" | "path" | "fps">,
+  fps: number,
+): boolean {
+  return isMovingAsset(asset) && (
+    (clip.speed ?? 1) !== 1 ||
+    Boolean(clip.speedKeyframes?.length) ||
+    Boolean(clip.reverse) ||
+    Boolean(clip.freezeFrame) ||
+    (asset.fps !== undefined && asset.fps !== fps)
+  );
+}
+
+/**
+ * Build a piecewise-linear FFmpeg `setpts` expression (in source timestamp `T`, seconds from the
+ * trimmed playback-ordered slice start) mapping each source frame to its exact speed-ramped output time.
+ */
+export function speedRampPtsExpr(slices: readonly SpeedRampSlice[]): string {
+  if (!slices.length) return "T";
+  if (slices.length === 1) {
+    const s = slices[0]!;
+    return s.speed === 1 ? "T" : `(T/${fnum(s.speed)})`;
+  }
+  const segExpr = (s: SpeedRampSlice) => {
+    const ds = Math.max(1e-9, s.srcEnd - s.srcStart);
+    const slope = (s.outEnd - s.outStart) / ds;
+    const base = s.outStart === 0 ? "" : `${fnum(s.outStart)}+`;
+    const dt = s.srcStart === 0 ? "T" : `(T-${fnum(s.srcStart)})`;
+    return `(${base}${dt}*${fnum(slope)})`;
+  };
+  let expr = segExpr(slices[slices.length - 1]!);
+  for (let i = slices.length - 2; i >= 0; i--) {
+    const s = slices[i]!;
+    expr = `if(lt(T,${fnum(s.srcEnd)}),${segExpr(s)},${expr})`;
+  }
+  return expr;
 }
 
 /**
@@ -500,6 +544,40 @@ export function smoothWorkingSize(
     : { width: W, height: H, sRel: 1 };
 }
 
+const NAMED_RGB: Record<string, [number, number, number]> = {
+  black: [0, 0, 0],
+  white: [255, 255, 255],
+  red: [255, 0, 0],
+  green: [0, 128, 0],
+  lime: [0, 255, 0],
+  blue: [0, 0, 255],
+  yellow: [255, 255, 0],
+  cyan: [0, 255, 255],
+  aqua: [0, 255, 255],
+  magenta: [255, 0, 255],
+  fuchsia: [255, 0, 255],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  darkgray: [169, 169, 169],
+  lightgray: [211, 211, 211],
+  silver: [192, 192, 192],
+  orange: [255, 165, 0],
+  gold: [255, 215, 0],
+  purple: [128, 0, 128],
+  pink: [255, 192, 203],
+};
+
+function colorToRgba(input: string, fallback: [number, number, number] = [255, 255, 255]): { r: number; g: number; b: number; alpha: number } {
+  const parsed = parseColor(input);
+  if (!parsed) return { r: fallback[0], g: fallback[1], b: fallback[2], alpha: 1 };
+  if (/^0x[0-9a-f]{6}$/i.test(parsed.color)) {
+    const n = parseInt(parsed.color.slice(2), 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, alpha: parsed.alpha };
+  }
+  const rgb = NAMED_RGB[parsed.color] ?? fallback;
+  return { r: rgb[0], g: rgb[1], b: rgb[2], alpha: parsed.alpha };
+}
+
 function roundedCornersFilter(cornerRadius: number): string {
   // Only pixels in the four corner squares need the distance to the arc.
   // Fade the source alpha across one displayed pixel at its boundary.
@@ -599,12 +677,101 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
   return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
 }
 
+/**
+ * Corner rounding and optional border stroke around the layer.
+ * - Square border: fast native `pad`.
+ * - Rounded border: draws an anti-aliased inner/outer rounded border ring and outer alpha mask once (on frame 0 when static).
+ */
+function cornerAndBorderFilters(
+  base: Transform,
+  H: number,
+  opts: { opaque?: boolean; dynamicSize?: boolean; nextName: () => string },
+): string[] {
+  const bw = base.borderWidth && base.borderWidth > 0 ? Math.max(1, Math.round((base.borderWidth * H) / 1080)) : 0;
+  const cr = base.cornerRadius && base.cornerRadius > 0 ? base.cornerRadius : 0;
+  if (!bw && !cr) return [];
+
+  if (!bw && cr) {
+    const corners = roundedCornersFilter(cr);
+    if (opts.opaque && !opts.dynamicSize) {
+      // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
+      // laid on each (alphamerge repeats its last mask). geq on every frame took a tenth of a 4K picture-in-picture
+      // section's render; the pixels are the same.
+      const name = opts.nextName();
+      return [`split[${name}a][${name}b];[${name}b]trim=end_frame=1,${corners},alphaextract[${name}m];[${name}a][${name}m]alphamerge`];
+    }
+    return [corners];
+  }
+
+  const borderHex = base.borderColor ?? "#FFFFFF";
+  if (bw && !cr) {
+    return [`pad=w=iw+${2 * bw}:h=ih+${2 * bw}:x=${bw}:y=${bw}:color=${ffColor(borderHex)}`];
+  }
+
+  // Both borderWidth > 0 and cornerRadius > 0: concentric anti-aliased rounded border.
+  const rgba = colorToRgba(borderHex, [255, 255, 255]);
+  const borderAlpha255 = Math.round(rgba.alpha * 255);
+  const rIn = `(min(W-${2 * bw},H-${2 * bw})*${fnum(cr)})`;
+  const rOut = `(${rIn}+${bw})`;
+  const ix = `min(X-${bw}+0.5,W-${bw}-X-0.5)`;
+  const iy = `min(Y-${bw}+0.5,H-${bw}-Y-0.5)`;
+  const arcIn = `clip(${rIn}+0.5-hypot(${rIn}-${ix},${rIn}-${iy}),0,1)`;
+  const covIn = `if(lte(min(${ix},${iy}),0),0,if(lt(max(${ix},${iy}),${rIn}),${arcIn},1))`;
+  const ox = "min(X+0.5,W-X-0.5)";
+  const oy = "min(Y+0.5,H-Y-0.5)";
+  const arcOut = `clip(${rOut}+0.5-hypot(${rOut}-${ox},${rOut}-${oy}),0,1)`;
+  const covOut = `if(lt(max(${ox},${oy}),${rOut}),${arcOut},1)`;
+  const maskExpr = borderAlpha255 >= 255
+    ? `255*${covOut}`
+    : `${covOut}*(${covIn}*255+(1-${covIn})*${borderAlpha255})`;
+  const name = opts.nextName();
+  const oneFrame = !opts.dynamicSize ? "trim=end_frame=1," : "";
+  const eofRepeat = !opts.dynamicSize ? ":eof_action=repeat" : "";
+  return [
+    `pad=w=iw+${2 * bw}:h=ih+${2 * bw}:x=${bw}:y=${bw}:color=${ffColor(borderHex)}`,
+    [
+      `split[${name}m][${name}o]`,
+      `[${name}o]${oneFrame}format=rgba,split[${name}o1][${name}o2]`,
+      `[${name}o1]geq=r=${rgba.r}:g=${rgba.g}:b=${rgba.b}:a='${borderAlpha255}*(1-${covIn})':i=nearest[${name}rg]`,
+      `[${name}o2]geq=r='${maskExpr}':g='${maskExpr}':b='${maskExpr}':a=255:i=nearest,format=gray[${name}mk]`,
+      `[${name}m][${name}rg]overlay=0:0${eofRepeat}:format=auto,format=yuva420p[${name}wr]`,
+      `[${name}wr][${name}mk]alphamerge`,
+    ].join(";"),
+  ];
+}
+
+/**
+ * Soft Gaussian drop shadow behind a layer, preserving the layer's exact center so overlay coordinates stay identical.
+ */
+function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string): string | undefined {
+  if (!shadow) return undefined;
+  const cfg: LayerShadow = shadow === true ? {} : shadow;
+  const blur = Math.max(0.5, ((cfg.blur ?? 18) * H) / 1080);
+  const ox = Math.round(((cfg.offsetX ?? 0) * H) / 1080);
+  const oy = Math.round(((cfg.offsetY ?? 10) * H) / 1080);
+  const baseOpacity = Math.min(1, Math.max(0, cfg.opacity ?? 0.45));
+  const rgba = colorToRgba(cfg.color ?? "#000000", [0, 0, 0]);
+  const opacity = baseOpacity * rgba.alpha;
+  if (opacity <= 1e-4) return undefined;
+  const pad = even(Math.max(4, Math.ceil(blur * 3 + Math.max(Math.abs(ox), Math.abs(oy)) + 4)));
+  const n = nextName();
+  return [
+    `format=rgba,split[${n}fg][${n}sh0]`,
+    `[${n}fg]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0[${n}fgp]`,
+    `[${n}sh0]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${rgba.r}:g=${rgba.g}:b=${rgba.b},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2[${n}sh]`,
+    `[${n}sh][${n}fgp]overlay=0:0:format=auto,format=yuva420p`,
+  ].join(";");
+}
+
+let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
   fps: number;
   /** Clip-local time in seconds at `perspective`'s first frame (`on = 1`). */
   startTime: number;
   /** Stored size, alpha and sample aspect ratio (`sampleAspectRatio`; 1 when absent). */
   source?: { width?: number; height?: number; hasAlpha?: boolean; sar?: number };
+  /** Allocator for unique internal filter labels (for rounded border / shadow). */
+  nextName?: () => string;
 }
 
 export interface SmoothTransformStages {
@@ -639,11 +806,14 @@ export function smoothTransformStages(
 
   // Fast path: identity x/y/scale/rotation with animated crop and/or mask — no `perspective` resampling needed.
   if (!usePerspective) {
+    const nextName = ctx.nextName ?? (() => `tf${fallbackTransformLabel++}`);
     if (hasStaticCrop) {
       prepare.push(
         `crop=w='trunc(iw*${fnum(cropW)})':h='trunc(ih*${fnum(cropH)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
       );
     }
+    if (base.flipX) prepare.push("hflip");
+    if (base.flipY) prepare.push("vflip");
     const fit = `min(${W}/(iw*sar),${H}/ih)`;
     prepare.push(
       `scale=w='max(2,trunc(iw*sar*${fit}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}/2+1e-9)*2)':flags=bicubic`,
@@ -657,8 +827,19 @@ export function smoothTransformStages(
       );
       if (tf.mask) animate.push(maskFilter(tf.mask));
     } else {
-      if (base.cornerRadius) prepare.push(roundedCornersFilter(base.cornerRadius));
-      prepare.push(`pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`);
+      if (base.cornerRadius || base.borderWidth) {
+        prepare.push(...cornerAndBorderFilters(base, H, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
+      }
+      const sh = shadowFilter(base.shadow, H, nextName);
+      if (sh) prepare.push(sh);
+      if (base.borderWidth || base.shadow) {
+        prepare.push(
+          `pad=w='max(${W},iw)':h='max(${H},ih)':x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
+          `crop=${W}:${H}:(iw-${W})/2:(ih-${H})/2`,
+        );
+      } else {
+        prepare.push(`pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`);
+      }
       if (tf.mask) {
         if (tf.mask.animated) animate.push(maskFilter(tf.mask));
         else prepare.push(maskFilter(tf.mask));
@@ -672,6 +853,8 @@ export function smoothTransformStages(
       `crop=w='trunc(iw*${fnum(cropW)})':h='trunc(ih*${fnum(cropH)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
     );
   }
+  if (base.flipX) prepare.push("hflip");
+  if (base.flipY) prepare.push("vflip");
   const croppedSource = ctx.source?.width && ctx.source?.height
     ? {
       // Displayed width, as the fit below sees it.
@@ -688,6 +871,8 @@ export function smoothTransformStages(
   if (
     ctx.source?.hasAlpha === false &&
     !base.cornerRadius &&
+    !base.borderWidth &&
+    !base.shadow &&
     !base.rotation &&
     !tf.rotation &&
     !animCrop &&
@@ -720,7 +905,7 @@ export function smoothTransformStages(
   const PW = Wp + 2 * B;
   const PH = Hp + 2 * B;
   const animate: string[] = [];
-
+  const nextName = ctx.nextName ?? (() => `tf${fallbackTransformLabel++}`);
   if (opaqueFullCanvas) {
     prepare.push("format=yuva420p");
   } else if (animCrop) {
@@ -734,16 +919,27 @@ export function smoothTransformStages(
       "premultiply=inplace=1",
     );
   } else {
-    if (base.cornerRadius) {
-      prepare.push("format=yuva420p", roundedCornersFilter(base.cornerRadius));
+    if (base.cornerRadius || base.borderWidth) {
+      prepare.push("format=yuva420p", ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
     }
+    const sh = shadowFilter(base.shadow, Hp, nextName);
+    if (sh) prepare.push(sh);
     // Pad with a 2px transparent border in planar RGB+A and premultiply so out-of-bounds pixels stay
     // transparent and subpixel cubic edges composite without dark halos.
-    prepare.push(
-      "format=gbrap",
-      `pad=w=${PW}:h=${PH}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
-      "premultiply=inplace=1",
-    );
+    if (base.borderWidth || base.shadow) {
+      prepare.push(
+        "format=gbrap",
+        `pad=w='max(${PW},iw)':h='max(${PH},ih)':x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
+        `crop=${PW}:${PH}:(iw-${PW})/2:(ih-${PH})/2`,
+        "premultiply=inplace=1",
+      );
+    } else {
+      prepare.push(
+        "format=gbrap",
+        `pad=w=${PW}:h=${PH}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
+        "premultiply=inplace=1",
+      );
+    }
   }
 
   // `perspective` exposes 1-based output frame count `on` (no `t`), so map `(on-1)/fps` to clip-local time.
@@ -795,7 +991,7 @@ export function smoothTransformStages(
 }
 
 /**
- * crop → scale (contain-fit × scale) → round corners → rotate (→ mask when fallback lacks perspective), as filter strings.
+ * crop → flip → scale (contain-fit × scale) → round corners & border → rotate → drop shadow (→ mask when fallback lacks perspective), as filter strings.
  * With `round`, a layer known to be opaque at its corners' step, of one size throughout, works out its corners once.
  */
 export function transformChain(tf: AnimatedTransform, W: number, H: number, round?: { opaque: boolean; name: () => string }): string[] {
@@ -809,6 +1005,8 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
       `crop=w='trunc(iw*${fnum(w)})':h='trunc(ih*${fnum(h)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
     );
   }
+  if (base.flipX) chain.push("hflip");
+  if (base.flipY) chain.push("vflip");
   // Contain-fit uses the displayed width (iw*sar) so non-square pixels keep their true shape.
   const fit = `min(${W}/(iw*sar),${H}/ih)`;
   // In scale expressions `t` is the input frame's timestamp (clip-local after setpts).
@@ -818,17 +1016,11 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
     `scale=w='max(2,trunc(iw*sar*${fit}*${s}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}*${s}/2+1e-9)*2)'${eval_}:flags=bicubic`,
   );
   chain.push("format=yuva420p");
+  const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {
     chain.push(animatedCropFilter(tf));
-  } else if (base.cornerRadius) {
-    const corners = roundedCornersFilter(base.cornerRadius);
-    if (round?.opaque && !tf.scale) {
-      // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
-      // laid on each (alphamerge repeats its last mask). geq on every frame took a tenth of a 4K picture-in-picture
-      // section's render; the pixels are the same.
-      const name = round.name();
-      chain.push(`split[${name}a][${name}b];[${name}b]trim=end_frame=1,${corners},alphaextract[${name}m];[${name}a][${name}m]alphamerge`);
-    } else chain.push(corners);
+  } else if (base.cornerRadius || base.borderWidth) {
+    chain.push(...cornerAndBorderFilters(base, H, { opaque: round?.opaque, dynamicSize: Boolean(tf.scale), nextName }));
   }
   if (tf.rotation) {
     const a = `((${tf.rotation.replaceAll(T, "t")})*PI/180)`;
@@ -837,6 +1029,8 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
     const a = `${fnum(base.rotation)}*PI/180`;
     chain.push(`rotate=a=${a}:ow='rotw(${a})':oh='roth(${a})':c=none`);
   }
+  const sh = shadowFilter(base.shadow, H, nextName);
+  if (sh) chain.push(sh);
   if (tf.mask) {
     chain.push(maskFilter(tf.mask));
   }

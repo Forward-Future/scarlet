@@ -160,6 +160,29 @@ describe("editDetail", () => {
       { kind: "transition", range: at }, { timeline, media })).toBe("Push right, 0.4 s");
     expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { speed: 1.5 } }]), { kind: "speed", range: at }, { timeline, media }))
       .toBe("1.5× speed");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { freezeFrame: true } }]), { kind: "speed", range: at }, { timeline, media }))
+      .toBe("Freeze frame");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { reverse: true } }]), { kind: "speed", range: at }, { timeline, media }))
+      .toBe("Reversed");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 3, ease: "linear" }] } }]), { kind: "speed", range: at }, { timeline, media }))
+      .toBe("Speed ramp 1× – 3×");
+  });
+
+  it("describes flip, border/shadow, spot blur, blend mode, track effects, and master audio bus effects", () => {
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { transform: { flipX: true } } }]), { kind: "reframe", range: at }, { timeline, media }))
+      .toBe("Flipped horizontally");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 0.35, borderWidth: 4, shadow: true } } }]), { kind: "reframe", range: at }, { timeline, media }))
+      .toBe("Inset at 35% · Border & drop shadow");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "spotBlur", params: { left: 0.1, top: 0.1, right: 0.4, bottom: 0.4 }, enabled: true }] } }]), { kind: "overlay", range: at }, { timeline, media }))
+      .toBe("Blurs a region");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { blendMode: "screen" } }]), { kind: "overlay", range: at }, { timeline, media }))
+      .toBe("Screen blend");
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "deesser", params: {}, enabled: true }] } }]), { kind: "audio", range: at }, { timeline, media }))
+      .toBe("De-esser");
+    expect(editDetail(change([{ op: "updateTrack", trackId: "trk_a2", patch: { effects: [{ type: "declick", params: {}, enabled: true }] } }]), { kind: "audio", range: at }, { timeline, media }))
+      .toBe("Track effects on Music");
+    expect(editDetail(change([{ op: "setTimeline", patch: { audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] } }]), { kind: "audio", range: at }, { timeline, media }))
+      .toBe("Master audio mix effects");
   });
 
   it("names animated rotation, animated crop, and split-screen or circular masks", () => {

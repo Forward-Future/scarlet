@@ -28,7 +28,7 @@ function frameSources(timeline: Timeline) {
   const clips = timeline.tracks.filter(track => track.kind === "video" && !track.hidden)
     .flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.enabled ? [{
       start: clip.timelineIn, end: clipEnd(clip), mediaId: clip.mediaId,
-      luts: clip.effects.flatMap(effect => {
+      luts: [...clip.effects, ...(track.effects ?? [])].flatMap(effect => {
         const file = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
         return effect.enabled && effect.type === "lut" && typeof file === "string" ? [file] : [];
       }),
