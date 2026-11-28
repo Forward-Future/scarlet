@@ -174,6 +174,10 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });
     }
     if (clip.transform?.cornerRadius) losses.push({ at: clip.timelineIn, what: `Rounded corners on “${name}”` });
+    if (clip.mask) losses.push({ at: clip.timelineIn, what: `Mask on “${name}”` });
+    if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
+      losses.push({ at: clip.timelineIn, what: `Animated crop on “${name}”` });
+    }
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });
     }

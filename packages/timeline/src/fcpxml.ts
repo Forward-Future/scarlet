@@ -332,6 +332,12 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
           time: at(k), value: `${num(k.transform.scale!)} ${num(k.transform.scale!)}`, ...ease(k),
         })))]));
       }
+      const turns = sorted.filter(k => k.transform.rotation !== undefined);
+      if (turns.length) {
+        transform.add(el("param", { name: "rotation" }, [el("keyframeAnimation", {}, turns.map(k => el("keyframe", {
+          time: at(k), value: num(-k.transform.rotation!), ...ease(k),
+        })))]));
+      }
       out.push(transform);
     }
     const opacity = clip.opacity ?? 1;
@@ -408,11 +414,22 @@ function markerNode(marker: Marker, start: Q, duration: Q): Node {
 
 /** Scarlet's easing as Final Cut's keyframe interpolation. A hold has no equivalent and moves evenly. */
 function ease(k: TransformKeyframe): { interp?: string; curve?: string } {
+  if (Array.isArray(k.ease)) return { interp: "ease", curve: "smooth" };
   switch (k.ease) {
-    case "easeIn": return { interp: "easeIn", curve: "smooth" };
-    case "easeOut": return { interp: "easeOut", curve: "smooth" };
-    case "easeInOut": return { interp: "ease", curve: "smooth" };
-    default: return { interp: "linear", curve: "linear" };
+    case "easeIn":
+    case "cubicIn":
+    case "expoIn":
+      return { interp: "easeIn", curve: "smooth" };
+    case "easeOut":
+    case "cubicOut":
+    case "expoOut":
+      return { interp: "easeOut", curve: "smooth" };
+    case "easeInOut":
+    case "cubicInOut":
+    case "expoInOut":
+      return { interp: "ease", curve: "smooth" };
+    default:
+      return { interp: "linear", curve: "linear" };
   }
 }
 

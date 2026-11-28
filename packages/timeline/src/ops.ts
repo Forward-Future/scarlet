@@ -240,6 +240,9 @@ function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
       if (next.transitionIn === null) delete next.transitionIn;
       // A null split edit says the sound cuts with its picture again.
       if (next.splitEdit === null) delete next.splitEdit;
+      // A null mask or keyframes takes them off.
+      if (next.mask === null) delete next.mask;
+      if (next.keyframes === null) delete next.keyframes;
       const merged = Clip.parse(next);
       found.track.clips[found.index] = merged;
       sortClips(found.track);

@@ -1,4 +1,5 @@
 export * from "./color.js";
+export * from "./easing.js";
 export * from "./schemaBase.js";
 export * from "./mediaSchema.js";
 export * from "./timelineSchema.js";

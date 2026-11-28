@@ -21,6 +21,7 @@ import {
   timelineFromKeepRanges,
   Transform,
   type CaptionClip,
+  type CubicBezier,
   type MediaClip,
   type Timeline,
   type TimelineOp,
@@ -89,7 +90,13 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         show: percentBox.describe("The area that must be seen: [left, top, right, bottom] in percent of the source picture"),
         within: percentBox.optional().describe("The area the frame may show, in the same units"),
         over: z.number().finite().min(0).max(30).default(1).describe("Seconds the move takes; 0 cuts straight to the frame"),
-        ease: z.enum(MOVE_EASES).optional().describe("How the move speeds up and settles: easeInOut (the default) starts and settles gently, easeOut starts quickly and settles, easeIn starts gently and arrives quickly, linear moves at one speed"),
+        ease: z.union([
+          z.enum(MOVE_EASES),
+          z.array(z.number().finite()).length(4).refine(
+            ([x1, y1, x2, y2]) => x1! >= 0 && x1! <= 1 && x2! >= 0 && x2! <= 1 && y1! >= -2 && y1! <= 3 && y2! >= -2 && y2! <= 3,
+            "cubic-bezier [x1, y1, x2, y2] requires x1,x2 in 0..1 and y1,y2 in -2..3",
+          ),
+        ]).optional().describe("How the move speeds up and settles: easeInOut (default), easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]"),
         inset: z.enum([...CORNERS, "clear"]).optional().describe("Move the picture laid over the recording to this corner of the video from here on, or `clear` for a corner where it sits on none of the frame's text"),
       })).min(1).max(300).describe("In time order"),
       to: z.number().finite().positive().optional().describe("Timeline seconds where the last frame stops holding. Defaults to the end of the recording's last clip."),
@@ -114,7 +121,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       // A framing with no `within` takes the area viewers may see at its footage, where one is on record (screen_area).
       let withinOnRecord: Array<Box | undefined> = [];
       const place = () => framingOps(before, project.media, project.settings,
-        framings.map((f, i) => ({ at: f.at, show: fraction(f.show), within: f.within ? fraction(f.within) : withinOnRecord[i], over: f.over, ...(f.ease && { ease: f.ease }), inset: corners[i] })), { mediaId, trackId, to });
+        framings.map((f, i) => ({ at: f.at, show: fraction(f.show), within: f.within ? fraction(f.within) : withinOnRecord[i], over: f.over, ...(f.ease && { ease: f.ease as (typeof MOVE_EASES)[number] | CubicBezier }), inset: corners[i] })), { mediaId, trackId, to });
       let plan = place();
       const areasOnRecord = await recordingAreas(mediaId, 5).catch(withoutOnce(`failed to read the areas viewers may see in ${mediaId}`, undefined));
       if (areasOnRecord?.done && areasOnRecord.areas.length) {

@@ -366,6 +366,7 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
         ? {
             label: match.label,
             transform: match.transform,
+            ...(match.mask ? { mask: match.mask } : {}),
             keyframes: retimedKeys(match.keyframes, match, sourceIn, speed),
             volumeKeyframes: retimedKeys(match.volumeKeyframes, match, sourceIn, speed),
             opacity: match.opacity,

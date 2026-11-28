@@ -64,10 +64,11 @@ const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
 const AUDIO_EFFECTS = new Set(["denoise", "expander", "eq", "compressor", "limiter", "loudnorm", "voiceCleanup"]);
 type EffectFields = { type?: unknown; enabled?: unknown; params?: unknown };
 const cleansVoice = (effects: unknown) => Array.isArray(effects) && (effects as EffectFields[]).some(e => e?.type === "voiceCleanup" && e.enabled !== false);
-const FRAMING_KEYS = new Set(["transform", "keyframes"]);
+const FRAMING_KEYS = new Set(["transform", "keyframes", "mask"]);
 const scaledUp = (scale: unknown) => typeof scale === "number" && scale > 1.001;
-/** Scaling the picture up is a zoom; moving, cropping or shrinking it (an inset) is a reframe. */
+/** Scaling the picture up is a zoom; moving, cropping, rotating, masking or shrinking it (an inset) is a reframe. */
 function framingFacet(patch: Record<string, unknown>, key: string): "zoom" | "reframe" {
+  if (key === "mask") return "reframe";
   if (key === "transform") return scaledUp((patch.transform as { scale?: unknown } | undefined)?.scale) ? "zoom" : "reframe";
   const keyframes = Array.isArray(patch.keyframes) ? patch.keyframes as { transform?: { scale?: unknown } }[] : [];
   return keyframes.some(k => scaledUp(k.transform?.scale)) ? "zoom" : "reframe";

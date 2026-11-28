@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, resolveLutFile } from "./effects.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
-import { clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, videoClockStart } from "./graphTransform.js";
+import { clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -21,6 +21,7 @@ export const DELIVERY_AUDIO_REVISION = 4;
 export const TRANSITION_RENDER_REVISION = 2;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
+export const MOTION_TRANSFORM_REVISION = 2;
 
 export interface SegmentKeyOptions {
   quality: RenderQuality;
@@ -119,7 +120,10 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const lateTail = (heard && audioEffectDelay(rest.effects) > 0) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
-  const smoothTransform = (track.kind === "video" && !track.hidden && hasAnimatedTransform(rest)) ? SMOOTH_TRANSFORM_REVISION : undefined;
+  // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
+  const smoothTransform = track.kind === "video" && !track.hidden
+    ? (usesExtendedMotion(rest) ? MOTION_TRANSFORM_REVISION : hasAnimatedTransform(rest) ? SMOOTH_TRANSFORM_REVISION : undefined)
+    : undefined;
   if (!asset?.hash || rest.effects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
     return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, motion, smoothTransform };
