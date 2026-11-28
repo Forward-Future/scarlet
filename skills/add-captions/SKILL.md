@@ -21,4 +21,6 @@ Break lines where a reader would pause: at the end of a phrase, never between a 
 
 Keep captions clear of faces, on-screen text and anything the viewer needs to see. A caption that has to move for one shot can move; the style stays the same throughout.
 
+Native caption tracks render with full typography and emoji support, attached `.woff2`/`.ttf`/`.otf` brand fonts, rounded and frosted-glass pills (`borderRadius`, `backdropBlur`), per-word spoken highlighting (`highlightColor`, `highlightStyle`: `color`, `pill`, or `pop`), and subtle entrance/exit transitions (`animation`: `fade` or `pop`) while keeping `.srt`/`.vtt` export intact.
+
 `captions_generate` builds the track from the kept words, `timeline_propose` edits single cues, and `frame_contact_sheet` shows them on the picture.

@@ -12,6 +12,7 @@ import { humanDuration, logId } from "./logText.js";
 import { Paths } from "./paths.js";
 import { createRepos, type Repos } from "./repo/index.js";
 import type { RenderAdapter, WaveformCache } from "./render/adapter.js";
+import { closeCaptionBrowsers } from "@scarlet/render";
 import { renderLog, scarletRenderAdapter as defaultAdapter } from "./render/scarletRender.js";
 import type { RenderQueue } from "./services/renderQueue.js";
 import { execFile } from "node:child_process";
@@ -338,6 +339,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
         // It stays, as after a kill.
       }
       await checkpointer?.stop();
+      await closeCaptionBrowsers();
       // Shutdown work can still record an event. Read the final privacy preference before closing the library.
       try {
         await ctx.telemetry.close();

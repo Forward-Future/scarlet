@@ -32,6 +32,7 @@ import { INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, ffmpegM
 import { audioEffectDelay, effectFilters } from "./effects.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import type { FontOptions } from "./fonts.js";
+import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
 import { adjacentPictureReads, collectCanvasCovers, directExportPicture, hasIndexedClock } from "./graphOptimize.js";
 import {
@@ -112,6 +113,10 @@ export interface GraphOptions extends FontOptions {
   probes?: Map<string, ProbeResult>;
   ffprobePath?: string;
   ffmpegPath?: string;
+  /** Explicit Chrome/chrome-headless-shell path for Chrome caption rendering. */
+  chromePath?: string;
+  /** Caption renderer mode: "auto" (default: Chrome with drawtext fallback), "chrome", or "drawtext". */
+  captionRenderer?: CaptionRendererMode;
 }
 
 export interface FilterGraph {
@@ -669,15 +674,77 @@ async function writeFilterGraph(
   }
 
   // Captions, always above video.
-  const drawtexts = opts.audioOnly
-    ? []
-    : await buildCaptionDrawtexts({ timeline, range, settings, width: W, height: H, fps, sampleRate: SR, tmp, fontOpts: opts, warn });
-  if (drawtexts.length) {
-    // Before any work: a build without drawtext fails the whole render, and FFmpeg's words don't say what to do.
-    await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
-    const out = label("s");
-    lines.push(`${stack}${drawtexts.join(",")}${out}`);
-    stack = out;
+  let hasCaptionLayer = false;
+  if (!opts.audioOnly && hasVisibleCaptions(timeline, range, fps, SR)) {
+    const resolved = resolveCaptionRenderer({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
+    if (resolved.renderer === "chrome" && resolved.chromePath) {
+      const chromeCaptions = await renderChromeCaptions({
+        timeline,
+        range,
+        settings,
+        width: W,
+        height: H,
+        fps,
+        sampleRate: SR,
+        tmp,
+        fontOpts: opts,
+        chromePath: resolved.chromePath,
+        singleFrame: !!opts.singleFrame,
+        signal: opts.signal,
+        warn,
+      });
+      if (chromeCaptions.clipCount > 0) {
+        hasCaptionLayer = true;
+        // Frosted-glass backdrop blur layers sit directly beneath the caption foreground pills.
+        for (const blur of chromeCaptions.blurs) {
+          const maskPre = opts.singleFrame ? [] : ["-loop", "1", "-framerate", fnum(fps), "-t", fnum(D)];
+          const maskIdx = addInput(maskPre, blur.maskFile);
+          const mainLbl = label("gm");
+          const srcLbl = label("gs");
+          const blurLbl = label("gb");
+          const maskLbl = label("gk");
+          const pillLbl = label("gp");
+          const outLbl = label("s");
+          const enable = `between(t,${fnum(blur.start - FRAME_SLACK)},${fnum(blur.end - FRAME_SLACK)})`;
+          lines.push(`${stack}split=2${mainLbl}${srcLbl}`);
+          lines.push(`${srcLbl}format=rgba,crop=${blur.box.width}:${blur.box.height}:${blur.box.x}:${blur.box.y},gblur=sigma=${fnum(blur.sigma)}:steps=2:enable='${enable}'${blurLbl}`);
+          lines.push(`[${maskIdx}:v]format=rgba,alphaextract${maskLbl}`);
+          lines.push(`${blurLbl}${maskLbl}alphamerge${pillLbl}`);
+          lines.push(`${mainLbl}${pillLbl}overlay=x=${blur.box.x}:y=${blur.box.y}:eof_action=pass:enable='${enable}'${outLbl}`);
+          stack = outLbl;
+        }
+        // Direct cropped PNG overlays (fast path for normal segments and single frames).
+        for (const ov of chromeCaptions.overlays) {
+          const idx = addInput([], ov.file);
+          const out = label("s");
+          lines.push(
+            `${stack}[${idx}:v]overlay=x=${ov.x}:y=${ov.y}:eof_action=repeat:enable='between(t,${fnum(ov.start - FRAME_SLACK)},${fnum(ov.end - FRAME_SLACK)})'${out}`,
+          );
+          stack = out;
+        }
+        // Frame-aligned ffconcat tracks (prevents hitting open-file limits on long unsegmented ranges).
+        for (const ct of chromeCaptions.concatTracks) {
+          const idx = inputs.length;
+          inputArgs.push("-f", "concat", "-safe", "0", "-i", ct.concatFile);
+          inputs.push(ct.concatFile);
+          const capLbl = label("cc");
+          const out = label("s");
+          lines.push(`[${idx}:v]fps=${fnum(fps)},format=rgba${capLbl}`);
+          lines.push(`${stack}${capLbl}overlay=x=${ct.x}:y=${ct.y}:eof_action=pass${out}`);
+          stack = out;
+        }
+      }
+    } else {
+      const drawtexts = await buildCaptionDrawtexts({ timeline, range, settings, width: W, height: H, fps, sampleRate: SR, tmp, fontOpts: opts, warn });
+      if (drawtexts.length) {
+        hasCaptionLayer = true;
+        // Before any work: a build without drawtext fails the whole render, and FFmpeg's words don't say what to do.
+        await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
+        const out = label("s");
+        lines.push(`${stack}${drawtexts.join(",")}${out}`);
+        stack = out;
+      }
+    }
   }
 
   if (!opts.audioOnly) lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,format=yuv420p${opts.pictureFilter ? "," + opts.pictureFilter : ""}[vout]`);
@@ -693,7 +760,7 @@ async function writeFilterGraph(
   const flag = (major ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
 
   return {
-    directPicture: drawtexts.length ? undefined : directPicture,
+    directPicture: hasCaptionLayer ? undefined : directPicture,
     args: [...inputArgs, flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
     inputs,
     warnings,

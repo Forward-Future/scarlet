@@ -51,7 +51,7 @@ export function wrapText(text: string, maxChars: number): string {
   return lines.join("\n");
 }
 
-function mergeCaptionStyle(
+export function mergeCaptionStyle(
   ...layers: Array<Partial<CaptionStyle> | undefined>
 ): CaptionStyle {
   const merged: Record<string, unknown> = {};
