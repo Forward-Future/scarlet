@@ -83,7 +83,7 @@ export function backgroundShows(before: Timeline | null, after: Timeline, media:
       if (!isClipFramed(clip) || (old?.kind === "media" && clipFramingKey(old) === clipFramingKey(clip))) continue;
       const at = clip.timelineIn + Math.min(0.05, (clipEnd(clip) - clip.timelineIn) / 2);
       const playing = layers.filter(l => l.timelineIn <= at && at < clipEnd(l));
-      if (playing.some(l => l.transform?.rotation)) continue;
+      if (playing.some(l => l.transform?.rotation || l.mask || l.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined))) continue;
       const boxes = playing.map(l => pictureBox(l, at - l.timelineIn, size(l), canvas))
         .map(([l, t, r, b]): Box => [Math.max(0, l), Math.max(0, t), Math.min(1, r), Math.min(1, b)]).filter(b => b[2] > b[0] && b[3] > b[1]);
       const share = round2(1 - covered(boxes));
@@ -134,7 +134,7 @@ export function insetsToLook(before: Timeline | null, after: Timeline, media: re
       .map(track => ({ track, clips: track.clips.filter((c): c is MediaClip => c.kind === "media" && opaque(c)) }))
       .filter(t => t.clips.length);
     return tracks.slice(1).flatMap(({ track, clips }) => clips.filter(clip => {
-      if (clip.transform?.rotation || assets.get(clip.mediaId)!.kind !== "video") return false;
+      if (clip.transform?.rotation || clip.mask || clip.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined) || assets.get(clip.mediaId)!.kind !== "video") return false;
       const [l, t, r, b] = pictureBox(clip, 0, size(clip), canvas);
       const shown = Math.max(0, Math.min(1, r) - Math.max(0, l)) * Math.max(0, Math.min(1, b) - Math.max(0, t));
       return shown > 0.001 && shown < 0.9;

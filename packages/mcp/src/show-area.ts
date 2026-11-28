@@ -33,8 +33,9 @@ const framing = clipFramingKey;
 
 /** The part of its source a clip puts on the video at `local` seconds from its start, as fractions of the source; null when none shows or it is turned. */
 export function sourceShown(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): Box | null {
+  if (clip.mask) return null;
   const base = TransformSchema.parse(clip.transform ?? {});
-  if (base.rotation) return null;
+  if (base.rotation || clip.keyframes?.some(k => k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined)) return null;
   const [l, t, r, b] = pictureBox(clip, local, source, canvas);
   const x0 = Math.max(0, l), y0 = Math.max(0, t), x1 = Math.min(1, r), y1 = Math.min(1, b);
   if (x1 <= x0 || y1 <= y0) return null;
@@ -70,7 +71,7 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
       for (const local of locals) {
         const at = clip.timelineIn + local;
         // A picture over this one that fills the video hides it there.
-        if (layers.slice(layer + 1).some(above => above.some(c => c.timelineIn <= at && at < clipEnd(c) && (() => { const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas); return l <= 0.01 && t <= 0.01 && r >= 0.99 && b >= 0.99; })()))) continue;
+        if (layers.slice(layer + 1).some(above => above.some(c => !c.mask && !c.transform?.rotation && !c.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined) && c.timelineIn <= at && at < clipEnd(c) && (() => { const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas); return l <= 0.01 && t <= 0.01 && r >= 0.99 && b >= 0.99; })()))) continue;
         const shows = sourceShown(clip, local, size(clip), canvas);
         if (!shows) continue;
         const source = clip.sourceIn + local * speed;

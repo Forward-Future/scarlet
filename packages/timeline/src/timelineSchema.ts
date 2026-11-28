@@ -3,6 +3,7 @@ import { z } from "zod/v3";
 import { timelinePlanningIssue } from "./time.js";
 import { Id, RenderColor, Seconds } from "./schemaBase.js";
 import { AudioTrackSelection } from "./mediaSchema.js";
+import { KeyframeEase } from "./easing.js";
 
 // ---------------------------------------------------------------------------
 // Clips
@@ -27,13 +28,53 @@ export const Transform = z.object({
 });
 export type Transform = z.infer<typeof Transform>;
 
-/** A keyframed transform: value at `time` (timeline seconds, relative to clip start). */
+export const MaskShape = z.enum(["linear", "circle", "rect"]);
+export type MaskShape = z.infer<typeof MaskShape>;
+
+/**
+ * Canvas-space alpha mask / split-screen reveal on a clip.
+ * - `linear`: straight or angled wipe (`angle` degrees clockwise, 0 = left-to-right, 90 = top-to-bottom; `progress` 0..1).
+ * - `circle`: circular iris reveal (`centerX`/`centerY` 0..1 of canvas; `radius` 0..2 of half-diagonal, or `progress` fallback).
+ * - `rect`: rectangular inset window (`x`/`y` center 0..1, `width`/`height` 0..1, `cornerRadius` 0..0.5 of shorter side).
+ * `feather` softens the edge (0..0.5, 0 = crisp 1px anti-aliased edge); `invert` flips visible and hidden sides.
+ */
+export const ClipMask = z.object({
+  shape: MaskShape.default("linear"),
+  /** Linear/diagonal wipe progress (0 = hidden, 0.5 = 50/50 split, 1 = fully shown). Also accepted as fallback radius for circle. */
+  progress: z.number().finite().min(0).max(1).optional(),
+  /** Linear/diagonal wipe angle in degrees clockwise (0 = left-to-right, 90 = top-to-bottom, 45 = diagonal). */
+  angle: z.number().finite().optional(),
+  /** Circle center as fractions of canvas width/height (default 0.5). */
+  centerX: z.number().finite().min(-0.5).max(1.5).optional(),
+  centerY: z.number().finite().min(-0.5).max(1.5).optional(),
+  /** Circle radius as a fraction of the canvas half-diagonal (0 = hidden, 1 = reaches all 4 corners from center). */
+  radius: z.number().finite().min(0).max(2).optional(),
+  /** Rect center and size as fractions of canvas width/height. */
+  x: z.number().finite().min(-0.5).max(1.5).optional(),
+  y: z.number().finite().min(-0.5).max(1.5).optional(),
+  width: z.number().finite().min(0).max(2).optional(),
+  height: z.number().finite().min(0).max(2).optional(),
+  /** Rect rounded corner radius as a fraction of the rect's shorter side (0..0.5). */
+  cornerRadius: z.number().finite().min(0).max(0.5).optional(),
+  /** Soft edge width as a fraction of canvas span (0 = crisp 1px anti-aliased edge). */
+  feather: z.number().finite().min(0).max(0.5).default(0),
+  /** Flip visible and hidden regions (e.g. punch a circular hole through the top layer). */
+  invert: z.boolean().default(false),
+});
+export type ClipMask = z.infer<typeof ClipMask>;
+
+export const MaskKeyframePatch = ClipMask.omit({ shape: true, invert: true }).partial();
+export type MaskKeyframePatch = z.infer<typeof MaskKeyframePatch>;
+
+/** A keyframed transform and/or mask: value at `time` (timeline seconds, relative to clip start). */
 export const TransformKeyframe = z.object({
   /** A preceding keyframe can land before zero after a trim; keep its easing curve intact. */
   time: z.number().finite(),
-  transform: Transform.omit({ cornerRadius: true }).partial(),
-  /** linear by default */
-  ease: z.enum(["linear", "easeIn", "easeOut", "easeInOut", "hold"]).default("linear"),
+  transform: Transform.omit({ cornerRadius: true }).partial().default({}),
+  /** Optional mask parameters animated at this keyframe (shape and invert come from `clip.mask`). */
+  mask: MaskKeyframePatch.optional(),
+  /** linear by default; supports presets (linear, easeIn/Out/InOut, hold, expoIn/Out/InOut, cubicIn/Out/InOut) or cubic-bezier [x1, y1, x2, y2]. */
+  ease: KeyframeEase.default("linear"),
 });
 export type TransformKeyframe = z.infer<typeof TransformKeyframe>;
 
@@ -107,6 +148,7 @@ export const MediaClip = ClipBase.extend({
   /** Playback speed. 1 = normal. Duration on timeline = (sourceOut-sourceIn)/speed. */
   speed: z.number().positive().default(1),
   transform: Transform.optional(),
+  mask: ClipMask.optional(),
   keyframes: z.array(TransformKeyframe).optional(),
   opacity: z.number().min(0).max(1).default(1),
   /** Linear gain multiplier for the clip's audio. 0 = mute. */
@@ -187,6 +229,7 @@ export const ColorClip = ClipBase.extend({
   timelineOut: Seconds,
   color: RenderColor.default("#000000"),
   transform: Transform.optional(),
+  mask: ClipMask.optional(),
   opacity: z.number().min(0).max(1).default(1),
 });
 export type ColorClip = z.infer<typeof ColorClip>;

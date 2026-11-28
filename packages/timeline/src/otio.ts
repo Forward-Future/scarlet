@@ -272,6 +272,7 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
         clipId: clip.id,
         kind: clip.kind,
         transform: transform ?? null,
+        ...(clip.kind !== "caption" && clip.mask ? { mask: clip.mask } : {}),
         opacity: clip.kind !== "caption" ? clip.opacity : 1,
         volume: clip.kind === "media" ? clip.volume : null,
         ...(clip.kind === "media" && clip.volumeKeyframes?.length ? { volumeKeyframes: clip.volumeKeyframes } : {}),

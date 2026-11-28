@@ -44,14 +44,16 @@ import {
   fillsFrames,
   holdsFrame,
   holdsSample,
-  isAnimatedTransform,
   keyframeExpr,
+  maskFilter,
+  needsPerspectiveStage,
   overlayPosition,
   proxyHeightForClip,
   resolveTransform,
   signed,
   smoothTransformStages,
   transformChain,
+  usesCanvasStage,
   videoClockStart,
   type AnimatedTransform,
   type Placement,
@@ -439,12 +441,25 @@ async function writeFilterGraph(
   };
 
   const videoForColor = (clip: ColorClip, p: Placement) => {
-    const tf = resolveTransform({ id: clip.id, transform: clip.transform }, warn);
+    const tf = resolveTransform({ id: clip.id, transform: clip.transform, mask: clip.mask }, warn);
     // Pin an alpha format right at the source so the colour's alpha survives negotiation.
+    const identity = !tf.base.x && !tf.base.y && tf.base.scale === 1 && !tf.base.rotation &&
+      !tf.base.cropLeft && !tf.base.cropRight && !tf.base.cropTop && !tf.base.cropBottom && !tf.base.cornerRadius;
+    let body: string[];
+    let canvasAligned = identity;
+    if (identity) {
+      body = tf.mask ? [maskFilter(tf.mask)] : [];
+    } else if (tf.mask) {
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: 0, source: { width: W, height: H, hasAlpha: true } });
+      body = [...stages.prepare, ...stages.animate];
+      canvasAligned = true;
+    } else {
+      body = transformChain(tf, W, H);
+    }
     const chain = [
       `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
       "format=yuva420p",
-      ...transformChain(tf, W, H),
+      ...body,
     ];
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
@@ -452,7 +467,7 @@ async function writeFilterGraph(
     const rawLbl = label("c");
     lines.push(`${chain.join(",")}${rawLbl}`);
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines);
-    overlay(lbl, overlayPosition(tf, "t"), moves, p);
+    overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p);
   };
 
   const audioForMedia = (clip: MediaClip, idx: number, p: Placement, skip: number, track: ResolvedAudioTrack, explicitTrack: boolean) => {
@@ -562,7 +577,7 @@ async function writeFilterGraph(
       // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
       const cudaScale = !!accelerate && opts.decoder === "cuda" && asset.hasAlpha === false &&
         !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-        !clip.transform && !clip.keyframes?.length && !clip.effects.length && !hdr && await assetStoredAsShown(asset);
+        !clip.transform && !clip.mask && !clip.keyframes?.length && !clip.effects.length && !hdr && await assetStoredAsShown(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       // A clip a transition moves reads its own picture: the shared read assumes plain cuts.
@@ -595,7 +610,7 @@ async function writeFilterGraph(
             source.width === asset.width && source.height === asset.height;
         }
         const tf = resolveTransform(clip, warn);
-        const smooth = isAnimatedTransform(tf) && await (perspectiveOk ??= canPerspective(opts.ffmpegPath));
+        const smooth = usesCanvasStage(tf) && (!needsPerspectiveStage(tf) || await (perspectiveOk ??= canPerspective(opts.ffmpegPath)));
         // Only the image demuxer repeats a picture at the input. A GIF, a HEIC or AVIF photo (which FFmpeg opens as a
         // movie, with no loop option), a movie holding one picture, or an animated still (pre-scaled once before
         // looping into `perspective`), is read once and repeated in the graph.

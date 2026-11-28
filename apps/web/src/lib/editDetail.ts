@@ -13,7 +13,16 @@ const TOUCH = 0.05;
 const QUOTE_MOST = 90;
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
+const degrees = (value: number) => `${Math.round(value * 10) / 10}°`;
 const seconds = (value: number) => `${Math.round(value * 10) / 10} s`;
+const maskWords = (mask: { shape?: unknown; angle?: unknown } | undefined, animated: boolean) => {
+  const shape = mask?.shape;
+  const suffix = animated ? "reveal" : "mask";
+  if (shape === "circle") return `Circular ${suffix}`;
+  if (shape === "rect") return `Window ${suffix}`;
+  const angle = typeof mask?.angle === "number" ? Math.abs(mask.angle % 90) : 0;
+  return angle > 1 && angle < 89 ? `Diagonal ${suffix}` : `Split-screen ${suffix}`;
+};
 const plainName = (name: string) => name.replace(/\.[a-z0-9]{2,5}$/i, "");
 /**
  * Default camera, phone, and screen-recorder names (such as "2026-11-24 10-26-50" or "IMG_4821") tell the editor
@@ -182,9 +191,11 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
       const name = mediaName(clip);
       const lines: (string | undefined)[] = [];
-      const transform = patch.transform as { scale?: unknown } | undefined;
-      const keyframes = Array.isArray(patch.keyframes) ? (patch.keyframes as { transform?: { scale?: unknown } }[])
-        .map(k => k.transform?.scale).filter((s): s is number => typeof s === "number") : [];
+      const transform = patch.transform as { scale?: unknown; rotation?: unknown } | undefined;
+      const rawKfs = Array.isArray(patch.keyframes)
+        ? (patch.keyframes as { transform?: { scale?: unknown; rotation?: unknown; cropLeft?: unknown; cropRight?: unknown; cropTop?: unknown; cropBottom?: unknown }; mask?: Record<string, unknown> }[])
+        : [];
+      const keyframes = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
       if (keyframes.length > 1 && keyframes[0] !== keyframes.at(-1)) {
         if (edit.kind !== "reframe" || keyframes.every(s => s <= 1.001)) {
           lines.push(`${edit.kind === "zoom" ? "Zooms" : "Scales"} ${percent(keyframes[0]!)} → ${percent(keyframes.at(-1)!)}`);
@@ -192,6 +203,25 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       } else if (typeof transform?.scale === "number") {
         if (transform.scale > 1.001 && edit.kind !== "reframe") lines.push(`Zoom to ${percent(transform.scale)}`);
         else if (transform.scale < 0.999) lines.push(`Inset at ${percent(transform.scale)}`);
+      }
+      const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
+      if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) {
+        lines.push(`Rotates ${degrees(rotations[0]!)} → ${degrees(rotations.at(-1)!)}`);
+      } else if (typeof transform?.rotation === "number" && Math.abs(transform.rotation) > 0.1) {
+        lines.push(`Rotated ${degrees(transform.rotation)}`);
+      }
+      const cropAnim = (["cropLeft", "cropRight", "cropTop", "cropBottom"] as const).some(side => {
+        const vals = rawKfs.map(k => k.transform?.[side]).filter((v): v is number => typeof v === "number");
+        return vals.length > 1 && vals.some(v => v !== vals[0]);
+      });
+      if (cropAnim) lines.push("Animated crop");
+      const maskKfs = rawKfs.filter(k => k.mask && typeof k.mask === "object");
+      if (patch.mask === null) {
+        lines.push("Removed mask");
+      } else if ((patch.mask && typeof patch.mask === "object") || maskKfs.length > 0) {
+        const clipMask = clip?.kind === "media" ? clip.mask : undefined;
+        const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
+        lines.push(maskWords(maskObj, maskKfs.length > 1));
       }
       if (typeof patch.volume === "number") lines.push(`${name ? `${name} ` : "Sound "}${gain(patch.volume)}`);
       if ("volumeKeyframes" in patch) {

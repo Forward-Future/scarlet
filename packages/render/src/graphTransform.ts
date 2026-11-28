@@ -1,14 +1,22 @@
 /**
  * Pure filter-graph building blocks: clip placement, timing helpers, color
- * normalization, atempo factoring, and keyframed transform filter chains.
+ * normalization, atempo factoring, keyframed transforms (position, scale,
+ * rotation, crop), custom easing curves, and canvas-space animated masks.
  */
 import {
+  ClipMask as ClipMaskSchema,
   Transform as TransformSchema,
   clipEnd,
+  cubicBezierAt,
+  eased,
+  isExtendedEase,
   parseColor,
 } from "@scarlet/timeline";
 import type {
   Clip,
+  ClipMask,
+  KeyframeEase,
+  MaskShape,
   MediaAsset,
   MediaClip,
   TimeRange,
@@ -117,8 +125,65 @@ export function atempoFactors(speed: number): number[] {
 }
 
 const T = "__T__";
+const DEG_TO_RAD = "0.01745329252";
 
-function easeExpr(ease: TransformKeyframe["ease"], p: string): string {
+interface QuadSeg {
+  a: number;
+  b: number;
+  ya: number;
+  ym: number;
+  yb: number;
+}
+
+/**
+ * Compile CSS-style `cubic-bezier(x1, y1, x2, y2)` into a register-free balanced binary tree of
+ * exact-endpoint quadratic segments over `p` in [0, 1] with max error < 0.0005.
+ */
+function cubicBezierExpr(x1: number, y1: number, x2: number, y2: number, p: string): string {
+  if (x1 === y1 && x2 === y2) return p;
+  const f = (x: number) => cubicBezierAt(x1, y1, x2, y2, x);
+  const segs: QuadSeg[] = [];
+  const subdivide = (a: number, b: number, ya: number, yb: number, depth: number) => {
+    const m = 0.5 * (a + b);
+    const ym = f(m);
+    const A = 4 * ym - 3 * ya - yb;
+    const B = 2 * (ya - 2 * ym + yb);
+    const q1 = ya + 0.25 * A + 0.0625 * B;
+    const q3 = ya + 0.75 * A + 0.5625 * B;
+    const err = Math.max(Math.abs(q1 - f(a + 0.25 * (b - a))), Math.abs(q3 - f(a + 0.75 * (b - a))));
+    if (err > 0.0005 && depth < 4) {
+      subdivide(a, m, ya, ym, depth + 1);
+      subdivide(m, b, ym, yb, depth + 1);
+    } else {
+      segs.push({ a, b, ya, ym, yb });
+    }
+  };
+  subdivide(0, 1, 0, 1, 0);
+
+  const evalSeg = (s: QuadSeg): string => {
+    const h = s.b - s.a;
+    const u = s.a === 0 ? `(${p}/${fnum(h)})` : `((${p}-${fnum(s.a)})/${fnum(h)})`;
+    const A = 4 * s.ym - 3 * s.ya - s.yb;
+    const B = 2 * (s.ya - 2 * s.ym + s.yb);
+    if (Math.abs(B) < 1e-5) {
+      const diff = s.yb - s.ya;
+      if (Math.abs(diff) < 1e-6) return fnum(s.ya);
+      return `(${fnum(s.ya)}${signed(diff)}*${u})`;
+    }
+    return `((${fnum(B)}*${u}${signed(A)})*${u}${signed(s.ya)})`;
+  };
+
+  const buildTree = (lo: number, hi: number): string => {
+    if (lo === hi) return evalSeg(segs[lo]!);
+    const mid = (lo + hi) >> 1;
+    const split = segs[mid]!.b;
+    return `if(lt(${p},${fnum(split)}),${buildTree(lo, mid)},${buildTree(mid + 1, hi)})`;
+  };
+  return buildTree(0, segs.length - 1);
+}
+
+export function easeExpr(ease: KeyframeEase | undefined, p: string): string {
+  if (Array.isArray(ease)) return cubicBezierExpr(ease[0], ease[1], ease[2], ease[3], p);
   switch (ease) {
     case "easeIn":
       return `pow(${p},2)`;
@@ -126,6 +191,18 @@ function easeExpr(ease: TransformKeyframe["ease"], p: string): string {
       return `(1-pow(1-${p},2))`;
     case "easeInOut":
       return `(${p}*${p}*(3-2*${p}))`;
+    case "cubicIn":
+      return `pow(${p},3)`;
+    case "cubicOut":
+      return `(1-pow(1-${p},3))`;
+    case "cubicInOut":
+      return `if(lt(${p},0.5),4*pow(${p},3),1-4*pow(1-${p},3))`;
+    case "expoIn":
+      return `((pow(2,10*${p})-1)/1023)`;
+    case "expoOut":
+      return `(1-(pow(2,10*(1-${p}))-1)/1023)`;
+    case "expoInOut":
+      return `if(lt(${p},0.5),0.5*(pow(2,20*${p})-1)/1023,1-0.5*(pow(2,20*(1-${p}))-1)/1023)`;
     default:
       return p;
   }
@@ -134,7 +211,7 @@ function easeExpr(ease: TransformKeyframe["ease"], p: string): string {
 interface KeyPoint {
   time: number;
   value: number;
-  ease: TransformKeyframe["ease"];
+  ease: KeyframeEase;
 }
 
 /**
@@ -163,46 +240,163 @@ export function keyframeExpr(points: KeyPoint[], tVar: string): string {
   return expr;
 }
 
+export interface AnimatedMask {
+  shape: MaskShape;
+  invert: boolean;
+  /** True when at least one mask parameter changes over time across keyframes. */
+  animated: boolean;
+  progress: string | number;
+  angle: string | number;
+  centerX: string | number;
+  centerY: string | number;
+  radius: string | number;
+  x: string | number;
+  y: string | number;
+  width: string | number;
+  height: string | number;
+  cornerRadius: string | number;
+  feather: string | number;
+}
+
 export interface AnimatedTransform {
   base: Transform;
   /** Expressions in `__T__` (clip-local seconds) or null when static. */
   x: string | null;
   y: string | null;
   scale: string | null;
-  /** Maximum scale reached across base and all keyframes. */
+  rotation: string | null;
+  cropLeft: string | null;
+  cropRight: string | null;
+  cropTop: string | null;
+  cropBottom: string | null;
+  /** Resolved static or animated canvas-space mask, or null when unmasked. */
+  mask: AnimatedMask | null;
+  /** True when any keyframe uses an extended easing preset (expo*, cubic*) or custom cubic-bezier. */
+  usesExtendedEase: boolean;
+  /** Maximum scale reached across base and all keyframes (including cubic-bezier overshoot). */
   maxScale: number;
   /** Every resolved keyframe (or base) pose, for canvas-coverage checks. */
-  poses: Array<{ x: number; y: number; scale: number }>;
+  poses: Array<{ x: number; y: number; scale: number; rotation: number }>;
+}
+
+const TRANSFORM_PROPS = ["x", "y", "scale", "rotation", "cropLeft", "cropRight", "cropTop", "cropBottom"] as const;
+
+function resolveMask(
+  baseMask: ClipMask | undefined,
+  kfs: readonly TransformKeyframe[],
+): AnimatedMask | null {
+  const maskKfs = kfs.filter((k) => k.mask !== undefined);
+  if (!baseMask && !maskKfs.length) return null;
+  const parsed = ClipMaskSchema.parse(baseMask ?? {});
+  const shape = parsed.shape;
+  const defaults = {
+    progress: parsed.progress ?? 1,
+    angle: parsed.angle ?? 0,
+    centerX: parsed.centerX ?? 0.5,
+    centerY: parsed.centerY ?? 0.5,
+    radius: parsed.radius ?? parsed.progress ?? 1,
+    x: parsed.x ?? 0.5,
+    y: parsed.y ?? 0.5,
+    width: parsed.width ?? 1,
+    height: parsed.height ?? 1,
+    cornerRadius: parsed.cornerRadius ?? 0,
+    feather: parsed.feather ?? 0,
+  };
+  let animated = false;
+  const resolveField = (
+    prop: keyof typeof defaults,
+    read: (m: NonNullable<TransformKeyframe["mask"]>) => number | undefined,
+  ): string | number => {
+    if (!maskKfs.length) return defaults[prop];
+    const points: KeyPoint[] = maskKfs.map((k) => ({
+      time: k.time,
+      value: read(k.mask!) ?? defaults[prop],
+      ease: k.ease ?? "linear",
+    }));
+    const first = points[0]!.value;
+    if (points.every((p) => p.value === first)) return first;
+    animated = true;
+    return keyframeExpr(points, T);
+  };
+  return {
+    shape,
+    invert: parsed.invert,
+    progress: resolveField("progress", (m) => m.progress),
+    angle: resolveField("angle", (m) => m.angle),
+    centerX: resolveField("centerX", (m) => m.centerX),
+    centerY: resolveField("centerY", (m) => m.centerY),
+    radius: resolveField("radius", (m) => m.radius ?? (shape === "circle" ? m.progress : undefined)),
+    x: resolveField("x", (m) => m.x),
+    y: resolveField("y", (m) => m.y),
+    width: resolveField("width", (m) => m.width),
+    height: resolveField("height", (m) => m.height),
+    cornerRadius: resolveField("cornerRadius", (m) => m.cornerRadius),
+    feather: resolveField("feather", (m) => m.feather),
+    animated,
+  };
+}
+
+/** Estimate peak scale across segments including any custom cubic-bezier overshoot so working canvas stays sharp. */
+function maxScaleAcross(points: readonly KeyPoint[], fallback: number): number {
+  let hi = 0;
+  for (const p of points) hi = Math.max(hi, p.value);
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if (!Array.isArray(a.ease) || a.value === b.value || b.time <= a.time) continue;
+    for (let s = 1; s < 16; s++) {
+      const v = a.value + (b.value - a.value) * eased(a.ease, s / 16);
+      if (v > hi) hi = v;
+    }
+  }
+  return hi || fallback;
 }
 
 export function resolveTransform(
-  clip: { transform?: Transform; keyframes?: TransformKeyframe[]; id: string },
-  warn: (m: string) => void,
+  clip: { transform?: Transform; mask?: ClipMask; keyframes?: TransformKeyframe[]; id: string },
+  _warn?: (m: string) => void,
 ): AnimatedTransform {
   const base = TransformSchema.parse(clip.transform ?? {});
   const kfs = (clip.keyframes ?? []).slice().sort((a, b) => a.time - b.time);
+  const mask = resolveMask(clip.mask, kfs);
+  const usesExtendedEase = kfs.some((k) => isExtendedEase(k.ease));
   const out: AnimatedTransform = {
     base,
     x: null,
     y: null,
     scale: null,
+    rotation: null,
+    cropLeft: null,
+    cropRight: null,
+    cropTop: null,
+    cropBottom: null,
+    mask,
+    usesExtendedEase,
     maxScale: base.scale,
-    poses: [{ x: base.x, y: base.y, scale: base.scale }],
+    poses: [{ x: base.x, y: base.y, scale: base.scale, rotation: base.rotation }],
   };
   if (!kfs.length) return out;
-  if (kfs.some((k) => ["rotation", "cropLeft", "cropRight", "cropTop", "cropBottom"].some((p) => p in k.transform))) {
-    warn(`clip ${clip.id}: keyframed rotation/crop are not supported; base values used`);
-  }
-  out.poses = kfs.map((k) => ({
-    x: k.transform.x ?? base.x,
-    y: k.transform.y ?? base.y,
-    scale: k.transform.scale ?? base.scale,
+  // Ignore pure mask-only keyframes when resolving transform tracks so an intermediate mask keyframe doesn't snap transform back to base.
+  const tfKfs = kfs.filter((k) => !k.mask || Object.keys(k.transform ?? {}).length > 0);
+  if (!tfKfs.length) return out;
+
+  out.poses = tfKfs.map((k) => ({
+    x: k.transform?.x ?? base.x,
+    y: k.transform?.y ?? base.y,
+    scale: k.transform?.scale ?? base.scale,
+    rotation: k.transform?.rotation ?? base.rotation,
   }));
-  out.maxScale = out.poses.reduce((hi, p) => Math.max(hi, p.scale), 0) || base.scale;
-  for (const prop of ["x", "y", "scale"] as const) {
-    const points: KeyPoint[] = kfs.map((k) => ({
+  const scalePoints: KeyPoint[] = tfKfs.map((k) => ({
+    time: k.time,
+    value: k.transform?.scale ?? base.scale,
+    ease: k.ease ?? "linear",
+  }));
+  out.maxScale = maxScaleAcross(scalePoints, base.scale);
+
+  for (const prop of TRANSFORM_PROPS) {
+    const points: KeyPoint[] = tfKfs.map((k) => ({
       time: k.time,
-      value: k.transform[prop] ?? base[prop],
+      value: k.transform?.[prop] ?? base[prop],
       ease: k.ease ?? "linear",
     }));
     const first = points[0]!.value;
@@ -215,15 +409,48 @@ export function resolveTransform(
   return out;
 }
 
-/** True when x, y or scale actually moves across the clip's keyframes. */
-export function isAnimatedTransform(tf: AnimatedTransform): boolean {
-  return tf.x !== null || tf.y !== null || tf.scale !== null;
+/** True when any crop edge changes over time across keyframes. */
+export function hasAnimatedCrop(tf: AnimatedTransform): boolean {
+  return tf.cropLeft !== null || tf.cropRight !== null || tf.cropTop !== null || tf.cropBottom !== null;
 }
 
-/** Whether a clip has an animated transform (used by both graph building and segment keying). */
-export function hasAnimatedTransform(clip: { transform?: Transform; keyframes?: TransformKeyframe[] }): boolean {
+/** True when x, y, scale, rotation, crop, or mask actually moves across the clip's keyframes. */
+export function isAnimatedTransform(tf: AnimatedTransform): boolean {
+  return (
+    tf.x !== null ||
+    tf.y !== null ||
+    tf.scale !== null ||
+    tf.rotation !== null ||
+    hasAnimatedCrop(tf) ||
+    tf.mask?.animated === true
+  );
+}
+
+/** True when this clip uses canvas-aligned rendering via `smoothTransformStages` (any animation or mask). */
+export function usesCanvasStage(tf: AnimatedTransform): boolean {
+  return isAnimatedTransform(tf) || tf.mask !== null;
+}
+
+/** True when `smoothTransformStages` requires FFmpeg's `perspective` filter (non-identity or animated x/y/scale/rotation). */
+export function needsPerspectiveStage(tf: AnimatedTransform): boolean {
+  return !!(
+    tf.x || tf.y || tf.scale || tf.rotation ||
+    tf.base.x || tf.base.y || tf.base.scale !== 1 || tf.base.rotation
+  );
+}
+
+/** Whether a clip uses any newly supported motion feature (animated rotation/crop, mask, or extended easing). */
+export function usesExtendedMotion(clip: { transform?: Transform; mask?: ClipMask; keyframes?: TransformKeyframe[] }): boolean {
+  if (clip.mask) return true;
   if (!clip.keyframes?.length) return false;
-  return isAnimatedTransform(resolveTransform({ id: "", transform: clip.transform, keyframes: clip.keyframes }, () => {}));
+  const tf = resolveTransform({ id: "", transform: clip.transform, mask: clip.mask, keyframes: clip.keyframes });
+  return tf.rotation !== null || hasAnimatedCrop(tf) || tf.mask !== null || tf.usesExtendedEase;
+}
+
+/** Whether a clip has an animated transform or animated mask (used by both graph building and segment keying). */
+export function hasAnimatedTransform(clip: { transform?: Transform; mask?: ClipMask; keyframes?: TransformKeyframe[] }): boolean {
+  if (!clip.keyframes?.length) return false;
+  return isAnimatedTransform(resolveTransform({ id: "", transform: clip.transform, mask: clip.mask, keyframes: clip.keyframes }));
 }
 
 /** Whether this ffmpeg build has the `perspective` filter used for subpixel-smooth animated transforms. */
@@ -283,6 +510,95 @@ function roundedCornersFilter(cornerRadius: number): string {
   return `geq=lum='p(X,Y)':a='alpha(X,Y)*${coverage}':i=nearest`;
 }
 
+/**
+ * Per-frame subpixel-antialiased crop filter operating in the clip's own image coordinates `(W x H)`.
+ * Trims edges in place (keeping picture steady) and optionally rounds the corners of the dynamic cropped rectangle.
+ */
+export function animatedCropFilter(tf: AnimatedTransform, tVar = "T"): string {
+  const cL = tf.cropLeft ? `clip(${tf.cropLeft.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropLeft);
+  const cR = tf.cropRight ? `clip(${tf.cropRight.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropRight);
+  const cT = tf.cropTop ? `clip(${tf.cropTop.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropTop);
+  const cB = tf.cropBottom ? `clip(${tf.cropBottom.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropBottom);
+  const setup = `st(0,W*(${cL}));st(1,W*(1-(${cR})));st(2,H*(${cT}));st(3,H*(1-(${cB})))`;
+  const cr = tf.base.cornerRadius ?? 0;
+  let cov: string;
+  if (cr > 0) {
+    cov =
+      `${setup};st(4,min(X+0.5-ld(0),ld(1)-(X+0.5)));st(5,min(Y+0.5-ld(2),ld(3)-(Y+0.5)));` +
+      `st(6,min(max(0,ld(1)-ld(0)),max(0,ld(3)-ld(2)))*${fnum(cr)});` +
+      `if(gt(ld(1),ld(0))*gt(ld(3),ld(2)),if(lt(ld(4),ld(6))*lt(ld(5),ld(6)),clip(ld(6)+0.5-hypot(ld(6)-ld(4),ld(6)-ld(5)),0,1),clip(ld(4),0,1)*clip(ld(5),0,1)),0)`;
+  } else {
+    cov =
+      `${setup};if(gt(ld(1),ld(0))*gt(ld(3),ld(2)),` +
+      `clip(X+0.5-ld(0),0,1)*clip(ld(1)-(X+0.5),0,1)*clip(Y+0.5-ld(2),0,1)*clip(ld(3)-(Y+0.5),0,1),0)`;
+  }
+  return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${cov})':i=nearest`;
+}
+
+/**
+ * Canvas-space alpha mask filter (`W x H` frame) for linear/diagonal split-screen wipes,
+ * circular iris reveals/spotlights, and rounded rectangular window masks.
+ */
+export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
+  const numOrExpr = (v: string | number, clamp?: [number, number]): string => {
+    if (typeof v === "number") return fnum(clamp ? Math.min(clamp[1], Math.max(clamp[0], v)) : v);
+    const expr = v.replaceAll(T, tVar);
+    return clamp ? `clip(${expr},${fnum(clamp[0])},${fnum(clamp[1])})` : `(${expr})`;
+  };
+  const wrapInvert = (covExpr: string) => (mask.invert ? `(1-(${covExpr}))` : covExpr);
+
+  if (mask.shape === "linear") {
+    const prog = numOrExpr(mask.progress, [0, 1]);
+    const feather = numOrExpr(mask.feather, [0, 0.5]);
+    let setup: string;
+    let proj: string;
+    if (typeof mask.angle === "number") {
+      const rad = (mask.angle * Math.PI) / 180;
+      const cosA = fnum(Math.cos(rad), 8);
+      const sinA = fnum(Math.sin(rad), 8);
+      const absCos = fnum(Math.abs(Math.cos(rad)), 8);
+      const absSin = fnum(Math.abs(Math.sin(rad)), 8);
+      setup = `st(0,0.5*W*${absCos}+0.5*H*${absSin});st(1,max(1,(${feather})*2*ld(0)));st(2,(${prog})*(2*ld(0)+ld(1))-ld(0)-0.5*ld(1))`;
+      proj = `((X+0.5-0.5*W)*${cosA}+(Y+0.5-0.5*H)*${sinA})`;
+    } else {
+      const rad = `((${mask.angle.replaceAll(T, tVar)})*${DEG_TO_RAD})`;
+      setup =
+        `st(3,cos(${rad}));st(4,sin(${rad}));st(0,0.5*W*abs(ld(3))+0.5*H*abs(ld(4)));` +
+        `st(1,max(1,(${feather})*2*ld(0)));st(2,(${prog})*(2*ld(0)+ld(1))-ld(0)-0.5*ld(1))`;
+      proj = `((X+0.5-0.5*W)*ld(3)+(Y+0.5-0.5*H)*ld(4))`;
+    }
+    const cov = wrapInvert(`clip((ld(2)-${proj})/ld(1)+0.5,0,1)`);
+    return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+  }
+
+  if (mask.shape === "circle") {
+    const cx = numOrExpr(mask.centerX);
+    const cy = numOrExpr(mask.centerY);
+    const rad = numOrExpr(mask.radius, [0, 2]);
+    const feather = numOrExpr(mask.feather, [0, 0.5]);
+    const setup =
+      `st(0,0.5*hypot(W,H));st(1,max(1,(${feather})*ld(0)));st(2,${rad});` +
+      `st(3,ld(2)*(ld(0)+ld(1))-0.5*ld(1))`;
+    const dist = `hypot(X+0.5-W*(${cx}),Y+0.5-H*(${cy}))`;
+    const cov = wrapInvert(`if(lte(ld(2),0),0,clip((ld(3)-${dist})/ld(1)+0.5,0,1))`);
+    return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+  }
+
+  // shape === "rect"
+  const rx = numOrExpr(mask.x);
+  const ry = numOrExpr(mask.y);
+  const rw = numOrExpr(mask.width, [0, 2]);
+  const rh = numOrExpr(mask.height, [0, 2]);
+  const cr = numOrExpr(mask.cornerRadius, [0, 0.5]);
+  const feather = numOrExpr(mask.feather, [0, 0.5]);
+  const setup =
+    `st(0,0.5*W*(${rw}));st(1,0.5*H*(${rh}));st(2,min(ld(0),ld(1))*2*(${cr}));` +
+    `st(3,abs(X+0.5-W*(${rx}))-(ld(0)-ld(2)));st(4,abs(Y+0.5-H*(${ry}))-(ld(1)-ld(2)));` +
+    `st(5,hypot(max(ld(3),0),max(ld(4),0))+min(max(ld(3),ld(4)),0)-ld(2));st(6,max(1,(${feather})*min(W,H)))`;
+  const cov = wrapInvert(`if(lte(min(ld(0),ld(1)),0),0,clip(-ld(5)/ld(6)+0.5,0,1))`);
+  return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+}
+
 export interface SmoothTransformContext {
   fps: number;
   /** Clip-local time in seconds at `perspective`'s first frame (`on = 1`). */
@@ -294,14 +610,16 @@ export interface SmoothTransformContext {
 export interface SmoothTransformStages {
   /** Static per-image preparation (crop, pre-scale, optional corner radius & transparent pad). For stills, runs once before looping. */
   prepare: string[];
-  /** Per-frame subpixel transform (`perspective`, optional crop/post-scale/unpremultiply, `format=yuva420p`). */
+  /** Per-frame subpixel transform (`animatedCrop`, `perspective`, optional crop/post-scale/unpremultiply, `mask`, `format=yuva420p`). */
   animate: string[];
 }
 
 /**
- * Subpixel-accurate animated transform pipeline using FFmpeg's `perspective` filter with cubic interpolation.
- * Replaces integer-quantized `scale:eval=frame` + integer `overlay` positioning so slow zooms and pans never
- * stair-step or wobble, while keeping exact Scarlet contain-fit / normalized-offset / rotation / cornerRadius geometry.
+ * Subpixel-accurate canvas-aligned transform & mask pipeline.
+ * - Uses FFmpeg's `perspective` filter with cubic interpolation for smooth animated/transformed x, y, scale, and rotation
+ *   so slow zooms, pans, and rotations never stair-step or wobble.
+ * - Supports per-frame subpixel-antialiased crop (`cropLeft/Right/Top/Bottom`) and canvas-space masks (`linear`/`circle`/`rect`).
+ * - Skips `perspective` entirely when x/y/scale/rotation are all identity (e.g. mask-only or crop-only animations).
  *
  * Output is always a full canvas-sized (`W x H`) `yuva420p` layer ready to overlay at `(0, 0)`.
  */
@@ -312,11 +630,44 @@ export function smoothTransformStages(
   ctx: SmoothTransformContext,
 ): SmoothTransformStages {
   const { base } = tf;
+  const animCrop = hasAnimatedCrop(tf);
+  const usePerspective = needsPerspectiveStage(tf);
   const prepare: string[] = [];
   const cropW = Math.max(0.01, 1 - base.cropLeft - base.cropRight);
   const cropH = Math.max(0.01, 1 - base.cropTop - base.cropBottom);
-  const hasCrop = !!(base.cropLeft || base.cropRight || base.cropTop || base.cropBottom);
-  if (hasCrop) {
+  const hasStaticCrop = !animCrop && !!(base.cropLeft || base.cropRight || base.cropTop || base.cropBottom);
+
+  // Fast path: identity x/y/scale/rotation with animated crop and/or mask — no `perspective` resampling needed.
+  if (!usePerspective) {
+    if (hasStaticCrop) {
+      prepare.push(
+        `crop=w='trunc(iw*${fnum(cropW)})':h='trunc(ih*${fnum(cropH)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
+      );
+    }
+    const fit = `min(${W}/(iw*sar),${H}/ih)`;
+    prepare.push(
+      `scale=w='max(2,trunc(iw*sar*${fit}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}/2+1e-9)*2)':flags=bicubic`,
+      "format=yuva420p",
+    );
+    const animate: string[] = [];
+    if (animCrop) {
+      animate.push(
+        animatedCropFilter(tf),
+        `pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
+      );
+      if (tf.mask) animate.push(maskFilter(tf.mask));
+    } else {
+      if (base.cornerRadius) prepare.push(roundedCornersFilter(base.cornerRadius));
+      prepare.push(`pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`);
+      if (tf.mask) {
+        if (tf.mask.animated) animate.push(maskFilter(tf.mask));
+        else prepare.push(maskFilter(tf.mask));
+      }
+    }
+    return { prepare, animate };
+  }
+
+  if (hasStaticCrop) {
     prepare.push(
       `crop=w='trunc(iw*${fnum(cropW)})':h='trunc(ih*${fnum(cropH)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
     );
@@ -324,8 +675,8 @@ export function smoothTransformStages(
   const croppedSource = ctx.source?.width && ctx.source?.height
     ? {
       // Displayed width, as the fit below sees it.
-      width: Math.max(1, Math.trunc(ctx.source.width * (hasCrop ? cropW : 1))) * (ctx.source.sar ?? 1),
-      height: Math.max(1, Math.trunc(ctx.source.height * (hasCrop ? cropH : 1))),
+      width: Math.max(1, Math.trunc(ctx.source.width * (hasStaticCrop ? cropW : 1))) * (ctx.source.sar ?? 1),
+      height: Math.max(1, Math.trunc(ctx.source.height * (hasStaticCrop ? cropH : 1))),
     }
     : undefined;
   const { width: Wp, height: Hp, sRel } = smoothWorkingSize(W, H, tf.maxScale, croppedSource);
@@ -338,6 +689,8 @@ export function smoothTransformStages(
     ctx.source?.hasAlpha === false &&
     !base.cornerRadius &&
     !base.rotation &&
+    !tf.rotation &&
+    !animCrop &&
     sRel === 1 &&
     croppedSource
   ) {
@@ -349,6 +702,7 @@ export function smoothTransformStages(
       const fhFrac = (croppedSource.height * fitP) / Hp;
       opaqueFullCanvas = tf.poses.every(
         (pose) =>
+          !pose.rotation &&
           0.5 * fwFrac * pose.scale - Math.abs(pose.x) >= 0.5 - 1e-6 &&
           0.5 * fhFrac * pose.scale - Math.abs(pose.y) >= 0.5 - 1e-6,
       );
@@ -365,8 +719,20 @@ export function smoothTransformStages(
   const B = opaqueFullCanvas ? 0 : 2;
   const PW = Wp + 2 * B;
   const PH = Hp + 2 * B;
+  const animate: string[] = [];
+
   if (opaqueFullCanvas) {
     prepare.push("format=yuva420p");
+  } else if (animCrop) {
+    // Animated crop runs per frame on the clip's own fitted dimensions (before padding & perspective) so
+    // the cropped window stays locked to the image and moves/scales/rotates smoothly with zero halos.
+    prepare.push("format=yuva420p");
+    animate.push(
+      animatedCropFilter(tf),
+      "format=gbrap",
+      `pad=w=${PW}:h=${PH}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
+      "premultiply=inplace=1",
+    );
   } else {
     if (base.cornerRadius) {
       prepare.push("format=yuva420p", roundedCornersFilter(base.cornerRadius));
@@ -389,6 +755,7 @@ export function smoothTransformStages(
     : fnum(Math.max(0.001, base.scale));
   const txExpr = tf.x ? `(${tf.x.replaceAll(T, tExpr)})` : null;
   const tyExpr = tf.y ? `(${tf.y.replaceAll(T, tExpr)})` : null;
+  const rotExpr = tf.rotation ? `((${tf.rotation.replaceAll(T, tExpr)})*${DEG_TO_RAD})` : null;
   const halfW = PW / 2, halfH = PH / 2;
   const pxL = txExpr ? `(-${fnum(halfW)}-(${txExpr})*${Wp})` : fnum(-halfW - base.x * Wp);
   const pxR = txExpr ? `(${fnum(halfW)}-(${txExpr})*${Wp})` : fnum(halfW - base.x * Wp);
@@ -398,7 +765,10 @@ export function smoothTransformStages(
 
   const corner = (px: string, py: string): [string, string] => {
     let rx = px, ry = py;
-    if (base.rotation) {
+    if (rotExpr) {
+      rx = `((${px})*cos(${rotExpr})+(${py})*sin(${rotExpr}))`;
+      ry = `(-(${px})*sin(${rotExpr})+(${py})*cos(${rotExpr}))`;
+    } else if (base.rotation) {
       const a = (base.rotation * Math.PI) / 180;
       const c = fnum(Math.cos(a), 8), s = fnum(Math.sin(a), 8);
       rx = `((${px})*${c}+(${py})*${s})`;
@@ -414,23 +784,25 @@ export function smoothTransformStages(
   const [x2, y2] = corner(pxL, pyB);
   const [x3, y3] = corner(pxR, pyB);
 
-  const animate: string[] = [
+  animate.push(
     `perspective=x0='${x0}':y0='${y0}':x1='${x1}':y1='${y1}':x2='${x2}':y2='${y2}':x3='${x3}':y3='${y3}':interpolation=cubic:sense=source:eval=frame`,
-  ];
+  );
   if (B > 0) animate.push(`crop=${Wp}:${Hp}:${B}:${B}`);
   if (Wp !== W || Hp !== H) animate.push(`scale=${W}:${H}:flags=bicubic`);
   if (!opaqueFullCanvas) animate.push("unpremultiply=inplace=1", "format=yuva420p");
+  if (tf.mask) animate.push(maskFilter(tf.mask));
   return { prepare, animate };
 }
 
 /**
- * crop → scale (contain-fit × scale) → round corners → rotate, as filter strings.
+ * crop → scale (contain-fit × scale) → round corners → rotate (→ mask when fallback lacks perspective), as filter strings.
  * With `round`, a layer known to be opaque at its corners' step, of one size throughout, works out its corners once.
  */
 export function transformChain(tf: AnimatedTransform, W: number, H: number, round?: { opaque: boolean; name: () => string }): string[] {
   const { base } = tf;
+  const animCrop = hasAnimatedCrop(tf);
   const chain: string[] = [];
-  if (base.cropLeft || base.cropRight || base.cropTop || base.cropBottom) {
+  if (!animCrop && (base.cropLeft || base.cropRight || base.cropTop || base.cropBottom)) {
     const w = Math.max(0.01, 1 - base.cropLeft - base.cropRight);
     const h = Math.max(0.01, 1 - base.cropTop - base.cropBottom);
     chain.push(
@@ -446,7 +818,9 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
     `scale=w='max(2,trunc(iw*sar*${fit}*${s}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}*${s}/2+1e-9)*2)'${eval_}:flags=bicubic`,
   );
   chain.push("format=yuva420p");
-  if (base.cornerRadius) {
+  if (animCrop) {
+    chain.push(animatedCropFilter(tf));
+  } else if (base.cornerRadius) {
     const corners = roundedCornersFilter(base.cornerRadius);
     if (round?.opaque && !tf.scale) {
       // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
@@ -456,9 +830,15 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
       chain.push(`split[${name}a][${name}b];[${name}b]trim=end_frame=1,${corners},alphaextract[${name}m];[${name}a][${name}m]alphamerge`);
     } else chain.push(corners);
   }
-  if (base.rotation) {
+  if (tf.rotation) {
+    const a = `((${tf.rotation.replaceAll(T, "t")})*PI/180)`;
+    chain.push(`rotate=a='${a}':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=none`);
+  } else if (base.rotation) {
     const a = `${fnum(base.rotation)}*PI/180`;
     chain.push(`rotate=a=${a}:ow='rotw(${a})':oh='roth(${a})':c=none`);
+  }
+  if (tf.mask) {
+    chain.push(maskFilter(tf.mask));
   }
   return chain;
 }

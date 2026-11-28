@@ -81,7 +81,7 @@ function fittedSize(iw: number, ih: number, W: number, H: number, scale: number)
  */
 function coversCanvas(clip: Clip, p: Placement, media: Map<string, MediaAsset>, W: number, H: number, picture?: ProbeResult): boolean {
   if (clip.kind !== "media" && clip.kind !== "color") return false;
-  if (clip.opacity < 1 || (clip.kind === "media" && clip.keyframes?.length)) return false;
+  if (clip.opacity < 1 || clip.mask || (clip.kind === "media" && clip.keyframes?.length)) return false;
   const tf = TransformSchema.parse(clip.transform ?? {});
   if (tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom || tf.cornerRadius || tf.x || tf.y) return false;
   if (clip.kind === "color") {
@@ -140,7 +140,7 @@ export function directExportPicture(clip: MediaClip, p: Placement, asset: MediaA
   if (asset.kind !== "video" || asset.hasAlpha !== false || asset.fps !== fps || clip.speed !== 1 || clip.opacity !== 1 ||
       clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut || clip.effects.some(e => e.enabled && effectKind(e.type) !== "audio") ||
       p.pos !== 0 || Math.abs(p.vis - duration) > 1e-7) return false;
-  if (clip.transform) return false;
+  if (clip.transform || clip.mask) return false;
   if (!probe || !matchesCanvasFormat(probe) || probe.width !== width || probe.height !== height || probe.videoStreamCount !== 1 ||
       probe.videoCodec !== "h264" || probe.videoCodecTag !== "avc1" || !probe.formatName?.split(",").includes("mov") ||
       probe.previewClock?.startPts !== 0 || probe.videoStart !== 0 || probe.fps !== fps || !probe.videoTimeBase ||

@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { MediaAsset, MediaClip } from "@scarlet/timeline";
 import {
+  animatedCropFilter,
+  easeExpr,
+  hasAnimatedCrop,
   hasAnimatedTransform,
+  maskFilter,
+  needsPerspectiveStage,
   proxyHeightForClip,
   resolveTransform,
   smoothTransformStages,
   smoothWorkingSize,
+  usesExtendedMotion,
 } from "./graphTransform.js";
 
 it("asks for a full-size picture, not a negative one, when a clip's crops add up past the whole frame", () => {
@@ -133,5 +139,70 @@ describe("smooth animated transforms", () => {
       expect(stages.animate, c.name).toContain("unpremultiply=inplace=1");
       expect(stages.animate.at(-1), c.name).toBe("format=yuva420p");
     }
+  });
+
+  it("resolves keyframed rotation, animated crop, animated masks, and custom easing without warnings", () => {
+    const warnings: string[] = [];
+    const tf = resolveTransform({
+      id: "hero",
+      mask: { shape: "linear", angle: 15, feather: 0.02, invert: false },
+      keyframes: [
+        { time: 0, transform: { rotation: -6, cropRight: 0.5 }, mask: { progress: 0 }, ease: "expoOut" },
+        { time: 1, transform: { rotation: 0, cropRight: 0 }, mask: { progress: 1 }, ease: [0.16, 1, 0.3, 1] },
+      ],
+    }, (m) => warnings.push(m));
+    expect(warnings).toEqual([]);
+    expect(tf.rotation).not.toBeNull();
+    expect(tf.cropRight).not.toBeNull();
+    expect(hasAnimatedCrop(tf)).toBe(true);
+    expect(tf.mask?.animated).toBe(true);
+    expect(tf.usesExtendedEase).toBe(true);
+    expect(usesExtendedMotion({
+      mask: { shape: "linear", angle: 15, feather: 0.02, invert: false },
+      keyframes: [
+        { time: 0, transform: { rotation: -6, cropRight: 0.5 }, mask: { progress: 0 }, ease: "expoOut" },
+        { time: 1, transform: { rotation: 0, cropRight: 0 }, mask: { progress: 1 }, ease: [0.16, 1, 0.3, 1] },
+      ],
+    })).toBe(true);
+
+    const stages = smoothTransformStages(tf, 960, 540, { fps: 30, startTime: 0, source: { width: 1920, height: 1080, hasAlpha: false } });
+    // Animated crop runs per frame before premultiply & perspective, and canvas mask runs after unpremultiply.
+    expect(stages.animate[0]).toBe(animatedCropFilter(tf));
+    expect(stages.animate.some((f) => f.startsWith("perspective=") && f.includes("cos(") && f.includes("sin("))).toBe(true);
+    expect(stages.animate.at(-1)).toBe(maskFilter(tf.mask!));
+  });
+
+  it("skips perspective for mask-only or crop-only animations and prepares static masks once", () => {
+    const staticMask = resolveTransform({
+      id: "split",
+      mask: { shape: "linear", angle: 0, progress: 0.5, feather: 0, invert: false },
+    });
+    expect(needsPerspectiveStage(staticMask)).toBe(false);
+    const staticStages = smoothTransformStages(staticMask, 960, 540, { fps: 30, startTime: 0 });
+    expect(staticStages.prepare.some((f) => f.startsWith("geq="))).toBe(true);
+    expect(staticStages.animate).toEqual([]);
+
+    const animMask = resolveTransform({
+      id: "iris",
+      mask: { shape: "circle", centerX: 0.5, centerY: 0.5, feather: 0.02, invert: false },
+      keyframes: [
+        { time: 0, transform: {}, mask: { progress: 0 }, ease: "expoOut" },
+        { time: 0.8, transform: {}, mask: { progress: 1 }, ease: "linear" },
+      ],
+    });
+    expect(needsPerspectiveStage(animMask)).toBe(false);
+    expect(animMask.mask?.animated).toBe(true);
+    const animStages = smoothTransformStages(animMask, 960, 540, { fps: 30, startTime: 0 });
+    expect(animStages.animate).toHaveLength(1);
+    expect(animStages.animate[0]).toContain("hypot(");
+  });
+
+  it("compiles expo, cubic, and custom cubic-bezier easing expressions without registers", () => {
+    expect(easeExpr("expoOut", "p")).toContain("pow(2,10*(1-p))");
+    expect(easeExpr("cubicInOut", "p")).toContain("pow(p,3)");
+    const bez = easeExpr([0.16, 1, 0.3, 1], "p");
+    expect(bez).toContain("if(lt(p,");
+    expect(bez).not.toContain("st(");
+    expect(easeExpr([0.25, 0.25, 0.75, 0.75], "p")).toBe("p");
   });
 });

@@ -162,6 +162,50 @@ describe("editDetail", () => {
       .toBe("1.5× speed");
   });
 
+  it("names animated rotation, animated crop, and split-screen or circular masks", () => {
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: { keyframes: [{ time: 0, transform: { rotation: 0 }, ease: "expoOut" }, { time: 1, transform: { rotation: 12 }, ease: "linear" }] },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Rotates 0° → 12°");
+
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: { keyframes: [{ time: 0, transform: { cropRight: 1 }, ease: "expoOut" }, { time: 1, transform: { cropRight: 0 }, ease: "linear" }] },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Animated crop");
+
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: {
+        mask: { shape: "linear", angle: 0 },
+        keyframes: [{ time: 0, mask: { progress: 0 }, ease: "expoOut" }, { time: 1, mask: { progress: 0.5 }, ease: "linear" }],
+      },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Split-screen reveal");
+
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: {
+        mask: { shape: "linear", angle: 45 },
+        keyframes: [{ time: 0, mask: { progress: 0 }, ease: "expoOut" }, { time: 1, mask: { progress: 1 }, ease: "linear" }],
+      },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Diagonal reveal");
+
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: { mask: { shape: "circle", radius: 0.4 } },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Circular mask");
+
+    expect(editDetail(change([{
+      op: "updateClip",
+      clipId: "clp_main",
+      patch: { mask: null },
+    }]), { kind: "reframe", range: at }, { timeline, media })).toBe("Removed mask");
+  });
+
   it("says nothing for a cut, a mix, or steps it can't name", () => {
     const ops = [{ op: "rippleDelete", start: 10, end: 12 }];
     expect(editDetail(change(ops), { kind: "cut", range: at }, { timeline, media })).toBeUndefined();
