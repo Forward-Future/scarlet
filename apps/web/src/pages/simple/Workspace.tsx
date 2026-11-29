@@ -3017,7 +3017,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
    */
   const waitsOnEditor = (task: Task) => {
     const wait = waitFor(task);
-    return wait?.kind === "review" ? "Waits for your calls" : wait?.kind === "question" ? "Waits for your answer" : undefined;
+    return wait?.kind === "review" ? "Waits for your calls" : wait?.kind === "question" ? "Answer Scarlet first" : undefined;
   };
 
   const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches);
@@ -3166,6 +3166,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const queueHint = !editingPaused && queued[0] ? waitHint(queued[0]) : undefined;
   const queueWaitsOn = !editingPaused && queued[0] ? waitsOnEditor(queued[0]) : undefined;
   const nextQueuedId = !editingPaused && queued[0] && !queueWaitsOn ? queued[0].id : undefined;
+  // The request whose question holds the queue. In the new layout that question is on the message box only while the
+  // box answers it, so "Answer Scarlet first" under the next request leads to it, as Answer on its request does.
+  const queueAsked = useMemo(() => {
+    const wait = !editingPaused && queued[0] ? waitOf(queued[0]) : undefined;
+    if (wait?.kind !== "question") return undefined;
+    return threads.find(t => t.question?.id === wait.task.id) ?? threads.find(t => !!t.question && t.tasks.some(x => x.id === wait.task.id));
+  }, [editingPaused, queued, waitOf, threads]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until
   // this version of the video is exported (the editor approved it on 2026-11-23).
@@ -3368,6 +3375,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const resumeRunWith = resumeRunChoice(tasks, effective);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
   const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
+      onWaits={queueAsked ? () => replyToThread(queueAsked) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}

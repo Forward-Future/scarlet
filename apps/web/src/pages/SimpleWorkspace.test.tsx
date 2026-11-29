@@ -5531,7 +5531,7 @@ it.each([
   expect(container.querySelector(".simple-review-dock .simple-pass-need")?.getAttribute("title")).toBe("7 unreviewed (3 need you)");
   // Scarlet's question in another request holds it next: the row says so, with no mark, since an answer isn't theirs to waive.
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_waiting" ? { ...t, state: "waiting_for_user" as const, question: "Purple or white?" } : t) }));
-  expect(row()).toEqual(["Waits for your answer", true, undefined]);
+  expect(row()).toEqual(["Answer Scarlet first", true, undefined]);
   expect(startBeforeCalls).toHaveBeenCalledOnce();
 });
 
@@ -12458,12 +12458,12 @@ it("keeps a redo the engine holds in the tray, which says what it waits for, and
 });
 
 it("lets the tag and the words on the tray's line give way together, so beside what the request waits for the words keep a share and the controls stay in", async () => {
-  // "Waits for your answer" (about 126px), "Cut at 1:02:07" (91px), "3 queued" (55px), the chevron and the gaps take about
+  // "Answer Scarlet first" (about 126px), "Cut at 1:02:07" (91px), "3 queued" (55px), the chevron and the gaps take about
   // 326px, nearly all of the 335px a tray has at the chat's usual 380px, and more than its 275px at the 320px least.
   const items = [{ id: "a", text: "Make it shorter, and keep the laugh.", target: "Cut at 1:02:07" }, { id: "b", text: "Add a lower third." }, { id: "c", text: "Fade the outro." }];
   await withSimpleSheet(async () => {
     for (const queued of [items, items.slice(0, 1)]) {
-      await act(async () => root.render(<QueueTray items={queued} waits="Waits for your answer" onRemove={() => {}} onReword={() => {}} />));
+      await act(async () => root.render(<QueueTray items={queued} waits="Answer Scarlet first" onRemove={() => {}} onReword={() => {}} />));
       const line = container.querySelector<HTMLElement>(".queue-head, .queue-row")!;
       // The tag and the words share what is left, each cut short with an ellipsis. What the request waits for and the
       // line's controls keep their size, so the line never runs out of the tray.

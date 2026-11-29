@@ -28,12 +28,17 @@ export interface QueuedRequest {
  * pencil, or a click on its words, hands them to the message box to change, and × takes it out of the queue; both show
  * while the pointer is on it. The request the calls hold back has a play mark before them, "Start now, before your
  * calls". While editing is paused with nothing under way, the last line says "Editing paused" with Resume.
+ * "Answer Scarlet first" is pressed to answer (`onWaits`): the question it waits for is on the message box only while
+ * the box answers it, so with the box on an open edit these words were all that said a question waited, and the way to
+ * it (an editor was stuck there on 2026-11-29).
  * The same request asked in a row about different spots (Add pressed on several to-dos) is one bubble, tagged by its
  * first spots and how many more ("Edit at 8:53, 9:26 +11"); a press on the tag shows each, with Show as one under them,
  * and its × takes them all out of the queue (the editor asked for it on 2026-11-26).
  */
-export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue }: {
+export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue }: {
   projectId?: string; items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
+  /** Go to what the first request waits for: the question Scarlet asked. Given only while that is what holds it. */
+  onWaits?(): void;
   onStart?(id: string): void; paused?: boolean; onContinue?(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
@@ -55,7 +60,8 @@ export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove
     const editing = rewording === item.id;
     const reword = onReword && !item.fixed ? () => onReword(item.id) : undefined;
     const marker = isPaused ? null
-      : first && waits ? <span className="queue-next is-waiting">{waits}</span>
+      : first && waits ? onWaits ? <button type="button" className="queue-next is-waiting queue-waits-go" title="Answer Scarlet’s question" onClick={onWaits}>{waits}</button>
+        : <span className="queue-next is-waiting">{waits}</span>
       : <span className="queue-next">{first ? "Up next" : "Queued"}</span>;
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
       {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
