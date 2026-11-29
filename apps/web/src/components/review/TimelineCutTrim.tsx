@@ -331,9 +331,14 @@ export function useCutTrim({
     );
   }
 
+  const precise = live?.precise !== undefined
+    ? { time: live.at, at: Math.max(0, Math.min(100, percent(live.at))) }
+    : undefined;
+
   return {
     layer,
     liveBand: live?.range,
     active: !!live,
+    precise,
   };
 }
