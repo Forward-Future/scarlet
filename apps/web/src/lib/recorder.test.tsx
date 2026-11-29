@@ -7,7 +7,7 @@ import { MicButton } from "../components/agent/MicButton";
 import { ProjectLayout } from "../components/shell/ProjectLayout";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { MAX_RECORD_SECONDS, useRecorder } from "./recorder";
+import { useRecorder } from "./recorder";
 
 let root: Root | undefined;
 let grant: (stream: MediaStream) => void;
@@ -146,7 +146,7 @@ it("says the recording failed and sends nothing when the recorder breaks part-wa
   await act(async () => host.unmount());
 });
 
-it("stops by itself at the longest recording it takes, and hands that over", async () => {
+it("keeps recording past two minutes until stopped, and stops the clock when done", async () => {
   vi.useFakeTimers();
   const lines: string[] = [];
   startAppLog(batch => lines.push(...batch));
@@ -155,11 +155,15 @@ it("stops by itself at the longest recording it takes, and hands that over", asy
     await act(async () => { vi.advanceTimersByTime(30_000); });
     expect(recorder.elapsed).toBeCloseTo(30, 0);
     expect(heard).not.toHaveBeenCalled();
-    await act(async () => { vi.advanceTimersByTime((MAX_RECORD_SECONDS - 30) * 1000); });
+    await act(async () => { vi.advanceTimersByTime(150_000); });
+    expect(recorder.state).toBe("recording");
+    expect(recorder.elapsed).toBeCloseTo(180, 0);
+    expect(heard).not.toHaveBeenCalled();
+    await act(async () => recorder.stop());
     expect(heard).toHaveBeenCalledOnce();
-    expect(heard.mock.calls[0]![0].seconds).toBeCloseTo(MAX_RECORD_SECONDS, 0);
+    expect(heard.mock.calls[0]![0].seconds).toBeCloseTo(180, 0);
     flushAppLog();
-    expect(lines.at(-1)).toMatch(/^\[voice\] .* stop reason=cap seconds=120(\.\d+)? bytes=5$/);
+    expect(lines.at(-1)).toMatch(/^\[voice\] .* stop reason=send seconds=180(\.\d+)? bytes=5$/);
     expect(recorder).toMatchObject({ state: "idle", elapsed: 0 });
     // The clock stopped with it.
     await act(async () => { vi.advanceTimersByTime(5000); });
@@ -167,6 +171,36 @@ it("stops by itself at the longest recording it takes, and hands that over", asy
     await act(async () => host.unmount());
   } finally {
     stopAppLog();
+    vi.useRealTimers();
+  }
+});
+
+it("shows elapsed recording time without a two-minute cap, including past two minutes and an hour", async () => {
+  vi.useFakeTimers();
+  try {
+    let nowMs = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const el = document.createElement("div");
+    const host = createRoot(el);
+    await act(async () => host.render(<MemoryRouter><MicButton onResult={result} /></MemoryRouter>));
+    const button = () => el.querySelector<HTMLButtonElement>("button")!;
+    const timer = () => el.querySelector("[aria-live='polite']")?.textContent?.trim();
+    await act(async () => { button().click(); });
+    await act(async () => { grant(stream); });
+    expect(timer()).toBe("0:00");
+    nowMs = 1000 + 125_000;
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(timer()).toBe("2:05");
+    expect(timer()).not.toContain("/ 2:00");
+    expect(result).not.toHaveBeenCalled();
+    nowMs = 1000 + 3_605_000;
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(timer()).toBe("1:00:05");
+    await act(async () => { button().click(); });
+    expect(result).toHaveBeenCalledOnce();
+    expect(result.mock.calls[0]![0].seconds).toBeCloseTo(3_605, 0);
+    await act(async () => host.unmount());
+  } finally {
     vi.useRealTimers();
   }
 });

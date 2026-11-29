@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { appLog } from "../../lib/appLog";
-import { MAX_RECORD_SECONDS, useRecorder, type RecorderResult } from "../../lib/recorder";
+import { clock } from "../../lib/format";
+import { useRecorder, type RecorderResult } from "../../lib/recorder";
 import { isComposing } from "../../lib/hotkeys";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
@@ -30,10 +31,9 @@ if (typeof window !== "undefined") {
 /**
  * Mic toggle. Click toggles recording; holding V (uiStore.voiceHold) records
  * push-to-talk style when `followHold` is set. Shows a red dot and elapsed
- * time while recording and auto-stops at the 2 minute cap. A press on the red
- * button, letting go of V and the cap all send what was said, or with `review`
- * stop it so the words wait in the message box. Esc throws the
- * recording away instead, and that press does nothing else.
+ * time while recording. A press on the red button or letting go of V sends
+ * what was said, or with `review` stops it so the words wait in the message
+ * box. Esc throws the recording away instead, and that press does nothing else.
  */
 export function MicButton({ onResult, onStart, onRecording, onError, disabled, disabledReason, followHold = false, review = false, label = "Record a voice note" }: { onResult: (r: RecorderResult) => void; onStart?(): void; onRecording?(on: boolean): void; onError?(message: string): void; disabled?: boolean; disabledReason?: string; followHold?: boolean; review?: boolean; label?: string }) {
   const rec = useRecorder(onResult);
@@ -135,8 +135,7 @@ export function MicButton({ onResult, onStart, onRecording, onError, disabled, d
         <>
           <span className="inline-flex items-center gap-1.5 text-[12px] tnum" aria-live="polite">
             <span className="size-2 rounded-full bg-bad pulse" aria-hidden />
-            {Math.floor(rec.elapsed / 60)}:{String(Math.floor(rec.elapsed % 60)).padStart(2, "0")}
-            <span className="text-dim">/ {MAX_RECORD_SECONDS / 60}:00</span>
+            {clock(rec.elapsed)}
           </span>
           <button
             type="button"
