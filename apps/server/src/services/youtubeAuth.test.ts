@@ -696,6 +696,8 @@ it("on Windows, keeps the engine running when the sign-in times out and its file
   const app = makeApp();
   app.ctx.options.youtube!.oauthTimeoutMs = 40;
   seedLegacyTokens(app, { accessToken: "ya29.kept", expiresAt: Date.now() + 3600_000 });
+  // The sign-in starts as on a Mac, so the timer is the first to read the file as on Windows, even on Windows itself.
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
   const { redirectUri } = await startSignIn(app);
   const restricted = onWindows(new Error("powershell.exe could not be started"));
   const watch = watchForCrashes();
