@@ -36,6 +36,26 @@ export function mediaPlaying(): boolean {
     || Array.from(document.querySelectorAll("video, audio")).some(m => !(m as HTMLMediaElement).paused);
 }
 
+/** A row of the edits column, lit by keyboard focus with its white ring. */
+const RINGED_ROW = ".review-rail :is(button.simple-edit, .simple-pass-list > li > button)";
+
+function focusVisible(el: Element): boolean {
+  try { return el.matches(":focus-visible"); } catch { return el === document.activeElement; }
+}
+
+/**
+ * Esc on a row of the edits column that wears the focus ring takes the ring off first, and does nothing else: the
+ * open edit, the marked stretch and the rest of what Esc closes stay until the next Esc.
+ */
+export function focusRingTakesEscape(e: KeyboardEvent): boolean {
+  if (e.key !== "Escape" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
+  const row = e.target;
+  if (!(row instanceof HTMLElement) || row !== document.activeElement || !row.matches(RINGED_ROW) || !focusVisible(row)) return false;
+  e.preventDefault();
+  row.blur();
+  return true;
+}
+
 /**
  * Page-wide shortcuts yield to the active overlay and to focused controls,
  * except that Space always pauses while something plays: a clicked button
@@ -45,6 +65,8 @@ export function ignorePageShortcut(e: KeyboardEvent, owner?: Element | null): bo
   if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return true;
   // A small popover that is open closes on Esc before anything behind it does, wherever its own listener sits.
   if (e.key === "Escape" && document.querySelector("[data-escape-owner]")) return true;
+  // A ringed row of the edits column loses its ring on Esc before anything on screen changes.
+  if (focusRingTakesEscape(e)) return true;
   // A stretch marked on the timeline goes on Esc before an edit's card or anything else the page closes.
   if (e.key === "Escape" && markedRangeOf(useUiStore.getState().agentContext)) return true;
   // A focused handle of the marked range takes its own Esc, and leaves Space to the player: neither it nor a cut's edge handle has a click of its own.
