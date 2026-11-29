@@ -914,7 +914,7 @@ describe("a restart that begins on the word the first take broke off after", () 
     expect(checkDialogueJoin(tl, p, { start: 1.22, end: 2.34 }, [page("when")]).sameWordJoin).toBeUndefined();
   });
 
-  it("ends the cut on the second delivery's first sound when the take before runs into it with no pause", () => {
+  it("ends the cut on the second delivery when the take before runs into it with no pause", () => {
     const { p, tl } = fixture();
     // “… a time where would everything. Where you would …”: no pause before the retake. “everything” ends soft, under
     // speaking level, after the dip of its “th” at 2.12 s, and runs into the second “where”, which sounds from 2.40 s.
@@ -929,12 +929,14 @@ describe("a restart that begins on the word the first take broke off after", () 
       return { mediaId: "mic", start: 0, end: 5, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: [{ start: .4, end: 3.3 }] }) };
     };
     const held = checkDialogueJoin(tl, p, { start: 1.22, end: 2.13 }, [runsIn()]);
-    // Both edges are on the same point of the word: the first “where” from 1.20 s, the second from 2.40 s.
-    expect(held.sameWordJoin).toMatchObject({ start: expect.closeTo(36 / 30, 5), end: expect.closeTo(72 / 30, 5), word: "where", endMoved: expect.closeTo(.27, 2) });
-    expect(held.sameWordJoin!.reason).toContain("The take before runs into the second “where” with no pause, and the range's own end left 0.27 s of it still sounding, so the cut ends where that “where” begins.");
+    // The second “where” sounds from 2.40 s and the transcript starts it at 2.34 s: the cut ends on the frame before the
+    // earlier of the two, so nothing counted as the delivery that stays is cut.
+    expect(held.sameWordJoin).toMatchObject({ start: expect.closeTo(36 / 30, 5), end: expect.closeTo(70 / 30, 5), word: "where", endMoved: expect.closeTo(.203, 3) });
+    expect(held.sameWordJoin!.end).toBeLessThanOrEqual(2.34);
+    expect(held.sameWordJoin!.reason).toContain("The take before runs into the second “where” with no pause, and the range's own end left 0.20 s of it still sounding, so the cut ends where that “where” begins.");
     // Sent again there, it is held where Scarlet put it, and says the same.
     const placed = checkDialogueJoin(tl, p, { start: 36 / 30, end: 2.13 }, [runsIn()]);
-    expect(placed).toMatchObject({ status: "review", sameWord: "where", start: expect.closeTo(36 / 30, 5), end: expect.closeTo(72 / 30, 5) });
+    expect(placed).toMatchObject({ status: "review", sameWord: "where", start: expect.closeTo(36 / 30, 5), end: expect.closeTo(70 / 30, 5) });
     expect(placed.reason).toContain("so the cut ends where that “where” begins. No kept word is cut as measured.");
     // A retake that starts out of a pause keeps the end its range has, in that pause.
     expect(checkDialogueJoin(tl, p, { start: 1.22, end: 2.34 }, [page()]).sameWordJoin).toMatchObject({ end: 2.34 });

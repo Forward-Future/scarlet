@@ -31,7 +31,7 @@ export interface SameWordJoin extends TimeRange {
   /** The words the range as given keeps and the take says again right after it, so they play twice: this start takes them out. */
   takesFirst?: string;
   /**
-   * Seconds the end moved later, onto the second delivery's first sound, because the take before runs into that
+   * Seconds the end moved later, to where the second delivery begins, because the take before runs into that
    * delivery with no pause and the range's own end left the last removed word still sounding.
    */
   endMoved?: number;
@@ -48,7 +48,7 @@ export interface SameWordJoin extends TimeRange {
  * timings at a restart are tens of milliseconds off.
  *
  * The range keeps its end, in the quiet before the second delivery, and gets this start. When the take before runs
- * into the second delivery with no quiet, the end goes to that delivery's first sound instead (`endMoved`). Undefined
+ * into the second delivery with no quiet, the end goes to where that delivery begins instead (`endMoved`). Undefined
  * when the removal's first word isn't the next kept word, when there is quiet to start in, or when the two deliveries
  * don't match.
  */
@@ -137,13 +137,15 @@ export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "set
   // going to find that with science” ended in the dip before “-thing”, 0.2 s ahead of the second “We're”, where the
   // level stays under speaking level, and the join played “I think thing. We're” (2026-11-28). The transcript times
   // the last removed word right up to the second delivery, and the level never falls to room tone on the way, for
-  // longer than a soft word takes to rise: the cut then ends where the second delivery's sound was matched from, the
-  // same point in the word its start is on.
+  // longer than a soft word takes to rise: the cut then ends where the second delivery begins, at the sound its start
+  // was matched to, or where the transcript starts the word when that is earlier, on the frame before. Nothing a
+  // reading counts as the delivery that stays is cut: an end one frame past the transcript's start was refused as
+  // reaching the take the pass chose to keep.
   const lastRemoved = words.filter(w => middle(w) > tS && middle(w) <= tE).at(-1);
   let sounding = matchStart;
   while (sounding > index(tE) && db[sounding - 1]! > dipBar) sounding--;
   const runsIn = !!lastRemoved && lastRemoved.end >= second.start - wordMargin && (matchStart - sounding) * step > SOFT_START;
-  const resumes = Math.round(sourceToTimeline(back, from + matchStart * step) * fps) / fps;
+  const resumes = Math.floor(sourceToTimeline(back, Math.min(from + matchStart * step, second.start)) * fps + 1e-6) / fps;
   const end = runsIn && resumes > range.end ? resumes : range.end;
   if (source >= middle(first) || source <= out.sourceIn || end - start < 2 / fps) return;
   const span = (clip: MediaClip, w: Word) => ({ start: round3(sourceToTimeline(clip, w.start)), end: round3(sourceToTimeline(clip, w.end)) });
