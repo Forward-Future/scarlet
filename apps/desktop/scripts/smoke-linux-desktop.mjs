@@ -102,7 +102,9 @@ try {
   await until("Scarlet project library", () => execute(`
     const later = document.querySelector('button.first-sign-in-later');
     if (later) later.click();
-    return document.body?.innerText.includes('New project');
+    // Since 2026-11-28 signing in later opens the sample project: the library is one step back from it.
+    if (location.pathname.startsWith('/p/')) history.back();
+    return location.pathname === '/' && document.body?.innerText.includes('New project');
   `));
   const voiceInput = await execute(`
     return typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder === "function"
@@ -185,7 +187,10 @@ try {
     step("Approved the working timeline");
     await until("the project in the native library", () => execute(`
       const link = document.querySelector('a[aria-label="Open Linux smoke"]');
-      if (!link) return false;
+      if (!link) {
+        if (location.pathname.startsWith('/p/')) history.back();
+        return false;
+      }
       link.click();
       return true;
     `));

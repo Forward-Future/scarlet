@@ -140,6 +140,8 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/update-test"
+          # dpkg-deb -R makes only the last folder of the path it unpacks into.
+          mkdir -p "$work"
           package=$(dpkg-deb --field "$DEB" Package)
           version="$(dpkg-deb --field "$DEB" Version)+update"
           dpkg-deb -R "$DEB" "$work/root"

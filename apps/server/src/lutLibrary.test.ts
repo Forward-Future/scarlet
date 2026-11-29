@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -37,7 +37,9 @@ it("saves a LUT for every project, lists it, keeps the same file once, and lets 
   const listed = await (await workspace.app.request("/api/luts", { headers: auth() })).json() as { luts: SavedLut[] };
   expect(listed.luts.map(l => l.id)).toEqual([lut.id]);
   // A clip in any project names it by its file, which the renderer looks for among the library's LUTs.
-  expect(resolveLutFile(lut.path, join(directory, "no-project"), workspace.ctx.paths.lutRoots)).toBe(join(workspace.ctx.paths.luts, lut.path));
+  // Both resolved, as the same file can be written two ways: /var or /private/var on a Mac, RUNNER~1 or runneradmin on Windows.
+  const found = resolveLutFile(lut.path, join(directory, "no-project"), workspace.ctx.paths.lutRoots);
+  expect(found && realpathSync.native(found)).toBe(realpathSync.native(join(workspace.ctx.paths.luts, lut.path)));
 });
 
 it("takes a file from disk by its path in the desktop app, and refuses one that isn't a LUT FFmpeg can read", async () => {

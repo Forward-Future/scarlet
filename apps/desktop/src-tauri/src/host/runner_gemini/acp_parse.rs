@@ -122,7 +122,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
     "change_review_cut", "source_audio", "listen",
     "captions_generate", "captions_import_srt",
-    "asset_add", "export_otio",
+    "asset_add", "export_otio", "lut_create",
     "tool_help", "tool_call",
 ];
 
