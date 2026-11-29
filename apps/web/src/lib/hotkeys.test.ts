@@ -2,7 +2,7 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { arrowSeekTime, handleCutArrow, ignorePageShortcut, isAltClearRangeKey, isComposing, isEditableTarget, mediaPlaying, useComparisonShortcut, useHotkeys } from "./hotkeys";
+import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut, isAltClearRangeKey, isComposing, isEditableTarget, mediaPlaying, useComparisonShortcut, useHotkeys } from "./hotkeys";
 import { usePlayerStore } from "../stores/player";
 
 afterEach(() => {
@@ -221,4 +221,37 @@ it("recognizes Option+X / Alt+X for clearing a range, including macOS ≈ with c
   expect(isAltClearRangeKey({ key: "x", altKey: true, metaKey: true, ctrlKey: false, shiftKey: false })).toBe(false);
   expect(isAltClearRangeKey({ key: "x", altKey: true, metaKey: false, ctrlKey: true, shiftKey: false })).toBe(false);
   expect(isAltClearRangeKey({ key: "x", altKey: true, metaKey: false, ctrlKey: false, shiftKey: true })).toBe(false);
+});
+
+/** A row of the edits column as ReviewRail renders it. */
+function editsRow() {
+  const rail = document.body.appendChild(document.createElement("aside"));
+  rail.className = "review-rail";
+  const row = rail.appendChild(document.createElement("ol")).appendChild(document.createElement("li")).appendChild(document.createElement("button"));
+  row.closest("ol")!.className = "simple-pass-list simple-edits";
+  row.className = "simple-edit";
+  return row;
+}
+
+it("lets a ringed row of the edits column lose its ring on the first Esc, before anything else Esc does", () => {
+  const row = editsRow();
+  row.focus();
+  const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(first, "target", { value: row });
+  expect(ignorePageShortcut(first)).toBe(true);
+  expect(first.defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(row);
+  // The next Esc goes to the page as before.
+  expect(ignorePageShortcut(keyOn(document.body, "Escape"))).toBe(false);
+});
+
+it("leaves Esc alone for an edits row that isn't focused, and for other keys", () => {
+  const row = editsRow();
+  expect(focusRingTakesEscape(keyOn(row, "Escape"))).toBe(false);
+  row.focus();
+  expect(focusRingTakesEscape(keyOn(row, "k"))).toBe(false);
+  expect(document.activeElement).toBe(row);
+  const other = document.body.appendChild(document.createElement("button"));
+  other.focus();
+  expect(focusRingTakesEscape(keyOn(other, "Escape"))).toBe(false);
 });
