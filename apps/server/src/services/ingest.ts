@@ -288,6 +288,8 @@ export async function ingestMedia(
   try {
     signal.throwIfAborted();
     const probe = await ctx.render.probeMedia(dest, signal);
+    // What the file is, as a decoder sees it: a camera's 4:2:2 10-bit recording decodes far slower than a phone's.
+    if (probe.formatFields) ctx.log(`[media] format media=${logId(mediaId)} project=${logId(project.id)} ${probe.formatFields}`);
     const kind = opts.kind ?? probe.kind;
     // Native playable media starts quickly; its identifier isolates it from other assets until the background fingerprint is known.
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;

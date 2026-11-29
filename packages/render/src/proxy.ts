@@ -9,6 +9,7 @@ import { DEFAULT_PREVIEW_HEIGHT, type AudioTrackSelection } from "@scarlet/timel
 import { audioMapArgs } from "./audioTrack.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview } from "./exec.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
@@ -102,7 +103,7 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
     // A forced I-frame is a seek point only when it is also an IDR frame.
     ...(encoder === "h264_nvenc" ? ["-forced-idr", "1"] : encoder === "h264_qsv" ? ["-forced_idr", "1"] : []), "-profile:v", "high"];
   // Keep 4K pictures on the GPU from decode to encode; only the small proxy is written out.
-  if (hardwareDecode && encoder === "h264_nvenc" && nativeCodec && upright && !probe.hasAlpha && !toneMap.length) {
+  if (hardwareDecode && encoder === "h264_nvenc" && nativeCodec && upright && !probe.hasAlpha && !toneMap.length && cudaDecodes(probe)) {
     return { input: [...CUDA_FRAMES_INPUT],
       output: ["-vf", `scale_cuda=${scale}:format=yuv420p:interp_algo=bicubic`, ...encode] };
   }
@@ -142,7 +143,11 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     if (video?.input.includes("-hwaccel")) {
       opts.onFallback?.("decode");
       const result = await encodeProxy(input, output, opts, false);
-      if (result.encoder === encoder) warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
+      if (result.encoder === encoder) {
+        warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
+        // The same encoder worked once the CPU decoded: CUDA can't read this format, so its other reads skip it too.
+        if (video.input.includes("cuda")) cudaFailedOn(probe, error);
+      }
       return { ...result, warnings: [...warnings, ...result.warnings] };
     }
     opts.onFallback?.("encode");

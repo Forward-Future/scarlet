@@ -17,6 +17,11 @@ import { spawnObserver } from "@scarlet/render";
  * seconds: work turns urgent when a dialogue pass starts reading its recording, or something a pass waits on queues
  * behind it, and then it runs at normal priority whatever the editor does.
  *
+ * A dictation is the editor waiting too, and for seconds (`wait`). On 2026-11-29 an editor's log showed four dictations
+ * of 46 to 62 s among nine of 2 to 5 s: each of the four was read while some fifty imported files were transcribed,
+ * analysed for speakers and cached, and nothing told that work the editor was waiting. While they wait, every process
+ * background work started yields, the ones a pass is waiting on too, and it starts no new one.
+ *
  * On a Mac the background priority is Darwin's (`taskpolicy -b`): efficiency cores, throttled disk and GPU, and it
  * can be lifted again (`taskpolicy -B`). On Windows it is below normal. Elsewhere a raised nice value can't be
  * lowered again without root, so nothing changes.
@@ -29,6 +34,8 @@ export type StillBackground = () => boolean;
 const ACTIVE_MS = 10_000;
 /** How often adopted processes are checked while any run. */
 const CHECK_MS = 2_000;
+/** The longest background work holds off starting a process for something the editor waits on, in case that never ends. */
+const WAIT_MS = 30_000;
 
 type Adopted = { stillBackground: StillBackground; lowered: boolean };
 
@@ -48,6 +55,11 @@ export class EditorFirst {
   private lastActive = -Infinity;
   /** Playback the editor is waiting for, such as a section being rendered. */
   private holds = 0;
+  /** What the editor is waiting for that takes seconds, such as a dictation, each by name. */
+  private readonly waits = new Set<{ what: string }>();
+  private readonly cleared = new Set<() => void>();
+  /** Since when adopted processes have been at background priority, and what for: the log says when that starts and ends. */
+  private yielding: { since: number; why: string } | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private failed = false;
   log: ((message: string) => void) | undefined;
@@ -85,8 +97,53 @@ export class EditorFirst {
     };
   }
 
+  /**
+   * The editor is waiting for `what` (one word, for the log), which takes seconds: every process background work started yields until the
+   * returned release is called, whoever else waits on it, and background work starts no new process meanwhile.
+   */
+  wait(what: string): () => void {
+    const waiting = { what };
+    this.waits.add(waiting);
+    this.lastActive = this.now();
+    this.check();
+    return () => {
+      if (!this.waits.delete(waiting)) return;
+      this.lastActive = this.now();
+      if (this.waits.size) return;
+      for (const start of [...this.cleared]) start();
+      this.check();
+    };
+  }
+
+  /** Whether the editor is waiting for something `wait` named. */
+  waiting(): boolean {
+    return this.waits.size > 0;
+  }
+
+  /**
+   * Resolves once the editor waits for nothing `wait` named, or after WAIT_MS: background work calls it before it
+   * starts a process.
+   */
+  clear(signal?: AbortSignal): Promise<void> {
+    if (!this.waits.size) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const done = (settle: () => void) => {
+        clearTimeout(timer);
+        this.cleared.delete(start);
+        signal?.removeEventListener("abort", stopped);
+        settle();
+      };
+      const start = () => done(resolve);
+      const stopped = () => done(() => reject(signal!.reason));
+      const timer = setTimeout(start, WAIT_MS);
+      timer.unref?.();
+      this.cleared.add(start);
+      signal?.addEventListener("abort", stopped, { once: true });
+    });
+  }
+
   editorActive(): boolean {
-    return this.holds > 0 || this.now() - this.lastActive < ACTIVE_MS;
+    return this.holds > 0 || this.waits.size > 0 || this.now() - this.lastActive < ACTIVE_MS;
   }
 
   /** Adopt a process started inside background work, until it exits. */
@@ -104,6 +161,7 @@ export class EditorFirst {
     const entry: Adopted = { stillBackground, lowered: false };
     this.adopted.set(pid, entry);
     this.settle(pid, entry);
+    this.note();
     if (!this.timer) {
       this.timer = setInterval(() => this.check(), CHECK_MS);
       this.timer.unref?.();
@@ -112,12 +170,32 @@ export class EditorFirst {
       if (this.adopted.get(pid) !== entry) return;
       this.adopted.delete(pid);
       if (!this.adopted.size) { clearInterval(this.timer); this.timer = undefined; }
+      this.note();
     };
   }
 
   /** Change the priority of an adopted process the editor's activity or its work's urgency has moved. */
   check() {
     for (const [pid, entry] of this.adopted) this.settle(pid, entry);
+    this.note();
+  }
+
+  /**
+   * One line when background work starts to yield and one when it has the computer back, with what it yielded to
+   * (a word: `dictation`, `playback`), as fields the log export lets through.
+   */
+  private note() {
+    let lowered = 0;
+    for (const entry of this.adopted.values()) if (entry.lowered) lowered++;
+    if (lowered && !this.yielding) {
+      const why = this.waits.size ? [...this.waits][0]!.what : "playback";
+      this.yielding = { since: this.now(), why };
+      this.log?.(`[media] background_yields why=${why} count=${lowered} of=${this.adopted.size}`);
+    } else if (!lowered && this.yielding) {
+      const { since, why } = this.yielding;
+      this.yielding = undefined;
+      this.log?.(`[media] background_resumes why=${why} ms=${Math.round(this.now() - since)}`);
+    }
   }
 
   /** Processes adopted now, and whether each runs at background priority. */
@@ -127,7 +205,7 @@ export class EditorFirst {
 
   private settle(pid: number, entry: Adopted) {
     let background: boolean;
-    try { background = this.editorActive() && entry.stillBackground(); }
+    try { background = this.waits.size > 0 || (this.editorActive() && entry.stillBackground()); }
     catch { background = false; }
     if (background === entry.lowered) return;
     entry.lowered = background;

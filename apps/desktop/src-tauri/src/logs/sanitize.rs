@@ -126,6 +126,10 @@ fn support_path(value: &str) -> Option<String> {
 fn support_field(key: &str, value: &str) -> Option<String> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9_-]{0,47}$").unwrap());
     static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$").unwrap());
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._+-]{1,48}$").unwrap());
+    static HARDWARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"[A-Za-z0-9 ()@.,+/_#:-]{1,96}"$"#).unwrap());
+    static PROFILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"[A-Za-z0-9 :._+-]{1,48}"$"#).unwrap());
+    static LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]{1,24}(?:,[a-z0-9_]{1,24}){0,15}$").unwrap());
     let safe = match key {
         "path" | "route" | "to" | "from" => {
             if value.starts_with('/') { return support_path(value); }
@@ -169,13 +173,30 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "export" | "reveal-export" | "open-pass-item" | "open-edit" | "button" | "a" | "tab" | "option" | "menuitem" |
             "menuitemradio" | "switch" | "checkbox" | "radio" | "summary" | "input" | "select" | "textarea" | "label" | "video"),
         "cmd" | "operation" | "code" | "stage" | "phase" | "origin" | "event" | "outcome" | "failure" |
-        "tool" | "lane" | "work" | "blocker_work" | "kind" | "choice" | "encoder" | "format" | "how" | "dest" | "aim" | "via" | "did" =>
+        "tool" | "lane" | "work" | "blocker_work" | "kind" | "choice" | "encoder" | "format" | "how" | "dest" | "aim" | "via" | "did" |
+        // The computer (`[lifecycle] machine os=win32 arch=x64`), which Whisper build read a dictation (`whisper_build=GPU`) and
+        // what background work yielded to (`[media] background_yields why=dictation`).
+        "os" | "arch" | "whisper_build" | "why" =>
             WORD.is_match(value) || numeric(value),
+        // A system's or a driver's version: digits, letters and the marks between them ("10.0.26100", "6.8.0-45-generic").
+        "os_release" | "driver" => VERSION.is_match(value),
+        // A processor or graphics chip as its maker names it, quoted ("AMD Ryzen 9 7950X 16-Core Processor"): the
+        // engine writes only the characters such names are made of (services/machine.ts), so it holds no path or word of the editor's.
+        "cpu_model" | "chip" => HARDWARE.is_match(value),
+        // A file's format as FFmpeg names it (`[media] format codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le`), what a
+        // long FFmpeg run made and how (`makes=image2 decode=cuda encode=mjpeg`), whose slow picture it was, and the
+        // settings that change decoding and transcription (`[lifecycle] settings hwaccel=auto local_model=whispercpp`).
+        "codec" | "pix_fmt" | "audio_codec" | "decoder" | "makes" | "decode" | "encode" | "who" | "hwaccel" | "transcription" |
+        "local_model" | "media_storage" | "check_in" => WORD.is_match(value),
+        "profile" => WORD.is_match(value) || PROFILE.is_match(value),
+        // FFmpeg's lists: a container's names ("mov,mp4,m4a,3gp,3g2,mj2"), its build's hardware decoders and encoders.
+        "container" | "hwaccels" | "hw_encoders" => LIST.is_match(value),
+        "ffmpeg_version" => VERSION.is_match(value),
         "range" | "buf" | "between" | "loop" | "ready" | "staged" | "loading" | "approvedCuts" | "skippedCuts" | "clearedCuts" if value.starts_with('[') =>
             value.len() <= 120 && value.bytes().all(|c| c.is_ascii_digit() || b"[].,-".contains(&c)),
         "frames" => numeric(value) || value.split_once('/').is_some_and(|(a, b)| numeric(a) && numeric(b)),
         "clean" | "paused" | "seeking" | "muted" | "playing" | "flagged" | "repeat" | "hidden" | "first" | "have" | "legacy" | "resumed" |
-        "voice" | "queuedOnly" =>
+        "voice" | "queuedOnly" | "still" =>
             matches!(value, "true" | "false") || numeric(value),
         "elapsedMs" | "wait_ms" | "elapsed_ms" | "evidenceMisses" | "ms" | "unlogged" | "count" | "status" | "exitCode" | "signal" | "pid" |
         "changes" | "left" | "cut" | "call" | "edit" | "of" | "at" | "across" | "ahead" | "blocked" | "remaining" | "attempts" |
@@ -183,10 +204,69 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         "width" | "height" | "scale" | "ready" | "net" | "t" | "for" | "after" | "offset" | "duration" | "start" |
         "section" | "sections" | "appending" | "frame" | "files" | "links" | "uploads" | "interruptions" | "replay" | "matched" |
         "raw_os_error" | "waited" | "vol" | "rate" | "adec" | "vdec" | "reset" | "chars" | "marks" | "otherDrafts" | "seconds" |
-        "recordings" | "end" => numeric(value),
+        "recordings" | "end" |
+        // The computer and how busy it was beside something slow, and a dictation's steps (services/machine.ts, transcribe/dictation.ts).
+        "cores" | "memory_gb" | "free_gb" | "cpu_busy" | "background" | "yielding" | "decode_ms" | "whisper_ms" | "read_ms" | "check_ms" |
+        "gpu" | "busy" | "used_gb" | "total_gb" |
+        // A file's rate and bitrate, the library disk's space, render settings, and a slow picture's wait and decode.
+        "fps" | "mbps" | "disk_free_gb" | "disk_total_gb" | "preview_height" | "render_concurrency" | "waited_ms" | "ran_ms" |
+        "waiting" | "running" => numeric(value),
         _ => false,
     };
     safe.then(|| value.to_owned())
+}
+
+/// A sentence the engine writes in one fixed shape, as the fields a report can carry. Each rule keeps only what its
+/// pattern names: a number, a duration, an identifier Scarlet generated, or a name Scarlet itself gives (a model's
+/// file, an encoder, a decoder). The sentence's own words, and anything after what the pattern matched, stay behind.
+///
+/// On 2026-11-29 a report about slow dictation was read from a raw log. Its export would have said nothing of what
+/// explained it: every one of these lines came out as its tag alone (the engine's thread blocked, a graphics chip that
+/// couldn't decode a frame, which chip each model ran on, how long each render and proxy took).
+fn known_sentence(detail: &str) -> Option<String> {
+    const TOOK: &str = r"(\d+(?:ms|s|m|h)(?: \d+[sm])?)";
+    const MODEL: &str = r"([A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:onnx|bin|txt))";
+    const MEDIA: &str = r"(med_[a-z0-9]{12})";
+    const PROJECT: &str = r"(prj_[a-z0-9]{12})";
+    // What a long FFmpeg run made, where it decoded and what it encoded with (`runFields` in packages/render/src/exec.ts).
+    const RUN: &str = r"(?:: makes=([A-Za-z0-9_]{1,24}))?(?: decode=([A-Za-z0-9_]{1,24}))?(?: encode=([A-Za-z0-9_]{1,24}))?";
+    static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| [
+        (r"^blocked (\d+) ms\b".to_string(), " blocked ms=$1"),
+        (format!(r"^{MEDIA}: ([a-z0-9_]{{2,16}}) could not decode this (frame|window)\b"), " decode-fallback media=$1 decoder=$2 of=$3"),
+        (r"^[a-z-]{1,24}: ([a-z0-9_]{2,16}) could not decode this (frame|window)\b".to_string(), " decode-fallback decoder=$1 of=$2"),
+        (r"^proxy: The accelerated input failed\b".to_string(), " proxy accelerated-input-failed"),
+        (format!(r"^proxy encoded with ([a-z0-9_]{{2,24}}) in {TOOK}: ([\d.]+) s, (\d+)p\b"), " proxy-encoded encoder=$1 took=$2 seconds=$3 height=$4"),
+        (format!(r"^ffmpeg (finished|cancelled) after {TOOK}{RUN}"), " ffmpeg $1 took=$2 makes=$3 decode=$4 encode=$5"),
+        (format!(r"^ffmpeg exited with code (-?\d{{1,10}}|[A-Z]{{3,12}}) after {TOOK}{RUN}"), " ffmpeg exited code=$1 took=$2 makes=$3 decode=$4 encode=$5"),
+        (r"^hardware encoder ([a-z0-9_]{2,24}) works for (\d+x\d+)\b".to_string(), " hardware-encoder encoder=$1 size=$2"),
+        (format!(r"^preview render of (\d+) sections? assembled in {TOOK}: (\d+) encoded with ([a-z0-9_]{{2,24}}) in (\d+) runs?"), " preview-assembled sections=$1 took=$2 encoded=$3 encoder=$4 runs=$5"),
+        (format!(r"^preview render of (\d+) sections? assembled in {TOOK}"), " preview-assembled sections=$1 took=$2"),
+        (format!(r"^{MODEL}: (?:the saved copy is damaged, )?downloading (\d+) MB$"), " downloading model=$1 mb=$2"),
+        (format!(r"^{MODEL}: downloaded in {TOOK}$"), " downloaded model=$1 took=$2"),
+        (format!(r"^{MODEL}: attempt (\d+)/(\d+) failed\b"), " download-retry model=$1 attempt=$2 of=$3"),
+        (format!(r"^{MODEL}: download (stopped|failed) after {TOOK}"), " download-$2 model=$1 took=$3"),
+        (format!(r"^{MODEL} runs on the (GPU|CPU)(?: \(([a-z0-9]{{1,16}})\))?$"), " model-runs model=$1 on=$2 via=$3"),
+        (r"^started the audio helper\b".to_string(), " helper-started"),
+        (format!(r"^the audio helper(?: \(pid \d+\))? exited with (?:signal ([A-Z0-9]{{3,12}})|code (\d+)) after {TOOK}"), " helper-exited signal=$1 code=$2 took=$3"),
+        (r"^An analysis failed on the GPU runtime and runs again on the CPU\b".to_string(), " cpu-fallback"),
+        (format!(r"^([a-z]{{1,24}}\.[a-z_]{{1,24}}) in {PROJECT}$"), " $1 project=$2"),
+        (format!(r"^a client follows {PROJECT}$"), " follows project=$1"),
+        (format!(r"^file import media={MEDIA} project={PROJECT}: ([\d.]+) MB (copied|cloned|linked)\b.* in {TOOK}$"), " file-import media=$1 project=$2 mb=$3 how=$4 took=$5"),
+        (r"^read the recording again for words the transcript tidied away \((\d+) s\)".to_string(), " verbatim-reread seconds=$1"),
+        (r"^read (\d+) stretch(?:es)? without words again \((\d+) s\)".to_string(), " quiet-reread stretches=$1 seconds=$2"),
+        (r"^put back (\d+) words? the transcript tidied away \((\d+) s\)".to_string(), " words-put-back count=$1 seconds=$2"),
+        (r"^took out (\d+) lines? Whisper wrote where nobody spoke\b".to_string(), " silence-lines count=$1"),
+        (format!(r"^drew (\d+x\d+) at ([\d.]+) fps: (\d+) frames? in {TOOK}, (\d+) drawn on (\d+) pages?"), " drew size=$1 fps=$2 frames=$3 took=$4 drawn=$5 pages=$6"),
+        (format!(r"^chrome-headless-shell was slow to start: {TOOK}"), " browser-slow-start took=$1"),
+        (r"^direct ([a-z]{2,16}) failed: [a-z]{2,16} (\d{3})\b".to_string(), " summary-failed provider=$1 status=$2"),
+        (format!(r"^Library schema (\d+) created: (\d+) migrations? in {TOOK}"), " schema-created version=$1 migrations=$2 took=$3"),
+    ].map(|(pattern, fields)| (Regex::new(&pattern).expect("valid sentence pattern"), fields)).into());
+    let (rule, fields) = RULES.iter().find(|(rule, _)| rule.is_match(detail))?;
+    let found = rule.captures(detail)?;
+    let mut out = String::new();
+    found.expand(fields, &mut out);
+    // A part the sentence left out (`via=` for a model on the CPU) leaves its field out too.
+    Some(out.split(' ').filter(|field| !field.ends_with('=')).collect::<Vec<_>>().join(" "))
 }
 
 fn write_ui_event(out: &mut String, ui: &regex::Captures<'_>) {
@@ -209,7 +289,9 @@ pub(super) fn support_log(text: &str) -> String {
     static PATTERNS: LazyLock<[Regex; 9]> = LazyLock::new(|| [
         r"^(\[\d{4}-\d\d-\d\d\]\[\d\d:\d\d:\d\d\])\[[\w:.-]+\]\[(TRACE|DEBUG|INFO|WARN|ERROR)\] (.*)$",
         r"^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)\.\d{3}Z id=(com\.forwardfuture\.scarlet(?:\.[a-z0-9-]{1,40}){0,3}) pid=(\d{1,10}) (start(?: .*)?|exit|\[request\] .*)$",
-        r"^\[engine\] \[(activity|align|audio|cleanup|dialogue|dialogue-scan|edit|error|http|ingest|inspection|lifecycle|graphics|log|mcp|media|model|models|project|render|review|skills|speakers|storage|task|transcribe|transfer|trash|voice-note|whisper|ws)\] (.*)$",
+        concat!(r"^\[engine\] \[(activity|align|audio|batch-summary|captions|cleanup|db|dialogue|dialogue-scan|edit|engine|error|export|hand-off|http|ingest|inspection|",
+            r"learning|lifecycle|listen|graphics|log|mcp|media|model|models|picture-cuts|progress|project|render|renders|review|scarlet-mcp|screen-motion|screen-text|show-area|show-edges|",
+            r"skills|speakers|stall|storage|style-guides|task|telemetry|tools|transcribe|transcript|transfer|transitions|trash|voice-note|web-video|whisper|ws|youtube)\] (.*)$"),
         r"^((?:tsk|med|prj|rnd|chg)_[a-z0-9]{12}|chg_[a-f0-9]{64}_(?:applied|review))\b(?: (queued|claimed|running|waiting_for_user|done|failed|cancelled|approved|rejected|ready|ingesting|started|interrupted|revising)\b)?(?: → (running|waiting_for_user|queued|ready|approved|rejected|failed|revising)\b)?(?: after (\d+(?:ms|s|m|h)(?: \d+[sm])?))?",
         r"^(slow request: )?(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) (\S+) → (\d{3}) (?:in|after) (\d+(?:ms|s|m|h)(?: \d+[sm])?)\b(.*)$",
         r"^\[(app|nav|action|api|realtime|playback|window|error|import|review|request|voice|marks|timeline|export)\] (\d\d:\d\d:\d\d\.\d{3} \+\d+ms) ([a-zA-Z0-9_.-]{1,40})\b(.*)$",
@@ -261,6 +343,8 @@ pub(super) fn support_log(text: &str) -> String {
                 if has_entity || !fields.contains(" route=") || fields.contains(" route=unmatched") {
                     if let Some(path) = support_path(raw_path) { let _ = write!(out, " path={path}"); }
                 }
+            } else if let Some(known) = known_sentence(detail) {
+                out.push_str(&known);
             } else if let Some(entity) = entity_pattern.find(detail) {
                 let _ = write!(out, " {}", entity.as_str());
             } else if let Some(event) = event_pattern.captures(detail).filter(|e| e[2].split_whitespace().next().is_some_and(|f| f.contains('='))) {
@@ -364,6 +448,160 @@ mod tests {
         // A home that is the whole disk, or none, changes nothing else.
         assert_eq!(own("/", "/usr/local/bin/ffmpeg"), "/usr/local/bin/ffmpeg");
         assert_eq!(without_home("/usr/local/bin/ffmpeg", None), "/usr/local/bin/ffmpeg");
+    }
+
+    #[test]
+    fn exports_the_computer_and_how_busy_it_was_beside_something_slow() {
+        let request = "992e35e1-058b-4c25-9996-172afb4916e9";
+        let raw = [
+            r#"[engine] [lifecycle] machine os=win32 os_release=10.0.26100 arch=x64 cpu_model="AMD Ryzen 9 7950X 16-Core Processor" cores=32 memory_gb=63.9"#.to_string(),
+            r#"[engine] [lifecycle] graphics_chip chip="NVIDIA GeForce RTX 4070 (UHD)" driver=32.0.15.6094"#.to_string(),
+            "[engine] [transcribe] dictation outcome=read provider=whispercpp seconds=7.4 chars=23 ms=47900 decode_ms=310 whisper_ms=47100 whisper_build=GPU check_ms=420 cpu_busy=97 free_gb=1.2 background=9".to_string(),
+            "[engine] [transcribe] dictation_graphics gpu=0 busy=98 used_gb=7.6 total_gb=8.0".to_string(),
+            "[engine] [media] background_yields why=dictation count=9 of=9".to_string(),
+            "[engine] [media] background_resumes why=dictation ms=48211".to_string(),
+            format!("[engine] [http] slow request: POST /api/speech → 200 after 47s request={request} route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9"),
+            format!("[engine] [http] slow_graphics request={request} gpu=0 busy=98 used_gb=7.6 total_gb=8.0"),
+            r#"[engine] [lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5"#.to_string(),
+            "[engine] [lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc".to_string(),
+            "[engine] [lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced".to_string(),
+            r#"[engine] [media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#.to_string(),
+            r#"[engine] [media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 error="Impossible to convert C:\Users\ana\clip.mp4""#.to_string(),
+            "[engine] [media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4 (1m 38s in line, 12s decoding) (and 3 more like it)".to_string(),
+            // A name that isn't a part's stays behind, with whatever it was trying to carry.
+            r#"[engine] [lifecycle] machine os=win32 cpu_model="C:\Users\ana\model" cores=8"#.to_string(),
+            r#"[engine] [media] format media=med_oqrho8fwno8m profile="ana's "clip"" codec=../ana container=C:\ana"#.to_string(),
+            r#"[engine] [lifecycle] graphics_chip driver=../../secret chip="it said hello; rm -rf""#.to_string(),
+        ].map(|line| format!("{RECORD} {line}\n")).concat();
+        let safe = support_log(&raw);
+        for expected in [
+            r#"[lifecycle] machine os=win32 os_release=10.0.26100 arch=x64 cpu_model="AMD Ryzen 9 7950X 16-Core Processor" cores=32 memory_gb=63.9"#,
+            r#"[lifecycle] graphics_chip chip="NVIDIA GeForce RTX 4070 (UHD)" driver=32.0.15.6094"#,
+            "[transcribe] dictation outcome=read provider=whispercpp seconds=7.4 chars=23 ms=47900 decode_ms=310 whisper_ms=47100 whisper_build=GPU check_ms=420 cpu_busy=97 free_gb=1.2 background=9",
+            "[transcribe] dictation_graphics gpu=0 busy=98 used_gb=7.6 total_gb=8.0",
+            "[media] background_yields why=dictation count=9 of=9",
+            "[media] background_resumes why=dictation ms=48211",
+            "route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9",
+            "[http] slow_graphics request=992e35e1-058b-4c25-9996-172afb4916e9 gpu=0 busy=98 used_gb=7.6 total_gb=8.0",
+            "[lifecycle] machine os=win32 cores=8\n",
+            "[lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5",
+            "[lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc",
+            "[lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced",
+            r#"[media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#,
+            r#"[media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160"#,
+            "[media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4\n",
+            "[media] format media=med_oqrho8fwno8m\n",
+        ] {
+            assert!(safe.contains(expected), "missing {expected}\n{safe}");
+        }
+        for private in ["ana", "hello", "secret", "Impossible", "error=", "in line"] {
+            assert!(!safe.contains(private), "{private} was exported\n{safe}");
+        }
+    }
+
+    #[test]
+    fn exports_the_engines_fixed_sentences_as_fields_and_leaves_their_free_text() {
+        let raw = [
+            "[engine] [stall] blocked 251 ms; in flight: POST /api/projects/:id/contact-sheet, GET /api/x",
+            "[engine] [media] frame: cuda could not decode this frame (Impossible to convert between the formats supported by the filter 'graph -1 input from stream 0:0')",
+            "[engine] [picture-cuts] med_123456789abc: cuda could not decode this window (Impossible to convert C:\\Users\\ana\\clip.mp4)",
+            "[engine] [media] proxy: The accelerated input failed (private reason); it is decoded in software",
+            "[engine] [media] proxy encoded with h264_nvenc in 6m 57s: 578.1 s, 540p, 1 fallbacks",
+            "[engine] [render] ffmpeg finished after 1m 15s",
+            "[engine] [render] ffmpeg finished after 1m 20s: makes=image2 decode=cuda encode=mjpeg",
+            "[engine] [render] ffmpeg exited with code 234 after 1m 2s: makes=mp4 decode=cpu encode=h264_nvenc",
+            "[engine] [render] hardware encoder h264_nvenc works for 1280x720 preview",
+            "[engine] [render] preview render of 26 sections assembled in 17s: 19 encoded with h264_nvenc in 6 runs, 7 reused from the cache, sound mixed separately",
+            "[engine] [model] ggml-large-v3-turbo-q5_0.bin: downloading 574 MB",
+            "[engine] [model] ggml-large-v3-turbo-q5_0.bin: downloaded in 6s",
+            "[engine] [model] uhm-1b7dc1ef.onnx: download failed after 2s: getaddrinfo ENOTFOUND private.example",
+            "[engine] [audio] wav2vec2-base-960h-e4661427.onnx runs on the GPU (dml)",
+            "[engine] [audio] uhm-1b7dc1ef.onnx runs on the CPU",
+            "[engine] [audio] the audio helper (pid 33276) exited with signal SIGTERM after 1m 4s, stopped after half a minute idle",
+            "[engine] [speakers] An analysis failed on the GPU runtime and runs again on the CPU: C:\\Users\\ana\\engine.exe exited with code 4294967295",
+            "[engine] [activity] media.added in prj_123456789abc",
+            "[engine] [ws] a client follows prj_123456789abc",
+            "[engine] [ingest] file import media=med_123456789abc project=prj_123456789abc: 1216.7 MB copied in steps (the disk can't clone it) in 7s",
+            "[engine] [transcribe] read the recording again for words the transcript tidied away (1015 s): none (med_123456789abc)",
+            "[engine] [transcribe] took out 2 lines Whisper wrote where nobody spoke: “I gotta move this back” at 296.5 s (med_123456789abc)",
+            "[engine] [transcribe] put back 2 words the transcript tidied away (828 s): “Um,” at 4.9 s",
+            // A sentence no rule names keeps only its tag.
+            "[engine] [graphics] drew 1920x1186 at 23.976 fps: 43 frames in 4s, 43 drawn on 4 pages",
+            "[engine] [batch-summary] direct gemini failed: gemini 404: { \"error\": { \"message\": \"private\" } }",
+            // An id that leads a sentence no rule names is still kept, as before.
+            "[engine] [transcribe] med_123456789abc done in 44s: 38 segments",
+            "[engine] [youtube] couldn't read the page at private.example",
+        ].map(|line| format!("{RECORD} {line}\n")).concat();
+        let safe = support_log(&raw);
+        let kept: Vec<&str> = safe.lines().map(|line| line.splitn(2, "[INFO] ").nth(1).unwrap()).collect();
+        assert_eq!(kept, [
+            "[stall] blocked ms=251",
+            "[media] decode-fallback decoder=cuda of=frame",
+            "[picture-cuts] decode-fallback media=med_123456789abc decoder=cuda of=window",
+            "[media] proxy accelerated-input-failed",
+            "[media] proxy-encoded encoder=h264_nvenc took=6m 57s seconds=578.1 height=540",
+            "[render] ffmpeg finished took=1m 15s",
+            "[render] ffmpeg finished took=1m 20s makes=image2 decode=cuda encode=mjpeg",
+            "[render] ffmpeg exited code=234 took=1m 2s makes=mp4 decode=cpu encode=h264_nvenc",
+            "[render] hardware-encoder encoder=h264_nvenc size=1280x720",
+            "[render] preview-assembled sections=26 took=17s encoded=19 encoder=h264_nvenc runs=6",
+            "[model] downloading model=ggml-large-v3-turbo-q5_0.bin mb=574",
+            "[model] downloaded model=ggml-large-v3-turbo-q5_0.bin took=6s",
+            "[model] download-failed model=uhm-1b7dc1ef.onnx took=2s",
+            "[audio] model-runs model=wav2vec2-base-960h-e4661427.onnx on=GPU via=dml",
+            "[audio] model-runs model=uhm-1b7dc1ef.onnx on=CPU",
+            "[audio] helper-exited signal=SIGTERM took=1m 4s",
+            "[speakers] cpu-fallback",
+            "[activity] media.added project=prj_123456789abc",
+            "[ws] follows project=prj_123456789abc",
+            "[ingest] file-import media=med_123456789abc project=prj_123456789abc mb=1216.7 how=copied took=7s",
+            "[transcribe] verbatim-reread seconds=1015",
+            "[transcribe] silence-lines count=2",
+            "[transcribe] words-put-back count=2 seconds=828",
+            "[graphics] drew size=1920x1186 fps=23.976 frames=43 took=4s drawn=43 pages=4",
+            "[batch-summary] summary-failed provider=gemini status=404",
+            "[transcribe] med_123456789abc done",
+            "[youtube]",
+        ]);
+        for private in ["ana", "Impossible", "private", "gotta", "Um", "contact-sheet"] {
+            assert!(!safe.contains(private), "{private} was exported\n{safe}");
+        }
+    }
+
+    /// Not a check: prints what the export keeps of a real log, to find lines it empties. `SCARLET_AUDIT_LOG=<file>`.
+    #[test]
+    #[ignore]
+    fn audit_what_the_export_keeps_of_a_log() {
+        let Ok(path) = std::env::var("SCARLET_AUDIT_LOG") else { return };
+        let raw = std::fs::read_to_string(path).unwrap();
+        let mut seen: std::collections::BTreeMap<String, (usize, usize, Vec<String>)> = Default::default();
+        for line in raw.lines() {
+            let safe = support_log(&format!("{line}\n"));
+            // `[date][time][LEVEL] [component] rest`
+            let Some(body) = safe.trim_end().splitn(2, "] ").nth(1) else { continue };
+            let rest = body.trim();
+            let end = if rest.starts_with("[ui] [") { rest[5..].find(']').map(|i| i + 6) } else { rest.find(']').map(|i| i + 1) };
+            let Some(end) = end else { continue };
+            let (tag, kept) = rest.split_at(end);
+            let entry = seen.entry(tag.to_string()).or_default();
+            entry.0 += 1;
+            if kept.trim().is_empty() {
+                entry.1 += 1;
+                entry.2.push(line.splitn(2, "] ").nth(1).unwrap_or(line).chars().take(190).collect());
+            }
+        }
+        for (tag, (total, empty, examples)) in &seen {
+            if *empty == 0 { continue; }
+            println!("== {tag}: {empty} of {total} lines exported with nothing");
+            let mut shapes: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+            for example in examples {
+                let words: Vec<&str> = example.split_whitespace().skip(2).take(3).collect();
+                shapes.entry(words.join(" ")).or_insert((0, example.clone())).0 += 1;
+            }
+            let mut ranked: Vec<_> = shapes.into_values().collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            for (count, example) in ranked.into_iter().take(14) { println!("   {count:>4}x {example}"); }
+        }
     }
 
     #[test]

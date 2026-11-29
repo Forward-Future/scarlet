@@ -6,6 +6,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- While Scarlet reads what you said, its background work on imported files now steps aside until it has.
+- Exported logs and problem reports now say what computer Scarlet is on and how busy it was beside anything slow.
+- On a PC with an NVIDIA graphics card that can't read your camera's format (such as 10-bit 4:2:2 footage), Scarlet stops trying the card for every frame and goes straight to the processor after the first try, so frames, previews and Scarlet's own looks at the footage stop doing the work twice.
+- Exported logs and problem reports now also say each imported file's format, how much room the disk has, and whether a slow picture was waiting its turn or decoding.
 - The chat column's top bar now holds only Back, the model selector (with room to show its name even when the chat is narrow), and ⋯. Media, Export, and the project's name now live inside ⋯, with caching/export progress and any warnings still surfaced on ⋯ while it is closed.
 - Pressing an image thumbnail in chat or the message box opens a larger preview of the picture.
 - While you drag along the timeline, the preview now says “Drag up for frame by frame”. Stepping by frames shows one small card with the frame and its time, without the strip of frames behind it or the “audio zoom” label.

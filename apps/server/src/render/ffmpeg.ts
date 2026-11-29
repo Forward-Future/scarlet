@@ -36,6 +36,12 @@ export class FfmpegError extends Error {
 
 /** Run a binary, collecting stdout as a Buffer. Rejects with FfmpegError (tail of stderr) on non-zero exit. */
 export function run(bin: string, args: string[], opts: RunOptions = {}): Promise<Buffer> {
+  // Background work starts nothing new while the editor waits on something of seconds, such as a dictation.
+  if (editorFirst.current() && editorFirst.waiting()) return editorFirst.clear(opts.signal).then(() => start(bin, args, opts));
+  return start(bin, args, opts);
+}
+
+function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     opts.signal?.throwIfAborted();
     const child = spawn(bin, args, { windowsHide: true, stdio: opts.onMessage ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"], ...(opts.env && { env: opts.env }) });

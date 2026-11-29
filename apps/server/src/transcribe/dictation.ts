@@ -5,14 +5,16 @@
  * with WebRTC voice activity detection keeps genuine speech while dropping silent hallucinations.
  */
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { speechActivityOf } from "@scarlet/render";
 import { newId, type TranscriptSegment } from "@scarlet/timeline";
 import { clip } from "../logText.js";
 import { extractWav } from "../render/ffmpeg.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
-import { spokenText } from "./index.js";
+import { spokenText, type TranscriptionProvider } from "./index.js";
+import { editorFirst } from "../services/editorFirst.js";
+import { cpuBusy, cpuTicks, graphicsLoad, loadText } from "../services/machine.js";
 import { UNHEARD_DBFS, wavLevels, withoutUnheardSegments } from "./transcriptHoles.js";
 import { openWav } from "./wordAlign.js";
 
@@ -187,5 +189,46 @@ export async function filterDictationText(input: {
     return text;
   } finally {
     if (ownedWav && wav) await rm(wav, { force: true });
+  }
+}
+
+/** A dictation that took this long gets a second line on how busy the graphics chip was, where the computer can say. */
+const SLOW_DICTATION_MS = 10_000;
+
+/**
+ * Read what the editor just said to Scarlet, as the one thing they are waiting on: background work yields while it
+ * is read (`editorFirst.wait`), and the log gets one line on how long each step took and how busy the computer was,
+ * never the words. That line is what a report of a slow dictation is read from: on 2026-11-29 one took 48 s where
+ * most took 2 s, and the log could say only that the request was slow. Its fields are ones the log export lets
+ * through (`support_field` in apps/desktop/src-tauri/src/logs/sanitize.rs).
+ */
+export async function readDictation(ctx: { paths: { tmp: string }; log(message: string): void }, provider: TranscriptionProvider,
+  recording: { audioPath: string; wavPath: string; signal?: AbortSignal }): Promise<string> {
+  const release = editorFirst.wait("dictation");
+  const started = performance.now(), ticks = cpuTicks();
+  const beside = editorFirst.snapshot().length;
+  let timing: Awaited<ReturnType<TranscriptionProvider["transcribe"]>>["timing"];
+  let read: number | undefined;
+  let outcome = "failed", chars = 0;
+  try {
+    const result = await provider.transcribe({ path: recording.audioPath, tmpDir: ctx.paths.tmp, keepWavAt: recording.wavPath });
+    timing = result.timing;
+    read = performance.now();
+    const text = await filterDictationText({ audioPath: recording.audioPath, segments: result.segments, tmpDir: ctx.paths.tmp, signal: recording.signal,
+      wavPath: recording.wavPath, log: message => ctx.log(message) });
+    outcome = text ? "read" : "empty";
+    chars = text.length;
+    return text;
+  } finally {
+    release();
+    const ended = performance.now(), ms = (span: number) => Math.round(span);
+    // 16 kHz, 16-bit, one channel: 32,000 bytes a second after the file's header.
+    const said = await stat(recording.wavPath).then(file => ` seconds=${Math.max(0, (file.size - 78) / 32_000).toFixed(1)}`, () => "");
+    const steps = read === undefined ? ""
+      : `${timing ? ` decode_ms=${ms(timing.decodeMs)} whisper_ms=${ms(timing.recognizeMs)}${timing.build ? ` whisper_build=${timing.build}` : ""}` : ` read_ms=${ms(read - started)}`} check_ms=${ms(ended - read)}`;
+    ctx.log(`[transcribe] dictation outcome=${outcome} provider=${provider.name}${said} chars=${chars} ms=${ms(ended - started)}${steps} ${loadText(cpuBusy(ticks))} background=${beside}`);
+    if (ended - started >= SLOW_DICTATION_MS) {
+      void graphicsLoad().then(chips => { for (const chip of chips) ctx.log(`[transcribe] dictation_graphics ${chip}`); });
+    }
   }
 }

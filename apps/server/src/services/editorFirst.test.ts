@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AudioLane } from "./audioWork.js";
 import { EditorFirst, editorFirst } from "./editorFirst.js";
 
@@ -43,6 +43,84 @@ it("lowers background work as soon as the editor starts waiting for a playback s
   first.adopt(8, () => true);
   first.hold();
   expect(calls).toEqual([[8, true]]);
+});
+
+it("has everything background work started yield while the editor waits on a dictation, urgent or not, and says so in the log", () => {
+  const { first, calls, advance } = harness();
+  const lines: string[] = [];
+  first.log = line => lines.push(line);
+  let urgent = false;
+  first.adopt(1, () => !urgent);
+  first.adopt(2, () => true);
+  // A pass is waiting on the first one, and the editor is doing nothing: both run at normal priority.
+  urgent = true;
+  advance(2_000);
+  expect(calls).toEqual([]);
+
+  const heard = first.wait("dictation");
+  expect(first.waiting()).toBe(true);
+  expect(calls).toEqual([[1, true], [2, true]]);
+  expect(lines).toEqual(["[media] background_yields why=dictation count=2 of=2"]);
+  advance(47_000);
+  expect(calls).toHaveLength(2);
+
+  // Read: the urgent one goes back at once, the other a moment after, as when the editor stops playing.
+  heard();
+  heard();
+  expect(first.waiting()).toBe(false);
+  expect(calls).toEqual([[1, true], [2, true], [1, false]]);
+  advance(11_000);
+  expect(calls).toEqual([[1, true], [2, true], [1, false], [2, false]]);
+  expect(lines).toEqual(["[media] background_yields why=dictation count=2 of=2", "[media] background_resumes why=dictation ms=58000"]);
+});
+
+it("holds background work from starting a process while the editor waits on a dictation, and no longer", async () => {
+  vi.useFakeTimers();
+  try {
+    const { first } = harness();
+    // Nothing waited on: it starts at once.
+    await first.clear();
+    const heard = first.wait("dictation"), other = first.wait("dictation");
+    let started = 0;
+    void first.clear().then(() => started++);
+    void first.clear().then(() => started++);
+    heard();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(started).toBe(0);
+    other();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toBe(2);
+
+    // A wait that never ends holds a start for half a minute at most, and a start that is cancelled meanwhile says why.
+    first.wait("dictation");
+    void first.clear().then(() => started++);
+    const stop = new AbortController();
+    const stopped = first.clear(stop.signal);
+    stop.abort(new Error("cancelled"));
+    await expect(stopped).rejects.toThrow("cancelled");
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(started).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(started).toBe(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("says in the log when background work yields to playback and when it has the computer back", () => {
+  const { first, advance } = harness();
+  const lines: string[] = [];
+  first.log = line => lines.push(line);
+  const release = first.adopt(5, () => true);
+  first.touch();
+  advance(11_000);
+  const done = first.hold();
+  done();
+  release();
+  expect(lines).toEqual([
+    "[media] background_yields why=playback count=1 of=1",
+    "[media] background_resumes why=playback ms=11000",
+    "[media] background_yields why=playback count=1 of=1",
+    "[media] background_resumes why=playback ms=0",
+  ]);
 });
 
 it("runs work at normal priority once someone waits for it, whatever the editor does", () => {
