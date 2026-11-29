@@ -28,7 +28,7 @@ export function TranscriptRail({ compact, paneKey, draft, source, beside = "simp
   return <ChatRail compact={compact} id="simple-transcript" className="simple-transcript-rail" label="Transcript" side="right" resizes="transcript"
     storageKey="scarlet.simpleTranscriptWidth" initialWidth={transcriptRailWidth} minWidth={TRANSCRIPT_RAIL_MIN} maxWidth={available => available * 0.4} beside={beside}>
     {/* Headed as the chat is: its name, and the × that closes it. */}
-    <header className="simple-header"><h1 title={source?.name}>Transcript{source && <span className="simple-header-sub"> · {source.name}</span>}</h1>
+    <header className="simple-header" data-tauri-drag-region="deep"><h1 title={source?.name}>Transcript{source && <span className="simple-header-sub"> · {source.name}</span>}</h1>
       <button type="button" className="btn-icon" aria-label="Close transcript" title="Close transcript (Esc)"
         onClick={onClose}><Icon name="x" /></button></header>
     <div className="simple-transcript"><Suspense fallback={<Loading label="Opening transcript…" />}>

@@ -386,7 +386,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
 
   // A skill that can't be read still has the way back to the library, and Retry reads it again without reloading the window.
   if (!isNew && loadError) return <div className="flex-1 min-h-0 flex flex-col">
-    <div className="skill-editor-toolbar"><button className="btn-quiet" aria-keyshortcuts="Escape" title="Skill library (Esc)" onClick={() => navigate("/settings/skills")}>← Skill library</button></div>
+    <div className="skill-editor-toolbar" data-tauri-drag-region="deep"><button className="btn-quiet" aria-keyshortcuts="Escape" title="Skill library (Esc)" onClick={() => navigate("/settings/skills")}>← Skill library</button></div>
     <ErrorState title="Couldn’t load skill" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
   </div>;
   if (!isNew && !loaded) return <Loading label="Loading skill…" />;
@@ -399,7 +399,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Marked while something is unsaved, as the Settings form is: Save then shows when Esc has put the keyboard on it. */}
-      <div className="skill-editor-toolbar" data-unsaved={unsaved || undefined}>
+      <div className="skill-editor-toolbar" data-tauri-drag-region="deep" data-unsaved={unsaved || undefined}>
         <button className="btn-quiet" data-close={onReturnToEdit ? "" : undefined} aria-keyshortcuts="Escape"
           title={onReturnToEdit ? "Back to edit (Esc)" : "Skill library (Esc)"} onClick={onReturnToEdit ?? (() => navigate("/settings/skills"))}>
           {onReturnToEdit ? "← Back to edit" : "← Skill library"}

@@ -9,6 +9,7 @@ import { StartupRecovery } from "./components/shell/StartupRecovery";
 import { UpdateButton } from "./components/shell/UpdateButton";
 import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
 import { enableUpdateStatus } from "./lib/updateStatus";
+import { startTitleBar } from "./lib/titleBar";
 import "./index.css";
 import "./workspace.css";
 
@@ -33,6 +34,7 @@ async function launch() {
       view.render(desktopOnly);
       return;
     }
+    startTitleBar(platform);
     // Loading the router and stores starts the editor. Wait for the native
     // handshake first, including when using the interview fixture.
     if (updates) {

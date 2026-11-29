@@ -158,7 +158,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(footSections[1]!.matches("[data-new-layout] .review-sec-body + .review-sec")).toBe(true);
     const { readFileSync } = await import("node:fs");
     const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-line\)/);
+    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
     // Keep the amber timestamp pill unclipped inside the composer's overflow-hidden aim line.
     expect(betaCss).toMatch(/\[data-new-layout\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
     expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();

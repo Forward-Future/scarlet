@@ -6,10 +6,10 @@
   width: clamp(380px, 32vw, 480px);
   flex: none;
   min-height: 0;
-  border-right: 1px solid var(--color-line);
+  border-right: 1px solid var(--color-seam);
   background: var(--color-panel);
 }
-.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-line); }
+.simple-header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--color-seam); }
 .simple-header h1 { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
@@ -44,13 +44,16 @@
 .simple-suggest > svg { flex: none; color: var(--color-muted); transform: translateY(1px); }
 .simple-suggest:hover > span, .simple-suggest.is-on > span { text-decoration: underline; text-decoration-color: var(--color-dim); text-underline-offset: 3px; }
 .simple-suggest:hover > svg, .simple-suggest.is-on > svg { color: var(--color-fg); }
-/* A word or two that acts is a link, and every link rests one way: muted, with a rule under it, as "See all" has.
-   It is amber, rule and all, when it is what needs the editor. Words that only say where a request stands have no rule. */
-.simple-link { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--color-muted); font-size: 12.5px; cursor: pointer;
-  text-decoration: underline; text-decoration-color: var(--color-dim); text-underline-offset: 3px; }
+/* A word or two that acts is a link, and every link rests one way: muted and a touch heavier than the words round it, with
+   no rule under it until it is pointed at (the editor chose quiet links on 2026-11-28). It is amber when it is what needs
+   the editor. Words that only say where a request stands are plain. */
+.simple-link { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--color-muted); font-size: 12.5px; font-weight: 500; cursor: pointer;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
 .simple-link:hover:not(:disabled), .simple-link.is-on { color: var(--color-fg); }
+.simple-link:hover:not(:disabled) { text-decoration-color: var(--color-dim); }
 .simple-link:disabled { opacity: .6; cursor: default; }
-.simple-link.is-warn, .simple-link.is-warn:hover:not(:disabled) { color: var(--color-warn); text-decoration-color: currentColor; }
+.simple-link.is-warn, .simple-link.is-warn:hover:not(:disabled) { color: var(--color-warn); }
+.simple-link.is-warn:hover:not(:disabled) { text-decoration-color: currentColor; }
 .simple-link-quiet { font-size: 12.5px; color: var(--color-dim); }
 .simple-error { font-size: 12px; color: var(--color-bad); }
 /* Retry stands clear of the words it follows. */
@@ -70,7 +73,7 @@
 .simple-workspace .composer-dock .composer-context-row { display: none; }
 .simple-header .simple-back { display: inline-flex; align-items: center; gap: 5px; margin-left: -8px; color: var(--color-muted); font-size: 12.5px; }
 .simple-header .simple-back:hover { color: var(--color-fg); }
-.simple-header .simple-back + h1 { padding-left: 10px; border-left: 1px solid var(--color-line); }
+.simple-header .simple-back + h1 { padding-left: 10px; border-left: 1px solid var(--color-seam); }
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; align-items: center; gap: 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
 /* The Transcript: a column on the right of the player, the chat's twin, so the chat stays in view while it is open.
@@ -90,7 +93,7 @@
 .transcript-words .reading-turn + .reading-turn[data-speaker-change] { margin-top: 8px; }
 .transcript-gap-break { display: flex; align-items: center; gap: 8px; margin: 10px 8px 6px;
   padding-left: calc(var(--transcript-gutter) + 12px); user-select: none; }
-.transcript-gap-break::before { content: attr(data-gap-label); font: 10.5px/1 var(--font-mono); font-variant-numeric: tabular-nums;
+.transcript-gap-break::before { content: attr(data-gap-label); font: 10.5px/1 var(--font-time); font-variant-numeric: tabular-nums;
   color: var(--color-dim); white-space: nowrap; }
 .transcript-gap-break::after { content: ""; flex: 1; height: 1px;
   background: linear-gradient(90deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .02)); }
@@ -102,7 +105,7 @@
   letter-spacing: -.005em; color: var(--color-fg); }
 .transcript-words .reading-speaker[data-known="false"] { color: var(--color-dim); font-weight: 450; }
 .transcript-words .reading-speaker i { display: inline-block; flex: none; }
-.transcript-words .reading-time { margin-left: 0; padding: 1px 4px; border-radius: 4px; font-family: var(--font-mono); font-size: 11px;
+.transcript-words .reading-time { margin-left: 0; padding: 1px 4px; border-radius: 4px; font-family: var(--font-time); font-size: 11px;
   line-height: 1.5; font-variant-numeric: tabular-nums; color: var(--color-dim); transition: color .12s ease, background-color .12s ease; }
 .transcript-words .reading-turn:hover .reading-time { color: var(--color-muted); }
 .transcript-words .reading-turn:has([data-current]) .reading-time { color: var(--color-fg); }
@@ -111,12 +114,12 @@
 .transcript-words .reading-passage + .reading-passage { margin-top: 6px; }
 .transcript-words .reading-pause { display: inline-flex; align-items: center; vertical-align: 1px; padding: 0 4px; margin: 0 2px;
   border: 1px solid rgba(255, 255, 255, .07); border-radius: 4px; background: rgba(255, 255, 255, .03);
-  font: 10px/15px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--color-dim); user-select: none; }
+  font: 10px/15px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); user-select: none; }
 .transcript-words .reading-pause::after { content: attr(data-pause); }
 /* A chosen run of words, and what to do with it, pinned cleanly under the search bar. */
 .transcript-chosen { flex: none; display: flex; align-items: center; gap: 8px; padding: 7px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .035); font-size: 12px; color: var(--color-muted); }
-.transcript-chosen > span { margin-right: auto; font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--color-fg); }
+.transcript-chosen > span { margin-right: auto; font: 11.5px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-fg); }
 .transcript-ask-btn { padding: 3px 9px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 6px; background: rgba(255, 255, 255, .08);
   color: var(--color-fg); font-size: 11.5px; font-weight: 500; cursor: pointer; transition: background-color .12s ease, border-color .12s ease; }
 .transcript-ask-btn:hover { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .26); }
@@ -177,12 +180,12 @@
   background: #141312; border: 1px solid #55524e; box-shadow: 0 6px 18px rgb(0 0 0 / 50%);
   font-size: 11.5px; line-height: 1.3; white-space: nowrap; pointer-events: none; }
 .timeline-cut-readout-time { flex: none; padding: 2px 5px; border-radius: 3px; background: #f4f1e9; color: #1a1918;
-  font: 600 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+  font: 600 11px/1 var(--font-time); font-variant-numeric: tabular-nums; }
 .timeline-cut-readout-text { overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--color-fg); }
 .timeline-cut-readout-text.is-put-back { color: var(--color-ok); }
 .timeline-cut-readout-text.is-take-out { color: var(--color-bad); }
 .timeline-cut-readout.is-call .timeline-cut-readout-text.is-take-out { color: var(--color-warn); }
-.timeline-cut-readout-delta { flex: none; font: 500 10.5px/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--color-dim); }
+.timeline-cut-readout-delta { flex: none; font: 500 10.5px/1 var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); }
 @media (prefers-reduced-motion: reduce) {
   .timeline-cut-handle::before, .timeline-cut-handle::after { transition: none; }
 }
@@ -516,9 +519,9 @@
 .learn-decision { display: flex; align-items: baseline; gap: 9px; font-size: 12.5px; line-height: 1.45; color: var(--color-dim); }
 .learn-decision-time { flex: none; min-width: 2.6em; padding: 0; border: 0; background: none; font: inherit; color: var(--color-muted);
   font-variant-numeric: tabular-nums; }
-button.learn-decision-time { cursor: pointer; text-decoration: underline; text-decoration-color: var(--color-dim);
-  text-underline-offset: 3px; }
-button.learn-decision-time:hover { color: var(--color-fg); }
+button.learn-decision-time { cursor: pointer; text-decoration: underline; text-decoration-color: transparent;
+  text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
+button.learn-decision-time:hover { color: var(--color-fg); text-decoration-color: var(--color-dim); }
 button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; border-radius: 3px; }
 .learn-decision-what { min-width: 0; overflow-wrap: anywhere; }
 .learn-replaces { margin: 2px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--color-muted); overflow-wrap: anywhere;
@@ -546,13 +549,13 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .simple-learned-failed { flex-basis: 100%; padding-left: 20px; }
 .simple-learned > svg { flex: none; position: relative; top: 2px; color: var(--color-warn); }
 .simple-learned-rule { color: var(--color-fg); }
-.simple-learned-review { margin-left: 2px; padding: 0; border: 0; background: none; font: inherit; color: var(--color-warn); white-space: nowrap; cursor: pointer;
-  text-decoration: underline; text-underline-offset: 3px; }
-.simple-learned-review:is(:hover, :focus-visible) { text-decoration-thickness: 2px; }
+.simple-learned-review { margin-left: 2px; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--color-warn); white-space: nowrap; cursor: pointer;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color .12s ease; }
+.simple-learned-review:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
 .simple-learned-review:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; border-radius: 3px; }
-.simple-learned-decline { margin-left: 6px; padding: 0; border: 0; background: none; font: inherit; color: var(--color-muted); white-space: nowrap; cursor: pointer;
-  text-decoration: underline; text-decoration-color: var(--color-dim); text-underline-offset: 3px; }
-.simple-learned-decline:hover:not(:disabled) { color: var(--color-fg); }
+.simple-learned-decline { margin-left: 6px; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--color-muted); white-space: nowrap; cursor: pointer;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
+.simple-learned-decline:hover:not(:disabled) { color: var(--color-fg); text-decoration-color: var(--color-dim); }
 .simple-learned-decline:disabled { opacity: .6; cursor: default; }
 .simple-learned-decline:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; border-radius: 3px; }
 .simple-learned-failed { color: var(--color-warn); }
@@ -571,9 +574,10 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .simple-pass { margin-top: 6px; border: 1px solid var(--color-line); border-radius: 9px; background: rgba(255, 255, 255, .025); font-size: 12.5px; }
 .simple-pass-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 8px 8px 8px 12px; }
 .simple-pass-toggle { min-width: 0; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; font-weight: 600; text-align: left;
-  cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline; text-underline-offset: 3px; }
-.simple-pass-toggle[data-so-far] { color: #eae5da; text-decoration-color: #ae9d79; }
-.simple-pass-toggle:is(:hover, :focus-visible) { text-decoration-thickness: 2px; }
+  cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+  transition: text-decoration-color .12s ease; }
+.simple-pass-toggle[data-so-far] { color: #eae5da; }
+.simple-pass-toggle:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
 .simple-pass-toggle:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; border-radius: 3px; }
 /* Keep the review choices together above the list, including when its rows scroll in a pinned request. */
 .simple-review-tabs { display: flex; flex: none; align-items: baseline; gap: 18px; margin: 12px 0 12px; border-bottom: 1px solid var(--color-line); }
@@ -593,9 +597,10 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
   font-size: 11.5px; font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; list-style: none; }
 .simple-review-dock .review-tier-sep.is-first { margin-top: 2px; padding-top: 2px; border-top: 0; }
 .simple-review-dock .review-tier-sep-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
-.simple-review-dock .review-tier-sep .review-head-keep { flex: none; height: 22px; padding: 0 2px; border: 0; border-radius: 5px; background: none;
-  color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 400; text-decoration: underline; text-decoration-color: var(--color-dim); text-underline-offset: 3px; white-space: nowrap; cursor: pointer; }
-.simple-review-dock .review-tier-sep .review-head-keep:is(:hover, :focus-visible) { color: var(--color-fg); text-decoration-color: var(--color-muted); }
+/* "Keep N safe edits" is a soft pill, the one action on the Safe edits row. */
+.simple-review-dock .review-tier-sep .review-head-keep { flex: none; height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%);
+  color: var(--color-fg); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease; }
+.simple-review-dock .review-tier-sep .review-head-keep:is(:hover, :focus-visible) { background: rgb(255 255 255 / 12%); }
 .simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) { color: var(--color-muted); }
 .simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) :is(.simple-pass-time, .simple-pass-value) { color: var(--color-dim); }
 .simple-review-dock .simple-pass-list > li[data-flash] > button { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
@@ -640,15 +645,15 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .simple-pass-list > li.review-tier-sep { display: block; grid-column: 1 / -1; contain: inline-size; }
 /* One row for every list of edits in the chat: a pass's calls, every edit of a pass, any other request's edits. Its
    type, its box and what the pointer does to it are the same. Only what leads a row differs: a time, or a number. */
-.simple-pass-list > li > button, .simple-edit { padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--color-fg); font: inherit; font-size: 12.5px;
-  text-align: left; cursor: pointer; scroll-margin-block: 24px; }
-.simple-pass-list > li > button:hover:not(:disabled), .simple-edit:hover { background: rgba(255, 255, 255, .04); }
+.simple-pass-list > li > button, .simple-edit { padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--color-fg); font: inherit; font-size: 12.5px;
+  text-align: left; cursor: pointer; scroll-margin-block: 24px; transition: background-color .12s ease; }
+.simple-pass-list > li > button:hover:not(:disabled), .simple-edit:hover { background: rgba(255, 255, 255, .055); }
 .simple-pass-list > li > button.is-on, .simple-edit.is-on { background: var(--color-raised); }
 .simple-pass-list > li > button { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; width: 100%; }
 .simple-pass-list > li > button:disabled { cursor: default; color: var(--color-muted); }
 /* A row fills the list from edge to edge, so the ring that says the keyboard is on it sits inside the row. */
 .simple-pass-list > li > button:focus-visible { outline-offset: -2px; }
-.simple-pass-time { font: 11px var(--font-mono); color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.simple-pass-time { font: 11px var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; }
 .simple-pass-label { overflow-wrap: anywhere; }
 /* A row that needs the editor has its time in bold amber on a faint amber tint. Its words for a screen reader aren't drawn. */
 .simple-pass-time.is-need { justify-self: start; margin: -1px -5px; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--color-warn) 16%, transparent);
@@ -1060,8 +1065,8 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req-lead .said { -webkit-line-clamp: 3; }
 .said.is-open { display: block; }
 .said.is-clipped, .said.is-open { cursor: pointer; }
-/* An address in Scarlet's words, in the reply or on a card: the words' own type, with the rule every link has. */
-.said-link { color: inherit; text-decoration: underline; text-decoration-color: var(--color-dim); text-underline-offset: 3px; cursor: pointer; }
+/* An address in Scarlet's words, in the reply or on a card: the words' own type, with a faint rule (it has no colour of its own to say it acts). */
+.said-link { color: inherit; text-decoration: underline; text-decoration-color: rgb(255 255 255 / 22%); text-underline-offset: 3px; cursor: pointer; transition: text-decoration-color .12s ease; }
 .said-link:hover, .said-link:focus-visible { text-decoration-color: currentColor; }
 .req-say.is-note { font-size: 12.5px; color: var(--color-dim); }
 .req-say.is-bad { color: var(--color-bad); }

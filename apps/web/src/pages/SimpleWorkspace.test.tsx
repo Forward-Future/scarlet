@@ -6549,7 +6549,7 @@ it("draws a pass's rows and any other request's rows as one row, and a revised e
     // Both are lists, a row to an item, with the same v2 mark, row box, and trailing value styling.
     expect([passM.tag, editM.tag]).toEqual(["OL", "OL"]);
     expect([passM.mark, editM.mark]).toEqual(Array(2).fill(["SMALL", "v2", "12px / gray / .65 / 7px /  / "]));
-    expect([passM.row, editM.row]).toEqual(Array(2).fill(["simple-pass-list", "12.5px / 6px 8px / 6px / white"]));
+    expect([passM.row, editM.row]).toEqual(Array(2).fill(["simple-pass-list", "12.5px / 6px 8px / 8px / white"]));
     expect([passM.value, editM.value]).toEqual(Array(2).fill(["Audio", "12px / silver"]));
   } finally {
     sheet.remove();
@@ -11793,7 +11793,8 @@ it("opens the edits so far and keeps the selected cut open when a running pass s
   expect([link().textContent, link().title]).toEqual(["See 1 edit so far", "Show the edits Scarlet has made so far, in order"]);
   expect(markStates()).toEqual([undefined]);
   await withSimpleSheet(async () => {
-    expect(styled(link(), "color", "text-decoration-color")).toEqual(["#eae5da", "#ae9d79"]);
+    // Quiet links: no rule under it until it is pointed at.
+    expect(styled(link(), "color", "text-decoration-color")).toEqual(["#eae5da", "transparent"]);
   });
   await click(link());
   await act(async () => {});
@@ -12617,7 +12618,7 @@ it("keeps where a request stands on the first line of its band's words, level wi
   });
 });
 
-it("underlines the chat actions, makes edit result links stand out, and keeps amber for what needs the editor", async () => {
+it("keeps the chat actions quiet links, with no rule until pointed at, and amber for what needs the editor", async () => {
   appliedEdits();
   // A test lays nothing out, but it does work out which rules apply to an element. With the simple view's stylesheet in
   // the page and its palette named, a link's colour and the rule under it read as the chat draws them.
@@ -12640,7 +12641,7 @@ it("underlines the chat actions, makes edit result links stand out, and keeps am
         instruction: "Transcribe cam", context: { mediaId: "cam" }, createdAt: new Date().toISOString(), finishedAt: undefined }] }));
     const projectStop = getComputedStyle(container.querySelector(".unit-pause-edit")!);
     expect([projectStop.color, projectStop.textDecoration, projectStop.borderTopWidth]).toEqual(["silver", "", "0px"]);
-    expect(look("Finish when ready")).toBe("silver underline gray");
+    expect(look("Finish when ready")).toBe("silver underline transparent");
     const review = turnFor("chg_approved_2");
     const needed = dockFor(review).querySelector(".simple-pass-need")!;
     const other = tabNamed(review, "Done");
@@ -12653,10 +12654,10 @@ it("underlines the chat actions, makes edit result links stand out, and keeps am
     expect(styled(needed, "color", "border-bottom-color")).toEqual(["silver", "transparent"]);
     // Answer shows on the question once the box is aimed elsewhere.
     await act(async () => composer.props!.onClearTarget!());
-    expect(look("Answer")).toBe("orange underline orange");
+    expect(look("Answer")).toBe("orange underline transparent");
     // The one action of a request that stopped early is a link like the rest, not white.
     await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_running" ? { ...t, state: "cancelled" as const, finishedAt: new Date().toISOString() } : t) }));
-    expect(look("Resume")).toBe("silver underline gray");
+    expect(look("Resume")).toBe("silver underline transparent");
   } finally {
     sheet.remove();
   }
