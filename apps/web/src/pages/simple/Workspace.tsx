@@ -3388,6 +3388,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
   const composerProps = {
+    welcome: !ordered.length && media.length > 0,
     newEdit: !replyTo, playerVersion, mediaId: source?.id, thread: replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. A cut or an edit that's open stays open.
     onCreated: () => { follow.current = true; }, onSent: sentUnder(aims.current),
@@ -3496,8 +3497,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                     </p>
                   </div>
                 )
-                // Footage and no request yet: one dim line says where to begin, so the chat isn't blank.
-                : <p className="simple-empty">Describe an edit below, or type / to pick a skill.</p>}
+                // Footage and no request yet: the chat stays clear, and the message box glows softly to say where to begin.
+                : null}
               {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
               {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}
                 <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>}
