@@ -3,7 +3,7 @@
  * scarlet-engine — one executable for everything that is not the UI:
  *
  *   scarlet-engine serve [--port 4000] [--data ./data] [--solo]
- *   scarlet-engine mcp --server URL --token-file PATH --project ID [...]
+ *   scarlet-engine mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [...]
  *
  * `serve` is the default when no subcommand is given (so `scarlet-server` keeps
  * working). Scarlet is single-user: there is no login, just an access token
@@ -45,8 +45,8 @@ const HELP = `scarlet-engine <command> [options]
   serve   [--port 4000] [--data ./data] [--solo]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
-  mcp     --server URL --token-file PATH --project ID [--task ID] [--agent X] [--model M] [--workdir DIR]
-          Run the Scarlet MCP server over stdio (what AI CLIs connect to).
+  mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
+          Run the Scarlet MCP server over stdio (what AI CLIs connect to). Defaults to the running Scarlet desktop app and its latest project.
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HOST (bind address, default 127.0.0.1),

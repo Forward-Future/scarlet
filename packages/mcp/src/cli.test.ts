@@ -1,5 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { main, parseArgs } from "./cli.js";
+import { createDesktopSessionClient, defaultScarletDataDir, DesktopSessionMissingError, readDesktopSession } from "./desktop-session.js";
 
 describe("parseArgs", () => {
   const required = ["--server", "http://localhost:4000", "--project", "prj_1"];
@@ -20,10 +28,11 @@ describe("parseArgs", () => {
 
   it("falls back to the environment, and a flag wins over it", () => {
     const env = { SCARLET_SERVER: "http://engine:4000", SCARLET_TOKEN: "env-token", SCARLET_PROJECT: "prj_env", SCARLET_TASK: "task_env",
-      SCARLET_AGENT: "gemini", SCARLET_MODEL: "pro", SCARLET_WORKDIR: "/work" };
-    expect(parseArgs([], env)).toEqual({ server: "http://engine:4000", token: "env-token", project: "prj_env", task: "task_env",
+      SCARLET_AGENT: "gemini", SCARLET_MODEL: "pro", SCARLET_WORKDIR: "/work", SCARLET_DATA: "/data-env" };
+    expect(parseArgs([], env)).toEqual({ server: "http://engine:4000", token: "env-token", dataDir: "/data-env", project: "prj_env", task: "task_env",
       agent: "gemini", model: "pro", workDir: "/work" });
-    expect(parseArgs(["--project", "prj_flag", "--workDir", "/elsewhere"], env)).toMatchObject({ project: "prj_flag", workDir: "/elsewhere", token: "env-token" });
+    expect(parseArgs(["--project", "prj_flag", "--workDir", "/elsewhere", "--data", "/data-flag"], env))
+      .toMatchObject({ project: "prj_flag", workDir: "/elsewhere", dataDir: "/data-flag", token: "env-token" });
   });
 
   it("rejects workspace tokens on the command line before using them", () => {
@@ -32,9 +41,24 @@ describe("parseArgs", () => {
     }
   });
 
-  it("says which of server and project is missing", () => {
-    expect(() => parseArgs(["--project", "prj_1"], {})).toThrow("missing --server (or SCARLET_SERVER)");
-    expect(() => parseArgs(["--server", "http://localhost:4000"], {})).toThrow("missing --project (or SCARLET_PROJECT)");
+  it("allows omitting server and project for standalone MCP sessions, while keeping them required for tasks", () => {
+    expect(parseArgs([], {})).toEqual({
+      server: undefined, token: undefined, project: undefined, task: undefined, agent: undefined, model: undefined, workDir: undefined,
+    });
+    expect(parseArgs(["--server", "http://localhost:4000"], {})).toMatchObject({
+      server: "http://localhost:4000", project: undefined, task: undefined,
+    });
+    expect(parseArgs(["--server", "http://localhost:4000", "--project", "latest"], {})).toMatchObject({
+      server: "http://localhost:4000", project: "latest",
+    });
+    expect(parseArgs(["--project", "prj_1"], {})).toMatchObject({
+      server: undefined, project: "prj_1",
+    });
+    expect(() => parseArgs(["--token-file", "/tmp/tok"], {})).toThrow("missing --server (or SCARLET_SERVER)");
+    expect(() => parseArgs(["--task", "tsk_1", "--project", "prj_1"], {})).toThrow("missing --server (or SCARLET_SERVER)");
+    expect(() => parseArgs(["--task", "tsk_1", "--server", "http://localhost:4000"], {})).toThrow("missing --project (or SCARLET_PROJECT)");
+    expect(() => parseArgs(["--task", "tsk_1", "--server", "http://localhost:4000", "--project", "latest"], {}))
+      .toThrow("missing --project (or SCARLET_PROJECT)");
   });
 
   it("treats a flag with no value as set, and never takes the next flag as its value", () => {
@@ -44,6 +68,109 @@ describe("parseArgs", () => {
     expect(opts.agent).toBe("claude");
     // Arguments that are not flags are ignored.
     expect(parseArgs(["stray", ...required], {})).toMatchObject({ server: "http://localhost:4000", project: "prj_1" });
+  });
+});
+
+describe("desktop session discovery", () => {
+  const temps: string[] = [];
+  const mktemp = () => {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-mcp-desktop-"));
+    temps.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("resolves Scarlet's default data directory per platform and env overrides", () => {
+    expect(defaultScarletDataDir({ SCARLET_DATA: "/custom/data" }, "darwin", "/Users/ed")).toBe(resolve("/custom/data"));
+    expect(defaultScarletDataDir({ SCARLET_APP_SUPPORT: "/custom/app" }, "darwin", "/Users/ed")).toBe(join("/custom/app", "data"));
+    expect(defaultScarletDataDir({}, "darwin", "/Users/ed")).toBe(join("/Users/ed", "Library", "Application Support", "com.forwardfuture.scarlet", "data"));
+    expect(defaultScarletDataDir({ APPDATA: "C:\\Users\\ed\\AppData\\Roaming" }, "win32", "C:\\Users\\ed"))
+      .toBe(join("C:\\Users\\ed\\AppData\\Roaming", "com.forwardfuture.scarlet", "data"));
+    expect(defaultScarletDataDir({}, "win32", "C:\\Users\\ed"))
+      .toBe(join("C:\\Users\\ed", "AppData", "Roaming", "com.forwardfuture.scarlet", "data"));
+    expect(defaultScarletDataDir({ XDG_DATA_HOME: "/home/ed/.data" }, "linux", "/home/ed"))
+      .toBe(join("/home/ed/.data", "com.forwardfuture.scarlet", "data"));
+  });
+
+  it("validates desktop-session.json contents and private file permissions", () => {
+    const dir = mktemp();
+    const token = "sct_" + "a".repeat(64);
+    expect(() => readDesktopSession(dir)).toThrow(DesktopSessionMissingError);
+
+    const file = join(dir, "desktop-session.json");
+    writeFileSync(file, JSON.stringify({ port: 43210, token }), { mode: 0o600 });
+    expect(readDesktopSession(dir)).toEqual({ port: 43210, url: "http://127.0.0.1:43210", token });
+
+    writeFileSync(file, JSON.stringify({ port: 0, token }), { mode: 0o600 });
+    expect(() => readDesktopSession(dir)).toThrow("Invalid Scarlet desktop session");
+
+    writeFileSync(file, JSON.stringify({ port: 43210, token: "bad" }), { mode: 0o600 });
+    expect(() => readDesktopSession(dir)).toThrow("Invalid Scarlet desktop session");
+
+    if (process.platform !== "win32") {
+      writeFileSync(file, JSON.stringify({ port: 43210, token }), { mode: 0o600 });
+      chmodSync(file, 0o644);
+      expect(() => readDesktopSession(dir)).toThrow("Invalid private Scarlet desktop session file");
+
+      const target = join(dir, "real-session.json");
+      writeFileSync(target, JSON.stringify({ port: 43210, token }), { mode: 0o600 });
+      rmSync(file);
+      symlinkSync(target, file);
+      expect(() => readDesktopSession(dir)).toThrow();
+    }
+  });
+
+  it("reconnects automatically when Scarlet desktop restarts on a new port and token", async () => {
+    const dir = mktemp();
+    const token1 = "sct_" + "1".repeat(64);
+    const token2 = "sct_" + "2".repeat(64);
+
+    const startEngine = async (expectedToken: string, tag: string) => {
+      const srv = createServer((req, res) => {
+        if (req.headers.authorization !== `Bearer ${expectedToken}`) {
+          res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "unauthorized", message: "invalid token" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ settings: { tag } }));
+      });
+      await new Promise<void>(resolve => srv.listen(0, "127.0.0.1", resolve));
+      const port = (srv.address() as AddressInfo).port;
+      return { port, close: () => new Promise<void>((resolve, reject) => srv.close(e => (e ? reject(e) : resolve()))) };
+    };
+
+    const first = await startEngine(token1, "first");
+    const second = await startEngine(token2, "second");
+    try {
+      const writeSession = (port: number, token: string) =>
+        writeFileSync(join(dir, "desktop-session.json"), JSON.stringify({ port, token }), { mode: 0o600 });
+
+      writeSession(first.port, token1);
+      const desktop = createDesktopSessionClient(dir);
+      expect(await desktop.client.settings()).toEqual({ settings: { tag: "first" } });
+
+      // Simulate desktop restart: first engine stops, second writes a new port + token.
+      await first.close();
+      writeSession(second.port, token2);
+      expect(await desktop.client.settings()).toEqual({ settings: { tag: "second" } });
+      expect(desktop.current()?.port).toBe(second.port);
+
+      // Simulate token rotation (401 on stale token, fresh session on disk).
+      const third = await startEngine("sct_" + "3".repeat(64), "third");
+      try {
+        const staleToken = "sct_" + "9".repeat(64);
+        writeSession(second.port, staleToken);
+        desktop.refresh();
+        writeSession(third.port, "sct_" + "3".repeat(64));
+        expect(await desktop.client.settings()).toEqual({ settings: { tag: "third" } });
+      } finally {
+        await third.close();
+      }
+    } finally {
+      await first.close().catch(() => {});
+      await second.close().catch(() => {});
+    }
   });
 });
 
@@ -69,7 +196,7 @@ describe("main", () => {
       await main(["--help"]);
       await main(["--server", "http://127.0.0.1:1", "-h"]);
       expect(stderr.mock.calls.map(args => args.join(" "))).toEqual(Array(2).fill(
-        "usage: scarlet-mcp --server URL [--token-file PATH] --project ID [--task ID] [--agent claude|codex|gemini] [--model M] [--workdir DIR]"));
+        "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini] [--model M] [--workdir DIR]"));
       expect(fetched).not.toHaveBeenCalled();
     } finally {
       stderr.mockRestore();
@@ -77,18 +204,107 @@ describe("main", () => {
     }
   });
 
-  it("stops before any request when the project is not named", async () => {
+  it("stops before any request when a task session does not name a project", async () => {
     const fetched = vi.spyOn(globalThis, "fetch");
-    const env = { server: process.env.SCARLET_SERVER, project: process.env.SCARLET_PROJECT };
+    const env = { server: process.env.SCARLET_SERVER, project: process.env.SCARLET_PROJECT, task: process.env.SCARLET_TASK };
     delete process.env.SCARLET_SERVER;
     delete process.env.SCARLET_PROJECT;
+    delete process.env.SCARLET_TASK;
     try {
-      await expect(main(["--server", "http://127.0.0.1:1"])).rejects.toThrow("missing --project (or SCARLET_PROJECT)");
+      await expect(main(["--server", "http://127.0.0.1:1", "--task", "tsk_1"])).rejects.toThrow("missing --project (or SCARLET_PROJECT)");
       expect(fetched).not.toHaveBeenCalled();
     } finally {
       fetched.mockRestore();
       if (env.server !== undefined) process.env.SCARLET_SERVER = env.server;
       if (env.project !== undefined) process.env.SCARLET_PROJECT = env.project;
+      if (env.task !== undefined) process.env.SCARLET_TASK = env.task;
+    }
+  });
+
+  it("connects to Scarlet desktop via --data with no --server/--project, waits until desktop opens, and tracks the latest project", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-mcp-main-e2e-"));
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const saved = {
+      server: process.env.SCARLET_SERVER,
+      project: process.env.SCARLET_PROJECT,
+      task: process.env.SCARLET_TASK,
+      token: process.env.SCARLET_TOKEN,
+      data: process.env.SCARLET_DATA,
+    };
+    delete process.env.SCARLET_SERVER;
+    delete process.env.SCARLET_PROJECT;
+    delete process.env.SCARLET_TASK;
+    delete process.env.SCARLET_TOKEN;
+    delete process.env.SCARLET_DATA;
+
+    const token = "sct_" + "d".repeat(64);
+    const projects: Array<{ id: string; name: string; updatedAt: string; createdAt: string; head: string | null; mediaCount: number; duration: number }> = [
+      { id: "prj_old", name: "Old Cut", updatedAt: "2026-11-20T10:00:00.000Z", createdAt: "2026-11-20T10:00:00.000Z", head: "v1", mediaCount: 1, duration: 10 },
+      { id: "prj_cur", name: "Current Cut", updatedAt: "2026-11-25T10:00:00.000Z", createdAt: "2026-11-25T10:00:00.000Z", head: "v1", mediaCount: 1, duration: 20 },
+    ];
+    const httpServer = createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "unauthorized", message: "invalid token" } }));
+        return;
+      }
+      const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const send = (body: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      if (path === "/api/settings") return send({ settings: {} });
+      if (path === "/api/projects") return send({ projects });
+      const projectMatch = path.match(/^\/api\/projects\/([^/]+)$/);
+      if (projectMatch) {
+        const p = projects.find(row => row.id === projectMatch[1]);
+        if (!p) return send({ error: { code: "not_found", message: "not found" } }, 404);
+        return send({
+          project: { id: p.id, name: p.name, head: p.head, createdAt: p.createdAt, updatedAt: p.updatedAt, media: [], settings: { fps: 30, width: 1920, height: 1080, aspect: "16:9", background: "#000000" } },
+          timeline: { id: `tl_${p.id}`, version: p.head ?? "v1", tracks: [], markers: [], fps: 30, width: 1920, height: 1080 },
+        });
+      }
+      if (path.endsWith("/notes")) return send({ notes: [] });
+      if (path.endsWith("/changes")) return send({ changes: [] });
+      if (path === "/api/style-guides/active") return send({ styleGuide: null, source: "none" });
+      return send({ error: { code: "not_found", message: `no route for ${path}` } }, 404);
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "e2e-test", version: "1.0.0" });
+    try {
+      // Start scarlet-mcp BEFORE Scarlet desktop has written desktop-session.json.
+      await main(["--data", dir], serverTransport);
+      await client.connect(clientTransport);
+
+      const beforeOpen = await client.callTool({ name: "project_get", arguments: {} });
+      expect(beforeOpen.isError).toBe(true);
+      expect((beforeOpen.content as Array<{ text: string }>)[0]!.text).toContain("Scarlet desktop is not running");
+
+      // Now Scarlet desktop opens and publishes desktop-session.json.
+      await new Promise<void>(resolve => httpServer.listen(0, "127.0.0.1", resolve));
+      const port = (httpServer.address() as AddressInfo).port;
+      writeFileSync(join(dir, "desktop-session.json"), JSON.stringify({ port, token }), { mode: 0o600 });
+
+      const first = JSON.parse(((await client.callTool({ name: "project_get", arguments: {} })).content as Array<{ text: string }>)[0]!.text);
+      expect(first.id).toBe("prj_cur");
+
+      // User creates a brand-new project in Scarlet while Antigravity keeps this MCP process open.
+      projects.push({ id: "prj_latest", name: "Latest Cut", updatedAt: "2026-11-28T10:00:00.000Z", createdAt: "2026-11-28T10:00:00.000Z", head: "v1", mediaCount: 0, duration: 0 });
+      const second = JSON.parse(((await client.callTool({ name: "project_get", arguments: {} })).content as Array<{ text: string }>)[0]!.text);
+      expect(second.id).toBe("prj_latest");
+      expect(second.switchedFrom).toMatchObject({ id: "prj_cur" });
+
+      // User explicitly switches back to an older project.
+      const switched = JSON.parse(((await client.callTool({ name: "project_select", arguments: { projectId: "Old Cut" } })).content as Array<{ text: string }>)[0]!.text);
+      expect(switched.id).toBe("prj_old");
+      expect(switched.followLatest).toBe(false);
+    } finally {
+      await client.close().catch(() => {});
+      await new Promise<void>(resolve => httpServer.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+      stderr.mockRestore();
+      if (saved.server !== undefined) process.env.SCARLET_SERVER = saved.server;
+      if (saved.project !== undefined) process.env.SCARLET_PROJECT = saved.project;
+      if (saved.task !== undefined) process.env.SCARLET_TASK = saved.task;
+      if (saved.token !== undefined) process.env.SCARLET_TOKEN = saved.token;
+      if (saved.data !== undefined) process.env.SCARLET_DATA = saved.data;
     }
   });
 });
