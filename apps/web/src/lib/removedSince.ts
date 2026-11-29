@@ -32,12 +32,27 @@ export function removedSince(before: Timeline, now: Timeline, fps: number): Remo
   return out;
 }
 
+/** A cut passage already shown on the timeline, optionally paired with its join time on the working cut. */
+export type ShownRemoval = TimeRange | { removed: TimeRange; at?: number };
+
 /** What is left of each removal once the passages already shown are taken out, leaving out slivers under a few frames. */
-export function besides(removals: Removal[], shown: TimeRange[], fps: number): Removal[] {
+export function besides(removals: Removal[], shown: readonly ShownRemoval[], fps: number): Removal[] {
+  const normalized = shown.map(item => "removed" in item ? item : { removed: item, at: undefined });
+  const tol = 2 / fps;
   const out: Removal[] = [];
   for (const { removed, at } of removals) {
+    // A removal rigidly shifted by a small picture-sync offset from an already-shown cut of the same length is that
+    // same cut in another track's clock — not a separate neighboring sliver beside its edge.
+    const sameShiftedCut = normalized.some(s => {
+      const dStart = removed.start - s.removed.start;
+      const dEnd = removed.end - s.removed.end;
+      if (dStart * dEnd <= 0 || Math.abs(dStart - dEnd) > tol) return false;
+      if (s.at !== undefined) return Math.abs(at - s.at) <= tol && Math.abs(dStart) <= 1;
+      return Math.abs(dStart) <= 0.5 && removed.start < s.removed.end && removed.end > s.removed.start;
+    });
+    if (sameShiftedCut) continue;
     let pieces: TimeRange[] = [removed];
-    for (const s of shown) pieces = pieces.flatMap(p => s.end <= p.start || s.start >= p.end ? [p]
+    for (const { removed: s } of normalized) pieces = pieces.flatMap(p => s.end <= p.start || s.start >= p.end ? [p]
       : [{ start: p.start, end: s.start }, { start: s.end, end: p.end }].filter(q => q.end > q.start));
     for (const piece of pieces) if (piece.end - piece.start >= 3 / fps) out.push({ removed: piece, at });
   }

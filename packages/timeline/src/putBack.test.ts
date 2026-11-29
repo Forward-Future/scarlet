@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import { replayJoinFades } from "./joinCrossfade.js";
 import { applyOps } from "./ops.js";
-import { adjustCut, cutAdjustBounds, putBackCut, putBackLooks, putBackMarkers } from "./putBack.js";
+import { adjustCut, cutAdjustBounds, putBackCut, putBackLooks, putBackMarkers, straightenJoinFades } from "./putBack.js";
 import type { Timeline } from "./timelineSchema.js";
 import { clipEnd, timelineDuration } from "./time.js";
 
@@ -312,4 +312,41 @@ it("leaves what plays over the video as it was, moved along, when a cut's edge i
   const right = adjustCut(tl, 10, 2, 0, -0.5, FPS)!;
   expect(spans(right, "c1")).toEqual(spans(left, "c1"));
   expect(spans(right, "v2")).toEqual(spans(left, "v2"));
+});
+
+it("straightens centered and asymmetric audio join fades without altering real J/L-cut overhangs or mutating the input", () => {
+  const rate = 29.97003720654572;
+  const oneFrame = 1 / rate;
+  const twoFrames = 2 / rate;
+  const tl = emptyTimeline("project");
+  tl.tracks[0]!.clips = [
+    makeMediaClip("take", 0, 10, 0, { id: "v0", volume: 0 }),
+    makeMediaClip("take", 20, 30, 10, { id: "v1", volume: 0 }),
+    makeMediaClip("take", 34, 44, 20, { id: "v2", volume: 0 }),
+    makeMediaClip("take", 50, 60, 30, { id: "v3", volume: 0 }),
+  ];
+  tl.tracks[1]!.clips = [
+    // Join at 10: standard 2-frame centered audio crossfade.
+    makeMediaClip("take", 0, 10 + oneFrame, 0, { id: "a0", audioFadeOut: twoFrames }),
+    // Join at 20: asymmetric audio fade overlap (left ends at 20 with 1-frame fade out; right leads 1 frame early with 2-frame fade in).
+    makeMediaClip("take", 20 - oneFrame, 30, 10 - oneFrame, { id: "a1", audioFadeIn: twoFrames, audioFadeOut: oneFrame }),
+    // Join at 30: intentional 0.5 s L-cut overhang with no fade covering it — must stay untouched.
+    makeMediaClip("take", 34 - oneFrame, 44.5, 20 - oneFrame, { id: "a2", audioFadeIn: twoFrames }),
+    makeMediaClip("take", 50, 60, 30, { id: "a3" }),
+  ];
+
+  const beforeSnapshot = JSON.stringify(tl);
+  const straight = straightenJoinFades(tl, rate);
+  expect(JSON.stringify(tl)).toBe(beforeSnapshot);
+
+  const audio = straight[1]!.clips;
+  const a0 = audio[0]!, a1 = audio[1]!, a2 = audio[2]!, a3 = audio[3]!;
+  expect(a0.kind === "media" && [clipEnd(a0), a0.sourceOut]).toEqual([expect.closeTo(10, 5), expect.closeTo(10, 5)]);
+  expect(a1.kind === "media" && [a1.timelineIn, a1.sourceIn, clipEnd(a1), a1.sourceOut]).toEqual([
+    expect.closeTo(10, 5), expect.closeTo(20, 5), expect.closeTo(20, 5), expect.closeTo(30, 5),
+  ]);
+  expect(a2.kind === "media" && [a2.timelineIn, a2.sourceIn, clipEnd(a2), a2.sourceOut]).toEqual([
+    expect.closeTo(20, 5), expect.closeTo(34, 5), expect.closeTo(30.5, 5), expect.closeTo(44.5, 5),
+  ]);
+  expect(a3.kind === "media" && [a3.timelineIn, a3.sourceIn]).toEqual([expect.closeTo(30, 5), expect.closeTo(50, 5)]);
 });

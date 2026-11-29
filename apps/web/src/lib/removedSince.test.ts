@@ -39,4 +39,24 @@ describe("besides", () => {
       { removed: { start: 10, end: 12 }, at: 10 },
     ]);
   });
+
+  it("drops sync-shifted duplicates of an already-shown cut so no ghost sliver sits beside its edge", () => {
+    // Lip-sync shifted the video track +0.20 s, so `removedSince` sees the same 10 s cut at 340.95 as [513.55..523.72]
+    // instead of [513.35..523.52]. Neither with nor without `at` should that leave a 0.20 s ghost sliver at 523.52.
+    const shifted = [{ removed: { start: 513.5462, end: 523.7231 }, at: 340.9543 }];
+    expect(besides(shifted, [{ removed: { start: 513.346, end: 523.5229 }, at: 340.9543 }], 29.97)).toEqual([]);
+    expect(besides(shifted, [{ start: 513.346, end: 523.5229 }], 29.97)).toEqual([]);
+    // A genuinely longer cut at the same join (not just a rigid sync shift) still surfaces the extra removed stretch.
+    const extended = [{ removed: { start: 513.5462, end: 526.7231 }, at: 340.9543 }];
+    expect(besides(extended, [{ removed: { start: 513.346, end: 523.5229 }, at: 340.9543 }], 29.97)).toEqual([
+      { removed: { start: 523.5229, end: 526.7231 }, at: 340.9543 },
+    ]);
+    // Separate nearby cuts (different length at a shared join, or disjoint equal-length cuts without `at`) stay visible.
+    expect(besides([{ removed: { start: 8.5, end: 9.5 }, at: 8.5 }], [{ removed: { start: 10, end: 12.4 }, at: 8.5 }], 30)).toEqual([
+      { removed: { start: 8.5, end: 9.5 }, at: 8.5 },
+    ]);
+    expect(besides([{ removed: { start: 10.3, end: 10.5 }, at: 10.1 }], [{ start: 10, end: 10.2 }], 30)).toEqual([
+      { removed: { start: 10.3, end: 10.5 }, at: 10.1 },
+    ]);
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Change, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
+import { adjustCut, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
 import { changeRemovals, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
@@ -1051,6 +1051,220 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(projected.map(e => [e.label, e.range.start, e.range.end])).toEqual([
       ["Music intro beat", 0, 6],
     ]);
+  });
+
+  it("keeps full cut length and exact join time across audio crossfades and asymmetric join fades after a picture-sync shift so cuts stay draggable", () => {
+    const rate = 29.97003720654572;
+    const oneFrame = 1 / rate;
+    const twoFrames = 2 / rate;
+    const syncShift = 0.2002;
+    // Original timeline before dialogue cuts: single 40 s clip on v1.
+    const v0 = emptyTimeline("project");
+    v0.version = "v0";
+    v0.tracks[0]!.clips = [makeMediaClip("cam", 0, 40, 0, { id: "base" })];
+    // Dialogue pass cuts 10..20 (centered 2-frame audio crossfade) and 25..29 (asymmetric 1-frame right audio lead-in).
+    const v1 = emptyTimeline("project");
+    v1.version = "v1";
+    v1.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 20, 25, 10, { id: "v_b", volume: 0 }),
+      makeMediaClip("cam", 29, 40, 15, { id: "v_c", volume: 0 }),
+    ];
+    v1.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 10 + oneFrame, 0, { id: "a_a", audioFadeOut: twoFrames }),
+      makeMediaClip("cam", 20 - oneFrame, 25, 10 - oneFrame, { id: "a_b", audioFadeIn: twoFrames, audioFadeOut: oneFrame }),
+      makeMediaClip("cam", 29 - oneFrame, 40, 15 - oneFrame, { id: "a_c", audioFadeIn: twoFrames }),
+    ];
+    // Later lip-sync pass shifts only v1's source times forward by ~0.2 s while dialogue audio stays anchored.
+    const v2 = {
+      ...v1,
+      version: "v2",
+      tracks: v1.tracks.map((t, idx) => idx !== 0 ? t : {
+        ...t,
+        clips: t.clips.map(c => c.kind === "media" ? { ...c, sourceIn: c.sourceIn + syncShift, sourceOut: c.sourceOut + syncShift } : c),
+      }),
+    };
+    const versions: Record<string, typeof v0> = { v0, v1, v2 };
+    const pass = Change.parse({
+      ...change,
+      id: "chg_cuts",
+      fromVersion: "v0",
+      toVersion: "v1",
+      appliedOnto: "v0",
+      appliedVersion: "v1",
+      description: "Cut 14 s across 2 cuts.",
+      ranges: [{ start: 10, end: 10 }, { start: 15, end: 15 }],
+      cutReasons: [
+        { start: 10, end: 20, reason: "Retake.", summary: "First try at Tao's prediction", crossfade: twoFrames, kind: "retake" },
+        { start: 25, end: 29, reason: "False start.", summary: "Second cut", crossfade: twoFrames, kind: "retake" },
+      ],
+    });
+    const sync = Change.parse({
+      ...change,
+      id: "chg_sync",
+      fromVersion: "v1",
+      toVersion: "v2",
+      appliedOnto: "v1",
+      appliedVersion: "v2",
+      description: "Matched your camera to your voice through the edit",
+      createdAt: "2026-01-01T00:01:00Z",
+      timelineEdits: [{ label: "Lip sync", range: { start: 0, end: 26 }, reason: "Voice was ahead of mouth." }],
+      ranges: [{ start: 0, end: 26 }],
+    });
+    const tree = [{ version: "v0", parent: null }, { version: "v1", parent: "v0" }, { version: "v2", parent: "v1" }];
+    const edits = threadTimeline(thread([pass, sync]), v2, tree, v => versions[v], rate, undefined, [pass, sync]);
+    const cuts = edits.filter(e => e.changeId === "chg_cuts" && e.beforeCut);
+    expect(cuts).toHaveLength(2);
+    // Both cuts preserve their exact full removed length (10 s and 4 s, not shortened by the 2-frame crossfade or 1-frame asymmetric lead-in)
+    // and stay centered on the true video cut joins (10 s and 15 s, not shifted 1 frame early to the audio overhang).
+    expect(cuts[0]!.at).toBeCloseTo(10, 5);
+    expect(cuts[0]!.beforeCut!.removed.end - cuts[0]!.beforeCut!.removed.start).toBeCloseTo(10, 5);
+    expect(cuts[1]!.at).toBeCloseTo(15, 5);
+    expect(cuts[1]!.beforeCut!.removed.end - cuts[1]!.beforeCut!.removed.start).toBeCloseTo(4, 5);
+    for (const cut of cuts) {
+      const ownLen = cut.beforeCut!.removed.end - cut.beforeCut!.removed.start;
+      const bounds = cutAdjustBounds(v2, cut.at!, ownLen, rate);
+      expect(bounds).toBeDefined();
+      const extended = adjustCut(v2, cut.at!, ownLen, 0, 0.5, rate);
+      expect(extended).toBeDefined();
+      expect(timelineDuration(extended!)).toBeCloseTo(timelineDuration(v2) - 0.5, 3);
+    }
+  });
+
+  it("places an adrift cut moved onto a crossfaded join at the true join time rather than the audio crossfade start", () => {
+    const rate = 30;
+    const oneFrame = 1 / rate;
+    const twoFrames = 2 / rate;
+    const v0 = emptyTimeline("project");
+    v0.version = "v0";
+    v0.tracks[0]!.clips = [makeMediaClip("cam", 0, 40, 0, { id: "base" })];
+    // Cut 1 removes 10..15; Cut 2 later removes 15..20 right next to it and applies a 2-frame crossfade across the join at 10.
+    const v1 = emptyTimeline("project");
+    v1.version = "v1";
+    v1.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 15, 40, 10, { id: "v_b", volume: 0 }),
+    ];
+    v1.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "a_a" }),
+      makeMediaClip("cam", 15, 40, 10, { id: "a_b" }),
+    ];
+    const v2 = emptyTimeline("project");
+    v2.version = "v2";
+    v2.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 8, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 22, 40, 8, { id: "v_b", volume: 0 }),
+    ];
+    v2.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 8 + oneFrame, 0, { id: "a_a", audioFadeOut: twoFrames }),
+      makeMediaClip("cam", 22 - oneFrame, 40, 8 - oneFrame, { id: "a_b", audioFadeIn: twoFrames }),
+    ];
+    const versions: Record<string, typeof v0> = { v0, v1, v2 };
+    const c1 = Change.parse({
+      ...change,
+      id: "c1",
+      fromVersion: "v0",
+      toVersion: "v1",
+      appliedOnto: "v0",
+      appliedVersion: "v1",
+      ranges: [{ start: 10, end: 10 }],
+      cutReasons: [{ start: 10, end: 15, reason: "First cut.", summary: "First cut", kind: "retake" }],
+    });
+    const c2 = Change.parse({
+      ...change,
+      id: "c2",
+      fromVersion: "v1",
+      toVersion: "v2",
+      appliedOnto: "v1",
+      appliedVersion: "v2",
+      createdAt: "2026-01-01T00:01:00Z",
+      ranges: [{ start: 8, end: 8 }],
+      cutReasons: [{ start: 8, end: 17, reason: "Trimmed either side.", summary: "Second cut", kind: "retake" }],
+    });
+    const tree = [{ version: "v0", parent: null }, { version: "v1", parent: "v0" }, { version: "v2", parent: "v1" }];
+    const edits = threadTimeline(thread([c1, c2]), v2, tree, v => versions[v], rate, undefined, [c1, c2]);
+    const cuts = edits.filter(e => e.beforeCut);
+    expect(cuts).toHaveLength(1);
+    // `at` must be 8 (the true video/straightened join), NOT 8 - 1/30 (the audio crossfade start).
+    expect(cuts[0]!.at).toBeCloseTo(8, 5);
+    const ownLen = cuts[0]!.beforeCut!.removed.end - cuts[0]!.beforeCut!.removed.start;
+    expect(ownLen).toBeCloseTo(14, 5);
+    expect(cutAdjustBounds(v2, cuts[0]!.at!, ownLen, rate)).toBeDefined();
+  });
+
+  it("does not inflate merged multi-cut length across video and audio tracks offset by picture sync", () => {
+    const rate = 30;
+    const syncShift = 0.2;
+    const v0 = emptyTimeline("project");
+    v0.version = "v0";
+    v0.tracks[0]!.clips = [makeMediaClip("cam", 0, 40, 0, { id: "base" })];
+    // Cut 1 removes 10..14; Cut 2 removes 14..20 beside it; Cut 3 restores 0.4 s (19.6..20) and shifts video +0.2 s for lip sync.
+    const v1 = emptyTimeline("project");
+    v1.version = "v1";
+    v1.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 14, 40, 10, { id: "v_b", volume: 0 }),
+    ];
+    v1.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "a_a" }),
+      makeMediaClip("cam", 14, 40, 10, { id: "a_b" }),
+    ];
+    const v2 = emptyTimeline("project");
+    v2.version = "v2";
+    v2.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 20, 40, 10, { id: "v_b", volume: 0 }),
+    ];
+    v2.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "a_a" }),
+      makeMediaClip("cam", 20, 40, 10, { id: "a_b" }),
+    ];
+    const v3 = emptyTimeline("project");
+    v3.version = "v3";
+    v3.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 10 + syncShift, 0, { id: "v_a", volume: 0 }),
+      makeMediaClip("cam", 19.6 + syncShift, 40, 10, { id: "v_b", volume: 0 }),
+    ];
+    // Adjust v_a sourceIn so its duration is still 10 s and its sourceOut is 10 + syncShift.
+    v3.tracks[0]!.clips[0] = makeMediaClip("cam", syncShift, 10 + syncShift, 0, { id: "v_a", volume: 0 });
+    v3.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 10, 0, { id: "a_a" }),
+      makeMediaClip("cam", 19.6, 40, 10, { id: "a_b" }),
+    ];
+    const versions: Record<string, typeof v0> = { v0, v1, v2, v3 };
+    const c1 = Change.parse({
+      ...change,
+      id: "c1",
+      fromVersion: "v0",
+      toVersion: "v1",
+      appliedOnto: "v0",
+      appliedVersion: "v1",
+      ranges: [{ start: 10, end: 10 }],
+      cutReasons: [{ start: 10, end: 14, reason: "First part.", summary: "First part", kind: "retake" }],
+    });
+    const c2 = Change.parse({
+      ...change,
+      id: "c2",
+      fromVersion: "v1",
+      toVersion: "v2",
+      appliedOnto: "v1",
+      appliedVersion: "v2",
+      createdAt: "2026-01-01T00:01:00Z",
+      ranges: [{ start: 10, end: 10 }],
+      cutReasons: [{ start: 10, end: 16, reason: "Second part.", summary: "Second part", kind: "retake" }],
+    });
+    const tree = [
+      { version: "v0", parent: null },
+      { version: "v1", parent: "v0" },
+      { version: "v2", parent: "v1" },
+      { version: "v3", parent: "v2" },
+    ];
+    const edits = threadTimeline(thread([c1, c2]), v3, tree, v => versions[v], rate, undefined, [c1, c2]);
+    const cuts = edits.filter(e => e.beforeCut);
+    expect(cuts).toHaveLength(1);
+    const ownLen = cuts[0]!.beforeCut!.removed.end - cuts[0]!.beforeCut!.removed.start;
+    expect(ownLen).toBeCloseTo(9.6, 4);
+    expect(cutAdjustBounds(v3, cuts[0]!.at!, ownLen, rate)).toBeDefined();
   });
 });
 

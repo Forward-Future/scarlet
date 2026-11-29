@@ -131,7 +131,10 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
         })[0];
     };
     return [...sameVersion,
-      ...besides(since, [appliedCut, ...sameVersion.map(o => o.removed)], fps).map(({ removed, at }) => {
+      ...besides(since, [
+        { removed: appliedCut, at: reviewingEdit?.at },
+        ...sameVersion.map(o => ({ removed: o.removed, at: o.edit?.at })),
+      ], fps).map(({ removed, at }) => {
         const edit = match(at, removed);
         return { at: clockLabel(at), removed, label: edit?.label, edit };
       })].sort((a, b) => a.removed.start - b.removed.start);
