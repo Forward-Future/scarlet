@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { boxInCorner, frameShown, framingOps, pictureBox, placeFrame, type Box } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
 
@@ -257,6 +257,93 @@ describe("framingOps", () => {
     const kfs = clip(after, "screen_0").keyframes ?? [];
     expect(kfs.some(k => k.ease === "expoOut")).toBe(true);
     expect(kfs.some(k => Array.isArray(k.ease) && k.ease[0] === 0.16 && k.ease[1] === 1)).toBe(true);
+  });
+
+  it("reports true sourceTime via sourceAt for a reversed clip", () => {
+    const tl = emptyTimeline(createProject("Reversed").id);
+    const reversed = makeMediaClip("screen", 10, 30, 0, { id: "rev", reverse: true });
+    tl.tracks[0]!.clips.push(reversed);
+    const { frames } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0, 0, 1, 1], over: 0 },
+      { at: 4, show: [0.2, 0.2, 0.6, 0.6], over: 1 },
+    ], { mediaId: "screen" });
+    expect(frames[0]!.sourceTime).toBeCloseTo(sourceAt(reversed, 0), 4);
+    expect(frames[0]!.sourceTime).toBe(30);
+    expect(frames[1]!.sourceTime).toBeCloseTo(sourceAt(reversed, 5), 4);
+    expect(frames[1]!.sourceTime).toBe(25);
+  });
+
+  it("reports true sourceTime via sourceAt for a freeze-frame clip", () => {
+    const tl = emptyTimeline(createProject("Freeze").id);
+    const frozen = makeMediaClip("screen", 12, 22, 0, { id: "freeze", freezeFrame: true });
+    tl.tracks[0]!.clips.push(frozen);
+    const { frames } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0, 0, 1, 1], over: 0 },
+      { at: 3, show: [0.2, 0.2, 0.6, 0.6], over: 1 },
+    ], { mediaId: "screen" });
+    expect(frames[0]!.sourceTime).toBeCloseTo(sourceAt(frozen, 0), 4);
+    expect(frames[0]!.sourceTime).toBe(12);
+    expect(frames[1]!.sourceTime).toBeCloseTo(sourceAt(frozen, 4), 4);
+    expect(frames[1]!.sourceTime).toBe(12);
+  });
+
+  it("reports true sourceTime via sourceAt for a speed-ramped clip", () => {
+    const tl = emptyTimeline(createProject("Ramp").id);
+    // Linear ramp 1x -> 3x over 0..4s: integrated offset at t=2 is 3s (not 2s), at t=5 is 11s (not 5s).
+    const ramped = makeMediaClip("screen", 5, 25, 0, {
+      id: "ramp",
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 4, speed: 3, ease: "linear" },
+      ],
+    });
+    tl.tracks[0]!.clips.push(ramped);
+    const { frames } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0, 0, 1, 1], over: 0 },
+      { at: 1, show: [0.2, 0.2, 0.6, 0.6], over: 1 },
+      { at: 4, show: [0.1, 0.1, 0.7, 0.7], over: 1 },
+    ], { mediaId: "screen" });
+    expect(frames[0]!.sourceTime).toBeCloseTo(sourceAt(ramped, 0), 4);
+    expect(frames[1]!.sourceTime).toBeCloseTo(sourceAt(ramped, 2), 4);
+    expect(frames[1]!.sourceTime).toBe(8);
+    expect(frames[2]!.sourceTime).toBeCloseTo(sourceAt(ramped, 5), 4);
+    expect(frames[2]!.sourceTime).toBe(16);
+  });
+
+  it("reports true sourceTime via sourceAt for a reversed speed-ramped clip, including mid-clip splits", () => {
+    const tl = emptyTimeline(createProject("RevRamp").id);
+    const revRamped = makeMediaClip("screen", 5, 25, 0, {
+      id: "rev_ramp",
+      reverse: true,
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 4, speed: 3, ease: "linear" },
+      ],
+    });
+    tl.tracks[0]!.clips.push(revRamped);
+
+    const full = framingOps(tl, media, canvas, [
+      { at: 0, show: [0, 0, 1, 1], over: 0 },
+      { at: 1, show: [0.2, 0.2, 0.6, 0.6], over: 1 },
+      { at: 4, show: [0.1, 0.1, 0.7, 0.7], over: 1 },
+    ], { mediaId: "screen" });
+    expect(full.frames[0]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 0), 4);
+    expect(full.frames[0]!.sourceTime).toBe(25);
+    expect(full.frames[1]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 2), 4);
+    expect(full.frames[1]!.sourceTime).toBe(22);
+    expect(full.frames[2]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 5), 4);
+    expect(full.frames[2]!.sourceTime).toBe(14);
+
+    // Starting mid-clip splits rev_ramp at from=2 and to=6; sourceTime must still match the original clip's sourceAt.
+    const mid = framingOps(tl, media, canvas, [
+      { at: 2, show: [0.2, 0.2, 0.6, 0.6], over: 0 },
+      { at: 4, show: [0.1, 0.1, 0.7, 0.7], over: 1 },
+    ], { mediaId: "screen", to: 6 });
+    expect(mid.ops.filter(op => op.op === "splitClip")).toHaveLength(2);
+    expect(mid.frames[0]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 2), 4);
+    expect(mid.frames[0]!.sourceTime).toBe(22);
+    expect(mid.frames[1]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 5), 4);
+    expect(mid.frames[1]!.sourceTime).toBe(14);
   });
 });
 
