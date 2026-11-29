@@ -13,6 +13,7 @@ import type {
   BatchSummariesResponse,
   CreateNoteRequest,
   UpdateNoteRequest,
+  EditorMarksState,
   ReviseRequest,
   CreateTaskRequest,
   FullRenderKeys,
@@ -29,6 +30,7 @@ import type {
   TaskAttachment,
   Task,
   TaskEvent,
+  UpdateEditorMarksRequest,
   UpsertSkillRequest,
   User,
   VersionSummary,
@@ -62,6 +64,7 @@ export class MockClient implements ScarletApi {
   private readonly store: MockStore;
   private readonly trashBin = new Trash();
   private readonly branchMap = new Map<string, Array<{ name: string; head: string | null; settings: Project["settings"] }>>();
+  private readonly marksByProject = new Map<string, EditorMarksState>();
 
   private projectBranches(project: Project) {
     let list = this.branchMap.get(project.id);
@@ -754,6 +757,27 @@ export class MockClient implements ScarletApi {
     const note: Note = { ...this.store.db.notes[at]!, ...body, updatedAt: new Date().toISOString() };
     this.store.db.notes[at] = note;
     return this.latency({ note }, 120);
+  }
+
+  // --- editor marks --------------------------------------------------------------------
+  async editorMarks(projectId: string): Promise<EditorMarksState> {
+    this.requireAuth();
+    this.store.projectById(projectId);
+    return this.latency(this.marksByProject.get(projectId) ?? { markedFrame: null, position: null, selectedRange: null }, 40);
+  }
+  async setEditorMarks(projectId: string, body: UpdateEditorMarksRequest): Promise<EditorMarksState> {
+    this.requireAuth();
+    this.store.projectById(projectId);
+    const current = this.marksByProject.get(projectId) ?? { markedFrame: null, position: null, selectedRange: null };
+    const next: EditorMarksState = {
+      markedFrame: body.markedFrame !== undefined ? body.markedFrame : current.markedFrame,
+      position: body.position !== undefined ? body.position : current.position,
+      selectedRange: body.selectedRange !== undefined ? body.selectedRange : current.selectedRange,
+      updatedAt: now(),
+    };
+    this.marksByProject.set(projectId, next);
+    this.store.emit({ type: "marks.updated", projectId, marks: next });
+    return this.latency(next, 40);
   }
 
   // --- renders -------------------------------------------------------------------------

@@ -38,6 +38,32 @@ export const PictureMarks = z.object({
 });
 export type PictureMarks = z.infer<typeof PictureMarks>;
 
+/** Marks the editor currently has drawn on a frame in the live player, before sending a request. */
+export const EditorMarkedFrame = z.object({
+  time: Seconds,
+  version: Id.optional(),
+  mediaId: Id.optional(),
+  marks: z.array(PictureMark).min(1).max(20),
+});
+export type EditorMarkedFrame = z.infer<typeof EditorMarkedFrame>;
+
+/** The editor's live picture marks, playhead position, and selected timeline range in a project. */
+export const EditorMarksState = z.object({
+  markedFrame: EditorMarkedFrame.nullable(),
+  position: MessageTime.nullable(),
+  selectedRange: MarkedRange.nullable(),
+  updatedAt: z.string().datetime().optional(),
+});
+export type EditorMarksState = z.infer<typeof EditorMarksState>;
+
+/** Partial update to the editor's live marks state: omitted keeps current, `null` clears, object sets. */
+export const UpdateEditorMarksRequest = z.object({
+  markedFrame: EditorMarkedFrame.nullable().optional(),
+  position: MessageTime.nullable().optional(),
+  selectedRange: MarkedRange.nullable().optional(),
+});
+export type UpdateEditorMarksRequest = z.infer<typeof UpdateEditorMarksRequest>;
+
 export const TaskKind = z.enum([
   "edit", // free-form instruction against the project ("make the first cut as a 9:16 short")
   "note", // respond to a specific review note

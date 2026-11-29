@@ -127,7 +127,7 @@ export class ClientTransport {
   }
 
   async request<T>(method: string, path: string, body?: unknown, init: RequestInit = {},
-    readBinary?: (data: ArrayBuffer) => T): Promise<T> {
+    readBinary?: (data: ArrayBuffer, response: Response) => T): Promise<T> {
     const headers: Record<string, string> = {};
     if (init.headers) new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
     const callerAuthorization = headers.authorization !== undefined;
@@ -151,8 +151,9 @@ export class ClientTransport {
     const res = await this.fetchImpl(this.url(path), { ...init, method, headers, body: payload,
       ...((t || callerAuthorization) && { redirect: "error" }) });
     if (res.status === 204) return undefined as T;
-    if (readBinary && res.ok && res.headers.get("Content-Type") === "application/octet-stream") {
-      return readBinary(await res.arrayBuffer());
+    const contentType = (res.headers.get("Content-Type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (readBinary && res.ok && (contentType === "application/octet-stream" || contentType.startsWith("image/"))) {
+      return readBinary(await res.arrayBuffer(), res);
     }
     const text = await this.readResponse(res);
     let json: unknown = undefined;

@@ -1,6 +1,7 @@
 import { conflict, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
 import { cancelTask } from "../services/tasks.js";
+import { clearEditorMarks } from "../services/editorMarks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { holdTranscriptions } from "../services/transcription.js";
@@ -193,6 +194,7 @@ export function projectRoutes(ctx: Ctx) {
       ctx.db.afterCommit(() => {
         ctx.stopMedia(project.id, true);
         ctx.renders.stopProject(project.id);
+        clearEditorMarks(project.id);
       });
       // The project's own requests that haven't started wait for Restore. A skill's edit, or a style guide's, only borrows the project to run
       // in, and no host takes a request in the trash: left waiting there, it would hold its skill or guide until the project came back.

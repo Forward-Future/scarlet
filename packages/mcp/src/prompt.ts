@@ -723,8 +723,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     const drawn = c.pictureMarks;
     if (drawn) {
       const picture = ctx.attachments?.find(a => a.id === drawn.attachmentId);
-      const where = `${drawn.mediaId ? "source" : "timeline"} ${drawn.time.toFixed(2)} s (${formatTimecode(drawn.time, fps)})${drawn.version ? ` on version ${drawn.version}` : ""}`;
-      ctxLines.push(`- The editor drew ${drawn.marks.length === 1 ? "a mark" : `${drawn.marks.length} numbered marks`} on the picture at ${where}, in fractions of the frame from its top left: ${drawn.marks.map((m, i) => pictureMarkLine(m, i + 1, drawn.marks.length > 1)).join("; ")}.` +
+      ctxLines.push(`- ${describePictureMarks(drawn, fps)}` +
         (picture ? ` The frame with the marks drawn on it is attachment ${picture.id} ("${picture.name}").` : ""));
     }
     if (ctxLines.length) {
@@ -817,7 +816,7 @@ export function stripFrontmatter(md: string): string {
 
 const fraction = (n: number) => n.toFixed(2);
 /** One mark the editor drew, as the prompt says it: what it is and the stretch of the frame it covers. */
-function pictureMarkLine(mark: PictureMark, n: number, numbered: boolean): string {
+export function pictureMarkLine(mark: PictureMark, n: number, numbered: boolean): string {
   const { x, y, w, h } = mark.box;
   const name = numbered ? `mark ${n}, ` : "";
   if (mark.kind === "point") return `${name}a point at ${fraction(x)} across, ${fraction(y)} down`;
@@ -842,4 +841,13 @@ export function fileNotesSection(notes: Note[], media: Array<{ id: string; name:
     ...list.map(n => `  - at ${at(n)}: "${n.text.trim()}"`),
   ]);
   return `# The editor's notes on the raw files\n\nThe editor watched these raw files and left these notes while watching, for when they ask for an edit. Times are seconds in the file itself, not on the timeline. They hold for every request until the editor removes them.\n${lines.join("\n")}`;
+}
+
+/** Readable summary of marks the editor drew on one frame, in fractions from its top left. */
+export function describePictureMarks(
+  drawn: { time: number; version?: string; mediaId?: string; marks: readonly PictureMark[] },
+  fps: number,
+): string {
+  const where = `${drawn.mediaId ? "source" : "timeline"} ${drawn.time.toFixed(2)} s (${formatTimecode(drawn.time, fps)})${drawn.version ? ` on version ${drawn.version}` : ""}`;
+  return `The editor drew ${drawn.marks.length === 1 ? "a mark" : `${drawn.marks.length} numbered marks`} on the picture at ${where}, in fractions of the frame from its top left: ${drawn.marks.map((m, i) => pictureMarkLine(m, i + 1, drawn.marks.length > 1)).join("; ")}.`;
 }

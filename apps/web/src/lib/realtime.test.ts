@@ -345,6 +345,7 @@ it("sends each kind of event to the part of the window it is about", async () =>
   dispatchWsEvent({ type: "host.updated", host });
   dispatchWsEvent({ type: "skill.updated", skill });
   dispatchWsEvent({ type: "notification", title: "Export finished", body: "a file the editor named", projectId: PRJ, link: "/p/x" });
+  dispatchWsEvent({ type: "marks.updated", projectId: PRJ, marks: { markedFrame: null, position: { time: 4.5, version: "ver_1" }, selectedRange: null } });
   const task = db.tasks[0]!;
   dispatchWsEvent({ type: "task.updated", projectId: PRJ, task });
   expect(useHostsStore.getState().hosts).toContainEqual(host);
@@ -372,6 +373,7 @@ it("sends each kind of event to the part of the window it is about", async () =>
     "[realtime] host.updated host=host_1:online",
     "[realtime] skill.updated skill=skl_new",
     `[realtime] notification project=${PRJ}`,
+    `[realtime] marks.updated project=${PRJ}`,
     `[realtime] task.updated project=${PRJ} task=${task.id}:${task.state}`,
     `[realtime] media.import.checking project=${PRJ} import=11111111-1111-4111-8111-111111111111`,
     `[realtime] media.import.checking project=${PRJ} import=22222222-2222-4222-8222-222222222222`,

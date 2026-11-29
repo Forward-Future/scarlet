@@ -6,7 +6,7 @@ import { AgentHost } from "./agents.js";
 import { Learning } from "./learnings.js";
 import { Skill } from "./skills.js";
 import { StyleGuideRecord } from "./styleGuides.js";
-import { Task, TaskEvent } from "./tasks.js";
+import { EditorMarksState, Task, TaskEvent } from "./tasks.js";
 import { UsageTotals } from "./usage.js";
 import { YouTubeConnectionStatus, YouTubeUploadJob } from "./youtube.js";
 
@@ -40,6 +40,7 @@ export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("style_guide.deleted"), styleGuideId: Id }),
   z.object({ type: z.literal("learning.updated"), projectId: Id, learning: Learning }),
   z.object({ type: z.literal("batch_summary.updated"), projectId: Id, key: z.string(), title: z.string() }),
+  z.object({ type: z.literal("marks.updated"), projectId: Id, marks: EditorMarksState }),
   z.object({ type: z.literal("youtube.connection.updated"), status: YouTubeConnectionStatus }),
   z.object({ type: z.literal("youtube.upload.updated"), projectId: Id, upload: YouTubeUploadJob }),
   z.object({ type: z.literal("activity.added"), projectId: Id.nullable(), entry: ActivityEntry }),

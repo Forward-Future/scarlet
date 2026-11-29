@@ -71,6 +71,9 @@ export function createMediaSession(deps: MediaSessionDeps) {
 
   const getProject = () => client.projectInfo(projectId);
   const getHeader = () => client.projectHeader(projectId);
+  const getEditorMarks = () => client.editorMarks(projectId).catch(() => null);
+  const getEditorMarkedFrameImage = (width?: number) =>
+    client.editorMarkedFrameImage(projectId, width ? { width } : undefined).catch(() => null);
 
   let localRange = task?.context.dialogueRange;
 
@@ -693,6 +696,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
   return {
     getProject,
     getHeader,
+    getEditorMarks,
+    getEditorMarkedFrameImage,
     get lastTimeline() { return lastTimeline; },
     get localRange() { return localRange; },
     set localRange(value) { localRange = value; },

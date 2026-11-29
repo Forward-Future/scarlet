@@ -223,8 +223,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         : ctx.task?.kind === "batch_summary"
         ? "Reply with one short plain-English title summarizing the batch of edits in your prompt. Call no tools."
         : allowProjectSwitch
-        ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
-        : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and the editor’s selection. Transcript and waveform tools prepare missing data on demand.",
+        ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, active editor marks (markedFrame, editorPosition, selectedRange), and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
+        : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, the editor’s selection, and any active markedFrame, editorPosition, and selectedRange. Transcript and waveform tools prepare missing data on demand.",
     },
   );
   let diagnosticSessionClosed = false;

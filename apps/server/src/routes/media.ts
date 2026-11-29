@@ -22,9 +22,9 @@ import { AnalysisCache } from "../services/analysisCache.js";
 import { transcriptReader } from "../services/transcriptReader.js";
 import { otherInputReader } from "../services/otherInput.js";
 import { afterAudioTrackChange } from "../services/audioTrackChange.js";
-import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
-import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../services/pictureWork.js";
-import { previewPictures } from "../services/previewPictures.js";
+import { sourceCacheStatuses, sourcePreviews } from "../services/sourcePreviews.js";
+import { extractSourceFrameJpeg } from "../services/frameExtraction.js";
+import { frameGoesToGpu, framePriority, pictureLane } from "../services/pictureWork.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { ingestMedia, relinkMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
@@ -641,25 +641,6 @@ export function mediaRoutes(ctx: Ctx) {
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, w, preview, area, !!grid, hdr,
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
-    const frame = async (demand: AbortSignal) => {
-      const signal = AbortSignal.any([demand, ctx.projectSignal(media.projectId)]);
-      if (preview && !area && !grid && media.fps && media.width && media.height) {
-        const minimumHeight = Math.ceil(w * media.height / media.width);
-        const picture = await previewPictures(ctx.paths.media(media.projectId), { signal })(media, t, t + 1 / media.fps, minimumHeight);
-        if (picture) {
-          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log, lut }); }
-          catch (error) {
-            signal.throwIfAborted();
-            frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);
-          }
-        } else wantSourceProxy(ctx, media.id, "frame"); // Its copy is made next, so the next frame reads that.
-      }
-      // The agent's frames read the movie's index too: the same picture, a third sooner on a long recording.
-      const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);
-      // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
-      const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });
-    };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     const priority = framePriority(c.req.query("priority"));
     // The editor is looking at a source's pictures: background work yields meanwhile (editorFirst.ts), as for a cut's.
@@ -668,6 +649,12 @@ export function mediaRoutes(ctx: Ctx) {
     const cpuOnly = !!hdr || !!log || !!lut || still;
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
+    const frame = (demand: AbortSignal) => {
+      const signal = AbortSignal.any([demand, ctx.projectSignal(media.projectId)]);
+      return extractSourceFrameJpeg(ctx, media, file, t, w, signal, {
+        preview, area, grid, hdr, log, lut, priority, onFallback: frameFallback,
+      });
+    };
     try {
       const jpeg = await frames.get(key, signal => ctx.track(pictureLane(ctx).run(() => frame(signal), { priority, signal, gpu }), media.projectId), {
         priority, signal: c.req.raw.signal,
