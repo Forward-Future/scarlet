@@ -166,7 +166,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   );
   const importing = useImportCount(current.id);
   const importFailed = uploads.items.some(item => item.state === "error");
-  // What the menu is marked for: a rule to review in Learnings. Media, Export and Model mark their own header buttons.
+  // What the menu is marked for from Learnings; Media and Export bubble their own marks onto ⋯ inside SimpleHeader.
   const toLearn = useProjectStore(s => learningsToReview(s.current?.learnings));
   const { notice, local } = useImportTranscription();
   // A new project opens on Media, arriving as ?panel=media. It is read once and taken off the address, so a reload
