@@ -17,6 +17,7 @@ import { selectRender, useProjectStore } from "../stores/project";
 import { useShownCut } from "../stores/shownCut";
 import { CaughtUpOnMonitor } from "../components/player/CaughtUp";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
+import { VersionSwitcher } from "../components/shell/VersionSwitcher";
 import { editTargetAt, markedRangeOf, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
 import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
@@ -136,7 +137,9 @@ interface PreviewProps {
      */
     heard?: { current: string | undefined };
     /** Set while Scarlet opens again, at launch, what was open at the last quit: that passage is shown and not played. */
-    quiet?: { current: boolean } };
+    quiet?: { current: boolean };
+    /** Called after switching, creating, or deleting a video version. */
+    onVersionSwitched?(): void };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
    * Its joins are inside the rendered media, so a cut sounds exactly as it will. `file` is its saved preview, when
@@ -670,13 +673,23 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   }, [openingJoin, reviewCut, lastFrame, pairTimeline, laneTimeline, source, current.media, current.project, editedSide?.joined, joined, displayedTimeline]);
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
 
+  const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
+  const showVersionSwitcher = !expanded && !source && !!current.project.head;
+  const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
+  const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
+
   return (
     <section ref={stage} className="cut-preview" aria-label={view} data-expanded={expanded || undefined}
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
       {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
-      {!expanded && simple.onPick && (source || cut || change || draftVersion) && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
+      {(showMarkTools || showVersionSwitcher) && (
+        <div className="stage-topbar">
+          {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
+          {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+        </div>
+      )}
       <div className="watch-viewport">
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}
           style={{ "--picture-aspect": pictureAspect } as CSSProperties}
@@ -702,14 +715,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {!paired && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 text-sm text-muted" role="status">
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
-          </div> : fullVideoUrl ? <CachedVideo key={fullVideoUrl} url={fullVideoUrl} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
+          </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
             hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} />
           : joined ? <div className="absolute inset-0">
-            <CutStream key={joined.version} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
+            <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">
-            <CutStream project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
+            <CutStream key={`${draftVersion}:${formatKey}`} project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
           </div> : !source && !cut && !change && (pendingImports > 0 || preparing) ? <ImportPreview projectId={current.id} preparing={preparing} onMedia={onMedia} />
-            : <Player key={source ? `source-${source.id}` : head ?? "cut"} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
+            : <Player key={source ? `source-${source.id}` : `${head ?? "cut"}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
             active={active} rejectedOriginal={rejectedOriginal} onRejectOriginal={rejectOriginal} onMedia={onMedia} />)}
           {atSelectedFrame && selectedTime !== undefined && selectedFrameUrl &&
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}

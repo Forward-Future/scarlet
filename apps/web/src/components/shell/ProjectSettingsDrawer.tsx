@@ -7,6 +7,7 @@ import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
+import { versionDisplayName } from "./VersionSwitcher";
 
 const ASPECTS: Array<{ value: Exclude<ProjectSettings["aspect"], "custom">; label: string }> = [
   { value: "16:9", label: "16:9 landscape" },
@@ -24,6 +25,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const open = useUiStore((s) => s.projectSettingsOpen);
   const setOpen = useUiStore((s) => s.setProjectSettingsOpen);
   const project = useProjectStore(s => open ? s.current?.project : undefined);
+  const branches = useProjectStore(s => open ? s.current?.branches : undefined);
   const updateProject = useProjectStore((s) => s.updateProject);
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const styleGuides = useStyleGuidesStore((s) => s.styleGuides);
@@ -117,6 +119,11 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         <Field label="Name" htmlFor="ps-name">
           <input id="ps-name" className="field" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
+        {((branches?.length ?? 0) > 1 || (project.branch && project.branch !== "main")) && (
+          <p className="text-muted text-[12px] mb-3">
+            Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> version.
+          </p>
+        )}
         <Field label="Frame rate" htmlFor="ps-fps">
           {/* A project matched to footage keeps the footage's exact rate (30000/1001 for 29.97), which stands in for the
               preset that reads the same: two "29.97 fps" rows would move the project off its footage's rate. */}

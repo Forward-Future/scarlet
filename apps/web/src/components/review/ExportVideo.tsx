@@ -10,6 +10,7 @@ import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, Field, Icon, InlineError, Modal } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
+import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
 import { isYouTubeUploadActive, useYouTubePublish, YouTubePublishFooter, YouTubePublishView } from "./YouTubePublishView";
 
 type ExportQuality = RenderRequest["quality"] | "best";
@@ -134,7 +135,11 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     setRevealError("");
     // The file is named once, in the system's Save dialog, which also picks its folder and asks before replacing a
     // file. It opens on the project's name.
-    const stem = project.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Scarlet";
+    const baseStem = project.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Scarlet";
+    const versionSuffix = project.branch && project.branch !== "main"
+      ? ` — ${versionDisplayName(project.branch).replace(/[\\/:*?"<>|]+/g, " ").trim()}`
+      : "";
+    const stem = `${baseStem}${versionSuffix}`;
     const name = format === "folder" ? stem : `${stem}.${format}`;
     void exportFile(current, { format, name, video, ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
@@ -161,7 +166,15 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       {failed ? "Retry" : "Export"}
     </button>
   </>;
+  const showVersionBanner = (current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main");
   return <Modal open title={modalTitle} width={600} onClose={onClose} footer={modalFooter}>
+    {showVersionBanner && (
+      <div className="mb-3 flex items-center gap-2 rounded-md border border-line bg-bg/70 px-3 py-1.5 text-[12px] text-muted">
+        <AspectGlyph aspect={project.settings.aspect} size={13} />
+        <span>Version: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
+        <span className="ml-auto tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
+      </div>
+    )}
     {!advanced && (
       <div className="mb-3 flex items-center gap-1 rounded-lg border border-line bg-bg p-1" role="tablist" aria-label="Export destination">
         <button

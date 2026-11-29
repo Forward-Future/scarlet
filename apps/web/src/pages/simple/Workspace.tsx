@@ -64,6 +64,7 @@ import { aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking,
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import { WorkspaceComposer as WorkspaceComposerBeta } from "./beta/WorkspaceComposerBeta";
 import { SimpleHeader } from "./SimpleHeader";
+import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { savedRewording, saveRewording } from "./rewordingStorage";
 import { savedCollapsed, savedDockList, savedOpenLists, saveCollapsed, saveDockList, saveOpenLists } from "./openListsStorage";
@@ -117,7 +118,36 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const { id, project, changes, tasks, notes, timeline, media, renderSettingsRevision, reviewStatus, reviewError, headError } = s.current;
     return { id, project, changes, tasks, notes, timeline, media, renderSettingsRevision, reviewStatus, reviewError, headError };
   }))!;
-  const { changes, tasks, notes, media } = current;
+  const { media } = current;
+  const activeBranch = current.project.branch ?? "main";
+  const tasks = useMemo(
+    () => current.tasks.filter(t => t.kind === "transcribe" || (t.context.branch ?? "main") === activeBranch),
+    [current.tasks, activeBranch],
+  );
+  const branchTaskIds = useMemo(() => new Set(tasks.map(t => t.id)), [tasks]);
+  const branchThreadIds = useMemo(() => new Set(tasks.map(t => t.context.threadId ?? t.id)), [tasks]);
+  const otherBranchTaskIds = useMemo(
+    () => new Set(current.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.id)),
+    [current.tasks, activeBranch],
+  );
+  const otherBranchThreadIds = useMemo(
+    () => new Set(current.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.context.threadId ?? t.id)),
+    [current.tasks, activeBranch],
+  );
+  const changes = useMemo(
+    () => current.changes.filter(c => {
+      if (c.taskId) return !otherBranchTaskIds.has(c.taskId);
+      if (c.threadId) return branchThreadIds.has(c.threadId) || (!otherBranchThreadIds.has(c.threadId) && activeBranch === "main");
+      return activeBranch === "main";
+    }),
+    [current.changes, otherBranchTaskIds, branchThreadIds, otherBranchThreadIds, activeBranch],
+  );
+  const notes = useMemo(() => current.notes.filter(n => {
+    if (n.changeId) return changes.some(c => c.id === n.changeId);
+    const linked = current.tasks.find(t => t.context.noteIds?.includes(n.id));
+    if (linked) return branchTaskIds.has(linked.id);
+    return activeBranch === "main";
+  }), [current.notes, changes, current.tasks, branchTaskIds, activeBranch]);
   // While the videos cache, an empty chat says the editor needn't wait for it to finish.
   const caching = useVideoCaching().active;
   // The working cut on screen. While the video plays, the saves a pass makes under it wait until it stops.
@@ -229,12 +259,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const [rail] = useState(() => new RailStore());
   const [chatSlots] = useState(() => new ChatSlotStore());
   useEffect(() => () => rail.dispose(), [rail]);
-  const railProject = useRef(current.id);
+  const railProject = useRef(`${current.id}:${activeBranch}`);
   useEffect(() => {
-    if (railProject.current === current.id) return;
-    railProject.current = current.id;
+    const key = `${current.id}:${activeBranch}`;
+    if (railProject.current === key) return;
+    railProject.current = key;
     rail.resetLinger();
-  }, [rail, current.id]);
+    setFocus(undefined);
+    setOpenList(undefined);
+  }, [rail, current.id, activeBranch]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
   const [railOpen, setRailOpen] = useState({ working: true, done: false, low: false });
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
@@ -3400,7 +3433,21 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                     reportReviewMarkers={(showOtherFlags || showEvery) && thread.id !== focusThread?.id && thread.id !== passThread?.id
                       ? reportReviewMarkers : undefined} reportEvery={showEvery} />))
                 : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
-                : caching && <p className="simple-empty" role="status">You can start editing while the video caches.</p>}
+                : caching ? <p className="simple-empty" role="status">You can start editing while the video caches.</p>
+                : activeBranch !== "main" && (
+                  <div className="simple-version-empty">
+                    <div className="simple-version-empty-head">
+                      <AspectGlyph aspect={current.project.settings.aspect} size={14} />
+                      <span>{versionDisplayName(activeBranch)}</span>
+                      <span className="simple-version-empty-meta tnum">
+                        {current.project.settings.aspect} · {current.project.settings.width}×{current.project.settings.height}
+                      </span>
+                    </div>
+                    <p>
+                      Ready to edit on its own timeline. Tell Scarlet how to adapt this version — like reframing for vertical or cutting down to highlights.
+                    </p>
+                  </div>
+                )}
               {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
               {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}
                 <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>}
@@ -3455,7 +3502,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                 ? { key: callPlaybackKey(listening.index, callTimeline.version), start: audition.start, side: listening.side,
                   beforeWindow: preparedCall?.before.window, afterWindow: preparedCall?.after.window,
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
-            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange, ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen }} threadView={playerView}
+            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange, ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}
             draftFailed={openingJoin ? !!single.error || (!!single.preview && !listenJoined) : pinnedCallVersion ? !!savedBefore.error : !appliedCut && draftFailed}
