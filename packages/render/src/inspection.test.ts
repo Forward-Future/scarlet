@@ -1,13 +1,16 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
 import { UNLABELLED_SHEET, audition, contactSheet, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames } from "./inspection.js";
 import { soundPicture } from "./soundPicture.js";
 import { extractFrame } from "./frame.js";
-import { isStoredAsShown, storedAsShown } from "./probe.js";
+import { forgetCudaFormats, isStoredAsShown, storedAsShown } from "./probe.js";
+
+// A machine without CUDA teaches each test's formats to skip it: every test starts as a fresh engine would.
+beforeEach(() => forgetCudaFormats());
 
 it("selects the same original VFR frames and preserves their labels when reusing decoded inspection pictures", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-sheet-"));
@@ -76,17 +79,18 @@ it("says why a frame, a sheet and a motion measure were decoded on the CPU when 
     const range = { start: .2, end: 1.7 };
     const sheet = { origin: 0, fps: 30, count: 6, mode: "uniform" as const };
     expect((await extractFrame(file, 1.2, { width: 160, decoder: "cuda", onFallback })).equals(await extractFrame(file, 1.2, { width: 160, onFallback }))).toBe(true);
+    // CUDA failed on this format and the CPU read it, so the sheet doesn't try CUDA again.
     expect(await contactSheet(file, range, { ...sheet, decoder: "cuda", onFallback })).toEqual(await contactSheet(file, range, { ...sheet, onFallback }));
     expect(await pictureActivity(file, range, { origin: 0, fps: 30, decoder: "videotoolbox", onFallback }))
       .toEqual(await pictureActivity(file, range, { origin: 0, fps: 30, onFallback }));
     // One line each, and nothing from the reads that never asked for the GPU.
     expect(reasons).toEqual([
       "cuda could not decode this frame ([h264] Cannot load nvcuda.dll; Error opening output files: Operation not permitted); decoded it on the CPU.",
-      "cuda could not decode this window ([h264] Cannot load nvcuda.dll; Error opening output files: Operation not permitted); decoded it on the CPU.",
       "videotoolbox could not decode this window ([h264] Cannot load nvcuda.dll; Error opening output files: Operation not permitted); decoded it on the CPU.",
     ]);
   } finally {
     refuse.mockRestore();
+    forgetCudaFormats();
     await rm(dir, { recursive: true, force: true });
   }
 });

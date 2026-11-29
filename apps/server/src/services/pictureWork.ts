@@ -1,5 +1,5 @@
 import { availableParallelism } from "node:os";
-import { resolveVideoEncoder, type HwAccel } from "@scarlet/render";
+import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
 export { machineBusy } from "@scarlet/render";
 
@@ -27,6 +27,13 @@ const rankOf = (priority: LanePriority = false) => priority === true ? 2 : prior
 
 /** How long after the editor's last picture they still count as looking: the gap between two frames of a scrub. */
 const EDITOR_LOOKING_MS = 5_000;
+
+/**
+ * A picture that took this long from asking to answer leaves a line saying how much of it was the wait for a turn and
+ * how much the decode. On 2026-11-29 an editor's frames took 1m50s each, and the log couldn't say which it was.
+ */
+const SLOW_PICTURE_MS = 10_000;
+const whose = (rank: number) => rank === 2 ? "editor" : rank === 1 ? "timeline" : rank === -1 ? "background" : "agent";
 
 export class PictureLane {
   private active = 0;
@@ -70,19 +77,27 @@ export class PictureLane {
     const { signal } = options;
     const rank = rankOf(options.priority);
     signal?.throwIfAborted();
+    const asked = this.now();
     if (rank === 2) {
       this.editorRunning++;
       // The editor has started looking: the agent's waiting GPU decodes can go now.
       this.admit();
     }
+    let started: number | undefined;
     try {
-      return await this.take(job, rank, !!options.gpu && rank === 0, signal);
+      return await this.take(job, rank, !!options.gpu && rank === 0, signal, () => { started = this.now(); });
     } finally {
       if (rank === 2) { this.editorRunning--; this.editorLast = this.now(); }
+      const done = this.now();
+      if (started !== undefined && done - asked >= SLOW_PICTURE_MS) {
+        const waited = Math.round(started - asked), ran = Math.round(done - started);
+        logRender(() => `[media] picture_slow who=${whose(rank)} waited_ms=${waited} ran_ms=${ran} waiting=${this.waiting.length} running=${this.active + this.extraActive}` +
+          ` (${logElapsed(waited)} in line, ${logElapsed(ran)} decoding)`, `picture-slow:${whose(rank)}`);
+      }
     }
   }
 
-  private async take<T>(job: () => Promise<T>, rank: number, gpu: boolean, signal: AbortSignal | undefined): Promise<T> {
+  private async take<T>(job: () => Promise<T>, rank: number, gpu: boolean, signal: AbortSignal | undefined, onStart: () => void = () => {}): Promise<T> {
     let extra = false;
     if (this.room(rank)) this.active++;
     else if (this.extraRoom(gpu)) { this.extraActive++; extra = true; }
@@ -103,6 +118,7 @@ export class PictureLane {
     }
     try {
       signal?.throwIfAborted();
+      onStart();
       return await job();
     } finally {
       if (extra) this.extraActive--; else this.active--;

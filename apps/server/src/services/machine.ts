@@ -7,7 +7,10 @@
  * engine says what it runs on when it starts, and how busy the computer was beside each request that was slow.
  */
 import { execFile } from "node:child_process";
+import { statfsSync } from "node:fs";
 import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
+import { ffmpegEncoders, ffmpegVersion, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { selectedLocalModel, type ServerSettings } from "@scarlet/shared";
 
 /**
  * Every line here is `event key=value …` with the keys the log export lets through (`support_field` in
@@ -18,10 +21,51 @@ const gigabytes = (bytes: number) => (bytes / GB).toFixed(1);
 /** A part's name as a quoted value: the letters, digits and marks hardware names are made of, and no quote of its own. */
 const named = (name: string) => `"${name.replace(/[^A-Za-z0-9 ()@.,+/_#:-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 96)}"`;
 
-/** The computer in one line: system, processor, cores and memory. */
-export function machineLine(): string {
+/**
+ * The computer in one line: system, processor, cores and memory, and with `dataDir` the free and whole space of the
+ * disk the library is on (imports, preview copies and renders all write there).
+ */
+export function machineLine(dataDir?: string): string {
   const cores = cpus();
-  return `os=${platform()} os_release=${release().replace(/[^A-Za-z0-9._+-]+/g, "-")} arch=${arch()} cpu_model=${named(cores[0]?.model || "unknown")} cores=${cores.length} memory_gb=${gigabytes(totalmem())}`;
+  let disk = "";
+  if (dataDir) {
+    try {
+      const fs = statfsSync(dataDir);
+      disk = ` disk_free_gb=${gigabytes(Number(fs.bavail) * Number(fs.bsize))} disk_total_gb=${gigabytes(Number(fs.blocks) * Number(fs.bsize))}`;
+    } catch { /* A disk that can't say leaves the fields out. */ }
+  }
+  return `os=${platform()} os_release=${release().replace(/[^A-Za-z0-9._+-]+/g, "-")} arch=${arch()} cpu_model=${named(cores[0]?.model || "unknown")} cores=${cores.length} memory_gb=${gigabytes(totalmem())}${disk}`;
+}
+
+/** The hardware decoders `ffmpeg -hwaccels` lists, one word to a line under its heading. */
+export function parseHwaccels(text: string): string[] {
+  return lines(text).filter(line => /^[a-z0-9_]{2,24}$/.test(line));
+}
+
+/**
+ * The FFmpeg the engine runs, in one line: its version, the hardware decoders and the hardware video encoders its build
+ * has. `ffmpeg_version=9.0.2 hwaccels=cuda,d3d11va,qsv hw_encoders=h264_nvenc,hevc_nvenc`. A build lists what it was
+ * made with, not what this computer's chips can do: the lines a decode or an encode leaves say that.
+ */
+export async function mediaToolsLine(bin = resolveFfmpeg()): Promise<string> {
+  const [version, accels, encoders] = await Promise.all([
+    ffmpegVersion(bin).catch(() => ""),
+    runCapture(bin, ["-hide_banner", "-hwaccels"]).then(result => parseHwaccels(result.stdout.toString("utf8"))).catch(() => []),
+    ffmpegEncoders(bin).catch(() => new Set<string>()),
+  ]);
+  const number = (/version\s+n?(\d+(?:\.\d+)+)/.exec(version) ?? /version\s+([A-Za-z0-9._+-]{1,48})/.exec(version))?.[1] ?? "unknown";
+  const hardware = [...encoders].filter(name => /^(h264|hevc|av1)_(nvenc|qsv|amf|videotoolbox|mf|vaapi)$/.test(name)).sort();
+  return `ffmpeg_version=${number} hwaccels=${accels.join(",") || "none"} hw_encoders=${hardware.join(",") || "none"}`;
+}
+
+/**
+ * The settings that change how the engine decodes, encodes and transcribes, as log fields: logged when the engine is
+ * ready and again when one of them changes, so a slow stretch can be read against what was chosen at the time.
+ */
+export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">): string {
+  const { render, transcription } = settings;
+  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${render.concurrency} ` +
+    `transcription=${transcription.provider} local_model=${selectedLocalModel(transcription)} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
 }
 
 /** Time every core has spent at work and in all, since the computer started. */
@@ -126,13 +170,15 @@ export async function graphicsLoad(run: Exec = exec): Promise<string[]> {
 }
 
 /**
- * What the engine runs on, in the log once it is ready. A line for each graphics chip follows when the system has
- * named them, unless the engine has stopped meanwhile.
+ * What the engine runs on, in the log once it is ready. A line for each graphics chip and one for FFmpeg follow when
+ * the system and FFmpeg have answered, unless the engine has stopped meanwhile.
  */
-export function logMachine(log: (line: string) => void, stopped?: AbortSignal, chips: () => Promise<GraphicsChip[]> = graphicsChips) {
-  log(`[lifecycle] machine ${machineLine()}`);
+export function logMachine(log: (line: string) => void, stopped?: AbortSignal, chips: () => Promise<GraphicsChip[]> = graphicsChips,
+  { dataDir, tools = mediaToolsLine }: { dataDir?: string; tools?: () => Promise<string> } = {}) {
+  log(`[lifecycle] machine ${machineLine(dataDir)}`);
   void chips().then(found => {
     if (stopped?.aborted) return;
     for (const chip of found) log(`[lifecycle] graphics_chip chip=${named(chip.name)}${chip.driver ? ` driver=${chip.driver}` : ""}`);
   });
+  void tools().then(line => { if (!stopped?.aborted) log(`[lifecycle] media_tools ${line}`); }, () => {});
 }

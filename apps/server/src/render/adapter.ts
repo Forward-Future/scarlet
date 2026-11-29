@@ -38,6 +38,8 @@ export interface ProbeResult {
   /** A moving picture's declared colour (`MediaAsset.color`). The fallback adapter doesn't read it. */
   color?: MediaAsset["color"];
   kind: MediaKind;
+  /** The file's format as log fields (`R.mediaFormatFields`), for its import's line. The fallback adapter doesn't read it. */
+  formatFields?: string;
 }
 
 export interface WaveformData<Values extends ArrayLike<number> = number[]> {

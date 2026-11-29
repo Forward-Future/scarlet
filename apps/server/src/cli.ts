@@ -18,7 +18,7 @@ import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { logMachine } from "./services/machine.js";
+import { logMachine, settingsLine } from "./services/machine.js";
 
 function parseArgs(argv: string[]) {
   const out: Record<string, string | boolean> = {};
@@ -128,7 +128,8 @@ async function runServe(argv: string[]) {
     }
     const telemetry = ctx.telemetry.unavailable ? "unavailable" : ctx.telemetry.active ? "on" : "off";
     ctx.log(`[lifecycle] ready port=${boundPort} version=${SCARLET_VERSION} node=${process.version} solo=${solo} transcription=${transcription} telemetry=${telemetry} startup=${humanDuration(process.uptime() * 1000)} data=${dataDir}`);
-    logMachine(line => ctx.log(line), ctx.shutdown);
+    logMachine(line => ctx.log(line), ctx.shutdown, undefined, { dataDir });
+    try { ctx.log(`[lifecycle] settings ${settingsLine(ctx.settings())}`); } catch { /* Unreadable settings are said in the ready line. */ }
   };
   const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
     const user = localUser(ctx);

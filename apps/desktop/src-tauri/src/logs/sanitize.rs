@@ -128,6 +128,8 @@ fn support_field(key: &str, value: &str) -> Option<String> {
     static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$").unwrap());
     static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._+-]{1,48}$").unwrap());
     static HARDWARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"[A-Za-z0-9 ()@.,+/_#:-]{1,96}"$"#).unwrap());
+    static PROFILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"[A-Za-z0-9 :._+-]{1,48}"$"#).unwrap());
+    static LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]{1,24}(?:,[a-z0-9_]{1,24}){0,15}$").unwrap());
     let safe = match key {
         "path" | "route" | "to" | "from" => {
             if value.starts_with('/') { return support_path(value); }
@@ -181,11 +183,20 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         // A processor or graphics chip as its maker names it, quoted ("AMD Ryzen 9 7950X 16-Core Processor"): the
         // engine writes only the characters such names are made of (services/machine.ts), so it holds no path or word of the editor's.
         "cpu_model" | "chip" => HARDWARE.is_match(value),
+        // A file's format as FFmpeg names it (`[media] format codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le`), what a
+        // long FFmpeg run made and how (`makes=image2 decode=cuda encode=mjpeg`), whose slow picture it was, and the
+        // settings that change decoding and transcription (`[lifecycle] settings hwaccel=auto local_model=whispercpp`).
+        "codec" | "pix_fmt" | "audio_codec" | "decoder" | "makes" | "decode" | "encode" | "who" | "hwaccel" | "transcription" |
+        "local_model" | "media_storage" | "check_in" => WORD.is_match(value),
+        "profile" => WORD.is_match(value) || PROFILE.is_match(value),
+        // FFmpeg's lists: a container's names ("mov,mp4,m4a,3gp,3g2,mj2"), its build's hardware decoders and encoders.
+        "container" | "hwaccels" | "hw_encoders" => LIST.is_match(value),
+        "ffmpeg_version" => VERSION.is_match(value),
         "range" | "buf" | "between" | "loop" | "ready" | "staged" | "loading" | "approvedCuts" | "skippedCuts" | "clearedCuts" if value.starts_with('[') =>
             value.len() <= 120 && value.bytes().all(|c| c.is_ascii_digit() || b"[].,-".contains(&c)),
         "frames" => numeric(value) || value.split_once('/').is_some_and(|(a, b)| numeric(a) && numeric(b)),
         "clean" | "paused" | "seeking" | "muted" | "playing" | "flagged" | "repeat" | "hidden" | "first" | "have" | "legacy" | "resumed" |
-        "voice" | "queuedOnly" =>
+        "voice" | "queuedOnly" | "still" =>
             matches!(value, "true" | "false") || numeric(value),
         "elapsedMs" | "wait_ms" | "elapsed_ms" | "evidenceMisses" | "ms" | "unlogged" | "count" | "status" | "exitCode" | "signal" | "pid" |
         "changes" | "left" | "cut" | "call" | "edit" | "of" | "at" | "across" | "ahead" | "blocked" | "remaining" | "attempts" |
@@ -196,7 +207,10 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         "recordings" | "end" |
         // The computer and how busy it was beside something slow, and a dictation's steps (services/machine.ts, transcribe/dictation.ts).
         "cores" | "memory_gb" | "free_gb" | "cpu_busy" | "background" | "yielding" | "decode_ms" | "whisper_ms" | "read_ms" | "check_ms" |
-        "gpu" | "busy" | "used_gb" | "total_gb" => numeric(value),
+        "gpu" | "busy" | "used_gb" | "total_gb" |
+        // A file's rate and bitrate, the library disk's space, render settings, and a slow picture's wait and decode.
+        "fps" | "mbps" | "disk_free_gb" | "disk_total_gb" | "preview_height" | "render_concurrency" | "waited_ms" | "ran_ms" |
+        "waiting" | "running" => numeric(value),
         _ => false,
     };
     safe.then(|| value.to_owned())
@@ -214,13 +228,16 @@ fn known_sentence(detail: &str) -> Option<String> {
     const MODEL: &str = r"([A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:onnx|bin|txt))";
     const MEDIA: &str = r"(med_[a-z0-9]{12})";
     const PROJECT: &str = r"(prj_[a-z0-9]{12})";
+    // What a long FFmpeg run made, where it decoded and what it encoded with (`runFields` in packages/render/src/exec.ts).
+    const RUN: &str = r"(?:: makes=([A-Za-z0-9_]{1,24}))?(?: decode=([A-Za-z0-9_]{1,24}))?(?: encode=([A-Za-z0-9_]{1,24}))?";
     static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| [
         (r"^blocked (\d+) ms\b".to_string(), " blocked ms=$1"),
         (format!(r"^{MEDIA}: ([a-z0-9_]{{2,16}}) could not decode this (frame|window)\b"), " decode-fallback media=$1 decoder=$2 of=$3"),
         (r"^[a-z-]{1,24}: ([a-z0-9_]{2,16}) could not decode this (frame|window)\b".to_string(), " decode-fallback decoder=$1 of=$2"),
         (r"^proxy: The accelerated input failed\b".to_string(), " proxy accelerated-input-failed"),
         (format!(r"^proxy encoded with ([a-z0-9_]{{2,24}}) in {TOOK}: ([\d.]+) s, (\d+)p\b"), " proxy-encoded encoder=$1 took=$2 seconds=$3 height=$4"),
-        (format!(r"^ffmpeg (finished|cancelled|failed) after {TOOK}"), " ffmpeg $1 took=$2"),
+        (format!(r"^ffmpeg (finished|cancelled) after {TOOK}{RUN}"), " ffmpeg $1 took=$2 makes=$3 decode=$4 encode=$5"),
+        (format!(r"^ffmpeg exited with code (-?\d{{1,10}}|[A-Z]{{3,12}}) after {TOOK}{RUN}"), " ffmpeg exited code=$1 took=$2 makes=$3 decode=$4 encode=$5"),
         (r"^hardware encoder ([a-z0-9_]{2,24}) works for (\d+x\d+)\b".to_string(), " hardware-encoder encoder=$1 size=$2"),
         (format!(r"^preview render of (\d+) sections? assembled in {TOOK}: (\d+) encoded with ([a-z0-9_]{{2,24}}) in (\d+) runs?"), " preview-assembled sections=$1 took=$2 encoded=$3 encoder=$4 runs=$5"),
         (format!(r"^preview render of (\d+) sections? assembled in {TOOK}"), " preview-assembled sections=$1 took=$2"),
@@ -445,8 +462,15 @@ mod tests {
             "[engine] [media] background_resumes why=dictation ms=48211".to_string(),
             format!("[engine] [http] slow request: POST /api/speech → 200 after 47s request={request} route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9"),
             format!("[engine] [http] slow_graphics request={request} gpu=0 busy=98 used_gb=7.6 total_gb=8.0"),
+            r#"[engine] [lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5"#.to_string(),
+            "[engine] [lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc".to_string(),
+            "[engine] [lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced".to_string(),
+            r#"[engine] [media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#.to_string(),
+            r#"[engine] [media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 error="Impossible to convert C:\Users\ana\clip.mp4""#.to_string(),
+            "[engine] [media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4 (1m 38s in line, 12s decoding) (and 3 more like it)".to_string(),
             // A name that isn't a part's stays behind, with whatever it was trying to carry.
             r#"[engine] [lifecycle] machine os=win32 cpu_model="C:\Users\ana\model" cores=8"#.to_string(),
+            r#"[engine] [media] format media=med_oqrho8fwno8m profile="ana's "clip"" codec=../ana container=C:\ana"#.to_string(),
             r#"[engine] [lifecycle] graphics_chip driver=../../secret chip="it said hello; rm -rf""#.to_string(),
         ].map(|line| format!("{RECORD} {line}\n")).concat();
         let safe = support_log(&raw);
@@ -460,10 +484,17 @@ mod tests {
             "route=/api/speech cpu_busy=97 free_gb=1.2 background=9 yielding=9",
             "[http] slow_graphics request=992e35e1-058b-4c25-9996-172afb4916e9 gpu=0 busy=98 used_gb=7.6 total_gb=8.0",
             "[lifecycle] machine os=win32 cores=8\n",
+            "[lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5",
+            "[lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc",
+            "[lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced",
+            r#"[media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#,
+            r#"[media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160"#,
+            "[media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4\n",
+            "[media] format media=med_oqrho8fwno8m\n",
         ] {
             assert!(safe.contains(expected), "missing {expected}\n{safe}");
         }
-        for private in ["ana", "hello", "secret"] {
+        for private in ["ana", "hello", "secret", "Impossible", "error=", "in line"] {
             assert!(!safe.contains(private), "{private} was exported\n{safe}");
         }
     }
@@ -477,6 +508,8 @@ mod tests {
             "[engine] [media] proxy: The accelerated input failed (private reason); it is decoded in software",
             "[engine] [media] proxy encoded with h264_nvenc in 6m 57s: 578.1 s, 540p, 1 fallbacks",
             "[engine] [render] ffmpeg finished after 1m 15s",
+            "[engine] [render] ffmpeg finished after 1m 20s: makes=image2 decode=cuda encode=mjpeg",
+            "[engine] [render] ffmpeg exited with code 234 after 1m 2s: makes=mp4 decode=cpu encode=h264_nvenc",
             "[engine] [render] hardware encoder h264_nvenc works for 1280x720 preview",
             "[engine] [render] preview render of 26 sections assembled in 17s: 19 encoded with h264_nvenc in 6 runs, 7 reused from the cache, sound mixed separately",
             "[engine] [model] ggml-large-v3-turbo-q5_0.bin: downloading 574 MB",
@@ -508,6 +541,8 @@ mod tests {
             "[media] proxy accelerated-input-failed",
             "[media] proxy-encoded encoder=h264_nvenc took=6m 57s seconds=578.1 height=540",
             "[render] ffmpeg finished took=1m 15s",
+            "[render] ffmpeg finished took=1m 20s makes=image2 decode=cuda encode=mjpeg",
+            "[render] ffmpeg exited code=234 took=1m 2s makes=mp4 decode=cpu encode=h264_nvenc",
             "[render] hardware-encoder encoder=h264_nvenc size=1280x720",
             "[render] preview-assembled sections=26 took=17s encoded=19 encoder=h264_nvenc runs=6",
             "[model] downloading model=ggml-large-v3-turbo-q5_0.bin mb=574",
