@@ -23,10 +23,10 @@ function FilmstripSheet({ src, frames, pictureAspect, style, loaded, onLoad, onE
   src: string; frames: number; pictureAspect: number; style: CSSProperties; loaded: boolean;
   onLoad(): void; onError(): void;
 }) {
-  const [shown, release] = useStillTurn(src);
+  const [shown, release, attach] = useStillTurn(src);
   return Array.from({ length: frames }, (_, index) => <div key={index} className="timeline-sheet-cell" style={style}>
     <span style={{ aspectRatio: pictureAspect, width: `max(100%, ${100 * pictureAspect}cqh)` }}>
-      <img src={shown} alt="" draggable={false} decoding="async" data-loaded={loaded || undefined}
+      <img ref={attach} src={shown} alt="" draggable={false} decoding="async" data-loaded={loaded || undefined}
         style={{ width: `${frames * 100}%`, left: `${-index * 100}%` }}
         onLoad={index === 0 ? () => { release(); onLoad(); } : undefined}
         onError={index === 0 ? () => { release(); onError(); } : undefined} />

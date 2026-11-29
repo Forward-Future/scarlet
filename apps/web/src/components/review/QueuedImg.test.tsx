@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { QueuedImg, STILL_CONNECTIONS } from "./QueuedImg";
@@ -42,4 +42,25 @@ it("loads a strip's stills two at a time, so the window's other requests aren't 
   later.show(strip(urls.slice(4)));
   expect(later.requested()).toEqual(urls.slice(4));
   later.unmount();
+});
+
+it("drops the request of a still taken off the page while it loads, and leaves a loaded one alone", () => {
+  const urls = ["/frame?a", "/frame?b"];
+  const view = mount();
+  view.show(strip(urls));
+  const [loadingStill, loadedStill] = [...view.container.querySelectorAll("img")];
+  // An image off the page goes on loading and holds its connection: only taking its address off ends the request.
+  Object.defineProperty(loadingStill, "complete", { configurable: true, value: false });
+  Object.defineProperty(loadedStill, "complete", { configurable: true, value: true });
+  view.finish(urls[1]!, "load");
+  view.show(strip([]));
+  expect([loadingStill!.getAttribute("src"), loadedStill!.getAttribute("src")]).toEqual([null, urls[1]]);
+  view.unmount();
+});
+
+it("loads a still under StrictMode, whose first effect is undone before the picture is asked for", () => {
+  const view = mount();
+  view.show(<StrictMode>{strip(["/frame?strict"])}</StrictMode>);
+  expect(view.requested()).toEqual(["/frame?strict"]);
+  view.unmount();
 });
