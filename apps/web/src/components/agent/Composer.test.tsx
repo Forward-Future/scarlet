@@ -2025,7 +2025,7 @@ it("attaches files dropped or pasted on the box to the next message, in a line o
   expect(names()).toEqual(["Brand guide.pdf", "logo.png"]);
   // The line sits on top of the box.
   expect(container.querySelector(".composer-files")?.nextElementSibling?.classList.contains("composer-box")).toBe(true);
-  const remove = container.querySelectorAll<HTMLButtonElement>(".composer-file button");
+  const remove = container.querySelectorAll<HTMLButtonElement>(".composer-file .composer-file-remove");
   expect(remove[1]!.title).toBe("Remove");
   await act(async () => remove[1]!.click());
   expect(names()).toEqual(["Brand guide.pdf"]);

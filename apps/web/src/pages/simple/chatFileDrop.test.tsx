@@ -132,6 +132,17 @@ it.each([true, false])("routes chat drops to message attachments and stage drops
   const sentAttachments = Array.from(container.querySelectorAll<HTMLElement>(".unit-attachments .unit-attachment"));
   expect(sentAttachments.map(el => el.querySelector(".unit-attachment-name")?.textContent)).toEqual(["reference.png", "whoosh.mp3"]);
   expect(sentAttachments[0]!.querySelector("img")?.getAttribute("src")).toContain("/attachments/att_img");
+  expect(sentAttachments[0]!.tagName).toBe("BUTTON");
+  expect(sentAttachments[1]!.tagName).toBe("SPAN");
+
+  // Clicking a sent image thumbnail opens a modal preview without dismissing or mutating the chat.
+  await act(async () => { sentAttachments[0]!.click(); });
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.image-preview-dialog[open]");
+  expect(dialog).not.toBeNull();
+  expect(dialog!.querySelector("img")?.getAttribute("src")).toContain("/attachments/att_img");
+  expect(dialog!.querySelector(".image-preview-title")?.textContent).toBe("reference.png");
+  await act(async () => { dialog!.querySelector<HTMLButtonElement>("[data-close]")!.click(); });
+  expect(document.querySelector("dialog.image-preview-dialog[open]")).toBeNull();
 
   act(() => { stop(); });
 });

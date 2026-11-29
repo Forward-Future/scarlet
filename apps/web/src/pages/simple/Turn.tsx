@@ -5,6 +5,7 @@ import type { Change } from "@scarlet/timeline";
 import { closingCheckFailed, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
+import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
 import { useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
@@ -75,11 +76,19 @@ function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id:
 
 /** The frame the editor drew on for a request, with their marks, before their words in its band. */
 function MarkedFrameOnRequest({ projectId, task }: { projectId: string; task: Task }) {
+  const [open, setOpen] = useState(false);
   const drawn = task.context.pictureMarks;
   if (!drawn) return null;
   const count = drawn.marks.length;
-  return <img className="unit-marked-frame" src={markedFrameUrl(projectId, drawn.attachmentId)} alt=""
-    title={`Marked frame ${clockLabel(drawn.time)} · ${count === 1 ? "1 mark" : `${count} marks`}`} />;
+  const name = `Marked frame ${clockLabel(drawn.time)}`;
+  const detail = count === 1 ? "1 mark" : `${count} marks`;
+  const src = markedFrameUrl(projectId, drawn.attachmentId);
+  return <>
+    <button type="button" className="unit-marked-frame" title={`${name} · ${detail}`} aria-label={`Preview ${name}`} onClick={() => setOpen(true)}>
+      <img src={src} alt="" />
+    </button>
+    {open && <ImagePreviewModal images={[{ src, name, detail }]} index={0} onClose={() => setOpen(false)} />}
+  </>;
 }
 
 /**
