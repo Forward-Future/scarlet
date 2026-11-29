@@ -431,6 +431,12 @@ it.skipIf(!captionFont)("refreshes only paused frames that use a newly installed
   expect([title.status, plain.status]).toEqual([200, 200]);
   mkdirSync(ctx.paths.styleGuidesLibrary, { recursive: true });
   copyFileSync(captionFont!.file, join(ctx.paths.styleGuidesLibrary, "BrandSans-Regular" + extname(captionFont!.file)));
-  expect((await frame(10, title.headers.get("ETag")!)).status).toBe(200);
-  expect((await frame(30, plain.headers.get("ETag")!)).status).toBe(304);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  try {
+    // Scrubbing reuses one search of the font folders for a moment, then looks again.
+    expect((await frame(10, title.headers.get("ETag")!)).status).toBe(304);
+    vi.setSystemTime(Date.now() + 2500);
+    expect((await frame(10, title.headers.get("ETag")!)).status).toBe(200);
+    expect((await frame(30, plain.headers.get("ETag")!)).status).toBe(304);
+  } finally { vi.useRealTimers(); }
 });

@@ -61,7 +61,7 @@
  *
  *  Notes
  *   POST   /projects/:id/notes      CreateNoteRequest    → { note: Note, task?: Task }
- *   POST   /projects/:id/notes/voice multipart (audio, time, end?, version, clipIds?, assignTo?) → { note, task? }
+ *   POST   /projects/:id/notes/voice multipart (audio, time, end?, version, mediaId?, clipIds?, skillIds?, assignTo?) → { note, task? }
  *   GET    /projects/:id/notes?state=                    → { notes: Note[] }
  *   POST   /speech                  multipart (audio)    → { text }           (speech to text for voice actions; audio is not stored)
  *   PATCH  /notes/:noteId           UpdateNoteRequest    → { note: Note }

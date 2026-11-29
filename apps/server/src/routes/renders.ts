@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -18,15 +18,25 @@ import { AnalysisCache } from "../services/analysisCache.js";
 import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
-import { captionInputs, statSourceFiles } from "../services/renderKeys.js";
+import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, type Loudness } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { transitionPackFileMap } from "../services/transitions.js";
+
+/** How long a still's caption font lookups are reused before the font folders are searched again. */
+const FRAME_FONT_RECHECK_MS = 2000;
 
 /** Index the visible layers once. Only files used at this frame can change its picture. */
 function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map<string, string>) {
   const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
     .map(track => ({ track, clipsIn: intervalCandidates(track.clips.filter(clip => clip.enabled), clip => clip.timelineIn, clipEnd) }));
+  // Searching the font folders reads the disk while everything else waits: scrubbing through captions shares one search.
+  let fonts: { at: number; lookup: CaptionFonts } | undefined;
+  const fontsNow = () => {
+    const at = Date.now();
+    if (!fonts || at - fonts.at > FRAME_FONT_RECHECK_MS) fonts = { at, lookup: projectCaptionFonts(ctx, project) };
+    return fonts.lookup;
+  };
   return async (range: TimeRange) => {
     const files = new Set<string>();
     const visible = tracks.flatMap(({ track, clipsIn }) => {
@@ -39,7 +49,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     });
     const frame = { ...timeline, tracks: visible };
     const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
-    const captions = captionInputs(ctx, project, frame, range);
+    const captions = captionInputs(ctx, project, frame, range, fontsNow());
     const stats = await statSourceFiles(files);
     const stamps = Array.from(stats, ([file, s]) => s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null]);
     return [...stamps, ...luts, ...(captions ? [captions] : [])];

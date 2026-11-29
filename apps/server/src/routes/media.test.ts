@@ -630,7 +630,7 @@ it("looks for a linked recording without holding up the engine when it reads a w
   }
 });
 
-it.each(["located again", "trashed"] as const)("leaves the project alone when a slow Locate finishes after it was %s", async action => {
+it.each(["located again", "located again on the same file", "trashed"] as const)("leaves the project alone when a slow Locate finishes after it was %s", async action => {
   const { ctx } = workspace;
   const original = "unplugged.mov";
   ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: original, kind: "video", duration: 2 }, "ready");
@@ -639,8 +639,9 @@ it.each(["located again", "trashed"] as const)("leaves the project alone when a 
   writeFileSync(second, "second copy");
   const held = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
+  let probes = 0;
   vi.spyOn(ctx.render, "probeMedia").mockImplementation(async file => {
-    if (file === realpathSync.native(first)) {
+    if (file === realpathSync.native(first) && ++probes === 1) {
       entered.resolve();
       await held.promise;
     }
@@ -648,13 +649,21 @@ it.each(["located again", "trashed"] as const)("leaves the project alone when a 
   });
   const locate = (path: string) => api("PUT", `/projects/${project.id}/media/camera/relink`, { path });
   const slow = locate(first);
+  const relinked = vi.fn((event: { type: string }) => event.type === "media.updated");
   try {
     await entered.promise;
-    if (action === "located again") expect((await locate(second)).status).toBe(200);
-    else ctx.repos.projects.softDelete(project.id);
+    if (action === "trashed") ctx.repos.projects.softDelete(project.id);
+    else expect((await locate(action === "located again" ? second : first)).status).toBe(200);
+    ctx.bus.on("ws", relinked);
   } finally { held.resolve(); }
-  expect((await slow).status).toBe(action === "located again" ? 409 : 404);
-  expect(ctx.repos.projects.getMedia("camera")!.path).toBe(action === "located again" ? realpathSync.native(second) : original);
+  const settled = await slow;
+  ctx.bus.off("ws", relinked);
+  expect(settled.status).toBe({ "located again": 409, "located again on the same file": 200, trashed: 404 }[action]);
+  expect(ctx.repos.projects.getMedia("camera")!.path).toBe({
+    "located again": realpathSync.native(second), "located again on the same file": realpathSync.native(first), trashed: original,
+  }[action]);
+  // The press that came second already saved the file: the slow one saves nothing again.
+  expect(relinked.mock.results.some(result => result.value)).toBe(false);
 });
 
 it("detects missing linked media dynamically and relinks moved files safely", async () => {

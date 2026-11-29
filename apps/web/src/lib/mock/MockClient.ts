@@ -734,7 +734,7 @@ export class MockClient implements ScarletApi {
     await sleep(500);
     return { text: "Keep the pause a little longer, maybe a third of a second, so it still breathes." };
   }
-  async createVoiceNote(projectId: string, audio: Blob, fields: { time: number; end?: number; version?: string; clipIds?: string[]; assignTo?: string; changeId?: string }): Promise<{ note: Note; task?: Task }> {
+  async createVoiceNote(projectId: string, audio: Blob, fields: { time: number; end?: number; version?: string; mediaId?: string; clipIds?: string[]; skillIds?: string[]; assignTo?: string; changeId?: string }): Promise<{ note: Note; task?: Task }> {
     this.requireAuth();
     if (this.store.db.settings.transcription.provider === "none") return this.createNote(projectId, { ...fields, text: "[voice note — transcription not configured]" });
     await sleep(900); // "transcribing…"

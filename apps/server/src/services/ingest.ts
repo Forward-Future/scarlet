@@ -467,12 +467,18 @@ export async function relinkMedia(
   const different = hash && hash === existing.hash ? undefined : differentFile(existing, probe);
   if (different) throw badRequest("different_file", different);
   let updatedAsset!: MediaAsset;
+  let alreadyLocated = false;
   const stored = ctx.db.transaction(() => {
     // The file probe and hash can outlast the project or another Locate.
     if (!ctx.repos.projects.header(projectId)) throw notFound(`project ${projectId}`);
     const current = ctx.repos.projects.getMedia(mediaId);
     if (!current || current.projectId !== projectId) throw notFound(`media ${mediaId}`);
     if (current.path !== existing.path || current.storage !== existing.storage) {
+      // A second press on the same file agrees with the first, which already saved it and is preparing it.
+      if (current.path === resolved && current.storage === "linked") {
+        alreadyLocated = true;
+        return current;
+      }
       throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
     }
     const { projectId: _p, status: _s, error: _e, addedAt: _a, missing: _m, ...rest } = current;
@@ -503,6 +509,7 @@ export async function relinkMedia(
     logActivity(ctx, { projectId, actor: actorFor(by), type: "media.relinked", summary: `${by.name} located ${quote(current.name)}`, data: { mediaId } });
     return saved;
   }, "immediate")();
+  if (alreadyLocated) return stored;
   syncLinkedMediaAllowlist(ctx);
   if (deferHash) {
     void ctx.track(backgroundIngest(ctx, projectId, updatedAsset).catch(error => {

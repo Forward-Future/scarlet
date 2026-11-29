@@ -21,6 +21,7 @@ import {
   snapRange,
   usesRevisedProxyClock,
   type CaptionFace,
+  type CaptionFonts,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
@@ -297,12 +298,16 @@ function captionFacesOf(timeline: Timeline, range: TimeRange, settings: Project[
  * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached. Undefined without
  * visible captions, so the keys of every other video stay as they were.
  */
-export function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
+export function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange, fonts = projectCaptionFonts(ctx, project)) {
   const { fps, sampleRate } = project.settings;
   if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
   const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
-  const fonts = captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
   return { renderer, fonts: captionFontStamps(captionFacesOf(timeline, range, project.settings), renderer, fonts) };
+}
+
+/** Looks up caption fonts in style guides and the project's attachments, and remembers each font it finds. */
+export function projectCaptionFonts(ctx: Ctx, project: Pick<Project, "id">): CaptionFonts {
+  return captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
 }
 
 /**
