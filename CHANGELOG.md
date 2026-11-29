@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- New projects no longer require a name or video upload — click Create project to open a blank workspace right away, and the Quick start button has been removed from Projects.
 - Paste a timed `.srt` subtitle file into chat to import it as a separate editable caption track without changing existing captions.
 
 - Project settings now keeps your resolution when switching aspect ratios (such as 4K 16:9 to 4K 9:16), and lets you choose a resolution preset (4K, 1440p, 1080p, or 720p).

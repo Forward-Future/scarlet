@@ -14,9 +14,9 @@ import { useImportTranscription } from "../components/media/TranscriptionAction"
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashButton } from "../components/shell/TrashButton";
 import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
-import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
+import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
-import { FirstEditGuide, NewProjectModal } from "./projects/NewProjectModal";
+import { NewProjectModal } from "./projects/NewProjectModal";
 import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn";
 import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
@@ -180,7 +180,7 @@ export function ProjectsPage() {
     setView(next);
     try { localStorage.setItem("scarlet.projectView", next); } catch { /* Storage is optional. */ }
   };
-  const [dialog, setDialog] = useState<{ kind: "guide" } | { kind: "create"; sources: ImportSource[]; error?: string } | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ sources: ImportSource[]; error?: string } | null>(null);
   const [dropError, setDropError] = useState("");
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
@@ -190,14 +190,14 @@ export function ProjectsPage() {
 
   const begin = (sources: ImportSource[]) => {
     setDropError("");
-    setDialog({ kind: "create", sources });
+    setCreateDialog({ sources });
   };
   const beginPaths = async (paths: string[]) => {
     setDropError("");
     try {
       const { files, emptyFolders } = await expandDroppedPaths(paths);
       const noticeError = emptyFolderMessage(emptyFolders);
-      if (files.length) setDialog({ kind: "create", sources: files, ...(noticeError && { error: noticeError }) });
+      if (files.length) setCreateDialog({ sources: files, ...(noticeError && { error: noticeError }) });
       else if (noticeError) setDropError(noticeError);
     } catch (e) {
       setDropError(errorMessage(e));
@@ -212,7 +212,7 @@ export function ProjectsPage() {
   const signedIn = signedInIds ? signedInIds.split(",") : [];
   const signInLater = useUiStore(s => s.signInLater);
   const setSignInLater = useUiStore(s => s.setSignInLater);
-  // Opened from Quick start before any plan is signed in ("first"), or to add another plan once one is ("add").
+  // Opened from the empty library before any plan is signed in ("first"), or to add another plan once one is ("add").
   const [signInAsked, setSignInAsked] = useState<"first" | "add" | null>(null);
   const canSignInHere = isDesktop() && !IS_MOCK;
   const needsSignIn = canSignInHere && !signedIn.length;
@@ -221,7 +221,7 @@ export function ProjectsPage() {
   const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater))));
   const canAddPlan = canSignInHere && signedIn.length > 0 && SIGN_IN_ORDER.some(id => !signedIn.includes(id));
   const askSignIn = (mode: "first" | "add") => {
-    setDialog(null);
+    setCreateDialog(null);
     setSignInLater(false);
     setSignInAsked(mode);
   };
@@ -262,9 +262,6 @@ export function ProjectsPage() {
   const sampleProject = <button type="button" className="btn-ghost" disabled={creatingSample} onClick={() => void openSampleProject()}>
     {creatingSample ? <><Spinner /> Creating sample…</> : "Try a sample project"}
   </button>;
-  const quickStart = <button type="button" className="btn-quiet" aria-haspopup="dialog" onClick={() => setDialog({ kind: "guide" })}>
-    Quick start {empty && <Icon name="arrow" size={14} />}
-  </button>;
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -274,7 +271,6 @@ export function ProjectsPage() {
             <h1>{signIn ? "Scarlet" : "Projects"}</h1>
             <span ref={setSelectionSlot} className="contents" />
             <div className="flex-1" />
-            {!signIn && list.length > 0 && quickStart}
             {(archived || list.some(p => p.archived)) && <div className="view-switch library-filter" role="group" aria-label="Project status">
               <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
               <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
@@ -305,10 +301,11 @@ export function ProjectsPage() {
           ) : empty ? (
             <section className="library-first-edit" aria-labelledby="first-edit-title">
               <h2 id="first-edit-title">Make your first edit</h2>
-              <p>Drop your footage here, then tell Scarlet what you’d like to change.</p>
-              {signedIn.some(id => SIGN_IN_ORDER.includes(id)) && <p className="first-signed-in">✓ Signed in with {providerList(signedIn)}
-                {canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>}
-              <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}{quickStart}</div>
+              <p>Drop your footage here, or start a new project.</p>
+              {signedIn.some(id => SIGN_IN_ORDER.includes(id)) ? <p className="first-signed-in">✓ Signed in with {providerList(signedIn)}
+                {canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>
+                : needsSignIn && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
+              <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}</div>
               {sampleError && <InlineError>{sampleError}</InlineError>}
             </section>
           ) : (
@@ -318,11 +315,8 @@ export function ProjectsPage() {
         </main>
       </Dropzone>
 
-      <Modal open={dialog?.kind === "guide"} onClose={() => setDialog(null)} title="Quick start" width={480} footer={newProject}>
-        <FirstEditGuide onSignIn={needsSignIn ? () => askSignIn("first") : undefined} />
-      </Modal>
-      {dialog?.kind === "create" && (
-        <NewProjectModal initialFiles={dialog.sources} initialError={dialog.error} empty={empty} notice={notice} local={local} onClose={() => setDialog(null)} />
+      {createDialog && (
+        <NewProjectModal initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
       )}
     </div>
   );

@@ -801,3 +801,32 @@ it("lets the editor tell Scarlet what a file is, under its length, and change or
     vi.unstubAllGlobals();
   }
 });
+
+it("offers Skip for now in an empty Media drawer so the editor can continue in a blank project", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  useProjectStore.setState({ current: { id: PRJ, project: { ...project, media: [] }, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  const onClose = vi.fn();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter>
+      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} onClose={onClose} />
+    </MemoryRouter>));
+    const skip = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Skip for now");
+    expect(skip).toBeTruthy();
+    await act(() => skip!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

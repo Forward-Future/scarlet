@@ -164,9 +164,10 @@ function NoteEditor({ media, onClose }: { media: MediaAsset; onClose(): void }) 
 
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
 
-export function MediaPage({ uploads, onPlay }: {
+export function MediaPage({ uploads, onPlay, onClose }: {
   uploads: ReturnType<typeof useUploader>;
   onPlay(id: string): void;
+  onClose?(): void;
 }) {
   const current = useProjectStore((s) => s.current);
   // Media leaves out the note that transcription runs on this computer; the OpenAI and off notices stay.
@@ -233,10 +234,15 @@ export function MediaPage({ uploads, onPlay }: {
       <InlineError>{processing.error || pickerError || cacheError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
-        !localImport && <EmptyState title="Add your first file" body={`Drop files here (${MEDIA_FORMATS}).`} action={
-          <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
-            <Icon name="upload" /> Choose files
-          </button>
+        !localImport && <EmptyState title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+              <Icon name="upload" /> Choose files
+            </button>
+            {onClose && <button type="button" className="btn-ghost" disabled={adding} onClick={onClose}>
+              Skip for now
+            </button>}
+          </div>
         } />
       ) : (
         <ul className="card divide-y divide-line/60">

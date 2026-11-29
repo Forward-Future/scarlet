@@ -15,7 +15,7 @@ export function providerList(ids: string[]): string {
 /**
  * What Scarlet opens on while no model is ready: nothing can be edited without one, so signing in comes first. One
  * button per plan the editor may have; each installs what it needs and opens the browser. The editor can try the
- * sample project first, and Quick start brings this back. `adding` is the same screen for a second plan: the ones signed in say so.
+ * sample project first, and the empty library brings this back. `adding` is the same screen for a second plan: the ones signed in say so.
  */
 export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = false }: { later(): void; laterLabel: string; laterBusy?: boolean; adding?: boolean }) {
   const host = useLocalHost();
