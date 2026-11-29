@@ -32,6 +32,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Simplified edit hover cards in the edits sidebar: dropped clip file names and repeated rationale, and combined live status and model into one short line (such as "Revising with GPT-6.2-Sol").
 - Stepping a marked stretch's end with ← or → now keeps the keys on it when its times in the message change, instead of moving them to the message box.
 - Pressing Esc while marking a stretch on the timeline, or dragging one of its ends, now only cancels the drag, and keeps the stretch and any open card.
+- Clicking or dragging the edge of a cut or edit after its preview stops no longer starts the video playing.
 
 ## November 26, 2026
 
