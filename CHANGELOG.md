@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- The buttons on the review card above the timeline (Before/After, the transcript, Revise, Keep and the ×) now show their name and key the moment you point at them, instead of after a pause.
 - Keeping a large group of edits at once now fades it out as one row, without flickering or its count ticking down.
 - Sending a revision from one edit of a group now moves on to the next edit in that group.
 - An edit of a dialogue pass that says Needs your answer is now counted in Needs review.
