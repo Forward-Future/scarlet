@@ -2077,18 +2077,23 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     moveOnFromShown();
   }
-  /** Keep in the new layout: a combined row of the column keeps every edit under it. */
-  function keepShownInColumn() {
+  /** Keep in the new layout: a combined row of the column keeps every edit under it. With `onlyShown`, a grouped
+   * (+N) row keeps just the edit its card shows, and the card steps on to the next one of the group. */
+  function keepShownInColumn({ onlyShown = false }: { onlyShown?: boolean } = {}) {
     if (!reviewingEdit || !focusThread) return;
     // Already-kept edits opened from Done have nothing left to keep; close the card cleanly.
     const unified = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
     if (unified?.section === "done") { closeEdit(); return; }
+    const shownItem = onlyShown && openBatchItems && openBatchIndex >= 0 ? openBatchItems[openBatchIndex] : undefined;
+    const nextInBatch = shownItem ? openBatchItems?.[openBatchIndex + 1] ?? openBatchItems?.[openBatchIndex - 1] : undefined;
+    const kept = shownItem ?? unified;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
-    appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
+    appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined,
+      ...(unified?.batch && unified.batch.length > 1 && { group: unified.batch.length, one: !!shownItem || undefined }) });
     // A combined row across requests (or a collapsed +N batch) keeps all of its underlying edits together.
     const byThread = new Map<string, Omit<ThreadEdit, "at">[]>();
-    if (unified && unified.members.length > 0) {
-      for (const member of unified.members) {
+    if (kept && kept.members.length > 0) {
+      for (const member of kept.members) {
         const list = byThread.get(member.threadId);
         if (list) {
           if (!list.some(e => editKey(e) === editKey(member.edit))) list.push(member.edit);
@@ -2127,9 +2132,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         refs: primaryFresh,
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,
-        ...(unified?.batch && unified.batch.length > 1 && { name: unified.label }),
+        ...(!shownItem && unified?.batch && unified.batch.length > 1 && { name: unified.label }),
       });
     }
+    if (nextInBatch?.open) { nextInBatch.open(); return; }
     moveOnFromShown();
   }
   /** Next row in the unified fixed bottom dock's Needs review Priority list. */
@@ -2625,6 +2631,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           kept: openRailRow?.section === "done",
           onPrev: () => openBatchItems[openBatchIndex - 1]?.open?.(),
           onNext: () => openBatchItems[openBatchIndex + 1]?.open?.(),
+          onKeepOne: () => keepShownInColumn({ onlyShown: true }),
         } : undefined}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
