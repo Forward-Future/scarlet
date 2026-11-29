@@ -265,11 +265,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (railProject.current === key) return;
     railProject.current = key;
     rail.resetLinger();
+    setRailOpen({ working: false, done: false, low: false });
     setFocus(undefined);
     setOpenList(undefined);
   }, [rail, current.id, activeBranch]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
-  const [railOpen, setRailOpen] = useState({ working: true, done: false, low: false });
+  const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
   const [autoClearWorking, setAutoClearWorking] = useState<{ key: string; seq: number }>();
   if (beta) {
@@ -277,6 +278,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     rail.setDoneOpen(railOpen.done);
   }
   const railView = rail.view();
+  const railWorkingCount = railView.display.working;
+  const railDoneCount = railView.display.done;
+  useEffect(() => {
+    setRailOpen(was => (was.working && railWorkingCount === 0) || (was.done && railDoneCount === 0)
+      ? { ...was, ...(railWorkingCount === 0 && { working: false }), ...(railDoneCount === 0 && { done: false }) }
+      : was);
+  }, [railWorkingCount, railDoneCount]);
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
   const listOf = (threadId: string): PassList => [lists[threadId], next => {
@@ -2486,16 +2494,23 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const editOpen = !!reviewingEdit;
   const openEditKey = reviewingEdit && editKey(reviewingEdit);
   // Opening a Safe/Working/Done edit unfolds its section.
-  // Manually refolding that section while the same edit stays open keeps it folded.
-  const lastUnfoldedSection = useRef<string>(undefined);
+  // Manually refolding that section while the same edit stays open keeps it folded,
+  // and an already-open edit moving into Working does not expand a collapsed Working section.
+  const lastUnfoldedSection = useRef<{ openKey?: string; key?: string }>({});
   const openDisplaySection = openRailRow ? (railView.display.sectionOf(openRailRow.key) ?? openRailRow.section) : undefined;
   useEffect(() => {
     const sec = openDisplaySection;
     const openKey = reviewingEdit && focusThread ? `${focusThread.id}:${openEditKey}` : openCall && pass ? `call:${pass.id}:${openCall.index}` : undefined;
-    const key = openKey && (sec === "working" || sec === "done" || sec === "low") ? `${sec}:${openKey}` : undefined;
-    if (!key || (sec !== "working" && sec !== "done" && sec !== "low")) { lastUnfoldedSection.current = undefined; return; }
-    if (lastUnfoldedSection.current === key) return;
-    lastUnfoldedSection.current = key;
+    const prev = lastUnfoldedSection.current;
+    if (!openKey) { lastUnfoldedSection.current = {}; return; }
+    const key = sec === "working" || sec === "done" || sec === "low" ? `${sec}:${openKey}` : undefined;
+    if (!key || (sec !== "working" && sec !== "done" && sec !== "low")) {
+      lastUnfoldedSection.current = { openKey };
+      return;
+    }
+    if (prev.key === key) return;
+    lastUnfoldedSection.current = { openKey, key };
+    if (sec === "working" && prev.openKey === openKey) return;
     setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
   }, [openDisplaySection, reviewingEdit, focusThread, openEditKey, openCall, pass]);
   // The edit that's open, for a rejection that lands after the editor stepped on: only the edit it was sent from moves on.

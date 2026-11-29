@@ -31,6 +31,7 @@ const doneLabel = (count: number) => count === 1 ? "Keep the safe edit" : `Keep 
 const ROW_SELECTOR = "button.simple-edit, .simple-pass-list > li > button";
 const TIP_DELAY_MS = 180;
 const TIP_WARM_MS = 250;
+const COUNT_BUMP_MS = 750;
 
 const SECTION_LABELS: Record<RailSection, string> = {
   you: "Edits that need you",
@@ -115,6 +116,47 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   const lowShown = showConfident && !!open.low;
   const sepLeaving = showConfident && optional === 0 && sections.low.every(r => !!r.leaving);
   const nothing = need + sections.you.length + optional + sections.low.length + working + done === 0;
+
+  // Subtle count tick when a revision moves into Working without expanding it.
+  const [workingBump, setWorkingBump] = useState<{ seq: number; prev: number; active: boolean }>({ seq: 0, prev: 0, active: false });
+  const workingRef = useRef<{ projectId: string; seen: boolean; count: number }>({ projectId, seen: false, count: working });
+  const bumpSeq = useRef(0);
+  const bumpTimer = useRef<number>(0);
+  useEffect(() => () => clearTimeout(bumpTimer.current), []);
+  useLayoutEffect(() => {
+    const prev = workingRef.current;
+    if (prev.projectId !== projectId) {
+      prev.projectId = projectId;
+      prev.seen = false;
+      prev.count = working;
+      clearTimeout(bumpTimer.current);
+      setWorkingBump(cur => cur.active ? { ...cur, active: false } : cur);
+      return;
+    }
+    if (nothing) {
+      prev.seen = false;
+      prev.count = working;
+      return;
+    }
+    if (!prev.seen) {
+      prev.seen = true;
+      prev.count = working;
+      return;
+    }
+    if (working > prev.count) {
+      const from = prev.count;
+      const seq = ++bumpSeq.current;
+      setWorkingBump({ seq, prev: from, active: true });
+      clearTimeout(bumpTimer.current);
+      bumpTimer.current = window.setTimeout(() => {
+        setWorkingBump(cur => cur.seq === seq ? { ...cur, active: false } : cur);
+      }, COUNT_BUMP_MS);
+    } else if (working < prev.count) {
+      clearTimeout(bumpTimer.current);
+      setWorkingBump(cur => cur.active ? { ...cur, active: false } : cur);
+    }
+    prev.count = working;
+  }, [projectId, nothing, working]);
 
   // Ask the engine for AI-generated titles for any settled collapsed batches that don't have one cached yet.
   // A request that failed is asked again once the column next changes, and not before: it never asks in a loop of its own.
@@ -400,10 +442,16 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
 
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = open[key] && count > 0;
+    const bump = key === "working" ? workingBump : undefined;
+    const bumped = !!bump?.active;
     return <>
       <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(() => onOpen(key, !open[key]))}>
-        <span>{name}</span><b>{count}</b><Icon name="chevron" size={10} /></button>
+        <span>{name}</span>
+        <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
+          <span className="review-sec-num">{count}</span>
+        </b>
+        <Icon name="chevron" size={10} /></button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
     </>;
   };

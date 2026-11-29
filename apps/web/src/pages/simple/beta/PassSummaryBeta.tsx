@@ -192,6 +192,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const openId = onEntry?.row.id;
   const openPlace = onEntry?.place;
   useEffect(() => {
+    if (listLoaded === false && !onEntry && (actions.showing || actions.listening)) return;
     const was = lastOpen.current;
     lastOpen.current = openId;
     if (!onEntry) return;
@@ -382,6 +383,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const lastOpen = heldOpen ?? ownOpen;
   const openPlace = openEdit ? place(openEdit) : undefined;
   useEffect(() => {
+    if (listLoaded === false && !openEdit && showing) return;
     const was = lastOpen.current;
     lastOpen.current = openId;
     if (!openEdit) return;

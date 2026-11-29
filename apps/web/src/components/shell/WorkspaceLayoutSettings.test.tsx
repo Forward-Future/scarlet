@@ -1433,10 +1433,11 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(doneHead?.textContent).toBe("Done1");
     expect(workingHead?.nextElementSibling).toBe(workingBody);
     expect(doneHead?.nextElementSibling).toBe(doneBody);
-    expect(workingBody?.hidden).toBe(false);
+    expect(workingBody?.hidden).toBe(true);
     expect(doneBody?.hidden).toBe(true);
 
-    // Expanding Done opens both bodies inside the non-scrolling flex column foot.
+    // Expanding Working and Done opens both bodies inside the non-scrolling flex column foot.
+    await act(async () => workingHead!.click());
     await act(async () => doneHead!.click());
     await act(async () => {});
     expect(workingBody?.hidden).toBe(false);
@@ -2212,6 +2213,170 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       }
     } finally {
       styleEl.remove();
+    }
+  });
+
+  it("keeps Working collapsed and bumps its count subtly when revisions move into Working", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    let currentData: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const keptWrap = { changeId: change.id, spot: 3, label: "Kept wrap", range: { start: 9, end: 11 }, previous: [] };
+    const { keepEdits } = await import("../../lib/keptEdits");
+    keepEdits(PRJ, ownerThreadId, [keptWrap], project.head!);
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: currentData.project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Flagged cut A", range: { start: 1, end: 2 }, previous: [], check: "Check join A." },
+        { changeId: change.id, spot: 1, label: "Flagged cut B", range: { start: 4, end: 5 }, previous: [], check: "Check join B." },
+        { changeId: change.id, spot: 2, label: "Flagged cut C", range: { start: 7, end: 8 }, previous: [], check: "Check join C." },
+        keptWrap,
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const workingBtn = () => [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Working"))!;
+    const doneBtn = () => [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Done"))!;
+    const workingBody = () => container.querySelector<HTMLElement>('.review-sec-body[aria-label="Working"]')!;
+    const workingCount = () => workingBtn().querySelector<HTMLElement>(".review-sec-count")!;
+
+    expect(workingBtn().textContent).toBe("Working0");
+    expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(workingBody().hidden).toBe(true);
+    expect(workingCount().classList.contains("is-bumped")).toBe(false);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const now = new Date().toISOString();
+      const baseTask = db.tasks.find(t => t.id === "task_done") ?? db.tasks[0]!;
+      const rev1 = Task.parse({
+        ...baseTask, id: "task_rev_collapse_1", kind: "edit", state: "running",
+        createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
+        instruction: "Tighten cut A",
+        context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId, message: "Tighten cut A" },
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, rev1] };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+
+      // After lingering in Needs review, the revision moves into Working without expanding it and bumps 0 -> 1.
+      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      expect(workingBtn().textContent).toBe("Working1");
+      expect(workingBtn().disabled).toBe(false);
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(workingBody().hidden).toBe(true);
+      expect(workingCount().classList.contains("is-bumped")).toBe(true);
+      expect(workingCount().dataset.prev).toBe("0");
+
+      await act(async () => { vi.advanceTimersByTime(800); });
+      expect(workingCount().classList.contains("is-bumped")).toBe(false);
+      expect(workingCount().dataset.prev).toBeUndefined();
+
+      // A second revision moving into Working while collapsed stays collapsed and bumps 1 -> 2.
+      const rev2 = Task.parse({
+        ...baseTask, id: "task_rev_collapse_2", kind: "edit", state: "running",
+        createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
+        instruction: "Tighten cut B",
+        context: { changeId: change.id, editIndex: 1, threadId: ownerThreadId, message: "Tighten cut B" },
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, rev2] };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      expect(workingBtn().textContent).toBe("Working2");
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(workingBody().hidden).toBe(true);
+      expect(workingCount().classList.contains("is-bumped")).toBe(true);
+      expect(workingCount().dataset.prev).toBe("1");
+
+      // Expanding manually opens Working; once all working items finish (count hits 0), a later revision stays collapsed.
+      await act(async () => workingBtn().click());
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("true");
+      expect(workingBody().hidden).toBe(false);
+
+      currentData = {
+        ...currentData,
+        tasks: currentData.tasks.map(t => (t.id === rev1.id || t.id === rev2.id)
+          ? Task.parse({ ...t, state: "done", finishedAt: now })
+          : t),
+      };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+      expect(workingBtn().textContent).toBe("Working0");
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+
+      const rev3 = Task.parse({
+        ...baseTask, id: "task_rev_collapse_3", kind: "edit", state: "running",
+        createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
+        instruction: "Tighten cut C",
+        context: { changeId: change.id, editIndex: 2, threadId: ownerThreadId, message: "Tighten cut C" },
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, rev3] };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      expect(workingBtn().textContent).toBe("Working1");
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(workingBody().hidden).toBe(true);
+      expect(workingCount().classList.contains("is-bumped")).toBe(true);
+      expect(workingCount().dataset.prev).toBe("0");
+
+      // Revising an already-open edit from Done while Working is collapsed also keeps Working collapsed and bumps 1 -> 2.
+      await act(async () => { vi.advanceTimersByTime(800); });
+      await act(async () => doneBtn().click());
+      await act(async () => {});
+      const doneRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')]
+        .find(b => b.textContent?.includes("Kept wrap"))!;
+      await act(async () => doneRow.click());
+      await act(async () => {});
+      const rev4 = Task.parse({
+        ...baseTask, id: "task_rev_collapse_4", kind: "edit", state: "running",
+        createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
+        instruction: "Soften wrap",
+        context: { changeId: change.id, editIndex: 3, threadId: ownerThreadId, message: "Soften wrap" },
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, rev4] };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      expect(workingBtn().textContent).toBe("Working2");
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(workingBody().hidden).toBe(true);
+      expect(workingCount().classList.contains("is-bumped")).toBe(true);
+      expect(workingCount().dataset.prev).toBe("1");
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
