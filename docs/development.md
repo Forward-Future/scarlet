@@ -51,7 +51,7 @@ Download the `.deb` from the [latest release](https://github.com/Forward-Future/
 
 Bundled Whisper large-v3-turbo is the default local model. If you choose CrisperWhisper, bundled Whisper handles local speech until that installation is ready. You can also choose another local model in **Settings → General**. [Transcription model setup and adapter interface](transcription-models.md)
 
-Scarlet’s bundled whisper.cpp runtime supports GGML models. In a source checkout, `node apps/desktop/scripts/build-whisper.mjs` builds the pinned runtime with CMake. Set `CMAKE_COMMAND` if CMake is installed outside `PATH`. Packaged apps include the runtime.
+Scarlet’s bundled whisper.cpp runtime supports GGML models. In a source checkout, `node apps/desktop/scripts/build-whisper.mjs` builds the pinned runtime with CMake. Set `CMAKE_COMMAND` if CMake is installed outside `PATH`. Packaged apps include the runtime. The build adds a `--serve` mode to `whisper-cli` (`apps/desktop/scripts/whisper-serve.h`): the engine keeps one running with the model loaded and sends it one reading at a time, each read in a fresh state with the same options and the same JSON as a run of its own, and falls back to a run for each reading if the helper fails.
 
 | First use | Models downloaded and cached |
 | --- | --- |

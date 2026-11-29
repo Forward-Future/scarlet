@@ -62,7 +62,7 @@ jobs:
           path: |
             apps/desktop/src-tauri/binaries/whisper-cli-${{ env.TARGET }}*
             apps/desktop/src-tauri/binaries/whisper-cpu
-          key: whisper-cli-${{ env.TARGET }}-ubuntu-24.04-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs') }}
+          key: whisper-cli-${{ env.TARGET }}-ubuntu-24.04-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
 
       - name: Build packages and engine sidecar
         run: |

@@ -105,7 +105,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
           // The audio lane or decoding may have taken minutes since this run captured its model identity.
           if (!hasCrisperWhisper(ctx.paths.root)) throw new Error("The CrisperWhisper installation changed while this recording waited. Retry transcription after setup finishes.");
         } : undefined,
-        gpuBinary: runtime.gpuBinary, language: s.language, log: message => ctx.log(message),
+        gpuBinary: runtime.gpuBinary, serve: runtime.bundled, language: s.language, log: message => ctx.log(message),
       });
       break;
     }
