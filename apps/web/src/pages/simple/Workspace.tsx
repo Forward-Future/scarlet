@@ -265,11 +265,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (railProject.current === key) return;
     railProject.current = key;
     rail.resetLinger();
+    setRailOpen({ working: false, done: false, low: false });
     setFocus(undefined);
     setOpenList(undefined);
   }, [rail, current.id, activeBranch]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
-  const [railOpen, setRailOpen] = useState({ working: true, done: false, low: false });
+  const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
   const [autoClearWorking, setAutoClearWorking] = useState<{ key: string; seq: number }>();
   if (beta) {
@@ -277,6 +278,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     rail.setDoneOpen(railOpen.done);
   }
   const railView = rail.view();
+  const railWorkingCount = railView.display.working;
+  const railDoneCount = railView.display.done;
+  useEffect(() => {
+    setRailOpen(was => (was.working && railWorkingCount === 0) || (was.done && railDoneCount === 0)
+      ? { ...was, ...(railWorkingCount === 0 && { working: false }), ...(railDoneCount === 0 && { done: false }) }
+      : was);
+  }, [railWorkingCount, railDoneCount]);
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
   const listOf = (threadId: string): PassList => [lists[threadId], next => {
@@ -1190,6 +1198,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const openBatchIndex = openBatchItems && reviewingEdit && focusThread
     ? openBatchItems.findIndex(item => item.members.some(m => m.threadId === focusThread.id && matchesEdit(m.edit, reviewingEdit)))
     : -1;
+  // The edit after the open one in its batch, kept through the open edit's own revision: by the time `onSent` calls
+  // `moveOnFromRevised` the edit is Working's and has no batch to step on in (as `openSectionBeforeWork`).
+  const nextInBatchBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
+  if (openItemRootKey && openBatchItems && openBatchIndex >= 0) {
+    const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
+    nextInBatchBeforeWork.current = { key: openItemRootKey, railKey: nextInBatch?.key, open: nextInBatch?.open };
+  } else if (!openItemRootKey || openItemRootKey !== nextInBatchBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
+    nextInBatchBeforeWork.current = {};
+  }
   const openBatchKeys = useMemo(() => {
     const keys = new Set<string>();
     if (!openBatchItems || !focusThread) return keys;
@@ -2230,9 +2247,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       if (reviewingEdit) {
         const section = openSectionBeforeWork.current.section ?? openRailRow?.section ?? tabShown(focusList);
         if (section === "you" || section === "low") {
-          if (openBatchItems && openBatchIndex >= 0) {
-            const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
-            if (nextInBatch?.open) { nextInBatch.open(); return; }
+          const planned = nextInBatchBeforeWork.current;
+          if (planned.key === openItemRootKey && planned.railKey) {
+            const openNext = findRailRowByKey(rail.view(), planned.railKey)?.open ?? planned.open;
+            if (openNext) { openNext(); return; }
           }
           moveOnFromShown();
           return;
@@ -2476,16 +2494,23 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const editOpen = !!reviewingEdit;
   const openEditKey = reviewingEdit && editKey(reviewingEdit);
   // Opening a Safe/Working/Done edit unfolds its section.
-  // Manually refolding that section while the same edit stays open keeps it folded.
-  const lastUnfoldedSection = useRef<string>(undefined);
+  // Manually refolding that section while the same edit stays open keeps it folded,
+  // and an already-open edit moving into Working does not expand a collapsed Working section.
+  const lastUnfoldedSection = useRef<{ openKey?: string; key?: string }>({});
   const openDisplaySection = openRailRow ? (railView.display.sectionOf(openRailRow.key) ?? openRailRow.section) : undefined;
   useEffect(() => {
     const sec = openDisplaySection;
     const openKey = reviewingEdit && focusThread ? `${focusThread.id}:${openEditKey}` : openCall && pass ? `call:${pass.id}:${openCall.index}` : undefined;
-    const key = openKey && (sec === "working" || sec === "done" || sec === "low") ? `${sec}:${openKey}` : undefined;
-    if (!key || (sec !== "working" && sec !== "done" && sec !== "low")) { lastUnfoldedSection.current = undefined; return; }
-    if (lastUnfoldedSection.current === key) return;
-    lastUnfoldedSection.current = key;
+    const prev = lastUnfoldedSection.current;
+    if (!openKey) { lastUnfoldedSection.current = {}; return; }
+    const key = sec === "working" || sec === "done" || sec === "low" ? `${sec}:${openKey}` : undefined;
+    if (!key || (sec !== "working" && sec !== "done" && sec !== "low")) {
+      lastUnfoldedSection.current = { openKey };
+      return;
+    }
+    if (prev.key === key) return;
+    lastUnfoldedSection.current = { openKey, key };
+    if (sec === "working" && prev.openKey === openKey) return;
     setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
   }, [openDisplaySection, reviewingEdit, focusThread, openEditKey, openCall, pass]);
   // The edit that's open, for a rejection that lands after the editor stepped on: only the edit it was sent from moves on.
@@ -3120,7 +3145,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return { id: t.id, text: isRedo(t) ? redoWords(t, tasks, changes) : requestText(t), target: shortTag,
       ...(revTarget && { revisionTarget: revTarget }),
       ...(t.context.attachments?.length && { attachments: t.context.attachments, excludeAttachmentId: t.context.pictureMarks?.attachmentId }),
-      fixed: t.createdBy.type !== "human" };
+      // An Add or a Reject edit came from a press on the card: "Add it" and "Reject edit" are no words of the editor's
+      // to change or to hand back to the message box.
+      fixed: t.createdBy.type !== "human" || isAddRequest(t) || isRejectRequest(t) };
   }), [beta, queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueHint = !editingPaused && queued[0] ? waitHint(queued[0]) : undefined;
   const queueWaitsOn = !editingPaused && queued[0] ? waitsOnEditor(queued[0]) : undefined;

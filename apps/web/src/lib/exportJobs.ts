@@ -39,8 +39,11 @@ export function exportCounting(job: ExportJob): boolean {
  * exported; `video` is then the video's own last export, which still is.
  */
 export type ExportResult = { phase: "done"; path: string; context: string; sidecar?: true; video?: { path: string; context: string } }
-  /** `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it. */
-  | { phase: "failed"; error: string; file: ExportFile; context: string; seen?: boolean };
+  /**
+   * `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it.
+   * `reported`: the reason as a problem report carries it, without the file's name, its folder or the engine's address.
+   */
+  | { phase: "failed"; error: string; reported?: string; file: ExportFile; context: string; seen?: boolean };
 export type ExportState = ExportJob | ExportResult;
 
 /**
@@ -74,7 +77,7 @@ export interface ExportFile {
 }
 
 /** What the app says of a save when the engine stopped answering or sending: not there, or cut off part-way. */
-const ENGINE_WENT = /^Not connected to the engine$|^error (sending request|decoding response body)|request or response body error|could not deliver the file \(50[23]/;
+const ENGINE_WENT = /^Not connected to the engine$|^The export stopped arriving from the engine\.$|^error (sending request|decoding response body)|request or response body error|could not deliver the file \(50[23]/;
 
 /** How often a save is tried while the engine keeps going away under it. */
 const SAVE_ATTEMPTS = 4;
@@ -261,13 +264,14 @@ async function run(projectId: string, file: ExportFile, context: string, version
     const settled = resumed && message === "Export destination expired";
     if (settled && !cancelled) said("expired");
     if (!cancelled && !settled) {
-      result = { phase: "failed", error: message, file, context: job.context };
       // Where it stopped and why. Never the file's name or where it was going (the editor typed those), nor the
       // folder, which a failure can name by another file in it, nor the address the file was read from.
       const cut = path ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : -1;
-      let error = result.error;
+      let error = message;
       for (const own of [path, cut > 0 ? path!.slice(0, cut) : "", path?.slice(cut + 1), file.name]) if (own) error = error.split(own).join("…");
       error = withoutAddresses(error);
+      // The sheet shows the editor the reason as it came. A report of it goes to someone else, so it carries this one.
+      result = { phase: "failed", error: message, reported: error, file, context: job.context };
       if (error.length > 300) error = `${error.slice(0, 299)}…`;
       appLog("error", "export", { phase: job.phase, format: file.format, resumed: resumed ? true : undefined, error }, { level: "warn" });
     }

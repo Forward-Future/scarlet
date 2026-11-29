@@ -732,7 +732,7 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
   });
 });
 
-it("offers Skip for now in an empty Media drawer so the editor can continue in a blank project", async () => {
+it("offers only Choose files in an empty Media drawer, with no Skip for now", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -740,18 +740,16 @@ it("offers Skip for now in an empty Media drawer so the editor can continue in a
   useProjectStore.setState({ current: { id: PRJ, project: { ...project, media: [] }, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-  const onClose = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} onClose={onClose} />
+      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
     </MemoryRouter>));
-    const skip = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Skip for now");
-    expect(skip).toBeTruthy();
-    await act(() => skip!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+    const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
+    expect(labels).toContain("Choose files");
+    expect(labels).not.toContain("Skip for now");
   } finally {
     await act(() => root.unmount());
     container.remove();
@@ -818,4 +816,21 @@ it("shows linked status, flags missing linked media, relinks via native file pic
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("says why a file couldn't be located, not an earlier error still on the line", async () => {
+  const cold = fixtureVideo({ id: "cold", name: "cold.mov" });
+  const missing = fixtureVideo({ id: "med_missing", name: "B-Roll.mov", path: "/Volumes/External/B-Roll.mov", storage: "linked", missing: true });
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(api, "sourceCache").mockRejectedValue(new Error("There isn’t room on this disk to cache the video."));
+  vi.spyOn(desktop, "pickFile").mockResolvedValue("/Volumes/External/Moved/Other.mov");
+  vi.spyOn(api, "relinkMedia").mockRejectedValue(new Error("That file isn’t the same recording."));
+  await showMedia({ media: [cold, missing], caches: [{ mediaId: "cold", state: "uncached" }] }, async container => {
+    const alert = () => container.querySelector('[role="alert"]')?.textContent;
+    const press = (text: string) => act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text)!.click());
+    await press("Cache now");
+    expect(alert()).toBe("There isn’t room on this disk to cache the video.");
+    await press("Locate file…");
+    expect(alert()).toBe("That file isn’t the same recording.");
+  });
 });

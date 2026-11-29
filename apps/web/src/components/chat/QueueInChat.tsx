@@ -37,14 +37,20 @@ export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove
   onStart?(id: string): void; paused?: boolean; onContinue?(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
-  // The runs of the same request the editor has opened back into their own bubbles, by their first request.
+  // The runs of the same request the editor has opened back into their own bubbles, by every request in them: a run
+  // stays open while any of those is still in it, so it doesn't fold by itself when Scarlet starts its first.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => { if (rewording) list.current?.querySelector(".is-rewording")?.scrollIntoView?.({ block: "nearest" }); }, [rewording]);
   if (!items.length && !onContinue) return null;
-  const toggle = (id: string) => setOpened(was => { const next = new Set(was); if (!next.delete(id)) next.add(id); return next; });
   // The first request keeps a bubble of its own while it waits on the editor or can start before their calls.
   const runs = queueRuns(items, { keepFirst: !isPaused && (!!waits || !!onStart), apart: rewording });
+  const isOpen = (run: readonly QueuedRequest[]) => run.some(item => opened.has(item.id));
+  // Opened, a run takes in each of its requests. Folded, only the other open runs are kept: no request of its own
+  // opens it again, one held apart from it meanwhile included.
+  const toggle = (run: readonly QueuedRequest[]) => setOpened(isOpen(run)
+    ? new Set(runs.flatMap(other => other.run !== run && other.run.length > 1 && isOpen(other.run) ? other.run.map(item => item.id) : []))
+    : new Set([...opened, ...run.map(item => item.id)]));
   const row = (item: QueuedRequest, first: boolean) => {
     const editing = rewording === item.id;
     const reword = onReword && !item.fixed ? () => onReword(item.id) : undefined;
@@ -77,7 +83,7 @@ export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove
     return <div key={head.id} className="queue-row queue-batch">
       <p className="queue-bubble">
         <button type="button" className="queue-target queue-batch-open" aria-expanded={false}
-          aria-label={`${run.length} requests: ${names.join(", ")}. Show each`} title="Show each" onClick={() => toggle(head.id)}>{runTag(names)}</button>
+          aria-label={`${run.length} requests: ${names.join(", ")}. Show each`} title="Show each" onClick={() => toggle(run)}>{runTag(names)}</button>
         <span className="queue-text">{head.text}</span></p>
       <div className="queue-foot">
         <button type="button" className="queue-remove" aria-label={`Remove all ${run.length} from the queue: ${head.text}`}
@@ -88,9 +94,9 @@ export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove
   };
   return <div className="queue-chat" ref={list} role="group" aria-label={items.length ? "Queued requests" : "Project editing"} data-log-private title={hint}>
     {runs.map(({ run, index }) => run.length < 2 ? row(run[0]!, index === 0)
-      : opened.has(run[0]!.id) ? [
+      : isOpen(run) ? [
         ...run.map((item, i) => row(item, index + i === 0)),
-        <button key={`${run[0]!.id}:less`} type="button" className="queue-batch-close" aria-expanded onClick={() => toggle(run[0]!.id)}>
+        <button key={`${run[0]!.id}:less`} type="button" className="queue-batch-close" aria-expanded onClick={() => toggle(run)}>
           Show as one</button>,
       ] : batch(run, index === 0))}
     {(isPaused || onContinue) && <div className="queue-footer">

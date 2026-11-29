@@ -119,6 +119,22 @@ it("draws the reference frame once and grades it again when the look changes", a
   expect(drawn.graded.at(-1)![15]).toBe(255);
 });
 
+it("draws the reference frame again when a look is removed and one is saved again", async () => {
+  await show(look({ exposure: 1 }));
+  const fills = drawn.fills;
+  // The look goes, and its frames with it.
+  await show(base);
+  expect(container.querySelector("canvas")).toBeNull();
+  // A look saved again has new frames to draw on: Before isn't left blank.
+  await show(look({ exposure: 1 }));
+  expect(container.querySelectorAll("canvas")).toHaveLength(2);
+  expect(drawn.fills).toBe(fills * 2);
+  expect(graded()[DARK]).toEqual([40, 40, 40]);
+  // And that frame is drawn once, as the first was.
+  await show(look({ saturation: 0 }));
+  expect(drawn.fills).toBe(fills * 2);
+});
+
 it("grades contrast and gamma around the middle", async () => {
   await show(look({ contrast: 2 }));
   expect(graded()[GRAY]).toEqual([129, 129, 129]);

@@ -31,6 +31,7 @@ const doneLabel = (count: number) => count === 1 ? "Keep the safe edit" : `Keep 
 const ROW_SELECTOR = "button.simple-edit, .simple-pass-list > li > button";
 const TIP_DELAY_MS = 180;
 const TIP_WARM_MS = 250;
+const COUNT_BUMP_MS = 750;
 
 const SECTION_LABELS: Record<RailSection, string> = {
   you: "Edits that need you",
@@ -99,16 +100,16 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   const tipId = useId();
   const [tip, setTip] = useState<RowTooltip | null>(null);
   const [tipLeft, setTipLeft] = useState<number | null>(null);
-  const requestedSummaries = useRef<{ projectId: string; keys: Set<string> }>({ projectId, keys: new Set() });
+  // `failures` counts the requests that failed and `failedAt` is the column as it stood at the last one: see below.
+  const requestedSummaries = useRef<{ projectId: string; keys: Set<string>; failures: number; failedAt?: number }>({ projectId, keys: new Set(), failures: 0 });
   if (requestedSummaries.current.projectId !== projectId) {
-    requestedSummaries.current = { projectId, keys: new Set() };
+    requestedSummaries.current = { projectId, keys: new Set(), failures: 0 };
   }
   const view = store.view();
   const { need, optional, pastHour, display } = view;
   const sections = display.sections;
   const working = display.working;
   const done = display.done;
-  const total = need + optional;
   const hasYouRows = sections.you.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
   // Safe edits start folded under their heading; a press on it (or opening one of them) unfolds them.
@@ -116,12 +117,55 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   const sepLeaving = showConfident && optional === 0 && sections.low.every(r => !!r.leaving);
   const nothing = need + sections.you.length + optional + sections.low.length + working + done === 0;
 
+  // Subtle count tick when a revision moves into Working without expanding it.
+  const [workingBump, setWorkingBump] = useState<{ seq: number; prev: number; active: boolean }>({ seq: 0, prev: 0, active: false });
+  const workingRef = useRef<{ projectId: string; seen: boolean; count: number }>({ projectId, seen: false, count: working });
+  const bumpSeq = useRef(0);
+  const bumpTimer = useRef<number>(0);
+  useEffect(() => () => clearTimeout(bumpTimer.current), []);
+  useLayoutEffect(() => {
+    const prev = workingRef.current;
+    if (prev.projectId !== projectId) {
+      prev.projectId = projectId;
+      prev.seen = false;
+      prev.count = working;
+      clearTimeout(bumpTimer.current);
+      setWorkingBump(cur => cur.active ? { ...cur, active: false } : cur);
+      return;
+    }
+    if (nothing) {
+      prev.seen = false;
+      prev.count = working;
+      return;
+    }
+    if (!prev.seen) {
+      prev.seen = true;
+      prev.count = working;
+      return;
+    }
+    if (working > prev.count) {
+      const from = prev.count;
+      const seq = ++bumpSeq.current;
+      setWorkingBump({ seq, prev: from, active: true });
+      clearTimeout(bumpTimer.current);
+      bumpTimer.current = window.setTimeout(() => {
+        setWorkingBump(cur => cur.seq === seq ? { ...cur, active: false } : cur);
+      }, COUNT_BUMP_MS);
+    } else if (working < prev.count) {
+      clearTimeout(bumpTimer.current);
+      setWorkingBump(cur => cur.active ? { ...cur, active: false } : cur);
+    }
+    prev.count = working;
+  }, [projectId, nothing, working]);
+
   // Ask the engine for AI-generated titles for any settled collapsed batches that don't have one cached yet.
+  // A request that failed is asked again once the column next changes, and not before: it never asks in a loop of its own.
+  const failedAsItStands = requestedSummaries.current.failedAt === store.snapshot();
   const unsummarized: BatchSummaryItem[] = [];
   const seenKeys = new Set<string>();
   for (const row of [...view.sections.low, ...view.sections.done]) {
     const input = row.batchSummaryInput;
-    if (!input || seenKeys.has(input.key) || batchSummaries?.[input.key] || requestedSummaries.current.keys.has(input.key)) continue;
+    if (failedAsItStands || !input || seenKeys.has(input.key) || batchSummaries?.[input.key] || requestedSummaries.current.keys.has(input.key)) continue;
     seenKeys.add(input.key);
     unsummarized.push(input);
   }
@@ -139,12 +183,19 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
       void api.summarizeBatches(projectId, { batches: batch }).then(res => {
         if (!mounted.current || !res?.summaries) return;
         useProjectStore.getState().mergeBatchSummaries(projectId, res.summaries);
-      }).catch(() => {});
+      }).catch(() => {
+        // Its batches are let go, to be asked for again; `failures` runs this effect again for the same batches.
+        const asked = requestedSummaries.current;
+        if (asked.projectId !== projectId) return;
+        for (const item of batch) asked.keys.delete(item.key);
+        asked.failures++;
+        asked.failedAt = store.snapshot();
+      });
     }, 120);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [projectId, unsummarizedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, unsummarizedKey, requestedSummaries.current.failures]); // eslint-disable-line react-hooks/exhaustive-deps
   // The row of the cut or edit that's open stays in view as Keep or ↑ ↓ reveals it.
   useEffect(() => {
     if (selected) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -391,10 +442,16 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
 
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = open[key] && count > 0;
+    const bump = key === "working" ? workingBump : undefined;
+    const bumped = !!bump?.active;
     return <>
       <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(() => onOpen(key, !open[key]))}>
-        <span>{name}</span><b>{count}</b><Icon name="chevron" size={10} /></button>
+        <span>{name}</span>
+        <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
+          <span className="review-sec-num">{count}</span>
+        </b>
+        <Icon name="chevron" size={10} /></button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
     </>;
   };
@@ -402,14 +459,10 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   return <ChatRail compact={compact} railRef={host} id="simple-review-rail" className="review-rail" label="Edit lists"
     side="left" resizes="edits" storageKey="scarlet.simpleReviewWidth" initialWidth={sideRailWidth}
     minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve}>
-    <header className="review-rail-head">
+    <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>
-        {total > 0 && (need > 0 && optional > 0
-          ? <><span className="review-rail-total">{total}</span><span className="review-rail-sep" aria-hidden="true">·</span><span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span></>
-          : need > 0
-            ? <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>
-            : <span className="review-rail-total">{optional}</span>)}
+        {need > 0 && <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>}
       </h2>
     </header>
     <div className="review-rail-scroll">
@@ -427,6 +480,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
         </div>}
         <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>{renderSectionList("low")}</div>
         {!hasYouRows && !showConfident && <p className="simple-review-empty">{nothing ? "No edits yet." : "Nothing waits on you."}</p>}
+        {/* A quiet end to the list, so the room under it reads as meant. */}
+        {(hasYouRows || showConfident) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
       </div>
     </div>
     <div className="review-rail-foot">

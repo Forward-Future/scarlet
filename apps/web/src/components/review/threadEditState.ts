@@ -30,7 +30,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // An edit another request made counts here once this request flagged it.
   const applied = !!thread?.changes.some(c => c.state === "approved") || !!thread?.flagged?.length;
   const key = useThreadEditKey(projectId, head, thread);
-  const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[] }>();
+  const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[]; head?: string }>();
   // The read last asked for. While the list isn't needed it stays the one asked for, so nothing is read again,
   // unless the request itself changed: only a new working cut is waited out.
   const own = useThreadEditKey(projectId, null, thread);
@@ -41,7 +41,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     asked.current = { key, own };
     let live = true;
     requestThreadEdits(key, projectId, thread.id).then(({ edits, version }) => {
-      if (live && version === head) setLoaded({ key, threadId: thread.id, edits });
+      if (live && version === head) setLoaded({ key, threadId: thread.id, edits, head: version });
     }, () => {
       // The saved list stands in, but only when there is no list of this request's from the engine already: that one
       // is numbered as the timeline is, and a read that failed once, as while the engine restarts, must not swap it
@@ -68,7 +68,11 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // An edit the editor rejected is out of the video: it is no edit to open, count or mark, only a row that says so.
   const live = useMemo(() => edits.filter(e => !e.rejected), [edits]);
   const rejected = useMemo(() => edits.filter(e => e.rejected), [edits]);
-  const located = useMemo(() => applied && current ? loaded.edits?.filter(e => !e.rejected) : undefined, [applied, current, loaded]);
+  // Read again for the same working cut (the request's own proposals moved, as when a call's edge is dragged, and
+  // nothing in the video did), the list read before still places its edits there until the new one lands. Without it
+  // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
+  const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
+  const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
   return { listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, head };
 }
 

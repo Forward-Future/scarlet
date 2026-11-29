@@ -3,7 +3,7 @@
  * (`agy acp`). `gemini.ts` drives the session.
  */
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath, sep } from "node:path";
 import {
   briefInput,
   isQuestionTool,
@@ -203,6 +203,27 @@ function realPath(path: string): string | undefined {
   }
 }
 
+/**
+ * Where the system takes a path as it opens it: part by part from its root, through a link as soon as a part is one,
+ * so `..` is the folder above where that link leads, not above its name. Parts that aren't there yet follow as
+ * written, and `..` after one takes it away again. Undefined when a part exists but can't be made real.
+ */
+function walkedPath(path: string): string | undefined {
+  const { root } = parsePath(path);
+  let at = root;
+  const rest: string[] = [];
+  for (const part of path.slice(root.length).split(sep === "\\" ? /[\\/]/ : "/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!rest.pop()) at = dirname(at); continue; }
+    if (rest.length) { rest.push(part); continue; }
+    const next = join(at, part);
+    try { at = realpathSync.native(next); continue; } catch { /* not there, or not reachable */ }
+    try { if (lstatSync(next, { throwIfNoEntry: false })) return undefined; } catch { return undefined; }
+    rest.push(part);
+  }
+  return join(at, ...rest);
+}
+
 /** ACP kinds of tool call that only look: they may reach the folders a request's programs live in, besides its own. */
 const READ_KINDS = new Set(["read", "search", "execute"]);
 /** Built-in tool names that only look (or run in agy's sandboxed shell), for requests that omit `toolCall.kind`. */
@@ -219,7 +240,9 @@ const READ_TOOLS = new Set([
  * the library that holds Scarlet's token among them. A relative path is read from the task folder, the first of the
  * write roots, as agy reads it. Paths are compared where they really are, through links, so a link the shell made in
  * the task folder doesn't lead a file tool out of it, and a file there with a second hard link (which could be one to
- * Scarlet's token) is refused. A link swapped in between this check and the tool running still gets past it.
+ * Scarlet's token) is refused. A path with `..` in it is read both ways a tool may read it, tidied first and as the
+ * system walks it (`walkedPath`): `d/../data/x` tidies to `data/x`, and opens above wherever a link `d` leads.
+ * A link swapped in between this check and the tool running still gets past it.
  */
 export function workspacePermission(params: unknown, writeRoots: string[], readRoots: string[] = []): boolean {
   if (isScarletMcpPermission(params)) return true;
@@ -238,14 +261,18 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
     const relative = !isAbsolute(path) && !/^[a-zA-Z]:[\\/]/.test(path);
     if (relative && taskFolder === undefined) return false;
     const resolved = relative ? resolvePath(taskFolder!, path) : resolvePath(path);
-    const found = realPath(resolved);
-    if (found === undefined) return false;
-    const p = slash(found);
-    if (!inside(p, within)) return false;
-    if (!inside(p, writable)) return true;
-    let st;
-    try { st = lstatSync(found, { throwIfNoEntry: false }); } catch { return false; }
-    return !(st?.isFile() && st.nlink > 1);
+    // The same path as written, from a root: the task folder for a relative one, the folder Scarlet runs in for one that names none.
+    const written = relative ? `${resolvePath(taskFolder!)}${sep}${path}` : isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+    // Both readings have to stay inside: tidied first, as a tool that cleans a path reads it, and as the system walks it.
+    return [realPath(resolved), walkedPath(written)].every((found) => {
+      if (found === undefined) return false;
+      const p = slash(found);
+      if (!inside(p, within)) return false;
+      if (!inside(p, writable)) return true;
+      let st;
+      try { st = lstatSync(found, { throwIfNoEntry: false }); } catch { return false; }
+      return !(st?.isFile() && st.nlink > 1);
+    });
   });
 }
 

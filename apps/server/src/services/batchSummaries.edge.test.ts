@@ -8,7 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { buildBatchSummaryPrompt, finishBatchSummaryTask, saveBatchSummary, summarizeBatches } from "./batchSummaries.js";
-import { createTask } from "./tasks.js";
+import { completeTask, createTask } from "./tasks.js";
 
 const dirs: string[] = [];
 const apps: ScarletApp[] = [];
@@ -163,6 +163,29 @@ describe("summaries over a provider's API", () => {
     }
   });
 
+  it("waits ten minutes before asking the provider again for a batch whose answer couldn't be a title", async () => {
+    const app = startApp({ ANTHROPIC_API_KEY: "a-key" });
+    const project = app.ctx.repos.projects.insert(createProject("Asked once"));
+    const other = app.ctx.repos.projects.insert(createProject("Another project"));
+    let answer = "Sorry, I can't summarize that.";
+    const fetchMock = stubFetch(() => json({ content: [{ type: "text", text: answer }] }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // The edits column asks every time it draws.
+    for (let draw = 0; draw < 3; draw++) {
+      expect(await summarizeBatches(app.ctx, project.id, [batch()])).toEqual({ summaries: {}, pending: [] });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Another batch, and the same batch in another project, are still asked about.
+    await summarizeBatches(app.ctx, project.id, [batch({ key: "bs_other" })]);
+    await summarizeBatches(app.ctx, other.id, [batch()]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    answer = "Two zooms on the demo";
+    expect(await summarizeBatches(app.ctx, project.id, [batch()])).toEqual({ summaries: { bs_edge: "Two zooms on the demo" }, pending: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it("answers at once with what is pending when asked not to wait, and asks the provider once for a batch already being summarized", async () => {
     const app = startApp({ ANTHROPIC_API_KEY: "a-key" });
     const project = app.ctx.repos.projects.insert(createProject("Pending"));
@@ -256,18 +279,35 @@ describe("summaries by a signed-in assistant on a host", () => {
     expect(queued(ctx, project.id).at(-1)).toMatchObject({ agent: "claude" });
   });
 
-  it("keeps the title of a summary that finished, and asks again for one it can't use", async () => {
+  it("keeps the title of a summary that finished, and asks again for one it can't use once ten minutes have passed", async () => {
     const app = startApp();
     const { ctx } = app;
     const project = ctx.repos.projects.insert(createProject("Recovered"));
     hostWith(ctx, [{ id: "claude", installed: true }]);
     summaryTask(ctx, project.id, "bs_done", { state: "done", summary: "Two zooms on the demo." });
-    summaryTask(ctx, project.id, "bs_refused", { state: "done", summary: "Sorry, I can't." });
+    summaryTask(ctx, project.id, "bs_refused", { state: "done", summary: "Sorry, I can't.", finishedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
     summaryTask(ctx, project.id, "bs_cancelled", { state: "cancelled" });
     const result = await summarizeBatches(ctx, project.id, [batch({ key: "bs_done" }), batch({ key: "bs_refused" }), batch({ key: "bs_cancelled" })]);
     expect(result).toEqual({ summaries: { bs_done: "Two zooms on the demo" }, pending: ["bs_refused", "bs_cancelled"] });
     expect(titles(ctx)).toEqual([{ batch_key: "bs_done", title: "Two zooms on the demo" }]);
     expect(queued(ctx, project.id).filter(t => t.state === "queued").map(t => t.context.batchSummary?.key)).toEqual(["bs_refused", "bs_cancelled"]);
+  });
+
+  it("doesn't start another run each time the edits list draws for a summary that just finished with no usable title", async () => {
+    const app = startApp();
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("Asked once"));
+    hostWith(ctx, [{ id: "claude", installed: true }]);
+    // The first draw starts a run, which finishes with words that can't be a title.
+    expect(await summarizeBatches(ctx, project.id, [batch()])).toEqual({ summaries: {}, pending: ["bs_edge"] });
+    const [run] = queued(ctx, project.id);
+    completeTask(ctx, ctx.repos.tasks.put({ ...run!, state: "running", startedAt: new Date().toISOString() }), { state: "done", summary: "Sorry, I can't summarize that." });
+    expect(ctx.repos.tasks.get(run!.id)).toMatchObject({ state: "done" });
+
+    for (let draw = 0; draw < 3; draw++) {
+      expect(await summarizeBatches(ctx, project.id, [batch()])).toEqual({ summaries: {}, pending: [] });
+    }
+    expect(queued(ctx, project.id)).toHaveLength(1);
   });
 
   it("waits ten minutes after a failed summary before asking again", async () => {

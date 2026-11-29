@@ -30,6 +30,8 @@ export interface CutAdjustOptions {
   removeLabel?: string;
   /** Describe the frame/words affected between the original edge and the live edge. */
   describeEdge?(edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout | undefined;
+  /** A move is being saved, or is saved and the band doesn't show it yet. Neither edge starts another until it does. */
+  busy?(): boolean;
   /** Commit the adjusted range (in the timeline's displayed clock) on drag release or keyboard nudge. */
   onCommit(next: TimeRange): void;
 }
@@ -45,6 +47,9 @@ interface CutTrimInputs {
   band?: TimeRange;
   leaving?: boolean;
   cutAdjust?: CutAdjustOptions;
+  /** The edge ← → last moved, kept by what outlives this timeline, and the edit it is an edge of (`nudgedOf`). */
+  nudged: RefObject<NudgedEdge | undefined>;
+  nudgedOf: string;
   edges: readonly number[];
   frameAt?(time: number, exact?: boolean): string | undefined;
   sheet?: LoupeSheet;
@@ -53,6 +58,9 @@ interface CutTrimInputs {
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   beforeGesture(): void;
 }
+
+/** An open edit's edge that ← → moved, named by the edit's highlight, and the handle that had the keys for it. */
+export interface NudgedEdge { of: string; edge: "start" | "end"; el: Element }
 
 interface Gesture {
   id: number;
@@ -84,7 +92,7 @@ const clampTime = (time: number, lo: number, hi: number) => Math.max(lo, Math.mi
  * word/time readout, and holding still opens Scarlet's frame-step close-up (`RangeLoupe`). Releasing commits once.
  */
 export function useCutTrim({
-  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, edges, frameAt, sheet, pictureAspect = 16 / 9,
+  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, frameAt, sheet, pictureAspect = 16 / 9,
   onSeek, onScrubStart, beforeGesture,
 }: CutTrimInputs) {
   const [live, setLive] = useState<{
@@ -105,6 +113,21 @@ export function useCutTrim({
       setLive(undefined);
     }
   }, [!band, !cutAdjust, !!leaving]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A nudge is saved as a new working cut, and the timeline is built again for it: the handle that had the keys goes
+  // with the old one, and ← → would be the player's again. The new handle takes them back, also when it is drawn a
+  // moment after its timeline. Another edit's edge doesn't, nor a handle that lost the keys where it stands, nor one
+  // whose keys are somewhere else on the page by now: that is the editor's doing.
+  useLayoutEffect(() => {
+    const want = nudged.current;
+    if (!want) return;
+    const handle = slider.current?.querySelector<HTMLElement>(`[data-cut-handle="${want.edge}"]`);
+    const active = document.activeElement;
+    if (want.of !== nudgedOf || (active !== handle && (want.el.isConnected || (!!active && active !== document.body && active.isConnected)))) nudged.current = undefined;
+    else if (handle) {
+      if (active !== handle) handle.focus({ preventScroll: true });
+      want.el = handle;
+    }
+  });
 
   const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, bounds: CutAdjustOptions["bounds"], rate: number, lo: number, hi: number) => {
     const snapped = toFrame(raw, rate);
@@ -139,6 +162,9 @@ export function useCutTrim({
   const begin = (e: PointerEvent<HTMLElement>, edge: "start" | "end") => {
     const el = slider.current;
     if (!el || !band || !cutAdjust || leaving || drag.current || gesture.current || e.button !== 0 || !e.isPrimary || !(span > 0)) return false;
+    // The last move isn't on the band yet, so a drag would start from where that move began and be worked out against
+    // where it landed. The press is still the handle's: it moves nothing, and doesn't scrub the timeline under it.
+    if (cutAdjust.busy?.()) return true;
     const rect = el.getBoundingClientRect();
     beforeGesture();
     const lifetime = new AbortController();
@@ -242,6 +268,9 @@ export function useCutTrim({
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();
+    nudged.current = { of: nudgedOf, edge, el: e.currentTarget };
+    // The key stays the handle's while its last move is saved: on the page it would skip the video.
+    if (cutAdjust.busy?.()) return;
     const step = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1) / fps;
     const base = edge === "start" ? band.start : band.end;
     const at = clampEdge(edge, base + step, band, cutAdjust.bounds, fps, start, end);
@@ -285,6 +314,12 @@ export function useCutTrim({
             }
           }}
           onKeyDown={e => nudge(edge, e)}
+          onBlur={e => {
+            // Blurred where it stands, the editor moved the keys off it, and no timeline built later gives them back.
+            // One taken off with its timeline is gone by the time this runs, and keeps its claim to them.
+            const el = e.currentTarget;
+            queueMicrotask(() => { if (el.isConnected && nudged.current?.el === el) nudged.current = undefined; });
+          }}
         />
       );
     };
@@ -331,9 +366,14 @@ export function useCutTrim({
     );
   }
 
+  const precise = live?.precise !== undefined
+    ? { time: live.at, at: Math.max(0, Math.min(100, percent(live.at))) }
+    : undefined;
+
   return {
     layer,
     liveBand: live?.range,
     active: !!live,
+    precise,
   };
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adjustEdit, editAdjustBounds } from "./adjustEdit.js";
 import { applyOps } from "./ops.js";
 import { splitJoinOps } from "./splitJoin.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 import { dipKeyframes } from "./volume.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
@@ -172,6 +172,72 @@ describe("overlays", () => {
   });
 });
 
+describe("overlays that hold a frame, play backward or change speed", () => {
+  const over = (clip: MediaClip) => baseTimeline([main(), track("v2", "video", [clip])]);
+  /** The footage each moment of `span` shows, which a moved edge must leave as it was. */
+  const pictures = (clip: MediaClip, span: [number, number]) =>
+    [0, 0.25, 0.5, 0.75, 1].map(p => sourceAt(clip, span[0] + (span[1] - span[0]) * p));
+  const closeTo = (got: number[], want: number[]) => got.forEach((value, i) => expect(value).toBeCloseTo(want[i]!, 6));
+
+  it("keeps a freeze frame on its frame when either edge moves", () => {
+    // Holds the frame at 3 s of the recording from 4 s to 8 s.
+    const frozen = mc("fr", "m_broll", 3, 7, 4, { freezeFrame: true });
+    const tl = over(frozen);
+    const later = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 5, end: 8 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([later.timelineIn, later.sourceIn, clipEnd(later)]).toEqual([5, 3, 8]);
+    const earlier = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 2.5, end: 8 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([earlier.timelineIn, earlier.sourceIn, clipEnd(earlier)]).toEqual([2.5, 3, 8]);
+    const longer = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 4, end: 9.5 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([longer.timelineIn, longer.sourceIn, clipEnd(longer)]).toEqual([4, 3, 9.5]);
+  });
+
+  it("lets a freeze frame run as long as its neighbours allow, whatever footage is left", () => {
+    // The last frames of a 10 s recording, held for 4 s: there is no footage after it, and it needs none.
+    const tl = over(mc("fr", "m_broll", 9.5, 13.5, 4, { freezeFrame: true }));
+    expect(editAdjustBounds(tl, { start: 4, end: 8 }, FPS, assets, { kind: "broll" })).toMatchObject({ minStart: 0, maxEnd: 20 });
+  });
+
+  it("lengthens a clip played backward with the footage that plays next, at either edge", () => {
+    // Plays 6 s down to 2 s of a 10 s recording from 4 s to 8 s: 4 s to spare before its start, 2 s after its end.
+    const reversed = mc("rv", "m_broll", 2, 6, 4, { reverse: true });
+    const tl = over(reversed);
+    expect(editAdjustBounds(tl, { start: 4, end: 8 }, FPS, assets, { kind: "broll" })).toMatchObject({ minStart: 0, maxEnd: 10 });
+    const earlier = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 3, end: 8 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([earlier.timelineIn, earlier.sourceIn, earlier.sourceOut, clipEnd(earlier)]).toEqual([3, 2, 7, 8]);
+    closeTo(pictures(earlier, [4, 8]), pictures(reversed, [4, 8]));
+    const longer = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 4, end: 9 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([longer.timelineIn, longer.sourceIn, longer.sourceOut, clipEnd(longer)]).toEqual([4, 1, 6, 9]);
+    closeTo(pictures(longer, [4, 8]), pictures(reversed, [4, 8]));
+    const shorter = media(adjustEdit(tl, { start: 4, end: 8 }, { start: 5, end: 7 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([shorter.timelineIn, shorter.sourceIn, shorter.sourceOut, clipEnd(shorter)]).toEqual([5, 3, 5, 7]);
+    closeTo(pictures(shorter, [5, 7]), pictures(reversed, [5, 7]));
+  });
+
+  it("moves a ramped clip's edge to the time asked and leaves the rest of it playing as it did", () => {
+    // 1× rising to 2× over its first 2 s, then 2×: 6 s of footage in 3.5 s, from 4 s to 7.5 s.
+    const ramped = mc("rp", "m_broll", 1, 7, 4, { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 2, ease: "linear" }] });
+    const tl = over(ramped);
+    expect(clipEnd(ramped)).toBeCloseTo(7.5, 9);
+    const range = { start: 4, end: 7.5 };
+    // 1 s of footage before it at 1×, 3 s after it at 2×.
+    const bounds = editAdjustBounds(tl, range, FPS, assets, { kind: "broll" })!;
+    expect(bounds.minStart).toBeCloseTo(3, 6);
+    expect(bounds.maxEnd).toBeCloseTo(9, 6);
+
+    const shorter = media(adjustEdit(tl, range, { start: 4, end: 7 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect(clipEnd(shorter)).toBeCloseTo(7, 6);
+    closeTo(pictures(shorter, [4, 7]), pictures(ramped, [4, 7]));
+    const later = media(adjustEdit(tl, range, { start: 5, end: 7.5 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([later.timelineIn, clipEnd(later)].map(t => Math.round(t * 1e6) / 1e6)).toEqual([5, 7.5]);
+    closeTo(pictures(later, [5, 7.5]), pictures(ramped, [5, 7.5]));
+    const wider = media(adjustEdit(tl, range, { start: 3.5, end: 8.5 }, FPS, assets, { kind: "broll" })!.timeline, 1, 0);
+    expect([wider.timelineIn, clipEnd(wider)].map(t => Math.round(t * 1e6) / 1e6)).toEqual([3.5, 8.5]);
+    closeTo(pictures(wider, [4, 7.5]), pictures(ramped, [4, 7.5]));
+    expect(wider.sourceIn).toBeCloseTo(0.5, 6);
+    expect(wider.sourceOut).toBeCloseTo(9, 6);
+  });
+});
+
 describe("rolls", () => {
   const roll = (clips: MediaClip[]) => baseTimeline([track("v1", "video", clips)]);
 
@@ -307,6 +373,69 @@ describe("rolls", () => {
     const result = adjustEdit(tl, { start: 4, end: 6 }, { start: 3, end: 6 }, FPS, assets, { kind: "voice" })!;
     expect(result.ops.map(op => op.op === "updateClip" && op.clipId)).toEqual(["a1", "a2"]);
     expect(media(result.timeline, 1, 1).timelineIn).toBe(3);
+  });
+});
+
+describe("a zoom beside clips on other tracks that share its range", () => {
+  // Three cameras and a microphone, all cut at 5 s and 8 s: every track has a clip that runs 5–8 s.
+  const cutAlike = (id: string, mediaId: string, extra: Partial<MediaClip> = {}) =>
+    [mc(`${id}_a`, mediaId, 0, 5, 0, extra), mc(`${id}_b`, mediaId, 7, 10, 5, extra), mc(`${id}_c`, mediaId, 12, 20, 8, extra)];
+  const multicam = () => {
+    const program = cutAlike("p", "m_main", { volume: 0 });
+    program[1] = { ...program[1]!, ...zoomed };
+    return baseTimeline([
+      track("v1", "video", program),
+      { ...track("mc_1", "video", cutAlike("mc1", "m_main", { volume: 0 })), hidden: true, muted: true },
+      { ...track("mc_2", "video", cutAlike("mc2", "m_broll", { volume: 0 })), hidden: true, muted: true },
+      track("a1", "audio", cutAlike("mic", "m_music")),
+    ]);
+  };
+  const others = (tl: Timeline) => tl.tracks.slice(1).map(t => t.clips.map(c => c.kind === "media" && [c.id, c.timelineIn, c.sourceIn, c.sourceOut]));
+
+  it("leaves the hidden angles and the sound alone when the zoom's own clip is named", () => {
+    const tl = multicam();
+    const opts = { kind: "zoom", clipIds: ["p_b"] };
+    // Cut to cut, the zoom has no continuous footage either side to roll into: it can't be adjusted here at all.
+    expect(editAdjustBounds(tl, { start: 5, end: 8 }, FPS, assets, opts)).toBeUndefined();
+    expect(adjustEdit(tl, { start: 5, end: 8 }, { start: 6, end: 8 }, FPS, assets, opts)).toBeUndefined();
+    expect(adjustEdit(tl, { start: 5, end: 8 }, { start: 8, end: 8 }, FPS, assets, opts)).toBeUndefined();
+  });
+
+  it("leaves them alone when the change's clips aren't known, and for a reframe", () => {
+    const tl = multicam();
+    for (const kind of ["zoom", "reframe"]) {
+      expect(editAdjustBounds(tl, { start: 5, end: 8 }, FPS, assets, { kind })).toBeUndefined();
+      expect(adjustEdit(tl, { start: 5, end: 8 }, { start: 6, end: 8 }, FPS, assets, { kind })).toBeUndefined();
+    }
+  });
+
+  it("rolls the zoom itself where it can, not a clip that only shares its range", () => {
+    const tl = baseTimeline([
+      track("v1", "video", [mc("c1", "m_main", 0, 5, 0), mc("c2", "m_main", 5, 8, 5, zoomed), mc("c3", "m_main", 8, 20, 8)]),
+      track("v2", "video", [mc("b_pic", "m_broll", 2, 5, 5)]),
+      track("a2", "audio", [mc("sting", "m_music", 0, 3, 5)]),
+      track("c1t", "caption", [cap("cap_1", 5, 8)]),
+    ]);
+    const result = adjustEdit(tl, { start: 5, end: 8 }, { start: 6, end: 8 }, FPS, assets, { kind: "zoom", clipIds: ["c2"] })!;
+    expect(result.ops.map(op => op.op === "updateClip" && op.clipId)).toEqual(["c1", "c2"]);
+    expect(others(result.timeline)).toEqual(others(tl));
+    expect(result.timeline.tracks[3]!.clips).toEqual(tl.tracks[3]!.clips);
+  });
+
+  it("still adjusts a zoom made on a clip laid over the picture", () => {
+    const tl = baseTimeline([main(), track("v2", "video", [mc("b_pic", "m_broll", 2, 6, 4, zoomed)]), track("a2", "audio", [mc("sting", "m_music", 0, 4, 4)])]);
+    const result = adjustEdit(tl, { start: 4, end: 8 }, { start: 5, end: 8 }, FPS, assets, { kind: "zoom", clipIds: ["b_pic"] })!;
+    expect(result.ops.map(op => op.op === "updateClip" && op.clipId)).toEqual(["b_pic"]);
+  });
+
+  it("matches no other clip for an edit of another kind whose clips are known and aren't there", () => {
+    const tl = multicam();
+    expect(editAdjustBounds(tl, { start: 5, end: 8 }, FPS, assets, { kind: "other", clipIds: ["p_b"] })).toBeUndefined();
+    expect(editAdjustBounds(tl, { start: 5, end: 8 }, FPS, assets, { clipIds: ["p_b"] })).toBeUndefined();
+    // A B-roll whose clips are known and gone isn't the sound that happens to play over the same stretch.
+    const soundOnly = baseTimeline([main(), track("a2", "audio", [mc("music", "m_music", 0, 4, 4)])]);
+    expect(editAdjustBounds(soundOnly, { start: 4, end: 8 }, FPS, assets, { kind: "broll", clipIds: ["b_gone"] })).toBeUndefined();
+    expect(editAdjustBounds(soundOnly, { start: 4, end: 8 }, FPS, assets, { kind: "text", clipIds: ["cap_gone"] })).toBeUndefined();
   });
 });
 

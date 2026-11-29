@@ -257,6 +257,43 @@ it("shows a run as one bubble that opens to each request, and its × takes them 
   expect(onRemove.mock.calls.map(c => c[0])).toEqual(adds.map(a => a.id));
 });
 
+it("keeps a run the editor opened into its requests open as Scarlet starts the first, one more joins it, or one is taken out", async () => {
+  const onRemove = vi.fn();
+  const texts = () => [...container.querySelectorAll(".queue-row:not(.queue-batch) .queue-target")].map(t => t.textContent);
+  await show({ items: adds, onRemove });
+  await act(async () => container.querySelector<HTMLButtonElement>(".queue-batch-open")!.click());
+  expect(texts()).toEqual(adds.map(a => a.target));
+  // Scarlet starts the first request, so it leaves the queue: the other four stay as they were shown.
+  await show({ items: adds.slice(1), onRemove });
+  expect(texts()).toEqual(adds.slice(1).map(a => a.target));
+  expect(container.querySelector(".queue-batch-open")).toBeNull();
+  expect(container.querySelector(".queue-batch-close")?.textContent).toBe("Show as one");
+  // Add pressed on another to-do joins the run, and the last of them is taken out: still each on its own.
+  await show({ items: [...adds.slice(1), add("a9", "15:40")], onRemove });
+  expect(texts()).toEqual([...adds.slice(1).map(a => a.target), "Edit at 15:40"]);
+  await show({ items: adds.slice(1, 4), onRemove });
+  expect(texts()).toEqual(adds.slice(1, 4).map(a => a.target));
+  // Show as one folds it, and it stays folded as the queue moves on.
+  await act(async () => container.querySelector<HTMLButtonElement>(".queue-batch-close")!.click());
+  expect(container.querySelector(".queue-batch-open")?.textContent).toBe("Edit at 9:26, 11:12 +1");
+  await show({ items: adds.slice(2, 4), onRemove });
+  expect(container.querySelector(".queue-batch-open")?.textContent).toBe("Edit at 11:12, 13:56");
+});
+
+it("keeps a run folded once the editor folds it, also when its first request was held apart from it meanwhile", async () => {
+  await show({ items: adds });
+  await act(async () => container.querySelector<HTMLButtonElement>(".queue-batch-open")!.click());
+  // The first request now waits on the editor's calls, so it has a bubble of its own; the rest are still shown each.
+  await show({ items: adds, waits: "Waits for your calls" });
+  expect(container.querySelectorAll(".queue-bubble").length).toBe(5);
+  await act(async () => container.querySelector<HTMLButtonElement>(".queue-batch-close")!.click());
+  expect(container.querySelector(".queue-batch-open")?.textContent).toBe("Edit at 9:26, 11:12 +2");
+  // The calls are made and the first joins the run again: it stays one bubble.
+  await show({ items: adds });
+  expect(container.querySelector(".queue-batch-open")?.textContent).toBe("Edit at 8:53, 9:26 +3");
+  expect(container.querySelectorAll(".queue-bubble").length).toBe(1);
+});
+
 it("says a run is up next when it comes first", async () => {
   await show({ items: adds });
   expect(container.querySelectorAll(".queue-bubble").length).toBe(1);

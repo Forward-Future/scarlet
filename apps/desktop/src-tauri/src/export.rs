@@ -327,6 +327,10 @@ struct ExportTransfer {
 
 const ENGINE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const ENGINE_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// What a save says when the file stopped arriving part-way: the engine went quiet past the idle limit, or the
+/// connection broke. The window reads the file again on these words (`ENGINE_WENT` in exportJobs.ts), and they are
+/// what the editor reads if it never gets through.
+const EXPORT_STOPPED_ARRIVING: &str = "The export stopped arriving from the engine.";
 
 /// Copy one file of the engine into `file`. A large export may take a long time to copy, while a stalled one never
 /// resumes, so each read has an idle limit and the copy has no total limit.
@@ -341,7 +345,9 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
     if !res.status().is_success() { return Err(format!("The engine could not deliver the file ({})", res.status())); }
     loop {
         transfer.stage = "read";
-        let Some(chunk) = res.chunk().await.map_err(|e| e.without_url().to_string())? else { break };
+        let Some(chunk) = res.chunk().await.map_err(|e| {
+            if e.is_timeout() || e.is_body() || e.is_decode() { EXPORT_STOPPED_ARRIVING.to_string() } else { e.without_url().to_string() }
+        })? else { break };
         transfer.bytes += chunk.len() as u64;
         transfer.stage = "write";
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
@@ -947,7 +953,12 @@ mod tests {
 
         let (saved, body, transfer) = download_export(&url, Duration::from_millis(300)).await;
         server.abort();
-        assert_eq!(saved, Err("error decoding response body".into()));
+        // One plain sentence, which the editor reads if the save never gets through, not the HTTP library's own words.
+        assert_eq!(saved, Err("The export stopped arriving from the engine.".into()));
+        // The window saves again on those words: they are among what it takes for an engine that went away.
+        let window = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/lib/exportJobs.ts")).unwrap();
+        let retried = window.lines().find(|line| line.starts_with("const ENGINE_WENT")).unwrap();
+        assert!(retried.contains(&regex::escape(EXPORT_STOPPED_ARRIVING)), "{retried}");
         assert_eq!((body.len(), transfer.bytes, transfer.stage, transfer.status), (4096, 4096, "read", 200));
     }
 

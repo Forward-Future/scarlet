@@ -2,7 +2,7 @@
 //! for Gemini via Antigravity CLI (`agy acp`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -186,15 +186,29 @@ pub(super) fn names_path(v: &str, windows: bool) -> bool {
     (absolute_path(trimmed, windows) || climbs) && v.len() < 4096 && !trimmed.contains(['\n', '\r'])
 }
 
-/// Every path a permission request names: its locations, and any absolute path among its input's values, or any that
-/// climbs out of the folder it is read from (`../`).
+/// The input keys a file tool says where it reads or writes under. A plain name under one (`a.json`) is a path to check
+/// too: inside the task folder it may be a link to a file anywhere. `target` is left out: `edit_file` puts the text to
+/// replace there (`Target`), and a single-line snippet such as `~50ms` is not a path.
+const PATH_KEYS: &[&str] = &[
+    "path", "paths", "file_path", "filepath", "absolute_path", "dir_path",
+    "directory", "directorypath", "directory_path", "searchpath", "search_path",
+    "targetfile", "target_file", "source", "destination",
+];
+
+/// Every path a permission request names: its locations, any absolute path among its input's values, or any that climbs
+/// out of the folder it is read from (`../`), and any name at all under a key that holds where a file tool works.
 fn named_paths(params: &Value) -> Vec<String> {
-    fn visit(value: &Value, depth: usize, out: &mut Vec<String>) {
+    fn visit(value: &Value, depth: usize, path_key: bool, out: &mut Vec<String>) {
         if depth > 4 { return; }
         match value {
-            Value::String(v) if names_path(v, cfg!(windows)) => out.push(v.trim().to_string()),
-            Value::Array(items) => items.iter().for_each(|v| visit(v, depth + 1, out)),
-            Value::Object(map) => map.values().for_each(|v| visit(v, depth + 1, out)),
+            Value::String(v) => {
+                let name = v.trim();
+                if names_path(v, cfg!(windows)) || (path_key && !name.is_empty() && name.len() < 4096 && !name.contains(['\n', '\r'])) {
+                    out.push(name.to_string());
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| visit(v, depth + 1, path_key, out)),
+            Value::Object(map) => map.iter().for_each(|(k, v)| visit(v, depth + 1, PATH_KEYS.contains(&k.to_lowercase().as_str()), out)),
             _ => {}
         }
     }
@@ -203,19 +217,87 @@ fn named_paths(params: &Value) -> Vec<String> {
     if let Some(locations) = tc.get("locations").and_then(Value::as_array) {
         out.extend(locations.iter().filter_map(|l| l.get("path").and_then(Value::as_str)).map(str::to_string));
     }
-    if let Some(input) = tc.get("rawInput") { visit(input, 0, &mut out); }
+    if let Some(input) = tc.get("rawInput") { visit(input, 0, false, &mut out); }
     out
 }
 
-/// A path with `.` and `..` worked out, as text, the way Node's `path.resolve` reads an absolute one.
-fn resolved(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    let unified = path.replace('\\', "/");
-    let (prefix, rest) = match unified.find(':') { Some(1) => unified.split_at(2), _ => ("", unified.as_str()) };
-    for part in rest.split('/') {
-        match part { "" | "." => {}, ".." => { parts.pop(); }, p => parts.push(p) }
+/// A path from a root with `.` and `..` worked out, the way Node's `path.resolve` reads one: from the folder Scarlet
+/// runs in when it isn't from a root, and without looking at what is on the disk.
+fn resolved(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => { out.pop(); }
+            part => out.push(part),
+        }
     }
-    format!("{prefix}/{}", parts.join("/"))
+    out
+}
+
+/// Where a path really is, through any link on the way: the nearest part of it that exists, made real, with the rest
+/// after it, as a file about to be written has no real path of its own yet. None when a part exists but can't be made
+/// real (a link to nowhere, which a write would create the file at the far end of).
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut head = path;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            return Some(rest.iter().rev().fold(real, |at, part| at.join(part)));
+        }
+        // There, but not reachable (no access, a loop, a name too long): it can't be made real, so it is refused.
+        match std::fs::symlink_metadata(head) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+        let (Some(up), Some(name)) = (head.parent(), head.file_name()) else { return Some(path.to_path_buf()) };
+        rest.push(name);
+        head = up;
+    }
+}
+
+/// Where the system takes a path as it opens it: part by part from its root, through a link as soon as a part is one,
+/// so `..` is the folder above where that link leads, not above its name. Parts that aren't there yet follow as
+/// written, and `..` after one takes it away again. None when a part exists but can't be made real.
+fn walked_path(path: &Path) -> Option<PathBuf> {
+    let mut at = PathBuf::new();
+    let mut rest = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => at.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => { if rest.pop().is_none() { at.pop(); } }
+            Component::Normal(name) if !rest.is_empty() => rest.push(name),
+            Component::Normal(name) => {
+                let next = at.join(name);
+                match next.canonicalize() {
+                    Ok(real) => at = real,
+                    Err(_) if std::fs::symlink_metadata(&next).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => rest.push(name),
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    Some(rest.iter().fold(at, |at, part| at.join(part)))
+}
+
+/// Whether a file has a second name (a hard link), which may be one outside the folder this name is in. A file that
+/// can't be asked counts as having one.
+#[cfg(unix)]
+fn has_another_name(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+#[cfg(windows)]
+fn has_another_name(path: &Path, _meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let Ok(file) = std::fs::File::open(path) else { return true };
+    // SAFETY: the structure is plain numbers, valid as zeros, and the call only fills it in.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle stays open for as long as `file` lives, past this call.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    read == 0 || info.nNumberOfLinks > 1
 }
 
 /// A Windows path from a drive's root: `C:\` or `C:/`.
@@ -224,25 +306,62 @@ fn drive(v: &str) -> bool {
     b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-/// Whether a request's agent may use one of agy's own tools: yes unless it names a path outside the folders it works in
-/// (its task folder, and those its programs live in). agy's sandbox restricts its terminal; its file tools reach as far
-/// as the user's files do, the library that holds Scarlet's token among them. A relative path is read from the task
-/// folder, the first of them, as agy reads it.
-pub fn workspace_permission(params: &Value, roots: &[String]) -> bool {
+/// ACP kinds of tool call that only look: they may reach the folders a request's programs live in, besides its own.
+const READ_KINDS: &[&str] = &["read", "search", "execute"];
+/// Built-in tool names that only look (or run in agy's sandboxed shell), for requests that leave `toolCall.kind` out.
+const READ_TOOLS: &[&str] = &[
+    "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir",
+    "find_by_name", "grep_search", "glob", "grep", "run_command", "run_shell_command", "bash",
+];
+
+/// Whether a request's agent may use one of agy's own tools: yes unless it names a path outside the folders it works in.
+/// It writes only in its task folder (`write_roots`); a call that only reads may also reach the folders its programs and
+/// certificates live in (`read_roots`), never writable, as Claude's and Codex's sandboxes have them. agy's sandbox
+/// restricts its terminal, so a shell command counts as a look here; its file tools reach as far as the user's files do,
+/// the library that holds Scarlet's token among them. A relative path is read from the task folder, the first of the
+/// write roots, as agy reads it. Paths are compared where they really are, through links, so a link the shell made in
+/// the task folder doesn't lead a file tool out of it, and a file there with a second hard link (which could be one to
+/// Scarlet's token) is refused. A path with `..` in it is read both ways a tool may read it, tidied first and as the
+/// system walks it (`walked_path`): `d/../data/x` tidies to `data/x`, and opens above wherever a link `d` leads.
+/// A link swapped in between this check and the tool running still gets past it.
+pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: &[String]) -> bool {
     if is_scarlet_mcp_permission(params) {
         return true;
     }
-    let task_folder = roots.iter().find(|r| !r.trim().is_empty()).cloned();
-    let roots: Vec<String> = roots.iter().map(|r| resolved(r)).collect();
+    let real = |roots: &[String]| -> Vec<PathBuf> {
+        roots.iter().filter(|r| !r.trim().is_empty()).map(|r| resolved(Path::new(r))).map(|r| real_path(&r).unwrap_or(r)).collect()
+    };
+    let writable = real(write_roots);
+    let tc = params.get("toolCall");
+    let kind = tc.and_then(|tc| non_empty_str(tc.get("kind")));
+    let tool = tc.and_then(|tc| non_empty_str(tc.get("name")).or_else(|| non_empty_str(tc.get("toolName")))).map(|name| name.trim().to_lowercase());
+    let reads_only = match kind {
+        Some(kind) => READ_KINDS.contains(&kind),
+        None => tool.is_some_and(|tool| READ_TOOLS.contains(&tool.as_str())),
+    };
+    let within: Vec<PathBuf> = writable.iter().cloned().chain(if reads_only { real(read_roots) } else { Vec::new() }).collect();
+    let inside = |p: &Path, roots: &[PathBuf]| roots.iter().any(|root| p.starts_with(root));
+    let task_folder = write_roots.iter().find(|r| !r.trim().is_empty());
     named_paths(params).iter().all(|path| {
         if path.starts_with('~') { return false; }
-        let relative = !path.starts_with(['/', '\\']) && !drive(path);
-        let p = match (relative, &task_folder) {
-            (false, _) => resolved(path),
-            (true, Some(folder)) => resolved(&format!("{folder}/{path}")),
+        let relative = !Path::new(path).has_root() && !drive(path);
+        // The path tidied, and the same path as written, from a root: the task folder for a relative one, the folder
+        // Scarlet runs in for one that names none.
+        let (p, written) = match (relative, task_folder) {
+            (false, _) => (resolved(Path::new(path)), std::env::current_dir().unwrap_or_default().join(path)),
+            (true, Some(folder)) => (resolved(&Path::new(folder).join(path)), resolved(Path::new(folder)).join(path)),
             (true, None) => return false,
         };
-        roots.iter().any(|root| p == *root || p.starts_with(&format!("{}/", root.trim_end_matches('/'))))
+        // Both readings have to stay inside: tidied first, as a tool that cleans a path reads it, and as the system walks it.
+        [real_path(&p), walked_path(&written)].into_iter().all(|found| {
+            let Some(found) = found else { return false };
+            if !inside(&found, &within) { return false; }
+            if !inside(&found, &writable) { return true; }
+            match std::fs::symlink_metadata(&found) {
+                Ok(meta) => !(meta.is_file() && has_another_name(&found, &meta)),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        })
     })
 }
 

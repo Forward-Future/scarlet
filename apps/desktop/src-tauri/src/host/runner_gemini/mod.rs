@@ -128,8 +128,9 @@ struct AcpSession {
     refused_tool: Option<String>,
     /// Tools Scarlet refused during the turn under way. agy ends Gemini's turn on a refusal.
     refused: Vec<String>,
-    /// A request's folders, inside which its agent may use agy's own tools. None for a side check: Scarlet's tools only.
-    roots: Option<Vec<String>>,
+    /// The folders a request's programs live in, which its agent may read with agy's own tools, besides its task folder
+    /// (`cwd`), where it may also write. None for a side check: Scarlet's tools only.
+    read_roots: Option<Vec<String>>,
     carry_ons: u32,
     config_options: Vec<Value>,
     has_legacy_models: bool,
@@ -316,7 +317,10 @@ impl AcpSession {
                 if method == "session/request_permission" {
                     let params = msg.get("params").unwrap_or(&Value::Null);
                     // A request's agent has agy's own tools inside its folders; a side check has Scarlet's only.
-                    let allow = match &self.roots { Some(roots) => workspace_permission(params, roots), None => is_scarlet_mcp_permission(params) };
+                    let allow = match &self.read_roots {
+                        Some(read_roots) => workspace_permission(params, std::slice::from_ref(&self.cwd), read_roots),
+                        None => is_scarlet_mcp_permission(params),
+                    };
                     if !allow {
                         self.refused.push(permission_tool(params));
                     }
@@ -593,8 +597,7 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
         system_prompt: opts.system_prompt.clone(),
         refused_tool: opts.refused_tool.clone(),
         refused: Vec::new(),
-        roots: opts.workspace.as_ref().map(|ws| std::iter::once(opts.cwd.to_string_lossy().into_owned())
-            .chain(ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned())).collect()),
+        read_roots: opts.workspace.as_ref().map(|ws| ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect()),
         carry_ons: 0,
         config_options: Vec::new(),
         has_legacy_models: false,

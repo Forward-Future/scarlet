@@ -102,7 +102,7 @@ fn payload(to: &Destination, report: &Report, token: Option<&str>) -> serde_json
                 "reference": reference(&report.id),
                 "description": report.words.description().map(clean),
                 "about": report.words.about().map(clean),
-                "page": report.words.page.as_deref().map(|p| clip(p, 200)),
+                "page": report.words.page.as_deref().map(|p| clean(clip(p, 200))),
                 "onScreen": report.words.on_screen().into_iter().map(clean).collect::<Vec<_>>(),
                 "system": report.system,
                 "recentProblems": report.recent,
@@ -319,6 +319,28 @@ mod tests {
         let mut alone = report(&words);
         alone.install = None;
         assert_eq!(payload(&to, &alone, None)["batch"][0]["distinct_id"], "report-3f2a91bc-0000-4000-8000-000000000000");
+    }
+
+    /// The error beside a Report can be a CLI's last words, with files in the editor's home folder and whatever key it
+    /// was refused with; the page went as the window gave it.
+    #[test]
+    fn the_event_names_no_home_folder_and_holds_no_key_whichever_field_they_were_in() {
+        let words = ReportWords {
+            description: r"It stopped while C:\Users\Ana\Videos\cut.mp4 was open".into(),
+            about: Some("Couldn’t finish: ENOENT: no such file or directory, open '/Users/ana/.claude/settings.json'".into()),
+            page: Some("/p/prj_demo?from=/home/ana/cut.mp4&key=AIzaSyD-1234567890abcdefghijklmnopqrstu".into()),
+            on_screen: vec!["Couldn’t read /Users/ana/Movies/take.mov".into(), "401 with Bearer ya29.a0AfB_byC-1234567890abcdef".into()],
+        };
+        let body = payload(&destination(|_| None, true), &report(&words), None);
+        let p = &body["batch"][0]["properties"];
+        assert_eq!(p["description"], r"It stopped while ~\Videos\cut.mp4 was open");
+        assert_eq!(p["about"], "Couldn’t finish: ENOENT: no such file or directory, open '~/.claude/settings.json'");
+        assert_eq!(p["page"], "/p/prj_demo?from=~/cut.mp4&key=[redacted]");
+        assert_eq!(p["onScreen"], serde_json::json!(["Couldn’t read ~/Movies/take.mov", "401 with [redacted]"]));
+        // What the editor adds later is cleaned the same way.
+        let id = uuid::Uuid::parse_str("3f2a91bc-0000-4000-8000-000000000000").unwrap();
+        let details = details_payload(&destination(|_| None, false), &id, "It was /Users/ana/Movies/take.mov", None, None);
+        assert_eq!(details["batch"][0]["properties"]["description"], "It was ~/Movies/take.mov");
     }
 
     #[test]

@@ -13,7 +13,7 @@
  * there, and with almost none it stays a straight cut. `joins` says what each join got, for the tool to report.
  */
 import { firstIndexBy } from "./intervals.js";
-import { clipEnd, JOIN_SLACK, meets } from "./time.js";
+import { clipEnd, JOIN_SLACK, meets, sourceAt, sourceToTimeline } from "./time.js";
 import type {
   Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionPackMode, TransitionType,
 } from "./timelineSchema.js";
@@ -236,20 +236,47 @@ type TransitionSource = { kind: string; duration?: number };
 function footage(clip: MediaClip | ColorClip, asset: TransitionSource | undefined) {
   if (clip.kind === "color") return { before: Infinity, after: Infinity };
   if (!asset || asset.kind === "image" || (asset.kind === "graphic" && !asset.duration)) return { before: Infinity, after: Infinity };
+  // A freeze frame holds one frame of its footage for any length.
+  if (clip.freezeFrame) return { before: Infinity, after: Infinity };
   const speed = clip.speed || 1;
-  return { before: clip.sourceIn / speed, after: asset.duration ? Math.max(0, asset.duration - clip.sourceOut) / speed : 0 };
+  if (!clip.reverse && !clip.speedKeyframes?.length) {
+    return { before: clip.sourceIn / speed, after: asset.duration ? Math.max(0, asset.duration - clip.sourceOut) / speed : 0 };
+  }
+  // Played backward, what plays before a clip's first frame follows `sourceOut` in the recording and what plays after its
+  // last precedes `sourceIn`; ramped, its seconds are counted along its own speeds. Both are read where the recording's
+  // own first and last frames would play.
+  const first = sourceToTimeline(clip, 0);
+  const last = asset.duration ? sourceToTimeline(clip, asset.duration) : undefined;
+  const [lead, run] = clip.reverse ? [last, first] : [first, last];
+  return {
+    before: lead === undefined ? 0 : Math.max(0, clip.timelineIn - lead),
+    after: run === undefined ? 0 : Math.max(0, run - clipEnd(clip)),
+  };
 }
 
 /** A picture-only copy of `clip` from `start` for `length` timeline seconds, `offset` seconds after the clip's own start. */
 function layer(clip: MediaClip | ColorClip, id: string, start: number, length: number, offset: number): MediaClip | ColorClip {
   if (clip.kind === "color") return { ...clip, id, timelineIn: start, timelineOut: start + length, label: undefined };
   const speed = clip.speed || 1;
-  const sourceIn = Math.max(0, clip.sourceIn + offset * speed);
+  let sourceIn = Math.max(0, clip.sourceIn + offset * speed);
+  let sourceOut = sourceIn + length * speed;
+  if (clip.freezeFrame) {
+    // The held frame is the one at `sourceIn`, and the layer holds it too.
+    sourceIn = clip.sourceIn;
+    sourceOut = sourceIn + length * speed;
+  } else if (clip.reverse || clip.speedKeyframes?.length) {
+    // Backward or ramped, the layer's footage is where the clip's own clock puts its two ends, so it carries on the
+    // clip's motion: flat forward arithmetic would take the footage from the wrong side or at the wrong speed.
+    const from = sourceAt(clip, clip.timelineIn + offset), to = sourceAt(clip, clip.timelineIn + offset + length);
+    sourceIn = Math.max(0, Math.min(from, to));
+    sourceOut = Math.max(from, to);
+  }
   return {
-    ...clip, id, timelineIn: start, sourceIn, sourceOut: sourceIn + length * speed, label: undefined,
+    ...clip, id, timelineIn: start, sourceIn, sourceOut, label: undefined,
     volume: 0, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, transitionIn: undefined,
     // Keyframes are in the clip's own time, which the layer starts `offset` seconds into.
     keyframes: clip.keyframes?.map(k => ({ ...k, time: k.time - offset })),
+    ...(clip.speedKeyframes && { speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time - offset })) }),
   };
 }
 

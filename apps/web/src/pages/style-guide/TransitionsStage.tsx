@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { BUILT_IN_STYLE_SOUNDS, type StyleGuideRecord, type StyleGuideTransition } from "@scarlet/shared";
 import { newId, type TransitionDirection, type TransitionType } from "@scarlet/timeline";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
-import { Icon } from "../../components/ui/primitives";
+import { Icon, InlineError } from "../../components/ui/primitives";
+import { errorMessage } from "../../lib/client";
 import type { StyleSoundPlayer } from "./stageAudio";
 
 const TYPE_OPTIONS: Array<{ value: TransitionType; label: string; detail: string }> = [
@@ -127,6 +128,7 @@ export function TransitionsStage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<StyleGuideTransition | null>(null);
   const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   const rafRef = useRef<number | null>(null);
   const resetTimerRef = useRef<number | null>(null);
@@ -235,6 +237,7 @@ export function TransitionsStage({
   const commitDraft = async () => {
     if (!draft || !draft.name.trim() || saving) return;
     setSaving(true);
+    setErr(null);
     try {
       const clean: StyleGuideTransition = { ...draft, name: draft.name.trim(), usageRule: draft.usageRule.trim() };
       const exists = transitions.some(t => t.id === clean.id);
@@ -244,6 +247,8 @@ export function TransitionsStage({
       setEditingId(null);
       setDraft(null);
       setSelectedId(clean.id);
+    } catch (e) {
+      setErr(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -251,8 +256,11 @@ export function TransitionsStage({
 
   const setAsDefault = async (id: string) => {
     setSaving(true);
+    setErr(null);
     try {
       await onSave(transitions.map(t => ({ ...t, isDefault: t.id === id })));
+    } catch (e) {
+      setErr(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -260,10 +268,13 @@ export function TransitionsStage({
 
   const removeItem = async (id: string) => {
     setSaving(true);
+    setErr(null);
     try {
       const remaining = transitions.filter(t => t.id !== id);
       if (editingId === id) { setEditingId(null); setDraft(null); }
       await onSave(remaining);
+    } catch (e) {
+      setErr(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -342,6 +353,8 @@ export function TransitionsStage({
         </button>
       </div>
 
+      <InlineError>{err}</InlineError>
+
       {draft && editingId === draft.id && (
         <div className="sg-inline-editor" role="region" aria-label="Edit transition">
           <div className="sg-editor-grid">
@@ -350,6 +363,7 @@ export function TransitionsStage({
               <input
                 className="field text-[12.5px] py-1"
                 value={draft.name}
+                maxLength={80}
                 onChange={e => setDraft({ ...draft, name: e.target.value })}
                 placeholder="Section push"
               />
@@ -418,6 +432,7 @@ export function TransitionsStage({
               <input
                 className="field text-[12.5px] py-1"
                 value={draft.usageRule}
+                maxLength={240}
                 onChange={e => setDraft({ ...draft, usageRule: e.target.value })}
                 placeholder="Default between sections"
               />

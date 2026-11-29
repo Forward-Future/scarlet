@@ -481,10 +481,11 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   const parts: string[] = [];
 
   if (isCut) {
-    parts.push(edit.rejected ? "Rejected cut" : "Cut");
+    // The cut and how much it took out read as one ("Cut −10 s"), with no dot between them.
+    const cutWord = edit.rejected ? "Rejected cut" : "Cut";
     const removed = cutRemovedSeconds(edit, ctx.change);
-    if (removed !== undefined) parts.push(removedSeconds(removed));
-    else if (edit.rejected && hasSpan) parts.push(lengthLabel(span));
+    if (removed !== undefined) parts.push(`${cutWord} ${removedSeconds(removed)}`);
+    else parts.push(cutWord, ...(edit.rejected && hasSpan ? [lengthLabel(span)] : []));
   } else if (edit.marker) {
     parts.push("To do");
   } else if (edit.onlyCheck) {
@@ -558,9 +559,9 @@ export function callRowTooltip(call: {
   const isCutProposal = call.tag === "Cut" || call.tag.startsWith("−");
   const parts: string[] = [];
   if (isCutProposal) {
-    parts.push("Cut");
-    if (call.length && call.length > 0) parts.push(removedSeconds(call.length));
-    else if (call.tag.startsWith("−")) parts.push(call.tag);
+    if (call.length && call.length > 0) parts.push(`Cut ${removedSeconds(call.length)}`);
+    else if (call.tag.startsWith("−")) parts.push(`Cut ${call.tag}`);
+    else parts.push("Cut");
   } else {
     parts.push("Keep");
     if (call.length && call.length > 0) parts.push(lengthLabel(call.length));
