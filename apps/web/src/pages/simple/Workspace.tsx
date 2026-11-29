@@ -3389,7 +3389,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                     list={listOf(thread.id)} laterRequests={ordered.length - 1 - i}
                     reportReviewMarkers={(showOtherFlags || showEvery) && thread.id !== focusThread?.id && thread.id !== passThread?.id
                       ? reportReviewMarkers : undefined} reportEvery={showEvery} />))
-                : !media.length ? <p className="simple-empty">Drop footage here, then say what you want.</p>
+                : !media.length ? <p className="simple-empty">Say what you want to make, or drop footage here anytime.</p>
                 : caching && <p className="simple-empty" role="status">You can start editing while the video caches.</p>}
               {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
               {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}

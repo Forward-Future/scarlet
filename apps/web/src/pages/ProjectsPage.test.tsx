@@ -18,7 +18,7 @@ import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
 
-it.each(["empty", "populated"])("can start a project from the %s library guide and creates it only on submit", async (library) => {
+it.each(["empty", "populated"])("can start a project from the %s library and creates it only on submit", async (library) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const previousUi = useUiStore.getState();
@@ -34,28 +34,23 @@ it.each(["empty", "populated"])("can start a project from the %s library guide a
   document.body.append(container);
   const root = createRoot(container);
   const button = (text: string, within: ParentNode = container) => [...within.querySelectorAll("button")].find(b => b.textContent?.trim() === text)!;
+  function Workspace() {
+    const { search } = useLocation();
+    return <p>Project workspace{search}</p>;
+  }
   try {
     await act(async () => root.render(<MemoryRouter><Routes>
-      <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<p>Project workspace</p>} />
+      <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
     </Routes></MemoryRouter>));
     expect(container.querySelector(".library-first-edit") !== null).toBe(library === "empty");
-    expect(container.querySelector(".first-edit-steps")).toBeNull();
-    await act(() => button("Quick start").click());
-    const guide = container.querySelector("dialog[open]")!;
-    expect(guide.querySelector("h2")?.textContent).toBe("Quick start");
-    expect([...guide.querySelectorAll("li h3")].map(el => el.textContent)).toEqual(["Add your footage", "Ask for an edit", "Play it back"]);
-    const skills = guide.querySelector("details")!;
-    expect(skills.open).toBe(false);
-    expect(skills.querySelector("summary")?.textContent?.trim()).toBe("Teach Scarlet your editing style");
-    await act(() => skills.querySelector("summary")!.click());
-    expect(skills.open).toBe(true);
-    expect(guide.textContent).toMatch(/Create a skill.*More → Learnings.*Approve/);
-    await act(() => button("New project", guide).click());
+    expect(button("Quick start")).toBeUndefined();
+    await act(() => button("New project").click());
     expect(container.querySelectorAll("dialog[open]")).toHaveLength(1);
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
     expect(document.activeElement).toBe(name);
     expect(picker).not.toHaveBeenCalled();
-    expect(button("Create project").disabled).toBe(true);
+    // Neither a name nor files are required to start a new project.
+    expect(button("Create project").disabled).toBe(false);
     await act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Interview");
       name.dispatchEvent(new Event("input", { bubbles: true }));
@@ -79,7 +74,8 @@ it.each(["empty", "populated"])("can start a project from the %s library guide a
     await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove take-one.mov"]')!.click());
     await act(async () => button("Create project").click());
     expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Interview" });
-    expect(container.textContent).toContain("Project workspace");
+    // Creating a project with no files opens the blank workspace directly instead of forcing Media open.
+    expect(container.textContent).toBe("Project workspace");
     expect(useUiStore.getState().firstEditHint).toBe(library === "empty" ? PRJ : null);
   } finally {
     await act(() => root.unmount());
@@ -114,7 +110,7 @@ it("offers New project in an empty library, names the project for the first vide
     expect(buttons("New project")).toEqual([welcome.querySelector(".btn-primary")]);
     await act(() => buttons("New project")[0]!.click());
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
-    expect(buttons("Create project")[0]!.disabled).toBe(true);
+    expect(buttons("Create project")[0]!.disabled).toBe(false);
     // Choosing videos with no name typed names the project for the first, as dropping them on the library does.
     await act(async () => buttons("Choose files…")[0]!.click());
     expect(name.value).toBe("Sam interview");
@@ -771,6 +767,50 @@ it("waits to offer the sample project until FFmpeg is installed, since the sampl
     container.remove();
     useProjectStore.setState(previous, true);
     useUiStore.setState({ signInLater: previousUi });
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("lets the editor start a blank project from New project without giving a name or uploading files", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const previousUi = useUiStore.getState();
+  const db = buildDb();
+  const blankProject = createProject("Untitled project");
+  const create = vi.fn().mockResolvedValue(blankProject);
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [], listStatus: "ready", createProject: create });
+  useUiStore.setState({ firstEditHint: null });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (text: string, within: ParentNode = container) => [...within.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+  function Workspace() {
+    const { search } = useLocation();
+    return <p>Blank workspace{search}</p>;
+  }
+  try {
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Workspace />} />
+    </Routes></MemoryRouter>));
+    expect([...container.querySelectorAll(".first-edit-actions button")].map(b => b.textContent?.trim())).toEqual(["New project", "Try a sample project"]);
+    expect(button("Quick start")).toBeUndefined();
+    await act(() => button("New project")!.click());
+    const dialog = container.querySelector("dialog[open]")!;
+    expect(button("Create project", dialog)!.disabled).toBe(false);
+    await act(async () => button("Create project", dialog)!.click());
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Untitled project" });
+    expect(container.textContent).toBe("Blank workspace");
+    expect(useUiStore.getState().firstEditHint).toBe(blankProject.id);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    useUiStore.setState(previousUi, true);
+    localStorage.removeItem("scarlet.firstEditHint");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

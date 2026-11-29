@@ -72,12 +72,8 @@ it("opens on signing in while no model is ready, and lets the editor try a sampl
   expect(container.textContent).toContain("This copy of Scarlet doesn’t include the sample project.");
   expect(localStorage.getItem("scarlet.signInLater")).toBe("1");
 
-  // Quick start's first step brings the sign-in back.
-  await act(async () => button("Quick start")!.click());
-  const guide = container.querySelector("dialog[open]")!;
-  expect([...guide.querySelectorAll("li h3")].map(h => h.textContent)).toEqual(["Sign in to a model", "Add your footage", "Ask for an edit", "Play it back"]);
+  // The Sign in link on the empty library brings sign-in back.
   await act(async () => button("Sign in")!.click());
-  expect(container.querySelector("dialog[open]")).toBeNull();
   expect(container.querySelector(".first-sign-in")).not.toBeNull();
   expect(localStorage.getItem("scarlet.signInLater")).toBeNull();
 });
@@ -105,8 +101,7 @@ it("opens on the library once a model is ready, and says who is signed in", asyn
   expect(container.querySelector(".first-sign-in")).toBeNull();
   expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Make your first edit");
   expect(container.querySelector(".first-signed-in")?.textContent).toBe("✓ Signed in with Claude · Add another");
-  await act(async () => button("Quick start")!.click());
-  expect([...container.querySelectorAll("dialog[open] li h3")].map(h => h.textContent)).toEqual(["Add your footage", "Ask for an edit", "Play it back"]);
+  expect(button("Quick start")).toBeUndefined();
 });
 
 it("adds another plan from the line that says who is signed in, and offers none once all three are", async () => {
