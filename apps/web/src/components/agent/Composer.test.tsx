@@ -90,6 +90,26 @@ it.each(["typing", "voice"])("dismisses the first-project glow for good on first
   expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
 });
 
+it.each(["typing", "voice"])("glows softly on a project with nothing asked yet, until the editor starts by %s", async (input) => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  const hint = () => container.querySelector(".composer-box.first-edit-hint");
+  await show({ welcome: true });
+  expect(hint()).not.toBeNull();
+  if (input === "typing") await type("Trim the intro");
+  else await act(() => micProps.onStart?.());
+  expect(hint()).toBeNull();
+  await type("");
+  expect(hint()).toBeNull();
+  // Only the first project ever is remembered for good; this glow is for the project as it opens.
+  expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
+});
+
+it("doesn't glow once something has been asked", async () => {
+  await show({ welcome: false });
+  expect(container.querySelector(".composer-box.first-edit-hint")).toBeNull();
+});
+
 // "There's no notice above the message box. The editor chose this design." (AGENTS.md)
 it("puts nothing above the message box on the first import, even with the dialogue pass ready", async () => {
   const guide = dialogueGuide(db.skills)!;
