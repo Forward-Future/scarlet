@@ -630,6 +630,33 @@ it("looks for a linked recording without holding up the engine when it reads a w
   }
 });
 
+it.each(["located again", "trashed"] as const)("leaves the project alone when a slow Locate finishes after it was %s", async action => {
+  const { ctx } = workspace;
+  const original = "unplugged.mov";
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: original, kind: "video", duration: 2 }, "ready");
+  const first = join(directory, "first.mov"), second = join(directory, "second.mov");
+  writeFileSync(first, "first copy");
+  writeFileSync(second, "second copy");
+  const held = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  vi.spyOn(ctx.render, "probeMedia").mockImplementation(async file => {
+    if (file === realpathSync.native(first)) {
+      entered.resolve();
+      await held.promise;
+    }
+    return { kind: "video", duration: 2, hasAudio: false };
+  });
+  const locate = (path: string) => api("PUT", `/projects/${project.id}/media/camera/relink`, { path });
+  const slow = locate(first);
+  try {
+    await entered.promise;
+    if (action === "located again") expect((await locate(second)).status).toBe(200);
+    else ctx.repos.projects.softDelete(project.id);
+  } finally { held.resolve(); }
+  expect((await slow).status).toBe(action === "located again" ? 409 : 404);
+  expect(ctx.repos.projects.getMedia("camera")!.path).toBe(action === "located again" ? realpathSync.native(second) : original);
+});
+
 it("detects missing linked media dynamically and relinks moved files safely", async () => {
   const { ctx } = workspace;
   const external = mkdtempSync(join(tmpdir(), "scarlet-relink-media-"));

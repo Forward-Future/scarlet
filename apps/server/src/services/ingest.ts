@@ -468,8 +468,13 @@ export async function relinkMedia(
   if (different) throw badRequest("different_file", different);
   let updatedAsset!: MediaAsset;
   const stored = ctx.db.transaction(() => {
+    // The file probe and hash can outlast the project or another Locate.
+    if (!ctx.repos.projects.header(projectId)) throw notFound(`project ${projectId}`);
     const current = ctx.repos.projects.getMedia(mediaId);
     if (!current || current.projectId !== projectId) throw notFound(`media ${mediaId}`);
+    if (current.path !== existing.path || current.storage !== existing.storage) {
+      throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
+    }
     const { projectId: _p, status: _s, error: _e, addedAt: _a, missing: _m, ...rest } = current;
     const streamCount = probe.audioStreams?.length ?? 1;
     const audioTrack = typeof current.audioTrack === "number" && current.audioTrack >= streamCount ? undefined : current.audioTrack;

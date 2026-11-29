@@ -99,6 +99,35 @@ it("refuses a voice request it has no words for, and still keeps a voice note th
   expect(saved()).toEqual({ notes: 3, tasks: 1 });
 });
 
+it("keeps recorded source notes on their file and preserves the editor’s words with cleanup enabled", async () => {
+  const { ctx } = app;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  ctx.env.openaiKey = "unused-fixture";
+  ctx.repos.settings.update({ transcription: { provider: "openai" }, noteCleanup: { enabled: true, provider: "openai" } });
+  vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ segments: [{ start: 0, end: 1, text: "Great laugh here." }] });
+  const cleanup = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "Keep the laugh." } }] }));
+  const form = new FormData();
+  form.append("audio", new Blob(["testing"]), "voice.wav");
+  form.append("time", "12");
+  form.append("mediaId", "camera");
+  const record = () => app.app.request(`/api/projects/${project.id}/notes/voice`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}` }, body: form,
+  });
+  const response = await record();
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ note: { mediaId: "camera", time: 12, text: "Great laugh here." } });
+  expect(cleanup).not.toHaveBeenCalled();
+  form.append("assignTo", "claude");
+  expect((await record()).status).toBe(400);
+  expect(saved()).toEqual({ notes: 1, tasks: 0 });
+  expect(await recordings()).toHaveLength(1);
+
+  // A recording sent as a request carries the selected skills just like a typed request.
+  form.delete("mediaId");
+  form.append("skillIds", '["trim"]');
+  expect(await (await record()).json()).toMatchObject({ task: { context: { skillIds: ["trim"] } } });
+});
+
 it("keeps every saved note's recording through the next start's sweep, in the Trash too, and removes one no note in its project names", async () => {
   const kept = (await voice()).body.note!;
   app.ctx.env.openaiKey = "unused-fixture";

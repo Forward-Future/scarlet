@@ -460,6 +460,18 @@ it("gives up when YouTube keeps holding none of the file", async () => {
   expect(chunks().map(rangeOf)).toEqual(Array(4).fill(`bytes 0-${CHUNK - 1}/${renderBytes}`));
 });
 
+it("stops retrying when an upload repeatedly loses the same chunk", async () => {
+  let sent = 0;
+  onChunk = call => {
+    // Bound the fixture even if the upload would otherwise loop forever.
+    if (++sent > 10) return json(400, {});
+    return sent % 2 ? youtubeChunk(call) : new Response(null, { status: 308 });
+  };
+  const job = await publishAndSettle();
+  expect(job).toMatchObject({ phase: "failed", errorCode: "youtube_upload_failed" });
+  expect(sent).toBeLessThan(10);
+});
+
 it("fails when YouTube holds every byte but never confirms the video", async () => {
   const size = renderBytes;
   onChunk = () => new Response(null, { status: 308, headers: { Range: `bytes=0-${size + 50}` } });
@@ -547,6 +559,16 @@ it("resumes from the byte YouTube reports after a temporary server error", async
   expect(events.some(e => e.id === job.id && e.bytesUploaded === CHUNK + 10)).toBe(true);
 });
 
+it("rewinds to the byte YouTube still holds when its status check reports lost progress", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = call => chunks().length === 2 ? json(503, {}) : youtubeChunk(call);
+  onProbe = () => new Response(null, { status: 308 });
+  expect((await runOut(publish().id)).phase).toBe("done");
+  const first = `bytes 0-${CHUNK - 1}/${renderBytes}`;
+  expect(chunks().map(rangeOf).slice(0, 3)).toEqual([first, `bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`, first]);
+});
+
 it("finishes as uploaded when the reply to the last chunk is lost but YouTube already has the video", async () => {
   await prerender();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -581,6 +603,16 @@ it("finishes as uploaded when the last chunk gets a server error but YouTube's s
   const job = await runOut(publish().id);
   expect(job).toMatchObject({ phase: "done", videoId: "vid_201" });
   expect(lastSent).toBe(1);
+});
+
+it("keeps the video link if YouTube accepted the final retry and its reply was lost", async () => {
+  renderBytes = 1000;
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = () => { throw new TypeError("fetch failed"); };
+  onProbe = () => chunks().length === 4 ? json(200, { id: "vid_final" }) : new Response(null, { status: 308 });
+  expect(await runOut(publish().id)).toMatchObject({ phase: "done", videoId: "vid_final" });
+  expect(chunks()).toHaveLength(4);
 });
 
 it("gives up with an offline message when the connection keeps dropping", async () => {

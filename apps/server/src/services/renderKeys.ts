@@ -194,7 +194,7 @@ export function resolveRenderVersion(
   }
   const timeline = resolveTimeline(ctx, project, version);
   const sourceIds = new Set<string>();
-  let hasLut = false;
+  let hasLut = timeline.tracks.some(track => track.effects?.some(effect => effect.enabled && effect.type === "lut"));
   let hasTransitions = false;
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
@@ -297,7 +297,7 @@ function captionFacesOf(timeline: Timeline, range: TimeRange, settings: Project[
  * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached. Undefined without
  * visible captions, so the keys of every other video stay as they were.
  */
-function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
+export function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
   const { fps, sampleRate } = project.settings;
   if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
   const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });

@@ -6,6 +6,12 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
+- Replacing a track’s color look now updates paused frames, playback and exports. Paused captions also pick up a newly installed style guide font.
+- Checking a paused frame from a slow external drive now lets the rest of Scarlet keep responding.
+- Recorded notes keep the file and time you chose. Notes on raw footage keep your words, and recorded requests carry the skills you selected.
+- If a YouTube upload loses progress, Scarlet resumes from the last byte YouTube kept and stops if the same part keeps failing. If YouTube finished the upload but its last reply was lost, Scarlet can still recover the video link.
+
 - Notes mode now looks like a mode of its own: a purple "Notes mode" label and notice say you're in it, the edits list steps aside, and the left column shows only that file's notes, as chat bubbles from the bottom up, in place of the conversation.
 - Sound effects on the whole video, such as a compressor, a limiter or reverb, now sound the same in the player as in the exported video, with no jumps in level where playback sections meet.
 - Loudness set on the whole video is now worked out once for the whole video, so the player and the export play at the same level.
