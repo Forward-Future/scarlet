@@ -36,18 +36,54 @@ const opens = (duration: number) => act(async () => {
 });
 const retry = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Retry cached video");
 
-it("offers to load the saved file again when it can't be read, and does", async () => {
+const fails = () => act(async () => { video().dispatchEvent(new Event("error")); });
+
+it("loads a file whose read failed again by itself, where the editor was, and plays on if it was playing", async () => {
+  const play = vi.spyOn(player, "play").mockImplementation(() => {});
+  usePlayerStore.setState({ time: 12.5, rate: 1, playing: false });
   await show();
-  expect(retry()).toBeUndefined();
-  await act(async () => { video().dispatchEvent(new Event("error")); });
-  expect(retry()).toBeDefined();
+  await opens(60);
   const load = vi.spyOn(video(), "load").mockImplementation(() => {});
-  await act(async () => retry()!.click());
+  // The dead element's clock falls back to the start, and the transport reads it.
+  vi.spyOn(video(), "paused", "get").mockReturnValue(false);
+  await fails();
   expect(load).toHaveBeenCalledTimes(1);
   expect(retry()).toBeUndefined();
-  // A second failure offers it again.
-  await act(async () => { video().dispatchEvent(new Event("error")); });
+  usePlayerStore.setState({ time: 0 });
+  video().currentTime = 0;
+  await opens(60);
+  expect(video().currentTime).toBe(12.5);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it("offers Retry once a file keeps failing, and Retry loads it again", async () => {
+  await show();
+  const load = vi.spyOn(video(), "load").mockImplementation(() => {});
+  await fails();
+  await fails();
+  expect([load.mock.calls.length, retry()]).toEqual([2, undefined]);
+  await fails();
+  expect(load).toHaveBeenCalledTimes(2);
   expect(retry()).toBeDefined();
+  await act(async () => retry()!.click());
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(retry()).toBeUndefined();
+  // The count starts over: it loads by itself again before offering Retry.
+  await fails();
+  expect([load.mock.calls.length, retry()]).toEqual([4, undefined]);
+});
+
+it("parks a standby file again once it has loaded anew", async () => {
+  await show({ parkedAt: 8 });
+  await opens(60);
+  const load = vi.spyOn(video(), "load").mockImplementation(() => {});
+  video().currentTime = 0;
+  await fails();
+  expect(load).toHaveBeenCalledTimes(1);
+  Object.defineProperty(video(), "readyState", { configurable: true, value: 1 });
+  await opens(60);
+  expect(video().currentTime).toBeGreaterThan(0);
+  expect(video().currentTime).toBeLessThanOrEqual(8);
 });
 
 it("opens where the editor was, at their speed, and carries on playing only if the video was", async () => {

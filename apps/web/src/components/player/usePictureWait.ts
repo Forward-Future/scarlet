@@ -17,11 +17,13 @@ export function usePictureWait(monitor: RefObject<HTMLDivElement | null>) {
     const clear = () => { clearTimeout(timer); timer = undefined; target = null; setPending(false); };
     const start = (e: Event) => {
       if (!(e.target instanceof HTMLVideoElement) || e.target.closest("[hidden], [data-parked]")) return;
+      // A video whose file failed never finishes a seek: it isn't loading, and its Retry mustn't sit under a wait.
+      if (e.target.error) return;
       if (target === e.target) return;
       clear();
       target = e.target;
       timer = setTimeout(() => {
-        if (target?.isConnected && !target.closest("[hidden], [data-parked]") && (target.seeking || target.readyState < 3)) setPending(true);
+        if (target?.isConnected && !target.error && !target.closest("[hidden], [data-parked]") && (target.seeking || target.readyState < 3)) setPending(true);
         else clear();
       }, 180);
     };

@@ -121,3 +121,17 @@ it("turns the play button while a player says it is preparing a section, once th
   await after(180);
   expect(button()).toEqual(["Play", "spinner"]);
 });
+
+it("doesn't call a video whose file failed loading: it never finishes, and its Retry is what the editor needs", async () => {
+  await show();
+  Object.defineProperty(video(), "error", { configurable: true, value: { code: 2 } });
+  await fire("seeking");
+  await fire("waiting");
+  await after(2000);
+  expect([said(), ...button()]).toEqual([undefined, "Play", "icon"]);
+  // Loaded anew, it waits as any video does.
+  Object.defineProperty(video(), "error", { configurable: true, value: null });
+  await fire("seeking");
+  await after(180);
+  expect(said()).toBe("Loading this moment…");
+});

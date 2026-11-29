@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- On Windows, a quick drag along the timeline could leave the player on “Loading clip…” for good. It now picks the video up again by itself, where you were.
 - A picture added to the message box now shows a little preview of itself beside its name.
 - With the Video editor (J/K/L) keys, [ and ] now step through a group of edits while its card is open instead of changing the playback speed.
 - Removing a style guide's uploaded sound or transition, or deleting a task model, now asks first.

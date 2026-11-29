@@ -23,6 +23,7 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
   let lookahead: { index: number; request: AbortController } | undefined;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let sample: { time: number; frames: number; dropped: number } | undefined;
+  let reads: number[] = [];
   const offset = () => (chunk ?? 0) * SOURCE_PREVIEW_SECONDS;
   const sourceTime = () => frameSeek?.time ?? pendingTime ?? Math.min(duration, offset() + video.currentTime);
   const indexAt = (time: number) => Math.min(Math.floor(time / SOURCE_PREVIEW_SECONDS), Math.ceil(duration / SOURCE_PREVIEW_SECONDS) - 1);
@@ -132,6 +133,19 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
     switchTo(next, rejectedOriginal ? indexAt(next) : undefined);
   }
   function error() {
+    // A read that failed (MEDIA_ERR_NETWORK, as WebView2 gives when a quick scrub's seek fails) says nothing about
+    // the codec: the original is loaded again where it was. Taking it for one the webview can't play put the editor
+    // on prepared sections for the rest of the file, with a wait at each (2026-11-29).
+    if (chunk === undefined && !rejectedOriginal && video.error?.code === 2) {
+      const now = performance.now();
+      reads = reads.filter(time => now - time < 30_000);
+      if (reads.length < 2) {
+        reads.push(now);
+        playbackLog("source reload", { at: sourceTime() });
+        switchTo(sourceTime());
+        return;
+      }
+    }
     if (chunk === undefined) {
       clearStall();
       rejectedOriginal = true;
