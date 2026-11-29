@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -600,7 +601,7 @@ export class RenderQueue {
       this.ctx.log(`[render] ${id} failed: ${message}`);
       const media = project ? this.ctx.paths.media(project.id) : "";
       const sources = (project?.media ?? []).filter(asset => read.has(asset.id))
-        .map(asset => ({ name: asset.name, file: join(media, asset.path) }));
+        .map(asset => ({ name: asset.name, file: mediaFilePath(media, asset), linked: isLinkedMedia(asset) }));
       const what = render.kind === "full" || render.kind === "export" ? "the video" : "this part of the video";
       const error = renderFailure(e, sources, what);
       // ffmpeg's own words stay with the render for an agent to read, as far as they say anything the sentence doesn't.

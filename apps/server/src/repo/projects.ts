@@ -277,8 +277,8 @@ export class ProjectsRepo {
 
   /** Adding a file to the project is an edit and moves "Last edited". Its import, transcript and labels being saved are not. */
   putMedia(projectId: string, asset: MediaAsset, status: MediaStatus, error?: string): MediaWithStatus {
-    // When it was added is its row's, so the stored file never carries an old copy of it.
-    const { addedAt: _addedAt, ...parsed } = MediaAsset.parse(asset);
+    // When it was added is its row's, and `missing` is derived from disk at read time, so neither is stored in JSON.
+    const { addedAt: _addedAt, missing: _missing, ...parsed } = MediaAsset.parse(asset);
     const added = !this.db.prepare("SELECT 1 FROM media WHERE id = ?").get(parsed.id);
     this.db
       .prepare(

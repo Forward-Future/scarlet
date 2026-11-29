@@ -2,6 +2,7 @@ import { conflict, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
+import { annotateMissingMedia } from "../services/mediaPath.js";
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { withActivity } from "../services/projectActivity.js";
@@ -50,25 +51,29 @@ export function projectRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/resume-editing", async c => c.json(resumeProjectEditing(ctx, c.req.param("id"), await jsonBody(c, RunChoice))));
 
-  r.get("/projects/:id", (c) => {
+  r.get("/projects/:id", async (c) => {
     const id = c.req.param("id");
     const view = c.req.query("view");
     if (view === "header") {
       const { head, settings } = requireProjectHeader(ctx, id);
       return c.json({ project: { id, head, settings } });
     }
-    if (view === "project") return c.json({ project: requireProject(ctx, id) });
+    if (view === "project") {
+      const project = requireProject(ctx, id);
+      return c.json({ project: { ...project, media: await annotateMissingMedia(ctx, id, project.media) } });
+    }
     if (view === "workspace") {
       const snapshot = ctx.db.transaction(() => {
         const header = requireProjectHeader(ctx, id);
         const project = { ...header, media: ctx.repos.projects.listMedia(id) };
         return { project, timeline: project.head ? resolveTimeline(ctx, project, "head") : null };
       })();
-      return c.json(snapshot);
+      return c.json({ ...snapshot, project: { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) } });
     }
     const project = requireProject(ctx, id);
+    const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };
     const detail: ProjectDetail = {
-      project,
+      project: annotated,
       summary: ctx.repos.projects.summaries(project.id)[0]!,
       timeline: project.head ? resolveTimeline(ctx, project, "head") : null,
     };

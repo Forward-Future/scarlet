@@ -4,7 +4,7 @@
  * so `multicam_analyze` can correlate which visible face speaks during each speaker
  * or microphone turn without guessing blindly.
  */
-import { fileInDirectory, mouthMotion, type CropBox } from "@scarlet/render";
+import { mouthMotion, resolveMediaFile, type CropBox } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { clip, logId, throttledPerCtx } from "../logText.js";
 import { faces, type FaceTrack } from "./faces.js";
@@ -96,7 +96,7 @@ export async function mouthActivity(
   if (!duration || !media.width || !media.height || !media.fps) {
     throw new Error("The recording is still being prepared. Ask again in a moment.");
   }
-  const file = fileInDirectory(ctx.paths.media(media.projectId), media.path);
+  const file = resolveMediaFile(ctx.paths.media(media.projectId), media);
   if (!file) throw new Error("The recording's file is missing.");
   const clamped = stretches
     .map(s => ({ from: r3(Math.max(0, s.from)), to: r3(Math.min(duration, s.to)) }))

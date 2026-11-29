@@ -459,14 +459,24 @@ fn inside_folder(path: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Read the engine-owned allow-list of linked external media files (`<library>/linked-media.json`).
+fn load_linked_media_allowlist(library: &Path) -> std::collections::HashSet<PathBuf> {
+    let allowlist = library.join("linked-media.json");
+    let Ok(raw) = fs::read(&allowlist) else { return std::collections::HashSet::new() };
+    let Ok(entries) = serde_json::from_slice::<Vec<String>>(&raw) else { return std::collections::HashSet::new() };
+    entries.into_iter().filter_map(|p| Path::new(&p).canonicalize().ok()).collect()
+}
+
 /// Write the hand-off folder at `dest`: built beside it under a hidden name and renamed into place once whole, so the
-/// chosen name never holds half a folder. Copies come only from Scarlet's library. On an APFS volume a copy is a clone.
+/// chosen name never holds half a folder. Copies come only from Scarlet's library or its linked media allow-list. On an
+/// APFS volume a copy is a clone.
 pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: &Path, demo: bool) -> Result<(), String> {
     if dest.symlink_metadata().is_ok() {
         return Err("Something with that name is already there. Export again and choose another name.".into());
     }
     let parent = dest.parent().ok_or("Unsupported save destination")?;
     let library = library.canonicalize().map_err(|e| format!("Scarlet's library is unavailable ({})", e.kind()))?;
+    let linked_media = load_linked_media_allowlist(&library);
     let stem = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let staging = tempfile::Builder::new().prefix(&format!(".{stem}.scarlet-")).tempdir_in(parent)
         .map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
@@ -481,7 +491,9 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
             }
             HandoffFile::Copy { source, .. } => {
                 let from = Path::new(source).canonicalize().map_err(|e| format!("Could not copy the footage ({})", e.kind()))?;
-                if !from.starts_with(&library) { return Err("The export named a file outside Scarlet's library".into()) }
+                if !from.starts_with(&library) && !linked_media.contains(&from) {
+                    return Err("The export named a file outside Scarlet's library".into());
+                }
                 fs::copy(&from, &target).map_err(|e| format!("Could not copy the footage ({})", e.kind()))?;
             }
         }
@@ -554,6 +566,33 @@ mod tests {
         // A failed export leaves nothing behind: no folder, no hidden staging folder.
         let names: Vec<_> = std::fs::read_dir(out.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!({ let mut n = names; n.sort(); n }, vec!["Interview".to_string(), "secret.txt".to_string()]);
+    }
+
+    #[test]
+    fn writes_a_handoff_folder_with_allowlisted_linked_media_only() {
+        let library = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let allowed = external.path().join("linked.mov");
+        let forbidden = external.path().join("private.txt");
+        std::fs::write(&allowed, b"linked-footage").unwrap();
+        std::fs::write(&forbidden, b"nope").unwrap();
+        std::fs::write(
+            library.path().join("linked-media.json"),
+            serde_json::to_vec(&vec![allowed.to_string_lossy().into_owned()]).unwrap(),
+        ).unwrap();
+
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("LinkedExport");
+        let files = vec![
+            HandoffFile::Text { path: "LinkedExport.fcpxml".into(), text: "<fcpxml/>".into() },
+            HandoffFile::Copy { path: "Media/linked.mov".into(), source: allowed.to_string_lossy().into_owned() },
+        ];
+        write_handoff_folder(&dest, &files, library.path(), false).unwrap();
+        assert_eq!(std::fs::read(dest.join("Media/linked.mov")).unwrap(), b"linked-footage");
+
+        // Unlisted external files remain strictly rejected even beside an allow-listed linked file.
+        let bad = vec![HandoffFile::Copy { path: "Media/private.txt".into(), source: forbidden.to_string_lossy().into_owned() }];
+        assert!(write_handoff_folder(&out.path().join("Blocked"), &bad, library.path(), false).is_err());
     }
 
     #[test]

@@ -227,6 +227,10 @@ export class ScarletClient extends ClientTransport {
   removeMedia(projectId: string, mediaId: string) {
     return this.delete<Record<string, never>>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`);
   }
+  /** Relink a missing or moved media file to a new local path. */
+  relinkMedia(projectId: string, mediaId: string, path: string) {
+    return this.put<{ media: MediaAsset }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/relink`, { path });
+  }
   /** Save what the editor says a file is and how to use it. An empty note takes it off. */
   setMediaNote(mediaId: string, note: string) {
     return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/note`, { note });

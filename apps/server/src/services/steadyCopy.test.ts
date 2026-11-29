@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { cloneOrSteadyCopy, steadyCopy } from "./steadyCopy.js";
+import { cloneOrSteadyCopy, steadyCopy, tryCloneFile } from "./steadyCopy.js";
 
 const dir = mkdtempSync(join(tmpdir(), "scarlet-copy-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -57,4 +57,16 @@ it("leaves nothing behind when a copy stops part-way", async () => {
     return false;
   } })).rejects.toThrow("cancelled");
   expect(existsSync(destination)).toBe(false);
+});
+
+it("tryCloneFile clones when supported or returns false without leaving a partial file", async () => {
+  const source = join(dir, "clone-src.mp4"), destination = join(dir, "clone-dst.mp4");
+  writeFileSync(source, randomBytes(64_000));
+  const cloned = await tryCloneFile(source, destination);
+  if (cloned) {
+    expect(digest(destination)).toBe(digest(source));
+  } else {
+    expect(existsSync(destination)).toBe(false);
+  }
+  await expect(tryCloneFile(join(dir, "does-not-exist.mp4"), join(dir, "never.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
 });

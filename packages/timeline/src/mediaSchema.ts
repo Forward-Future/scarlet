@@ -9,6 +9,10 @@ import { Id, Seconds } from "./schemaBase.js";
 export const MediaKind = z.enum(["video", "audio", "image", "graphic"]);
 export type MediaKind = z.infer<typeof MediaKind>;
 
+/** Where a media file lives: managed inside the project's media folder, or left in place on disk. */
+export const MediaStorage = z.enum(["library", "linked"]);
+export type MediaStorage = z.infer<typeof MediaStorage>;
+
 /** Source previews are independently playable MP4s on this fixed time grid. */
 export const SOURCE_PREVIEW_SECONDS = 8;
 
@@ -90,8 +94,12 @@ export const MediaAsset = z.object({
   editorNote: z.string().max(2000).optional(),
   /** When the file was added to the project. Read from its row, never stored with it. */
   addedAt: z.string().datetime().optional(),
-  /** Storage key relative to the project's media root. */
+  /** Storage key relative to the project's media root, or an absolute path when `storage` is `"linked"`. */
   path: z.string(),
+  /** Where the original file lives. Absent or `"library"` means inside the project's media folder; `"linked"` means left in place. */
+  storage: MediaStorage.optional(),
+  /** Derived at read time (never stored): true when the linked source file cannot currently be found on disk. */
+  missing: z.boolean().optional(),
   /** Content hash (sha256 hex) so renders can be cached by content. */
   hash: z.string().optional(),
   fingerprintStamp: z.object({ size: z.number().nonnegative(), mtimeMs: z.number(), ctimeMs: z.number() }).optional(),

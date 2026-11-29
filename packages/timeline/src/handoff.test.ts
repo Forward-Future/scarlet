@@ -356,4 +356,13 @@ describe("overlapping clips on one track", () => {
     const lanes = new Set([...xml.matchAll(/<asset-clip [^>]*lane="(-\d+)"/g)].map(m => m[1]));
     expect([...lanes].sort()).toEqual(["-1", "-2"]);
   });
+
+  it("keeps absolute linked media paths intact when exporting OTIO with mediaRoot", () => {
+    const project = project30();
+    project.media[0] = { ...project.media[0]!, path: "/Volumes/Drive/Shoot/interview.mov", storage: "linked" };
+    const tl = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 5 }]);
+    const otio = toOtio(project, tl, { mediaRoot: "/Users/editor/Library/projects/p1/media" });
+    const clip = otio.tracks.children[0]!.children[0] as { media_references?: { DEFAULT_MEDIA?: { target_url?: string } } };
+    expect(clip.media_references?.DEFAULT_MEDIA?.target_url).toBe("file:///Volumes/Drive/Shoot/interview.mov");
+  });
 });

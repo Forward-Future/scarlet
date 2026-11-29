@@ -141,6 +141,7 @@ interface ProjectState {
   upsertMedia(projectId: string, media: MediaAsset): void;
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(mediaId: string): Promise<void>;
+  relinkMedia(mediaId: string, path: string): Promise<void>;
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
   /** Save what the editor says a file is and how to use it. An empty note takes it off. */
@@ -937,6 +938,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       await api.removeMedia(projectId, mediaId);
       // The socket says so as well. The row goes without waiting for it.
       patch(projectId, d => ({ media: d.media.filter(m => m.id !== mediaId) }));
+    },
+    async relinkMedia(mediaId, path) {
+      const projectId = get().current?.id;
+      if (!projectId) return;
+      const { media } = await api.relinkMedia(projectId, mediaId, path);
+      patch(projectId, d => ({ media: upsert(d.media, media) }));
     },
     async setMediaNote(mediaId, note) {
       const projectId = get().current?.id;

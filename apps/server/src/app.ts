@@ -34,6 +34,7 @@ import { migrateDialogueOperations, settleClosingChecks } from "./services/tasks
 import { taskRoutes } from "./routes/tasks.js";
 import { continueReadyRuns, recoverTasks, wireContinueWhenReady } from "./services/taskRecovery.js";
 import { sweepLeftovers } from "./services/leftovers.js";
+import { syncLinkedMediaAllowlist } from "./services/mediaPath.js";
 import { recoverSourcePreviews } from "./services/sourcePreviews.js";
 import { recoverIngestInBackground, resumeImportsInBackground } from "./services/ingest.js";
 import { holdTranscriptions } from "./services/transcription.js";
@@ -111,6 +112,11 @@ export function createApp(options: ServerOptions): ScarletApp {
     sweepLeftovers(ctx);
   } catch (err) {
     ctx.log(`[storage] couldn’t remove leftover working files: ${(err as Error).message}`);
+  }
+  try {
+    syncLinkedMediaAllowlist(ctx);
+  } catch (err) {
+    ctx.log(`[storage] couldn’t refresh linked media allow-list: ${(err as Error).message}`);
   }
   wireContinueWhenReady(ctx);
   continueReadyRuns(ctx);

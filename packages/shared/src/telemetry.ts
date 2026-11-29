@@ -102,6 +102,7 @@ const FEATURES = [
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
+  ["PUT", "/projects/:id/media/:mediaId/relink", "media.relink"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
   ["PUT", "/media/:mediaId/note", "media.note"],
   ["POST", "/media/:mediaId/transcribe", "media.transcribe"],

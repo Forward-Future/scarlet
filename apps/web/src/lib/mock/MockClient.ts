@@ -40,7 +40,7 @@ import { bootBackgroundActivity } from "./background";
 import { reviewCuts } from "./cutReview";
 import type { Emitter } from "./emitter";
 import { captionDataUrl, handoffFiles, otioDataUrl } from "./exportFiles";
-import { addImportedMedia, removeMedia, setMediaAudioTrack, setMediaNote, transcribe, uploadMedia } from "./media";
+import { addImportedMedia, relinkMedia, removeMedia, setMediaAudioTrack, setMediaNote, transcribe, uploadMedia } from "./media";
 import { releaseRender, renders, requestRender } from "./renderJobs";
 import { createNote, rejectChange, reopenChange, reviseChange, unapproveChange } from "./review";
 import { applyChange, retryAttempt, runRetry, stopTask } from "./runs";
@@ -306,6 +306,10 @@ export class MockClient implements ScarletApi {
     if (saved) return { media: saved };
     const media = addImportedMedia(this.store, projectId, body);
     return signal ? { media } : this.latency({ media }, 400);
+  }
+  async relinkMedia(projectId: string, mediaId: string, path: string): Promise<{ media: MediaAsset }> {
+    this.requireAuth();
+    return this.latency(relinkMedia(this.store, projectId, mediaId, path));
   }
   async removeMedia(projectId: string, mediaId: string): Promise<Record<string, never>> {
     this.requireAuth();

@@ -15,6 +15,7 @@ it.each([
   ["POST", "/changes/c1/approve", "change.approve"],
   ["POST", "/projects/p1/media", "media.upload"],
   ["POST", "/projects/p1/media/import", "media.import"],
+  ["PUT", "/projects/p1/media/m1/relink", "media.relink"],
   ["POST", "/speech", "speech.dictate"],
   ["PATCH", "/settings", "settings.update"],
   ["POST", "/skills", "skill.create"],

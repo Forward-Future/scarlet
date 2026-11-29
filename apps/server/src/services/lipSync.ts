@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { curvePeak, fileInDirectory, heardAudio, heardAudioKey, lipSyncStretch, type CropBox, type LipSyncReading } from "@scarlet/render";
+import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, rememberLast } from "../util.js";
@@ -119,7 +119,7 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   if (media.hasAudio === false) throw new Error("This video has no sound of its own to measure against its picture.");
   const duration = media.duration;
   if (!duration || !media.width || !media.height || !media.fps) throw new Error("The recording is still being prepared. Ask again in a moment.");
-  const file = fileInDirectory(ctx.paths.media(media.projectId), media.path);
+  const file = resolveMediaFile(ctx.paths.media(media.projectId), media);
   if (!file) throw new Error("The recording's file is missing.");
   const fps = media.fps, width = media.width, height = media.height;
   const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
