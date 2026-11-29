@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import {
   DELIVERY_AUDIO_REVISION,
   lutFileStamps,
+  mediaFilePath,
   MissingFilterError,
   missingTextFilterMessage,
   NO_DRAWTEXT,
@@ -91,17 +92,21 @@ export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "expor
  * queue's own reasons, such as a source that changed while the render waited, are sentences already.
  * `sources`: the files the render read, by the names the editor gave them.
  */
-export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string }>, what: string): string {
+export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string; linked?: boolean }>, what: string): string {
   if (error instanceof HttpError || error instanceof MissingFilterError) return error.message;
   const said = `${errorMessage(error)}\n${(error as { stderr?: unknown } | undefined)?.stderr ?? ""}`;
   // The renderer checks for drawtext before it draws captions. Anything else that asks for it says so here.
   if (NO_DRAWTEXT.test(said)) return missingTextFilterMessage("draw the video’s captions");
   if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" || /no space left on device/i.test(said))
     return "There isn’t enough free disk space to render this: free some space, then try again.";
-  // Every source is Scarlet's own copy in the project's files. Only the one ffmpeg names is the one it couldn't use.
+  // Only the source ffmpeg names is the one it couldn't use.
   const named = sources.find(source => said.includes(source.file) || said.includes(basename(source.file)));
   const present = (file: string) => { try { return !!statSync(file, { throwIfNoEntry: false })?.size; } catch { return false; } };
-  if (named && !present(named.file)) return `Scarlet can’t find “${named.name}” in this project’s files: export the logs from Settings → Advanced to report it.`;
+  if (named && !present(named.file)) {
+    return named.linked
+      ? `Scarlet can’t find “${named.name}” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it.`
+      : `Scarlet can’t find “${named.name}” in this project’s files: export the logs from Settings → Advanced to report it.`;
+  }
   if (named && /invalid data|moov atom not found|error opening input|permission denied/i.test(said))
     return `Scarlet can’t read “${named.name}” in this project’s files: export the logs from Settings → Advanced to report it.`;
   return `Scarlet couldn’t render ${what}: try once more, or export the logs from Settings → Advanced to report it.`;
@@ -278,7 +283,7 @@ export function computeRenderContentKey(
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
     let file;
-    try { file = statSync(join(root, asset.path), { throwIfNoEntry: false }); } catch { /* Record unavailable inputs. */ }
+    try { file = statSync(mediaFilePath(root, asset), { throwIfNoEntry: false }); } catch { /* Record unavailable inputs. */ }
     const stamp = asset.fingerprintStamp;
     if (!asset.hash || !file?.isFile() || (stamp && !sameStamp(file, stamp))) local = true;
     return [asset.id, asset.hash ?? null, asset.path, file?.size, file?.mtimeMs, file?.ctimeMs];

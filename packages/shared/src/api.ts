@@ -496,6 +496,10 @@ export { LocalTranscriptionModel };
 
 export type TelemetryUnavailable = "environment" | "unconfigured";
 
+/** How Scarlet stores local files added to a project: auto clones when instant/free and leaves files in place otherwise. */
+export const MediaStorageMode = z.enum(["auto", "link", "copy"]);
+export type MediaStorageMode = z.infer<typeof MediaStorageMode>;
+
 export const ServerSettings = z.object({
   telemetryEnabled: z.boolean().default(true),
   /** Transcription provider: "openai" (API key), "whispercpp" (local binary), "none" (no engine in this build: not a choice the editor can make). */
@@ -541,6 +545,8 @@ export const ServerSettings = z.object({
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
    */
   taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
+  /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
+  mediaStorage: MediaStorageMode.default("auto"),
   /** Unfinished alpha features opted into for testing (all off by default for public releases). */
   alphaFeatures: AlphaFeatures,
 });

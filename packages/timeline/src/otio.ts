@@ -288,7 +288,8 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
 }
 
 function toFileUrl(path: string, root?: string): string {
-  const joined = root ? `${root.replace(/[\\/]+$/, "")}/${path}` : path;
+  const absolute = /^([a-zA-Z]:[\\/]|\/|\\\\)/.test(path);
+  const joined = root && !absolute ? `${root.replace(/[\\/]+$/, "")}/${path}` : path;
   const normalized = joined.replace(/\\/g, "/");
   const encoded = encodeURI(normalized).replace(/[#?]/g, encodeURIComponent);
   if (/^[a-zA-Z]:\//.test(normalized)) return `file:///${encoded}`;

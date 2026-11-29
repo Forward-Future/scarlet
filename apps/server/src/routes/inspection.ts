@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, reviewWindow, snapRange, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -95,7 +95,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const media = requireMedia(ctx, mediaId, projectId);
     if (media.kind !== "audio" && !media.hasAudio) throw badRequest("no_audio", "Choose a source with audio.");
     if (!media.duration || to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
-    const file = await fileInDirectoryAsync(ctx.paths.media(projectId), media.path);
+    const file = await resolveMediaFileAsync(ctx.paths.media(projectId), media);
     if (!file) throw notFound("source file");
     if (voice && !media.voiceRoles) throw badRequest("voice_roles_missing", "This recording has no confirmed voice inputs.");
     const audio: HeardAudio = voice ? { audioTrack: media.voiceRoles![voice === "me" ? "me" : "other"] - 1 } : heardAudio(media);
@@ -107,7 +107,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const renderIds: string[] = [];
     const inputs = await Promise.all(plans.map(async ({ media, ...plan }) => {
       if (media) {
-        const file = await fileInDirectoryAsync(ctx.paths.media(project.id), media.path);
+        const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
         if (!file) throw notFound("source file");
         return { plan, file, origin: 0, local: plan.range, sourceWidth: media.width, fps: media.fps || project.settings.fps, media };
       }
@@ -224,7 +224,7 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!media) throw notFound("media in this project");
       if (media.kind === "audio" || !media.duration) throw badRequest("no_video", "Choose a moving video source.");
       if (to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
-      const file = await fileInDirectoryAsync(ctx.paths.media(project.id), media.path);
+      const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const range = { start: from, end: to }, fps = media.fps || project.settings.fps;
       const [info, picture] = await Promise.all([stat(file), sourcePicture(project, media, range, "activity")]);
@@ -262,9 +262,9 @@ export function inspectionRoutes(ctx: Ctx) {
     if (!media.duration || to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
     const language = transcriptLanguage(ctx, media.projectId, media) || ctx.settings().transcription.language;
     if (language !== "auto" && !readsEnglishSpeech(language)) return c.json([]);
-    const file = await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path);
+    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     if (!file) throw notFound("source file");
-    const imported = join(ctx.paths.media(media.projectId), media.path);
+    const imported = mediaFilePath(ctx.paths.media(media.projectId), media);
     // A pass names a stream other than the first only for a voice's own input. Otherwise it hears the chosen track.
     for (const path of await emissionStorePaths(ctx, media.projectId, file, imported, audioStream ? { audioTrack: audioStream } : heardAudio(media))) {
       const runs = await readCachedAcousticWords(path, from, to);

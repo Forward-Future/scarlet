@@ -6,7 +6,10 @@ import {
   fileInDirectory,
   MAX_WAVEFORM_CACHE_BYTES,
   MAX_WAVEFORM_POINTS,
+  mediaFilePath,
+  resolveMediaFile,
   WAVEFORM_CACHE_VERSION,
+  type MediaPathRef,
 } from "@scarlet/render";
 import type { AudioTrackSelection } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
@@ -49,7 +52,7 @@ export function getWaveform(ctx: Ctx, media: MediaWithStatus & { projectId: stri
 
 async function loadOrBuildWaveform(ctx: Ctx, media: MediaWithStatus & { projectId: string }, key: string): Promise<WaveformCache | null> {
   const canBuild = media.hasAudio !== false && media.kind !== "image" && media.status !== "failed";
-  const cached = await readWaveformCache(ctx, media.projectId, media.id, canBuild ? media.path : undefined, media.audioTrack);
+  const cached = await readWaveformCache(ctx, media.projectId, media.id, canBuild ? media : undefined, media.audioTrack);
   if (cached) return cached;
   if (!canBuild) return null;
   // Trash and a quit stop the build whoever waits for it. The pause stops it only while nobody has asked for it.
@@ -79,7 +82,7 @@ async function loadOrBuildWaveform(ctx: Ctx, media: MediaWithStatus & { projectI
 
 async function buildWaveform(ctx: Ctx, media: MediaWithStatus & { projectId: string }, signal: AbortSignal) {
   const duration = media.duration ?? 0;
-  const src = join(ctx.paths.media(media.projectId), media.path);
+  const src = mediaFilePath(ctx.paths.media(media.projectId), media);
   const wf = await ctx.render.extractWaveformFull(src, duration, WAVEFORM_POINTS_PER_SECOND, undefined, signal, {
     audioTrack: media.audioTrack,
     audioStreamCount: media.audioStreams?.length,
@@ -126,12 +129,17 @@ function waveformFile(path: string) {
   });
 }
 
-export async function readWaveformCache(ctx: Ctx, projectId: string, mediaId: string, sourceForRebuild?: string, audioTrack?: AudioTrackSelection): Promise<WaveformCache | null> {
+export async function readWaveformCache(ctx: Ctx, projectId: string, mediaId: string, sourceForRebuild?: string | MediaPathRef, audioTrack?: AudioTrackSelection): Promise<WaveformCache | null> {
   const base = waveformBase(ctx, projectId, mediaId, audioTrack);
   const binary = await waveformFile(base + ".waveform");
   let p = base + (binary ? ".waveform" : ".json");
   let file = binary ?? await waveformFile(p);
-  if (!file && (audioTrack === undefined || audioTrack === 0) && (!sourceForRebuild || !fileInDirectory(ctx.paths.media(projectId), sourceForRebuild))) {
+  const sourceAvailable = sourceForRebuild
+    ? typeof sourceForRebuild === "string"
+      ? !!fileInDirectory(ctx.paths.media(projectId), sourceForRebuild)
+      : !!resolveMediaFile(ctx.paths.media(projectId), sourceForRebuild)
+    : false;
+  if (!file && (audioTrack === undefined || audioTrack === 0) && !sourceAvailable) {
     // Offline recordings keep their newest readable waveform. With the original available, build on its corrected clock.
     for (const older of olderWaveforms(ctx, projectId, mediaId)) {
       const info = await waveformFile(older);

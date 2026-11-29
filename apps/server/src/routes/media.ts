@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset } from "@scarlet/render";
+import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -27,7 +27,8 @@ import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../ser
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
-import { ingestMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
+import { ingestMedia, relinkMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
+import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
 import { realignTranscript } from "../services/realign.js";
@@ -100,7 +101,7 @@ export function mediaRoutes(ctx: Ctx) {
     requireProjectLocalPauseTarget(ctx, attempt, source.projectId);
     const { roles, from, to } = await jsonBody(c, z.object({ roles: DialogueVoiceRoles, from: z.number().finite().nonnegative(), to: z.number().finite().positive() }));
     if (to <= from || to - from > 60 || to > (source.duration ?? 0)) throw badRequest("voice_reference", "Choose a reference of up to one minute with both voices.");
-    const file = await fileInDirectoryAsync(ctx.paths.media(source.projectId), source.path);
+    const file = await resolveMediaFileAsync(ctx.paths.media(source.projectId), source);
     if (!file) throw notFound("source file");
     const signal = AbortSignal.any([ctx.projectSignal(source.projectId), c.req.raw.signal]);
     const labels = await ctx.track(sourceEnergyReader(ctx).labels(file, signal), source.projectId);
@@ -117,20 +118,6 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ media });
   });
 
-  // The editor's note on a file: what it is and how to use it. An empty note takes it off.
-  r.put("/media/:mediaId/note", async c => {
-    const { note } = await jsonBody(c, z.object({ note: z.string().max(2000) }));
-    const text = note.trim();
-    const media = ctx.db.transaction(() => {
-      const current = requireMedia(ctx, c.req.param("mediaId"));
-      const { status, error, projectId, editorNote: _old, ...rest } = current;
-      const saved = ctx.repos.projects.putMedia(projectId, { ...rest, ...(text && { editorNote: text }) }, status, error);
-      ctx.bus.publish({ type: "media.updated", projectId, media: saved });
-      return saved;
-    }, "immediate")();
-    return c.json({ media });
-  });
-
   r.put("/media/:mediaId/audio-track", async c => {
     const source = requireMedia(ctx, c.req.param("mediaId"));
     requireAudio(source);
@@ -139,7 +126,7 @@ export function mediaRoutes(ctx: Ctx) {
     const { audioTrack } = await jsonBody(c, z.object({ audioTrack: AudioTrackSelection }));
     let streams = source.audioStreams;
     if (!streams) {
-      const file = await fileInDirectoryAsync(ctx.paths.media(source.projectId), source.path);
+      const file = await resolveMediaFileAsync(ctx.paths.media(source.projectId), source);
       if (file) {
         const signal = AbortSignal.any([ctx.projectSignal(source.projectId), c.req.raw.signal]);
         const probed = await ctx.track(ctx.render.probeMedia(file, signal), source.projectId).catch(error => {
@@ -323,9 +310,17 @@ export function mediaRoutes(ctx: Ctx) {
     }
   });
 
-  r.get("/projects/:id/media", (c) => {
+  r.get("/projects/:id/media", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    return c.json({ media: ctx.repos.projects.listMedia(project.id) });
+    return c.json({ media: await annotateMissingMedia(ctx, project.id, ctx.repos.projects.listMedia(project.id)) });
+  });
+
+  r.put("/projects/:id/media/:mediaId/relink", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);
+    const { path } = await jsonBody(c, z.object({ path: z.string().min(1) }));
+    const media = await relinkMedia(ctx, project.id, c.req.param("mediaId"), path, c.var.user);
+    return c.json({ media });
   });
 
   /**
@@ -393,9 +388,11 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ state: "processing", taskId: task.id }, 202);
   });
 
-  r.get("/media/:mediaId/file", (c) => {
+  r.get("/media/:mediaId/file", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
-    return serveOriginal(c.req.raw, join(ctx.paths.media(media.projectId), media.path));
+    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
+    if (!file) throw notFound("source file");
+    return serveOriginal(c.req.raw, file);
   });
 
   // The page a picture from the web was taken from, as captured, for the card of the edit that uses it.
@@ -428,7 +425,9 @@ export function mediaRoutes(ctx: Ctx) {
         throw error;
       }
     }
-    return serveOriginal(c.req.raw, join(ctx.paths.media(media.projectId), media.path));
+    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
+    if (!file) throw notFound("source file");
+    return serveOriginal(c.req.raw, file);
   });
 
   r.on(["GET", "POST"], "/media/:mediaId/playback-cache", async c => {
@@ -455,7 +454,7 @@ export function mediaRoutes(ctx: Ctx) {
     // The timeline's drawing never asks for voice activity. A read that does is a tool's, such as a running edit's
     // inspection of a cut, so a waveform it lacks is prepared for it while the project's media work is paused too.
     const cache = c.req.query("cachedOnly") === "1"
-      ? await readWaveformCache(ctx, media.projectId, media.id, media.status === "failed" ? undefined : media.path, media.audioTrack)
+      ? await readWaveformCache(ctx, media.projectId, media.id, media.status === "failed" ? undefined : media, media.audioTrack)
       : await getWaveform(ctx, media, c.req.query("speechActivity") === "1");
     if (!cache) throw notFound("waveform (media has no audio or is still ingesting)");
     const from = numberParam(c.req.query("from"), "from", 0);
@@ -475,7 +474,7 @@ export function mediaRoutes(ctx: Ctx) {
       if (from >= speechTo) {
         return c.json({ mediaId: media.id, from, to, ...wf, speechActivity: [] });
       }
-      const file = await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path);
+      const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
       if (!file) throw notFound("source file");
       const info = await stat(file);
       const audio = heardAudio(media);
@@ -561,10 +560,10 @@ export function mediaRoutes(ctx: Ctx) {
     const still = isStillAsset(media);
     const t = still ? 0 : media.duration && media.duration > 0 ? Math.min(requested, media.duration) : requested;
     const w = Math.min(3840, Math.max(16, numberParam(c.req.query("w"), "w", 640)));
-    const file = join(ctx.paths.media(media.projectId), media.path);
+    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
-    const source = await stat(file).catch(() => null);
-    if (!source) throw notFound("source file");
+    const source = file ? await stat(file).catch(() => null) : null;
+    if (!file || !source) throw notFound("source file");
     const preview = c.req.query("preview") === "1";
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
     const asked = c.req.query("area")?.split(",").map(Number);

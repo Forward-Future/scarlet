@@ -2361,3 +2361,28 @@ it("lets an enclosing chat rail own file drops when dropTarget is false, and tag
   expect(rows[0]!.querySelector(".composer-file-icon.is-thumb img")).not.toBeNull();
   expect(rows[1]!.querySelector(".composer-file-icon svg")).not.toBeNull();
 });
+
+it("aligns the skills and style guides menu to the full width of the input box", async () => {
+  const style = document.createElement("style");
+  style.textContent = (await import("../../workspace.css?inline")).default;
+  document.head.append(style);
+  try {
+    useSkillsStore.setState({ status: "ready", skills: [db.skills[0]!] });
+    await show();
+    const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    await act(() => field.focus());
+    await type("/");
+    const input = container.querySelector<HTMLElement>(".composer-input")!;
+    const box = container.querySelector<HTMLElement>(".composer-box")!;
+    const row = container.querySelector<HTMLElement>(".composer-row")!;
+    const menu = container.querySelector<HTMLElement>(".composer-skills")!;
+    expect(menu).not.toBeNull();
+    expect(getComputedStyle(input).position).toBe("relative");
+    expect(getComputedStyle(box).position || "static").toBe("static");
+    expect(getComputedStyle(row).position || "static").toBe("static");
+    expect(getComputedStyle(menu).position).toBe("absolute");
+    expect(getComputedStyle(menu).inset).toBe("auto 0 calc(100% + 6px)");
+  } finally {
+    style.remove();
+  }
+});

@@ -1,11 +1,10 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage, IS_DESKTOP } from "../lib/client";
 import { desktop } from "../lib/desktop";
 import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock } from "../lib/format";
-import { isComposing } from "../lib/hotkeys";
 import { isLink } from "../lib/pendingImports";
 import { useProjectStore } from "../stores/project";
 import { ImportTranscriptionNotice, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
@@ -20,9 +19,10 @@ import { ReportLink } from "../components/shell/ReportLink";
 
 function Thumb({ m }: { m: MediaAsset }) {
   const [failed, setFailed] = useState(false);
-  if (m.kind === "audio" || failed) {
+  useEffect(() => { setFailed(false); }, [m.path, m.missing]);
+  if (m.missing || m.kind === "audio" || failed) {
     return (
-      <div className={`media-thumb media-glyph ${m.kind}`}><Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={22} /></div>
+      <div className={`media-thumb media-glyph ${m.kind}${m.missing ? " opacity-50" : ""}`}><Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={22} /></div>
     );
   }
   return <img src={api.frameUrl(m.id, thumbTime(m), 320)} alt="" className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
@@ -108,60 +108,6 @@ function AudioTrackPicker({ media, onError }: { media: MediaAsset; onError(messa
   );
 }
 
-/**
- * What the editor says a file is and how to use it, for Scarlet, under the file's length: "Tell Scarlet what this is"
- * until there is a note, then the note after "For Scarlet:", which a click opens to change. Optional: a file with none
- * is used as before.
- */
-function NoteLine({ media, onOpen }: { media: MediaAsset; onOpen(): void }) {
-  return media.editorNote ? (
-    <button type="button" className="media-note is-set" title="Change what Scarlet is told about this file" onClick={onOpen}>
-      <b>For Scarlet:</b> {media.editorNote}
-    </button>
-  ) : (
-    <div className="media-note"><button type="button" className="simple-link" onClick={onOpen}>Tell Scarlet what this is</button></div>
-  );
-}
-
-/** The note being written, across the row's full width. Enter or Save keeps it, Esc or Cancel leaves it as it was. */
-function NoteEditor({ media, onClose }: { media: MediaAsset; onClose(): void }) {
-  const note = media.editorNote ?? "";
-  const [draft, setDraft] = useState(note);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const save = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      if (draft.trim() !== note) await useProjectStore.getState().setMediaNote(media.id, draft);
-      onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="media-note-editor">
-      <div className="media-note-label" aria-hidden="true">Tell Scarlet what this is and how to use it</div>
-      <textarea className="field media-note-field" rows={2} autoFocus maxLength={2000} value={draft} disabled={busy}
-        aria-label={`Tell Scarlet what ${media.name} is and how to use it`}
-        placeholder="For example: Finished sponsor read. Insert it whole after the intro. Don’t cut it."
-        onChange={e => setDraft(e.target.value)}
-        onKeyDown={e => {
-          // While an input method composes, Enter commits its words and Esc puts its candidates away.
-          if (isComposing(e)) return;
-          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
-          else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void save(); }
-        }} />
-      <div className="media-note-actions">
-        <button type="button" className="btn-ghost media-note-save" disabled={busy} onClick={() => void save()}>Save</button>
-        <button type="button" className="simple-link" disabled={busy} onClick={onClose}>Cancel</button>
-      </div>
-      <InlineError>{error}</InlineError>
-    </div>
-  );
-}
-
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
 
 export function MediaPage({ uploads, onPlay, onClose }: {
@@ -177,8 +123,6 @@ export function MediaPage({ uploads, onPlay, onClose }: {
   const [pickerError, setPickerError] = useState("");
   // The unreadable file the editor is asked about before it is taken out.
   const [removal, setRemoval] = useState<MediaAsset | null>(null);
-  /** The file whose note is being written: one at a time. */
-  const [noteOpen, setNoteOpen] = useState<string | null>(null);
   const { items, start, startPaths, localImport, dismiss } = uploads;
   const [picking, setPicking] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -186,9 +130,25 @@ export function MediaPage({ uploads, onPlay, onClose }: {
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const caches = useSourceCaches();
   const [cacheError, setCacheError] = useState("");
+  const [relinkingId, setRelinkingId] = useState<string | null>(null);
+  const [relinkError, setRelinkError] = useState("");
   const processing = useMediaProcessing();
   if (!current) return null;
   const paused = !!current.project.mediaPaused;
+  const locateFile = async (m: MediaAsset) => {
+    if (!IS_DESKTOP) return;
+    setRelinkError("");
+    setRelinkingId(m.id);
+    try {
+      const picked = await desktop.pickFile(`Locate ${m.name}`);
+      if (!picked) return;
+      await useProjectStore.getState().relinkMedia(m.id, picked);
+    } catch (e) {
+      setRelinkError(errorMessage(e));
+    } finally {
+      setRelinkingId(null);
+    }
+  };
   const addFiles = async () => {
     if (!IS_DESKTOP) {
       fileInput.current?.click();
@@ -231,7 +191,7 @@ export function MediaPage({ uploads, onPlay, onClose }: {
           <ImportProgress localImport={localImport} />
         </div>
       )}
-      <InlineError>{processing.error || pickerError || cacheError}</InlineError>
+      <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
         !localImport && <EmptyState title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
@@ -256,25 +216,38 @@ export function MediaPage({ uploads, onPlay, onClose }: {
               <div className="media-file">
                 <div className="font-medium truncate" title={m.name}>{m.name}</div>
                 <div className="media-meta">
-                  {m.status === "failed" ? (
+                  {m.missing ? (
+                    <span className="text-warn" title={m.path}>File missing</span>
+                  ) : m.status === "failed" ? (
                     <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{m.error ? `: ${m.error}` : ""}</span>
                     <ReportLink className="simple-link ml-2" about={`${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`} /></>
                   ) : (
                     // A length reads as the player and History write it: 0:20, 1:02:07.
-                    m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]
+                    <>
+                      {m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}
+                      {m.storage === "linked" && <span className="text-dim" title={m.path}> · Linked</span>}
+                    </>
                   )}
                 </div>
-                {m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
-                {m.status !== "failed" && noteOpen !== m.id && <NoteLine media={m} onOpen={() => setNoteOpen(m.id)} />}
+                {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
               </div>
               <div className="media-jobs">
-                {isPreparingMedia(m) && <Reading m={m} paused={paused} />}
-                <SourceCache cache={caches.caches.get(m.id)} name={m.name} paused={paused}
-                  onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
-                {/* A file with no audio track has nothing to transcribe. */}
-                {(m.kind === "video" || m.kind === "audio") && m.hasAudio !== false && <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} />}
+                {m.missing ? (
+                  IS_DESKTOP ? (
+                    <button type="button" className="btn-ghost justify-self-start" disabled={relinkingId === m.id} onClick={() => void locateFile(m)}>
+                      {relinkingId === m.id ? "Locating…" : "Locate file…"}
+                    </button>
+                  ) : null
+                ) : (
+                  <>
+                    {isPreparingMedia(m) && <Reading m={m} paused={paused} />}
+                    <SourceCache cache={caches.caches.get(m.id)} name={m.name} paused={paused}
+                      onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
+                    {/* A file with no audio track has nothing to transcribe. */}
+                    {(m.kind === "video" || m.kind === "audio") && m.hasAudio !== false && <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} />}
+                  </>
+                )}
               </div>
-              {m.status !== "failed" && noteOpen === m.id && <NoteEditor media={m} onClose={() => setNoteOpen(null)} />}
               {/* A file Scarlet couldn't read ends in a small ×, named on hover, that asks before taking it out of the project. */}
               {m.status === "failed" && <button type="button" className="edit-card-icon media-remove" aria-label={`Remove ${m.name}`} title="Remove"
                 onClick={() => setRemoval(m)}><Icon name="x" size={12} /></button>}
@@ -284,7 +257,9 @@ export function MediaPage({ uploads, onPlay, onClose }: {
       )}
       {/* The project's copy is deleted with it, so it asks first, as every press that deletes does. The dialog says why the engine wouldn't. */}
       {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"
-        body="Scarlet deletes the project's copy of this file. This cannot be undone."
+        body={removal.storage === "linked"
+          ? "Scarlet removes this file from the project. Your original file on disk will not be deleted."
+          : "Scarlet deletes the project's copy of this file. This cannot be undone."}
         onConfirm={() => useProjectStore.getState().removeMedia(removal.id)} />}
     </>
   );

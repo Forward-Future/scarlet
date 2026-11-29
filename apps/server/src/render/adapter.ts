@@ -18,7 +18,7 @@
  * from those clips and from audio tracks, mixed. No transforms, fades, captions
  * or colour clips (gaps render black/silent).
  */
-import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, renderPlaybackSegment, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
+import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
 import { join } from "node:path";
 import type { MediaAsset, MediaClip, MediaKind, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { clipEnd, timelineDuration, timelineToSource } from "@scarlet/timeline";
@@ -313,7 +313,7 @@ async function renderRange(project: Project, timeline: Timeline, range: TimeRang
   const outH = Math.max(2, Math.round((opts.height ?? project.settings.height) / 2) * 2);
   const outW = Math.max(2, Math.round((project.settings.width * outH) / project.settings.height / 2) * 2);
   const media = new Map<string, MediaAsset>(project.media.map((m) => [m.id, m]));
-  const resolvePath = (m: MediaAsset) => join(opts.mediaRoot, m.path);
+  const resolvePath = (m: MediaAsset) => mediaFilePath(opts.mediaRoot, m);
 
   const total = Math.max(0, range.end - range.start);
   const pieces = buildPieces(timeline, range);

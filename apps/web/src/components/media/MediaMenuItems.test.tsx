@@ -99,6 +99,13 @@ it("marks the Media button when a file couldn't be read, and names the file", as
   expect(row.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
 });
 
+it("marks the Media button when a linked source file is missing", async () => {
+  const row = await show([video("cam"), video("external", { storage: "linked", missing: true })]);
+  expect(row.textContent).toBe("Media");
+  expect(mark(row)).toBe("Missing file: external.mov");
+  expect(row.getAttribute("aria-description")).toBe("Missing file: external.mov");
+});
+
 it("marks the Media button when a transcription stopped and the recording still has no transcript", async () => {
   const row = await show([video("cam", { transcriptId: undefined }), video("mic")], [transcription("cam", "failed")]);
   expect(mark(row)).toBe("Transcription stopped for cam.mov");

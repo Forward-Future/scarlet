@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, probeMedia, renderTimelineFrame, timelinePreviewDecoder } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder } from "@scarlet/render";
 import { clipEnd, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -110,7 +110,7 @@ export function renderRoutes(ctx: Ctx) {
     if (sampledProject?.project.id === id && sampledProject.revision === revision) return sampledProject;
     const project = requireProject(ctx, id);
     const inputs = createHash("sha256").update(JSON.stringify([project.settings, project.media.map(({ preparation: _p, ...asset }) => asset)])).digest("hex");
-    const paths = new Map(project.media.map(asset => [asset.id, resolve(ctx.paths.media(id), asset.path)]));
+    const paths = new Map(project.media.map(asset => [asset.id, resolve(mediaFilePath(ctx.paths.media(id), asset))]));
     return sampledProject = { revision, project, inputs, paths };
   }
   let playbackPlan: { projectId: string; version: string; fps: number; timeline: Timeline; ranges: TimeRange[]; legacy?: TimeRange[] } | undefined;

@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { fileInDirectory } from "@scarlet/render";
+import { resolveMediaFile } from "@scarlet/render";
 import type { MediaAsset, Transcript } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, throttledLog } from "../logText.js";
@@ -55,7 +55,7 @@ export function transcriptSourceReader(ctx: Ctx) {
     const end = Math.min(to, media.duration ?? to);
     if (from < 0 || end <= from || end - from > 60.001 || !transcript.segments.length) return transcript;
     try {
-      const file = fileInDirectory(ctx.paths.media(projectId), media.path);
+      const file = resolveMediaFile(ctx.paths.media(projectId), media);
       if (!file) return transcript;
       const info = await stat(file);
       const key = JSON.stringify([file, info.size, info.ctimeMs, info.mtimeMs]);

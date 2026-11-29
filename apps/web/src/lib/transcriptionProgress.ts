@@ -75,14 +75,15 @@ export function transcriptionPaused(latest: Task | undefined, mediaPaused: boole
 }
 
 /**
- * Media whose problem only shows on the Media page: a file Scarlet couldn't read, or a recording still without a
- * transcript whose last transcription failed or was interrupted. One the pause stopped isn't a problem, and neither
- * is one on a file with no audio track, which Media gives no transcript line.
+ * Media whose problem only shows on the Media page: a missing linked file, a file Scarlet couldn't read, or a recording
+ * still without a transcript whose last transcription failed or was interrupted. One the pause stopped isn't a problem,
+ * and neither is one on a file with no audio track, which Media gives no transcript line.
  */
-export interface MediaProblem { asset: MediaAsset; problem: "unreadable" | "transcription" }
+export interface MediaProblem { asset: MediaAsset; problem: "missing" | "unreadable" | "transcription" }
 
 export function mediaProblems(tasks: readonly Task[], media: readonly MediaAsset[], mediaPaused = false): MediaProblem[] {
   return media.flatMap((asset): MediaProblem[] => {
+    if (asset.missing) return [{ asset, problem: "missing" }];
     if (asset.status === "failed") return [{ asset, problem: "unreadable" }];
     if ((asset.kind !== "video" && asset.kind !== "audio") || asset.hasAudio === false || asset.transcriptId) return [];
     const latest = transcriptionTasks(tasks, media, asset)
@@ -96,5 +97,6 @@ export function mediaWarningLabel(problems: readonly MediaProblem[]): string | u
   if (problems.length > 1) return `${problems.length} files need attention`;
   if (!problems[0]) return;
   const { asset, problem } = problems[0];
+  if (problem === "missing") return `Missing file: ${asset.name}`;
   return problem === "unreadable" ? `Couldn’t read ${asset.name}` : `Transcription stopped for ${asset.name}`;
 }
