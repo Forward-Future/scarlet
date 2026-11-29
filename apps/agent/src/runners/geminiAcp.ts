@@ -261,8 +261,11 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
     const relative = !isAbsolute(path) && !/^[a-zA-Z]:[\\/]/.test(path);
     if (relative && taskFolder === undefined) return false;
     const resolved = relative ? resolvePath(taskFolder!, path) : resolvePath(path);
-    // The same path as written, from a root: the task folder for a relative one, the folder Scarlet runs in for one that names none.
-    const written = relative ? `${resolvePath(taskFolder!)}${sep}${path}` : isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+    // The same path as written, from a root: the task folder for a relative one, the folder Scarlet runs in for one that
+    // names none. One from a root with no drive (`\Users\…` or `/Users/…` on Windows) is on the drive Scarlet runs on,
+    // as `resolve` reads it: walked without it, it never matched the task folder it was in.
+    const root = parsePath(path).root;
+    const written = relative ? `${resolvePath(taskFolder!)}${sep}${path}` : isAbsolute(path) ? `${resolvePath(root)}${path.slice(root.length)}` : `${process.cwd()}${sep}${path}`;
     // Both readings have to stay inside: tidied first, as a tool that cleans a path reads it, and as the system walks it.
     return [realPath(resolved), walkedPath(written)].every((found) => {
       if (found === undefined) return false;

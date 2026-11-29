@@ -264,7 +264,13 @@ fn walked_path(path: &Path) -> Option<PathBuf> {
     let mut rest = Vec::new();
     for part in path.components() {
         match part {
-            Component::Prefix(_) | Component::RootDir => at.push(part),
+            Component::Prefix(_) => at.push(part),
+            // The root is made real as well: on Windows a real path has the long form (`\\?\C:\…`), and a path whose
+            // first folder isn't there yet kept the short one, so it never matched the task folder it was in.
+            Component::RootDir => {
+                at.push(part);
+                if let Ok(real) = at.canonicalize() { at = real; }
+            }
             Component::CurDir => {}
             Component::ParentDir => { if rest.pop().is_none() { at.pop(); } }
             Component::Normal(name) if !rest.is_empty() => rest.push(name),
