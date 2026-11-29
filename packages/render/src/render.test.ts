@@ -1273,7 +1273,7 @@ describe("render", () => {
     });
 
     it("holds a still for exactly its clip: a PNG, a GIF's first picture, a one-picture movie and a colour", async () => {
-      for (const [name, inputLoops] of [["red.png", true], ["blink.gif", false], ["one.mp4", false]] as const) {
+      for (const [name, inputLoops] of [["red.png", false], ["blink.gif", false], ["one.mp4", false]] as const) {
         // Import calls each of them a still. A GIF's palette can hold transparency, which makes it a graphic.
         const kind = detectMediaKind(await probeMedia(path.join(dir, name)));
         expect(kind).toBe(name === "blink.gif" ? "graphic" : "image");
@@ -1366,7 +1366,7 @@ describe("render", () => {
           "697b6852a16b5e90869209a90e59c98ccdc96ad297c7ab62af43ab48fc2c7c99",
         ]);
         expect(await built({ start: 0, end: 4 }, false)).toEqual({
-          reads: "-ss 1 -t 0.666667 -i red.mp4 -ss 1 -t 0.7 -i blue.mp4 -ss 1 -t 1.266667 -i red.mp4 -loop 1 -framerate 30 -t 0.333333 -i red.png -ss 2 -t 0.333333 -i red.mp4",
+          reads: "-ss 1 -t 0.666667 -i red.mp4 -ss 1 -t 0.7 -i blue.mp4 -ss 1 -t 1.266667 -i red.mp4 -t 0.333333 -i red.png -ss 2 -t 0.333333 -i red.mp4",
           graph: [
             "color=c=0x000000:s=64x64:r=30:d=4[base]",
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit}[v0]`,
@@ -1386,7 +1386,7 @@ describe("render", () => {
             `[2:a]${sound("1.266667")},${stereo},adelay=131200S:all=1[a14]`,
             `color=c=0x00FF00@0.5:s=64x64:r=30:d=0.333333,format=yuva420p,${fit},setpts=PTS+round(0.166667/TB)[c15]`,
             `[s13][c15]${over}:enable='between(t,0.165667,0.5)'[s16]`,
-            `[3:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),setsar=1,${fit},setpts=PTS+round(0.833333/TB)[v17]`,
+            `[3:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=duration=0.333333,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
             `[s16][v17]${over}:enable='between(t,0.832333,1.166667)'[s18]`,
             `[4:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),${fit},fade=t=out:st=0.233333:d=0.1:alpha=1,setpts=PTS+3.166667/TB[v19]`,
             `[s18][v19]${over}:enable='between(t,3.165667,3.5)'[s20]`,
@@ -1399,14 +1399,14 @@ describe("render", () => {
         const parts = await Promise.all(sections.map(range => built(range, true)));
         expect(parts.map(part => part.reads)).toEqual([
           "-ss 1 -t 0.666667 -i red.mp4 -ss 1 -t 0.166667 -i blue.mp4",
-          "-ss 1.166667 -t 0.533333 -i blue.mp4 -loop 1 -framerate 30 -t 0.333333 -i red.png",
+          "-ss 1.166667 -t 0.533333 -i blue.mp4 -t 0.333333 -i red.png",
           "-ss 1 -t 0.666667 -i red.mp4 -ss 1 -t 0.3 -i blue.mp4",
           "-ss 1.3 -t 0.4 -i blue.mp4 -ss 1 -t 0.433333 -i red.mp4",
           "-ss 1.433333 -t 0.833333 -i red.mp4 -ss 2 -t 0.333333 -i red.mp4",
         ]);
         expect(parts.map(part => createHash("sha256").update(part.graph).digest("hex"))).toEqual([
           "25781bfa069564cc43f63d8c2039f7c916da721d98cfda2658b7b7dbc60f9a4c",
-          "b1bb8ad2d606fb022446d194b5a1b0f0f3570610dec62450bfd089f749cd300a",
+          "4ec0f5b46eb7a9f98fa620efdbe40ea830ad8789c6f023b8b152e5bf9a8aa7b1",
           "cf903040fc1a174830db5acd32ddc11c1a4146c064c4f46f5619dbc7f26c31ff",
           "93924223109fcfa16be39529d5f26e8466053e8a03e0f7c5585ce02c1badc309",
           "8e8ceef9ceb9a7ce028a6e438a01579509c7da28d6bcd780be65e4f0624ab248",
@@ -1998,12 +1998,16 @@ describe("render", () => {
       const { stdout: pcm } = await runCapture(resolveFfmpeg(), ["-loglevel", "error", "-i", file, "-vn", "-ac", "1", "-f", "s16le", "-"]);
       expect(pcm.byteLength).toBe(Math.round((range.end - range.start) * project.settings.sampleRate) * 2);
       edges.push(range === plan[index] ? pcm.subarray(-960) : pcm.subarray(0, 960));
-      // A different version with the same pixels/audio reuses the expensive video encode.
+      // A different version with the same pixels/audio reuses the expensive video encode and its playback copy.
+      const bytes = await fs.readFile(file);
       const before = spawnStats.ffmpeg;
       await renderPlaybackSegment(project, { ...timeline, version: "next" }, range, cache, file, options);
-      expect(spawnStats.ffmpeg - before).toBe(1);
+      expect(spawnStats.ffmpeg - before).toBe(0);
+      expect((await fs.readFile(file)).equals(bytes)).toBe(true);
     }
-    expect(await fs.readdir(cache)).toHaveLength(2);
+    // Two sections, each with its playback copy beside it.
+    expect((await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4$/.test(name))).toHaveLength(2);
+    expect((await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4\.flac-[0-9]+\.mp4$/.test(name))).toHaveLength(2);
     // The source is a steady tone. Check every millisecond on either side of the join
     // for the silent lead-in produced when independently encoded AAC loses its priming.
     for (const edge of edges) {

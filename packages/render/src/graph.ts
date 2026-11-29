@@ -36,7 +36,7 @@ import {
 } from "@scarlet/timeline";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
-import { audioEffectDelay, effectFilters, logConversionFilters } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
@@ -53,6 +53,7 @@ import {
   fillsFrames,
   holdsFrame,
   holdsSample,
+  isAnimatedTransform,
   keyframeExpr,
   maskFilter,
   needsPerspectiveStage,
@@ -69,7 +70,7 @@ import {
   type Placement,
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
-import { cudaDecodes, hasIndexedAvc, isImagePath, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
+import { cudaDecodes, hasIndexedAvc, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 export {
@@ -481,12 +482,19 @@ async function writeFilterGraph(
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
     } else {
+      // A still whose picture doesn't change over the clip (no keyframes, mask or picture effects) is fitted once and
+      // that one picture repeated: every frame would have come out the same. Fades still run on every frame. A drop
+      // shadow keeps its work on every frame: on a layer with see-through edges FFmpeg doesn't draw it the same twice.
+      const fittedOnce = held && !cudaScale && !reversed && !ramped && sharedStart === undefined && !tf.mask && !tf.base.shadow &&
+        !isAnimatedTransform(tf) && !clipEffects.some(e => e.enabled !== false && effectKind(e.type) === "video");
+      const repeat = ["loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`];
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.
-      if (held) chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
+      if (held && !fittedOnce) chain.push(...repeat);
       // Download only the preview-sized picture for the CPU compositor.
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       // Source → clip-local time (speed applied, shifted so the first visible frame
       // sits at local0, which keeps fades and keyframes in clip time).
+      const clipTime: string[] = [];
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", `setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       } else if (reversed || ramped) {
@@ -501,16 +509,18 @@ async function writeFilterGraph(
         }
         if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
       } else {
-        chain.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
+        clipTime.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
-        chain.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
+        clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
+      if (!fittedOnce) chain.push(...clipTime);
       // An HDR picture becomes SDR before anything else is done to it, so effects, looks and the canvas see what a normal screen shows.
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
+      if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
 
     if (clip.videoFadeIn > 0) chain.push(`fade=t=in:st=0:d=${fnum(clip.videoFadeIn)}:alpha=1`);
@@ -785,17 +795,16 @@ async function writeFilterGraph(
         }
         const tf = resolveTransform(clip, warn);
         const smooth = usesCanvasStage(tf) && (!needsPerspectiveStage(tf) || await (perspectiveOk ??= canPerspective(opts.ffmpegPath)));
-        // Only the image demuxer repeats a picture at the input. A GIF, a HEIC or AVIF photo (which FFmpeg opens as a
-        // movie, with no loop option), a movie holding one picture, or an animated still (pre-scaled once before
-        // looping into `perspective`), is read once and repeated in the graph.
-        const held = still && (smooth || !isImagePath(file) || /\.(gif|heic|avif)$/i.test(file));
+        // Every still is read and decoded once and repeated in the graph. The image demuxer's own loop (`-loop 1`)
+        // read and decoded the file again for every frame, to the same picture. A GIF, a HEIC or AVIF photo and a movie
+        // holding one picture have no such loop anyway.
+        const held = still;
         const readDur = freeze
           ? Math.max(0.5, 4 / (asset.fps || fps))
           : opts.singleFrame && (reversed || ramped)
             ? Math.max(0.2, 4 / (asset.fps || fps))
             : visWin.duration;
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
-          : still ? addInput(["-loop", "1", "-framerate", fnum(fps), "-t", fnum(p.vis)], file)
           : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
           : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, readDur);
         const firstLayer = stack === "[base]";

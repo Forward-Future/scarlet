@@ -144,7 +144,10 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const elsewhere = [join(paths.root, "models", `ggml-large.bin.${uuid}.part`), join(paths.renders("prj_sample"), `rnd_1.mp4.${uuid}.assembly.mp4`),
     join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`),
     join(paths.notes("prj_sample"), "note_abc123.webm")];
-  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm")];
+  // A section's playback copy cut off while it was written. The finished copy beside the section stays.
+  const section = join(paths.segments("prj_sample"), "a".repeat(64) + ".mp4.flac-192000.mp4");
+  elsewhere.push(`${section}.${uuid}.part.mp4`);
+  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm"), section];
   for (const file of [...elsewhere, ...stays]) writeFileSync(file, "fixture");
   rmSync(paths.proxies("prj_sample"), { recursive: true });
   symlinkSync(outside, paths.proxies("prj_sample"), "dir");

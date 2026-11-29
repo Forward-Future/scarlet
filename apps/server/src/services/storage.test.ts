@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { clearSegments, segmentFiles } from "./storage.js";
+import { clearSegments, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -40,4 +40,17 @@ it("deletes a claimed render an earlier clear left behind", async () => {
   writeFileSync(join(dir, "export.mp4"), "not a cached render");
   await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
   expect(readdirSync(dir)).toEqual(["export.mp4"]);
+});
+
+it("counts and clears the playback copy kept beside a section with the section", async () => {
+  const dir = workspace.ctx.paths.segments(id);
+  const segment = "d".repeat(64) + ".mp4";
+  writeFileSync(join(dir, segment), "section");
+  writeFileSync(join(dir, segment + ".flac-192000.mp4"), "playback copy");
+  // A copy still being written is the leftover sweep's, not the clear's.
+  writeFileSync(join(dir, segment + ".flac-192000.mp4.0b5c3c1e-1111-4222-8333-444455556666.part.mp4"), "half");
+  const listed = (await storageProjects(workspace.ctx)).find(project => project.id === id)!;
+  expect(listed.segments.sort()).toEqual([segment, segment + ".flac-192000.mp4"]);
+  await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
+  expect(readdirSync(dir)).toEqual([segment + ".flac-192000.mp4.0b5c3c1e-1111-4222-8333-444455556666.part.mp4"]);
 });

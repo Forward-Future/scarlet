@@ -57,7 +57,8 @@ function missingSource(ctx: Ctx, id: string): boolean {
   });
 }
 
-const segmentName = /^(?:[a-f0-9]{64}\.mp4|(?:mix|program)-[a-f0-9]{64}\.m4a)$/;
+// A section, the playback copy kept beside it (`playbackRemuxFile`), and a mixed sound.
+const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+\.mp4)?|(?:mix|program)-[a-f0-9]{64}\.m4a)$/;
 
 export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
   const rows = ctx.db.prepare("SELECT id,name,deleted_at AS deletedAt FROM projects ORDER BY name COLLATE NOCASE,id").all() as (StorageSelection & { name: string })[];
