@@ -34,6 +34,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Pressing Esc while marking a stretch on the timeline, or dragging one of its ends, now only cancels the drag, and keeps the stretch and any open card.
 - Clicking or dragging the edge of a cut or edit after its preview stops no longer starts the video playing.
 - Leaving full screen no longer reloads the timeline's pictures.
+- In full screen, the keys for the edit card and timeline it hides (Keep, Reject edit, the arrows between edits, ⌘Z, clearing a marked range) no longer act unseen; Revise and Before/After still work.
 
 ## November 26, 2026
 
