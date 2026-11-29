@@ -88,10 +88,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const defaultAudio = listen?.by === "file";
   const audioOption = createAudioOption(!!listen, defaultAudio);
 
-  /** One frame of a source recording, or of `area` of it in percent, `width` pixels wide. */
+  /**
+   * One frame of a source recording, or of `area` of it in percent, `width` pixels wide. A whole frame comes from the
+   * recording's preview copy when the copy is at least that size, as the editor's own frames do, and from the original
+   * otherwise; a closer look at an area, or a grid, is always drawn from the original. On 2026-11-29 an editor's
+   * 4K 10-bit camera files took over a minute and a half a frame from the original, 133 of 173 frames slow.
+   */
   async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string) {
     const res = await client.withResource("media", mediaId, async path => {
-      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`);
+      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${area || grid ? "" : "&preview=1"}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`);
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
       const response = await fetchImpl(url, { headers });

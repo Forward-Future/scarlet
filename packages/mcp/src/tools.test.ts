@@ -569,6 +569,8 @@ describe("media_frame", () => {
       const result = await ok(c, "media_frame", { mediaId: "m1", t: 12, width: 1280, area: [30, 10, 80, 90], grid: true });
       const asked = mock.requests.find(r => r.path.endsWith("/media/m1/frame"))!;
       expect(Object.fromEntries(asked.query)).toMatchObject({ t: "12", w: "1280", area: "30,10,80,90", grid: "1" });
+      // A closer look is drawn from the original, never its smaller copy.
+      expect(asked.query.has("preview")).toBe(false);
       expect(textOf(result)).toContain("30–80% across and 10–90% down, lines in percent of the whole picture");
       expect(textOf(await call(c, "media_frame", { mediaId: "m1", t: 12, area: [30, 10, 30.5, 90] }))).toContain("at least 1 percent each way");
     } finally { await c.close(); }

@@ -22,7 +22,7 @@ import { AnalysisCache } from "../services/analysisCache.js";
 import { transcriptReader } from "../services/transcriptReader.js";
 import { otherInputReader } from "../services/otherInput.js";
 import { afterAudioTrackChange } from "../services/audioTrackChange.js";
-import { sourceCacheStatuses, sourcePreviews } from "../services/sourcePreviews.js";
+import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
 import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
@@ -652,7 +652,7 @@ export function mediaRoutes(ctx: Ctx) {
             signal.throwIfAborted();
             frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);
           }
-        }
+        } else wantSourceProxy(ctx, media.id, "frame"); // Its copy is made next, so the next frame reads that.
       }
       // The agent's frames read the movie's index too: the same picture, a third sooner on a long recording.
       const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);

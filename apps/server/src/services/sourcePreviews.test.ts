@@ -9,7 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
-import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews } from "./sourcePreviews.js";
+import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
 
 function estimator() {
   let at = 0;
@@ -140,6 +140,33 @@ it.runIf(process.platform === "darwin")("caches a video a killed engine was cach
     expect(await engine.states()).toEqual({ first: "ready", second: "uncached" });
     expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
   } finally { program.kill(); }
+}));
+
+it("makes the copy of a video Scarlet is reading from its original next, ahead of those that came in before it", () => withVideos({}, {}, async engine => {
+  const { ctx } = engine.app();
+  ctx.repos.projects.putMedia(engine.projectId, { id: "third", name: "third", path: "third.mov", kind: "video", duration: 90, previewMode: "on-demand" }, "ready");
+  writeFileSync(join(ctx.paths.media(engine.projectId), "third.mov"), "recording third");
+  const lines: string[] = [];
+  ctx.log = line => { if (line.includes("proxy_moved_up")) lines.push(line); };
+  prepareSourceProxies(ctx, ["first", "second", "third"], true);
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  // The one being made, or the one already next, stays where it is.
+  wantSourceProxy(ctx, "first", "frame");
+  wantSourceProxy(ctx, "second", "frame");
+  // A pass reads the third's pictures from its original: it goes ahead of the second.
+  wantSourceProxy(ctx, "third", "picture-cuts");
+  expect(lines).toEqual(["[media] proxy_moved_up media=unknown kind=picture-cuts ahead=1"]);
+  engine.finish();
+  // The first, still hanging, is stopped and made again by a pause, as a long encode would be.
+  await engine.api("PATCH", `/projects/${engine.projectId}`, { mediaPaused: true });
+  await engine.api("PATCH", `/projects/${engine.projectId}`, { mediaPaused: false });
+  await engine.settle();
+  const made = engine.encode.mock.calls.map(([file]) => String(file).replace(/^.*[\\/]/, "")).filter((name, i, all) => all.indexOf(name) === i);
+  expect(made).toEqual(["first.mov", "third.mov", "second.mov"]);
+  expect(await engine.states()).toEqual({ first: "ready", second: "ready", third: "ready" });
+  // A video that isn't waiting has nothing to move.
+  wantSourceProxy(ctx, "second", "frame");
+  expect(lines).toHaveLength(1);
 }));
 
 it("empties Trash during an active playback cache in another project", () => withVideos({}, {}, async engine => {

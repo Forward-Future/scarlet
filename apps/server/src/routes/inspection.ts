@@ -20,6 +20,7 @@ import { emissionStorePaths } from "../services/recordingAudio.js";
 import { transcriptLanguage } from "../services/transcriptReader.js";
 import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { readsEnglishSpeech } from "../transcribe/wordAlign.js";
+import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { jsonBody, requireMedia, requireProject, requireProjectHeader } from "./util.js";
 
 type WindowPlan = {
@@ -81,13 +82,16 @@ export function inspectionRoutes(ctx: Ctx) {
     const root = ctx.paths.media(project.id);
     // A sheet's tiles and a window's activity are pictures at their times, so a recording without a steady frame rate
     // is read from its whole copy too.
-    return await previewPictures(root)(media, range.start, range.end, height).catch(error => {
+    const picture = await previewPictures(root)(media, range.start, range.end, height).catch(error => {
       noCopy(`pictures/${media.id}`, `[inspection] Preview pictures of ${logId(media.id)} unavailable, trying its whole copy: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
     }) ?? await previewCopyByTime(root, media, height).catch(error => {
       noCopy(`copy/${media.id}`, `[inspection] Preview copy of ${logId(media.id)} unavailable, reading its original: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
     });
+    // Its original is read this time: its copy is made next, so the next look reads that.
+    if (!picture) wantSourceProxy(ctx, media.id, mode === "activity" ? "activity" : "contact-sheet");
+    return picture;
   }
 
   /** The file to listen to, and what to hear from it: a confirmed voice's input, or the track the editor chose. */
