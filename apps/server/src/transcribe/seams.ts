@@ -96,30 +96,49 @@ export function seamWindows<W extends Timed>(before: ReadonlyArray<Segment<W>>, 
 }
 
 /**
- * Windows of a recording read one after another, each past both of its ends, saved as they are read. A window's words
- * are saved as soon as no later window reads them again, so a quit costs no more than the window under way: everything
- * but its last SEAM_CONTEXT, which waits for the next window to say where they hand over. `save` gets the words up to
- * `through` and returns nothing; `add` returns how far the saved words reach.
+ * Windows of a recording read one after another, each past both of its ends, saved as they are read. Each window's
+ * settled words are written in one batch once no later window reads them again, so a quit replays from the last
+ * successful save: everything before `seam - SEAM_CONTEXT`, while carried hand-over words wait until the next
+ * checkpoint moves strictly past them (deferring short windows under `2 * SEAM_CONTEXT`) or reaches the final window.
+ * `save` gets the words up to `through` and returns nothing; `add` returns how far the saved words reach.
  */
 export function savedWindows(start: number, save: (through: number, segments: TranscriptSegment[]) => void) {
-  let held: { segments: TranscriptSegment[]; seam: number } | undefined, through = start;
+  let held: { segments: TranscriptSegment[]; seam: number } | undefined;
+  let pending: TranscriptSegment[] = [], pendingThrough = -Infinity, through = start;
+  const flush = (next: number, batch: TranscriptSegment[]) => {
+    save(next, batch);
+    pending = [];
+    pendingThrough = -Infinity;
+    through = next;
+  };
   return {
     /** A window's words, on the recording's clock, read for [from, seam); `last` when nothing follows it. */
     add(segments: TranscriptSegment[], from: number, seam: number, last: boolean) {
+      let carry = pending, carryThrough = pendingThrough;
       if (held) {
         const joined = seamWindows(held.segments, segments, held.seam);
-        save(through = joined.through, joined.before);
+        if (joined.before.length) {
+          carry = [...pending, ...joined.before];
+          carryThrough = Math.max(pendingThrough, joined.through);
+        }
         segments = joined.after;
       } else if (from > 0) segments = sideOfSeam(segments, from).after;
       if (last) {
-        save(through = seam, segments);
+        flush(seam, carry.length ? [...carry, ...segments] : segments);
         held = undefined;
         return through;
       }
-      const settled = Math.max(through, seam - SEAM_CONTEXT);
-      const split = sideOfSeam(segments, settled);
-      save(through = settled, split.before);
-      held = { segments: split.after, seam };
+      const settled = seam - SEAM_CONTEXT;
+      if (settled > through && settled > carryThrough) {
+        const split = sideOfSeam(segments, settled);
+        flush(settled, carry.length ? [...carry, ...split.before] : split.before);
+        held = { segments: split.after, seam };
+      } else {
+        // Short window (< 2 * SEAM_CONTEXT) or carried hand-over not strictly past `settled`: defer until the next advancing checkpoint.
+        pending = carry;
+        pendingThrough = carryThrough;
+        held = { segments, seam };
+      }
       return through;
     },
   };

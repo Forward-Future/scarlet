@@ -197,9 +197,9 @@ describe("OpenAI transcription", () => {
     const { through, chunk: result } = saved[0]!;
     const resumed = await provider().transcribe({ ...input, checkpoint: { through, result, save } });
     // The resumed chunk starts where the saved words end, heard from 8 s before; the next starts past the audio.
-    expect(saved.map(s => s.through)).toEqual([592, 1184, 1192, 1300]);
+    expect(saved.map(s => s.through)).toEqual([592, 1184, 1300]);
     expect(saved.map(s => s.fraction)).toEqual(saved.map(s => s.through / 1300));
-    expect(saved.slice(2).map(s => s.chunk.segments)).toEqual([[], []]);
+    expect(saved.slice(2).map(s => s.chunk.segments)).toEqual([[]]);
     expect(decode.mock.calls.map(([, , opts]) => opts?.start)).toEqual([0, 592, 584, 1192]);
     expect(uploads).toHaveLength(2);
     expect(resumed.language).toBe("english");
