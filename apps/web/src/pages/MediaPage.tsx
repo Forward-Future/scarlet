@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SourceCacheStatus } from "@scarlet/shared";
-import { CONVERTED_LOG_CURVES, type AudioStreamInfo, type AudioTrackSelection, type MediaAsset } from "@scarlet/timeline";
+import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage, IS_DESKTOP } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
@@ -224,7 +224,6 @@ export function MediaPage({ uploads, onPlay }: {
                     <>
                       {m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}
                       {m.storage === "linked" && <span className="text-dim" title={m.path}> · Linked</span>}
-                      {m.color?.log && <LogNote color={m.color} />}
                     </>
                   )}
                 </div>
@@ -261,20 +260,5 @@ export function MediaPage({ uploads, onPlay }: {
           : "Scarlet deletes the project's copy of this file. This cannot be undone."}
         onConfirm={() => useProjectStore.getState().removeMedia(removal.id)} />}
     </>
-  );
-}
-
-/**
- * A camera Log file's curve, on its length's line as "· Linked" is, and whether Scarlet shows it in normal colour
- * itself (`CONVERTED_LOG_CURVES`) or it stays flat as shot until a LUT goes on its clips. The gamut is in the hover.
- */
-function LogNote({ color }: { color: NonNullable<MediaAsset["color"]> }) {
-  const converted = CONVERTED_LOG_CURVES.includes(color.log!);
-  const shot = [color.log, color.gamut].filter(Boolean).join(", ");
-  return (
-    <span className="media-color" title={converted ? `Shot in ${shot}. Scarlet shows, reads and exports it in normal colour.`
-      : `Shot in ${shot}. Scarlet has no conversion for this curve, so it stays flat until a LUT goes on its clips.`}>
-      {" · "}<span className="media-color-curve">{color.log}</span>{converted ? " · Normal colour" : " · Flat as shot"}
-    </span>
   );
 }
