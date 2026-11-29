@@ -588,8 +588,6 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .simple-review-tab[aria-pressed="true"] { border-bottom-color: var(--color-fg); color: var(--color-fg); }
 .simple-review-tab[aria-pressed="true"]:has(.simple-review-tab-count) { border-bottom-color: var(--color-warn); }
 .simple-review-tab-count { color: var(--color-warn); font-variant-numeric: tabular-nums; }
-.simple-review-tab-total { color: var(--color-dim); font-weight: 500; font-variant-numeric: tabular-nums; }
-.simple-review-tab-sep { color: var(--color-dim); font-weight: 400; }
 /* Working's and Done's counts are quiet: only what waits on the editor is amber. */
 .simple-review-tab-tally { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 /* Subtle tier divider in the bottom dock. */

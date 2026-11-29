@@ -109,7 +109,6 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   const sections = display.sections;
   const working = display.working;
   const done = display.done;
-  const total = need + optional;
   const hasYouRows = sections.you.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
   // Safe edits start folded under their heading; a press on it (or opening one of them) unfolds them.
@@ -415,11 +414,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
     <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>
-        {total > 0 && (need > 0 && optional > 0
-          ? <><span className="review-rail-total">{total}</span><span className="review-rail-sep" aria-hidden="true">·</span><span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span></>
-          : need > 0
-            ? <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>
-            : <span className="review-rail-total">{optional}</span>)}
+        {need > 0 && <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>}
       </h2>
     </header>
     <div className="review-rail-scroll">

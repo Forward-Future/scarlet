@@ -134,6 +134,9 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     // Default: three-column layout with bubbles, question panel, and unified Priority list.
     expect(container.querySelector("[data-new-layout]")).not.toBeNull();
     expect(container.querySelector(".review-rail")).not.toBeNull();
+    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review2");
+    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
+    expect(container.querySelector(".review-rail-head .review-rail-count")?.textContent).toBe("2");
     expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
     expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (1)");
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 1 safe edit");
@@ -405,6 +408,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
 
     const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done1"]);
+    // With only safe edits left, the header shows just "Needs review" with no total edit count.
+    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
+    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
+    expect(container.querySelector(".review-rail-head .review-rail-count")).toBeNull();
     expect(sections[0]!.disabled).toBe(true);
     expect(sections[0]!.classList.contains("is-none")).toBe(true);
     expect(sections[0]!.getAttribute("aria-expanded")).toBe("false");
@@ -883,7 +890,8 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       ["0:18", "2 Graphics: Opus 5.5 title, Fable 5.2 title", "2", "Graphic"],
       ["1:59", "Haiku 5.5 title", null, "Graphic"],
     ]);
-    expect(container.querySelector(".review-rail-head .review-rail-total")?.textContent).toBe("3");
+    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
+    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
     expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
     expect(container.querySelector(".review-tier-sep.is-first .review-tier-label")?.textContent).toBe("Safe edits (3)");
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
@@ -899,7 +907,8 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       await act(async () => keepBtn.click());
       await act(async () => {});
       expect(keepSpy).toHaveBeenCalledTimes(2);
-      expect(container.querySelector(".review-rail-head .review-rail-total")?.textContent).toBe("1");
+      expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
+      expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (1)");
       const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
       // Lingers in Safe edits as Kept before moving cleanly to Done.
       expect(doneHead.textContent).toContain("0");
@@ -915,7 +924,8 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     });
     await act(async () => {});
     expect(unkeepSpy).toHaveBeenCalledTimes(2);
-    expect(container.querySelector(".review-rail-head .review-rail-total")?.textContent).toBe("3");
+    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
+    expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (3)");
   });
 
   it("groups repeated safe and kept Done edits inline with +N, lights all batch marks on the timeline, steps via card/hotkeys, and unkeeps Done batches together", async () => {
