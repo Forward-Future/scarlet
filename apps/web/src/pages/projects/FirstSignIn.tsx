@@ -14,10 +14,10 @@ export function providerList(ids: string[]): string {
 
 /**
  * What Scarlet opens on while no model is ready: nothing can be edited without one, so signing in comes first. One
- * button per plan the editor may have; each installs what it needs and opens the browser. The editor can look around
- * first, and Quick start brings this back. `adding` is the same screen for a second plan: the ones signed in say so.
+ * button per plan the editor may have; each installs what it needs and opens the browser. The editor can try the
+ * sample project first, and Quick start brings this back. `adding` is the same screen for a second plan: the ones signed in say so.
  */
-export function FirstSignIn({ later, laterLabel, adding = false }: { later(): void; laterLabel: string; adding?: boolean }) {
+export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = false }: { later(): void; laterLabel: string; laterBusy?: boolean; adding?: boolean }) {
   const host = useLocalHost();
   const agents = (host?.agents ?? []).filter(a => canSignIn(a.id))
     .sort((a, b) => SIGN_IN_ORDER.indexOf(a.id) - SIGN_IN_ORDER.indexOf(b.id)) as AgentAvailability[];
@@ -35,7 +35,7 @@ export function FirstSignIn({ later, laterLabel, adding = false }: { later(): vo
           : <SignInWith key={a.id} agent={a} />)
           : <p className="text-muted text-[13px]">Looking for Claude Code, Codex and Gemini on this computer…</p>}
       </div>
-      <button type="button" className="first-sign-in-later" onClick={later}>{laterLabel}</button>
+      <button type="button" className="first-sign-in-later" disabled={laterBusy} onClick={later}>{laterLabel}</button>
     </section>
   );
 }

@@ -15,6 +15,8 @@ export interface EffectContext {
   mediaRoot: string;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
+  /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
+  nextLabel?: (prefix: string) => string;
   warn: (message: string) => void;
 }
 
@@ -76,20 +78,114 @@ const dbToLinear = (db: number) => Math.pow(10, db / 20);
  * effects); unknown types warn once.
  */
 export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, ctx: EffectContext): string[] {
+  let localN = 0;
+  const scopedCtx: EffectContext = ctx.nextLabel ? ctx : { ...ctx, nextLabel: (prefix) => `${prefix}${localN++}` };
   const out: string[] = [];
   for (const e of effects ?? []) {
     if (e.enabled === false) continue;
     const reg = registry.get(e.type);
     if (!reg) {
-      ctx.warn(`unknown effect type "${e.type}" ignored`);
+      scopedCtx.warn(`unknown effect type "${e.type}" ignored`);
       continue;
     }
     if (reg.kind !== kind) continue;
-    const f = reg.build(e.params ?? {}, ctx);
+    const f = reg.build(e.params ?? {}, scopedCtx);
     if (!f) continue;
     out.push(...(Array.isArray(f) ? f : [f]));
   }
   return out;
+}
+
+interface NormalizedBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Parse a region box from `{ left, top, right, bottom }`, `{ x, y, width, height }`, or `{ box: [l, t, r, b] }`.
+ * Accepts 0..1 fractions (preferred) and automatically scales 0..100 percent values when any coordinate > 1.
+ */
+function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
+  let left: number | undefined;
+  let top: number | undefined;
+  let right: number | undefined;
+  let bottom: number | undefined;
+  if (Array.isArray(p.box) && p.box.length === 4) {
+    const vals = p.box.map(v => num(v, NaN));
+    if (vals.every(Number.isFinite)) [left, top, right, bottom] = vals as [number, number, number, number];
+  } else if (p.left !== undefined || p.right !== undefined || p.top !== undefined || p.bottom !== undefined) {
+    left = num(p.left, 0);
+    top = num(p.top, 0);
+    right = num(p.right, 1);
+    bottom = num(p.bottom, 1);
+  } else if (p.x !== undefined || p.y !== undefined || p.width !== undefined || p.height !== undefined) {
+    const x = num(p.x, 0);
+    const y = num(p.y, 0);
+    const w = num(p.width ?? p.w, 0);
+    const h = num(p.height ?? p.h, 0);
+    left = x;
+    top = y;
+    right = x + w;
+    bottom = y + h;
+  }
+  if (left === undefined || top === undefined || right === undefined || bottom === undefined) return undefined;
+  const maxVal = Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom));
+  const scale = maxVal > 1 && maxVal <= 100 ? 1 / 100 : 1;
+  const l = clamp(left * scale, 0, 0.99);
+  const t = clamp(top * scale, 0, 0.99);
+  const r = clamp(right * scale, 0, 1);
+  const b = clamp(bottom * scale, 0, 1);
+  if (r - l < 0.005 || b - t < 0.005) return undefined;
+  return { left: l, top: t, right: r, bottom: b };
+}
+
+function spotRoundedAlpha(cornerRadius: number): string {
+  const cr = clamp(cornerRadius, 0, 0.5);
+  const radius = `min(W,H)*${fnum(cr)}`;
+  const edgeX = "min(X+0.5,W-X-0.5)";
+  const edgeY = "min(Y+0.5,H-Y-0.5)";
+  const arc = `clip(${radius}+0.5-hypot(${radius}-${edgeX},${radius}-${edgeY}),0,1)`;
+  const cov = `if(lt(max(${edgeX},${edgeY}),${radius}),${arc},1)`;
+  return `format=yuva420p,geq=lum='p(X,Y)':a='alpha(X,Y)*${cov}':i=nearest`;
+}
+
+function buildRegionCensor(
+  box: NormalizedBox,
+  mode: "blur" | "pixelate",
+  p: Record<string, unknown>,
+  ctx: EffectContext,
+): string {
+  const tag = ctx.nextLabel!("sb");
+  const cw = box.right - box.left;
+  const ch = box.bottom - box.top;
+  const bxCrop = `trunc(iw*${fnum(box.left)}/2)*2`;
+  const byCrop = `trunc(ih*${fnum(box.top)}/2)*2`;
+  const bwCrop = `max(2,min(iw-${bxCrop},trunc(iw*${fnum(cw)}/2)*2))`;
+  const bhCrop = `max(2,min(ih-${byCrop},trunc(ih*${fnum(ch)}/2)*2))`;
+  const ox = `trunc(W*${fnum(box.left)}/2)*2`;
+  const oy = `trunc(H*${fnum(box.top)}/2)*2`;
+  const cr = clamp(pick(p, ["cornerRadius", "radius"], 0), 0, 0.5);
+  const roundSuffix = cr > 0 ? `,${spotRoundedAlpha(cr)}` : "";
+  if (mode === "pixelate") {
+    const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
+    return [
+      `split[${tag}a][${tag}b]`,
+      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',split[${tag}p][${tag}r]`,
+      `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
+      `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}px][${tag}d]`,
+      `[${tag}d]nullsink`,
+      `[${tag}px]setsar=1${roundSuffix}[${tag}c]`,
+      `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+    ].join(";");
+  }
+  const sigma = clamp(pick(p, ["sigma", "strength", "amount"], 20), 0.5, 256);
+  return [
+    `split[${tag}a][${tag}b]`,
+    `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',gblur=sigma=${fnum(sigma)}:steps=2${roundSuffix}[${tag}c]`,
+    `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+  ].join(";");
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +194,72 @@ export function effectFilters(effects: Effect[] | undefined, kind: EffectKind, c
 
 /** blur { sigma | amount | radius } (pixels, default 5) */
 registerEffect("blur", "video", (p) => `gblur=sigma=${fnum(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024))}`);
+
+/**
+ * spotBlur { left, top, right, bottom | x, y, width, height | box: [l,t,r,b], sigma (default 20), mode?: "blur"|"pixelate", blockSize?, cornerRadius? }
+ * Blurs or pixelates a normalized region of the source picture while leaving the rest sharp.
+ */
+registerEffect("spotBlur", "video", (p, ctx) => {
+  const box = parseRegionBox(p);
+  if (!box) {
+    ctx.warn("spotBlur effect without a valid region box ignored");
+    return undefined;
+  }
+  const mode = p.mode === "pixelate" || p.mode === "mosaic" ? "pixelate" : "blur";
+  return buildRegionCensor(box, mode, p, ctx);
+});
+
+/**
+ * pixelate { blockSize | size | amount (default 16), left/top/right/bottom | x/y/width/height | box? (optional region), cornerRadius? }
+ * Pixelates a specific region when box coordinates are given, or the entire frame when omitted.
+ */
+registerEffect("pixelate", "video", (p, ctx) => {
+  const box = parseRegionBox(p);
+  if (box) return buildRegionCensor(box, "pixelate", p, ctx);
+  const tag = ctx.nextLabel!("px");
+  const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
+  return [
+    `split[${tag}p][${tag}r]`,
+    `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
+    `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}o][${tag}d]`,
+    `[${tag}d]nullsink`,
+    `[${tag}o]setsar=1`,
+  ].join(";");
+});
+
+/** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */
+registerEffect("flip", "video", (p) => {
+  const hasH = p.horizontal !== undefined || p.x !== undefined;
+  const hasV = p.vertical !== undefined || p.y !== undefined;
+  const h = hasH ? Boolean(p.horizontal ?? p.x) : !hasV;
+  const v = hasV ? Boolean(p.vertical ?? p.y) : false;
+  const out: string[] = [];
+  if (h) out.push("hflip");
+  if (v) out.push("vflip");
+  return out.length ? out : undefined;
+});
+
+/** vignette { amount | strength (0..1, default 0.5) } */
+registerEffect("vignette", "video", (p) => {
+  const amount = clamp(pick(p, ["amount", "strength", "value"], 0.5), 0.01, 1);
+  return `vignette=angle=${fnum(0.15 + amount * 1.15)}`;
+});
+
+/** grain { amount | strength (0..1, default 0.15) } — subtle temporal film grain */
+registerEffect("grain", "video", (p) => {
+  const amount = clamp(pick(p, ["amount", "strength", "value"], 0.15), 0.01, 1);
+  return `noise=alls=${fnum(amount * 40)}:allf=t+u`;
+});
+
+/** videoDenoise { amount | strength (0..1, default 0.3) } — spatial/temporal video denoising via hqdn3d */
+registerEffect("videoDenoise", "video", (p) => {
+  const amount = clamp(pick(p, ["amount", "strength", "value"], 0.3), 0.01, 1);
+  const luma = amount * 8;
+  const chroma = amount * 6;
+  const lumaTmp = amount * 10;
+  const chromaTmp = amount * 7.5;
+  return `hqdn3d=${fnum(luma)}:${fnum(chroma)}:${fnum(lumaTmp)}:${fnum(chromaTmp)}`;
+});
 
 /** brightness { value | amount } -1..1 (0 = unchanged) */
 registerEffect("brightness", "video", (p) => `eq=brightness=${fnum(clamp(pick(p, ["value", "amount"], 0), -1, 1))}`);
@@ -369,4 +531,40 @@ registerEffect("loudnorm", "audio", (p) => {
   const tp = clamp(pick(p, ["tp", "TP", "truePeak"], -1.5), -9, 0);
   const lra = clamp(pick(p, ["lra", "LRA"], 11), 1, 50);
   return `loudnorm=I=${fnum(i)}:TP=${fnum(tp)}:LRA=${fnum(lra)}`;
+});
+
+/** deesser { intensity | amount (0..1, default 0.5), max (0..1, default 0.5), frequency (0..1, default 0.5) } */
+registerEffect("deesser", "audio", (p) => {
+  const intensity = clamp(pick(p, ["intensity", "amount", "strength"], 0.5), 0, 1);
+  const max = clamp(pick(p, ["max", "maxReduction"], 0.5), 0, 1);
+  const freq = clamp(pick(p, ["frequency", "freq"], 0.5), 0, 1);
+  return `deesser=i=${fnum(intensity)}:m=${fnum(max)}:f=${fnum(freq)}:s=o`;
+});
+
+/** declick { window (10..100 ms, default 55), overlap (50..95 %, default 75), threshold (1..100, default 2) } */
+registerEffect("declick", "audio", (p) => {
+  const w = clamp(pick(p, ["window", "w"], 55), 10, 100);
+  const o = clamp(pick(p, ["overlap", "o"], 75), 50, 95);
+  const t = clamp(pick(p, ["threshold", "t", "strength"], 2), 1, 100);
+  return `adeclick=w=${fnum(w)}:o=${fnum(o)}:t=${fnum(t)}`;
+});
+
+/** pan { value | pan (-1 left .. 0 center .. 1 right) } — smooth stereo balance */
+registerEffect("pan", "audio", (p) => {
+  const v = clamp(pick(p, ["value", "pan", "balance"], 0), -1, 1);
+  if (Math.abs(v) < 1e-4) return undefined;
+  const left = v <= 0 ? 1 : Math.cos((v * Math.PI) / 2);
+  const right = v >= 0 ? 1 : Math.cos((-v * Math.PI) / 2);
+  return `pan=stereo|c0=${fnum(left, 4)}*c0|c1=${fnum(right, 4)}*c1`;
+});
+
+/** reverb { mix | amount (0..1, default 0.3), decay (0.1..0.9, default 0.4), delay (20..500 ms, default 60) } */
+registerEffect("reverb", "audio", (p) => {
+  const mix = clamp(pick(p, ["mix", "amount", "wet"], 0.3), 0.01, 1);
+  const decay = clamp(pick(p, ["decay"], 0.4), 0.05, 0.9);
+  const delay = clamp(pick(p, ["delay", "delayMs"], 60), 15, 500);
+  const d2 = Math.min(1000, Math.round(delay * 1.8));
+  const k1 = clamp(decay * mix, 0.05, 0.9);
+  const k2 = clamp(decay * 0.6 * mix, 0.02, 0.8);
+  return `aecho=0.8:0.88:${fnum(delay)}|${fnum(d2)}:${fnum(k1)}|${fnum(k2)}`;
 });

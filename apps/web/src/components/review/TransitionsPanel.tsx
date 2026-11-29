@@ -1,0 +1,418 @@
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
+import type { TransitionPack } from "@scarlet/shared";
+import { api, errorMessage } from "../../lib/client";
+import { isComposing } from "../../lib/hotkeys";
+import { useProjectStore } from "../../stores/project";
+import { insertInDraft, useUiStore } from "../../stores/ui";
+import { interactiveFrameUrl } from "./thumbs";
+import { Icon } from "../ui/primitives";
+
+type Filter = "all" | TransitionCategory | "packs";
+
+const MODE_LABEL: Record<TransitionPack["mode"], string> = {
+  alpha: "Alpha",
+  screen: "Screen",
+  luma: "Matte",
+};
+
+const formatSec = (d: number) => `${Math.round(d * 10) / 10} s`;
+
+/**
+ * Transitions popover: opens under the chat header from `⋯ → Transitions` (same floating card pattern as Learnings).
+ * Hover any tile to preview the transition live on the current project's footage; click to insert it into the message
+ * box; drop or click Import to add global custom video transition packs (.mov, .mp4, .webm).
+ */
+export function TransitionsPanel({ onClose }: { onClose(): void }) {
+  const media = useProjectStore(s => s.current?.media);
+  const timeline = useProjectStore(s => s.current?.timeline);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [packs, setPacks] = useState<TransitionPack[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [importing, setImporting] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [error, setError] = useState("");
+  const panel = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    api.transitions().then(res => {
+      if (live) { setPacks(res.packs); setLoading(false); }
+    }).catch(err => {
+      if (live) { setError(errorMessage(err)); setLoading(false); }
+    });
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    panel.current?.focus();
+    const press = (e: PointerEvent) => {
+      const at = e.target as Element | null;
+      if (!panel.current?.contains(at)) close.current();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || isComposing(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close.current();
+    };
+    document.addEventListener("pointerdown", press);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", press);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, []);
+
+  // Pull two distinct frames from the project's actual footage so previews show the editor's own video.
+  const frames = useMemo(() => {
+    const videos = (media ?? []).filter(m => m.kind === "video" && (m.duration ?? 0) > 0);
+    if (!videos.length) return { a: undefined as string | undefined, b: undefined as string | undefined };
+    const mediaById = new Map(videos.map(v => [v.id, v]));
+    const vTrack = timeline?.tracks.find(t => t.kind === "video");
+    const clips = (vTrack?.clips ?? []).filter(c => c.kind === "media" && mediaById.has(c.mediaId));
+    if (clips.length >= 2) {
+      const c1 = clips[0]!;
+      const c2 = clips[Math.min(clips.length - 1, Math.max(1, Math.floor(clips.length / 2)))]!;
+      if (c1.kind === "media" && c2.kind === "media") {
+        const t1 = c1.sourceIn + Math.max(0.2, (c1.sourceOut - c1.sourceIn) * 0.45);
+        const t2 = c2.sourceIn + Math.max(0.2, (c2.sourceOut - c2.sourceIn) * 0.45);
+        return {
+          a: interactiveFrameUrl(api.frameUrl(c1.mediaId, t1, 320)),
+          b: interactiveFrameUrl(api.frameUrl(c2.mediaId, t2, 320)),
+        };
+      }
+    }
+    if (videos.length >= 2) {
+      const v1 = videos[0]!;
+      const v2 = videos[1]!;
+      return {
+        a: interactiveFrameUrl(api.frameUrl(v1.id, Math.min(3, (v1.duration ?? 4) * 0.25), 320)),
+        b: interactiveFrameUrl(api.frameUrl(v2.id, Math.min(3, (v2.duration ?? 4) * 0.35), 320)),
+      };
+    }
+    const v = videos[0]!;
+    const d = v.duration ?? 6;
+    return {
+      a: interactiveFrameUrl(api.frameUrl(v.id, d * 0.16, 320)),
+      b: interactiveFrameUrl(api.frameUrl(v.id, d * 0.72, 320)),
+    };
+  }, [media, timeline]);
+
+  const [brokenFrames, setBrokenFrames] = useState(false);
+  const frameA = brokenFrames ? undefined : frames.a;
+  const frameB = brokenFrames ? undefined : frames.b;
+
+  function pickTransition(label: string, isPack = false) {
+    const ui = useUiStore.getState();
+    const draft = ui.agentDraft.trim();
+    if (!draft) {
+      if (isPack) {
+        ui.setAgentDraft(`Add the "${label}" transition`);
+      } else {
+        const lower = label.toLowerCase();
+        const article = /^[aeiou]/i.test(lower) ? "an" : "a";
+        ui.setAgentDraft(`Add ${article} ${lower} transition`);
+      }
+    } else {
+      insertInDraft(isPack ? `"${label}" transition` : `${label.toLowerCase()} transition`);
+    }
+    ui.focusComposer();
+    onClose();
+  }
+
+  async function importFiles(files: FileList | File[]) {
+    const list = [...files];
+    if (!list.length) return;
+    setImporting(true);
+    setError("");
+    try {
+      const added: TransitionPack[] = [];
+      for (const file of list) {
+        const { pack } = await api.importTransitionPack(file);
+        added.push(pack);
+      }
+      setPacks(prev => [...added.reverse(), ...prev.filter(p => !added.some(a => a.id === p.id))]);
+      if (filter !== "all") setFilter("packs");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setImporting(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+
+  async function removePack(pack: TransitionPack) {
+    setError("");
+    try {
+      await api.deleteTransitionPack(pack.id);
+      setPacks(prev => prev.filter(p => p.id !== pack.id));
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function onDragOver(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!dragging) setDragging(true);
+  }
+
+  function onDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    if (!panel.current?.contains(e.relatedTarget as Node | null)) setDragging(false);
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragging(false);
+    if (e.dataTransfer.files?.length) void importFiles(e.dataTransfer.files);
+  }
+
+  const builtins = useMemo(() => {
+    if (filter === "packs") return [];
+    if (filter === "all") return BUILTIN_TRANSITIONS;
+    return BUILTIN_TRANSITIONS.filter(t => t.category === filter);
+  }, [filter]);
+
+  const showPacks = filter === "all" || filter === "packs";
+
+  const tabs: { id: Filter; label: string }[] = [
+    { id: "all", label: "All" },
+    { id: "motion", label: "Motion" },
+    { id: "smooth", label: "Smooth" },
+    { id: "light", label: "Light" },
+    { id: "packs", label: packs.length ? `Packs ${packs.length}` : "Packs" },
+  ];
+
+  return (
+    <div
+      ref={panel}
+      className={`learn-panel tx-panel${dragging ? " is-dropping" : ""}`}
+      role="dialog"
+      aria-label="Transitions"
+      tabIndex={-1}
+      data-shortcut-overlay
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      <div className="tx-head">
+        <h2 className="learn-title tx-title">Transitions</h2>
+        <div className="tx-head-actions">
+          <button
+            type="button"
+            className="tx-import-btn"
+            disabled={importing}
+            title="Import custom video transitions (.mov, .mp4, .webm)"
+            onClick={() => fileInput.current?.click()}
+          >
+            <Icon name="plus" size={11} />
+            {importing ? "Importing…" : "Import"}
+          </button>
+          <button
+            type="button"
+            className="edit-card-icon"
+            aria-label="Close transitions"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <Icon name="x" size={12} />
+          </button>
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".mov,.mp4,.m4v,.webm,.mkv,video/*"
+          multiple
+          hidden
+          onChange={e => { if (e.target.files?.length) void importFiles(e.target.files); }}
+        />
+      </div>
+
+      <div className="tx-tabs" role="group" aria-label="Transition categories">
+        {tabs.map(t => (
+          <button
+            key={t.id}
+            type="button"
+            className="tx-tab"
+            aria-pressed={filter === t.id}
+            onClick={() => setFilter(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && <p className="learn-problem tx-error" role="alert">{error}</p>}
+
+      <div className="tx-body">
+        {showPacks && packs.length > 0 && (
+          <div className="tx-section">
+            {filter === "all" && <div className="tx-section-label">Imported packs</div>}
+            <div className="tx-grid">
+              {packs.map(pack => (
+                <PackTile
+                  key={pack.id}
+                  pack={pack}
+                  onPick={() => pickTransition(pack.name, true)}
+                  onDelete={() => void removePack(pack)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {filter === "packs" && !loading && packs.length === 0 && (
+          <div className="tx-empty">
+            <p className="tx-empty-title">No custom packs yet</p>
+            <p className="tx-empty-copy">
+              Drop or import .mov alpha swipes, .mp4 light leaks &amp; film burns, or black-and-white luma matte videos.
+            </p>
+            <button type="button" className="tx-import-btn" disabled={importing} onClick={() => fileInput.current?.click()}>
+              <Icon name="plus" size={11} />
+              Import video pack
+            </button>
+          </div>
+        )}
+
+        {builtins.length > 0 && (
+          <div className="tx-section">
+            {filter === "all" && packs.length > 0 && <div className="tx-section-label">Built-in</div>}
+            <div className="tx-grid">
+              {builtins.map(tx => (
+                <BuiltinTile
+                  key={tx.id}
+                  tx={tx}
+                  frameA={frameA}
+                  frameB={frameB}
+                  onFrameError={() => setBrokenFrames(true)}
+                  onPick={() => pickTransition(tx.name, false)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="tx-foot">Hover to preview · Click to use in chat</p>
+    </div>
+  );
+}
+
+function BuiltinTile({
+  tx,
+  frameA,
+  frameB,
+  onFrameError,
+  onPick,
+}: {
+  tx: BuiltinTransitionInfo;
+  frameA?: string;
+  frameB?: string;
+  onFrameError(): void;
+  onPick(): void;
+}) {
+  return (
+    <button
+      type="button"
+      className="tx-tile"
+      data-tx={tx.id}
+      title={tx.description}
+      onClick={onPick}
+    >
+      <span className="tx-stage" aria-hidden="true">
+        <span className="tx-layer tx-a">
+          {frameA ? <img src={frameA} alt="" draggable={false} onError={onFrameError} /> : <span className="tx-fallback tx-fallback-a" />}
+        </span>
+        <span className="tx-layer tx-b">
+          {frameB ? <img src={frameB} alt="" draggable={false} onError={onFrameError} /> : <span className="tx-fallback tx-fallback-b" />}
+        </span>
+        <span className="tx-fx" />
+      </span>
+      <span className="tx-meta">
+        <span className="tx-name">{tx.name}</span>
+        <span className="tx-dur">{formatSec(tx.defaultDuration)}</span>
+      </span>
+    </button>
+  );
+}
+
+function PackTile({
+  pack,
+  onPick,
+  onDelete,
+}: {
+  pack: TransitionPack;
+  onPick(): void;
+  onDelete(): void;
+}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const src = api.transitionPackMediaUrl(pack.id);
+
+  function start() {
+    const el = video.current;
+    if (!el) return;
+    el.currentTime = 0;
+    void el.play().catch(() => {});
+  }
+
+  function stop() {
+    const el = video.current;
+    if (!el) return;
+    el.pause();
+    try { el.currentTime = Math.min(pack.duration * 0.45, Math.max(0, pack.duration - 0.05)); } catch { /* ignore */ }
+  }
+
+  return (
+    <div className="tx-pack-wrap">
+      <button
+        type="button"
+        className="tx-tile"
+        data-tx="pack"
+        title={`${pack.name} (${MODE_LABEL[pack.mode]}, ${formatSec(pack.duration)})`}
+        onPointerEnter={start}
+        onPointerLeave={stop}
+        onFocus={start}
+        onBlur={stop}
+        onClick={onPick}
+      >
+        <span className="tx-stage tx-stage-pack" aria-hidden="true">
+          <video
+            ref={video}
+            className="tx-video"
+            src={src}
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={e => {
+              const el = e.currentTarget;
+              try { el.currentTime = Math.min((el.duration || pack.duration) * 0.45, Math.max(0, (el.duration || pack.duration) - 0.05)); } catch { /* ignore */ }
+            }}
+          />
+          <span className="tx-mode-badge">{MODE_LABEL[pack.mode]}</span>
+        </span>
+        <span className="tx-meta">
+          <span className="tx-name">{pack.name}</span>
+          <span className="tx-dur">{formatSec(pack.duration)}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="tx-pack-del"
+        aria-label={`Remove ${pack.name}`}
+        title={`Remove ${pack.name}`}
+        onClick={e => { e.stopPropagation(); onDelete(); }}
+      >
+        <Icon name="x" size={10} />
+      </button>
+    </div>
+  );
+}

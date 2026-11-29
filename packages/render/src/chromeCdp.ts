@@ -2,7 +2,7 @@
  * Headless Chrome discovery and DevTools Protocol client over `--remote-debugging-pipe`.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, parse, posix } from "node:path";
@@ -104,8 +104,10 @@ export interface GraphicPageOptions {
 }
 
 export interface CdpPage {
+  targetId: string;
   sessionId: string;
   problems: string[];
+  dispose?: () => void;
 }
 
 /** One headless Chrome, its temporary profile, and the DevTools protocol over its pipe. */
@@ -209,6 +211,20 @@ export class Browser {
     return () => this.listeners.delete(listen);
   }
 
+  isAlive(): boolean {
+    return !this.exited && !this.closing && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  /** Synchronous best-effort cleanup for process exit hooks. */
+  disposeSync(): void {
+    this.closing = true;
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      try { this.child.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+    this.fail(new Error("Chrome closed"));
+    try { rmSync(this.profile, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
   async close() {
     this.closing = true;
     if (this.child.exitCode === null && this.child.signalCode === null) {
@@ -231,7 +247,7 @@ export async function openPage(browser: Browser, url: string, size: { width: num
   let loaderId: string | undefined;
   let loaded: () => void = () => undefined;
   const load = new Promise<void>(resolve => { loaded = resolve; });
-  browser.on(m => {
+  const unlisten = browser.on(m => {
     if (m.sessionId !== sessionId) return;
     if (m.method === "Page.lifecycleEvent" && m.params?.name === "load" && typeof m.params.loaderId === "string") {
       loads.add(m.params.loaderId);
@@ -248,21 +264,26 @@ export async function openPage(browser: Browser, url: string, size: { width: num
       note(`console.error: ${args.map(a => a.value ?? a.description ?? "").join(" ")}`);
     }
   });
-  await Promise.all([
-    browser.send("Page.enable", {}, sessionId), browser.send("Page.setLifecycleEventsEnabled", { enabled: true }, sessionId),
-    browser.send("Runtime.enable", {}, sessionId), browser.send("Log.enable", {}, sessionId),
-    browser.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false }, sessionId),
-    browser.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId),
-  ]);
-  signal?.throwIfAborted();
-  const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
-    "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
-  if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
-  loaderId = navigated.loaderId;
-  if (!loaderId || loads.has(loaderId)) loaded();
-  // Chrome exiting or a stop ends the wait at once, with its own reason.
-  await within(Promise.race([load, browser.gone]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal);
-  return { sessionId, problems };
+  try {
+    await Promise.all([
+      browser.send("Page.enable", {}, sessionId), browser.send("Page.setLifecycleEventsEnabled", { enabled: true }, sessionId),
+      browser.send("Runtime.enable", {}, sessionId), browser.send("Log.enable", {}, sessionId),
+      browser.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false }, sessionId),
+      browser.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId),
+    ]);
+    signal?.throwIfAborted();
+    const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
+      "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
+    if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
+    loaderId = navigated.loaderId;
+    if (!loaderId || loads.has(loaderId)) loaded();
+    // Chrome exiting or a stop ends the wait at once, with its own reason.
+    await within(Promise.race([load, browser.gone]), PAGE_LOAD_MS, "The graphic's page didn't finish loading within 30 s.", signal);
+    return { targetId, sessionId, problems, dispose: () => { unlisten(); } };
+  } catch (error) {
+    unlisten();
+    throw error;
+  }
 }
 
 export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string): Promise<T> {

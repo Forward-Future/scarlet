@@ -66,6 +66,10 @@ export interface RenderOptions {
   height?: number;
   /** Extra font directories searched before OS defaults (e.g. style guide and attachment fonts). */
   fontDirs?: string[];
+  /** Explicit Chrome/chrome-headless-shell path for Chrome caption rendering. */
+  chromePath?: string;
+  /** Caption renderer mode: "auto" (Chrome with drawtext fallback), "chrome", or "drawtext". */
+  captionRenderer?: "auto" | "chrome" | "drawtext";
   hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "videotoolbox";
   onProgress?: (p: number) => void;
   /** Called once for each thing the renderer couldn't do as asked and worked around: a missing source, an unsupported effect. */

@@ -9,6 +9,7 @@ import type { Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/tim
 import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
+import type { CaptionRendererMode } from "./chromeCaptions.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
 
@@ -29,6 +30,7 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 export interface RenderOptions extends FontOptions {
   pictureSource?: GraphOptions["pictureSource"];
   transitions?: GraphOptions["transitions"];
+  transitionPacks?: GraphOptions["transitionPacks"];
   pictureOnly?: boolean;
   /** Absolute directory that relative media paths resolve against. */
   mediaRoot: string;
@@ -55,6 +57,8 @@ export interface RenderOptions extends FontOptions {
   signal?: AbortSignal;
   ffmpegPath?: string;
   ffprobePath?: string;
+  chromePath?: string;
+  captionRenderer?: CaptionRendererMode;
   /** Scratch directory for filter scripts (default os.tmpdir()). */
   tempDir?: string;
   /** Probe cache keyed by media id (filled in as needed). */
@@ -156,6 +160,7 @@ export async function renderRange(
   const graph = await buildFilterGraph(project, timeline, snapped, {
     directPicture: !!device,
     transitions: opts.transitions,
+    transitionPacks: opts.transitionPacks,
     indexedInputs: opts.indexedInputs ?? true,
     rowThreads: opts.editorWaiting,
     signal: opts.signal,
@@ -177,6 +182,8 @@ export async function renderRange(
     fontDirs: opts.fontDirs,
     ffmpegPath: opts.ffmpegPath,
     ffprobePath: opts.ffprobePath,
+    chromePath: opts.chromePath,
+    captionRenderer: opts.captionRenderer,
   });
 
   const outputOptions = (pixelFormat: string) => [

@@ -7,9 +7,10 @@
 import { exactRate, isDropFrameRate, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
 import { trackLayers } from "./otio.js";
 import { add, div, fraction, frames, mul, q, seconds, secondsQ, snapQ, sub, type Q } from "./rational.js";
-import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, TransformKeyframe } from "./timelineSchema.js";
+import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, TransformKeyframe, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { clipEnd } from "./time.js";
+import { transitionKindLabel } from "./transitions.js";
 import { levelLines } from "./volume.js";
 
 // ---------------------------------------------------------------------------
@@ -127,6 +128,32 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     }, [el("media-rep", { kind: "original-media", src: source.url })]));
     return id;
   };
+  const effects = new Map<string, string>();
+  const effectFor = (name: string, uid: string) => {
+    const key = `${name}:${uid}`;
+    let id = effects.get(key);
+    if (!id) {
+      id = `r${nextId++}`;
+      effects.set(key, id);
+      resources.add(el("effect", { id, name, uid }));
+    }
+    return id;
+  };
+  const fcpxmlTransitionEffect = (t: Transition): { name: string; uid: string; color?: string } => {
+    switch (t.type) {
+      case "dip":
+        return { name: "Fade to Color", uid: ".../Transitions.localized/Dissolves.localized/Fade to Color.localized/Fade to Color.motn", color: t.color };
+      case "push":
+      case "slide":
+      case "whip":
+      case "spin":
+        return { name: "Slide", uid: ".../Transitions.localized/Movements.localized/Slide.localized/Slide.motn" };
+      case "wipe":
+        return { name: "Edge Wipe", uid: ".../Transitions.localized/Wipes.localized/Edge Wipe.localized/Edge Wipe.motn" };
+      default:
+        return { name: "Cross Dissolve", uid: "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265" };
+    }
+  };
   const media = new Map(project.media.map(m => [m.id, m]));
 
   // Tracks, bottom first, each split where its clips overlap.
@@ -142,21 +169,46 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   const ends = timeline.tracks.flatMap(t => t.clips.map(clipEnd));
   const totalFrames = Math.max(1, frameOf(Math.max(0, ...ends, ...timeline.markers.map(m => m.end ?? m.time))));
 
-  // The primary storyline: its clips, and gaps between them and after them so every lane has something to hang on.
-  type SpineItem = { node: Node; from: number; to: number; localStart: Q };
+  // The primary storyline: its clips, transitions between touching clips, and gaps so every lane has something to hang on.
+  type SpineItem = { node: Node; from: number; to: number; localStart: Q; isClip?: boolean };
   const spine: SpineItem[] = [];
+  const spineNodes: Node[] = [];
   let cursor = 0;
+  let prevPrimaryClip: { from: number; to: number } | undefined;
   const gap = (from: number, to: number) => {
     const localStart = frames(from, rate);
-    spine.push({ node: el("gap", { name: "Gap", offset: fmt(frames(from, rate)), start: fmt(localStart), duration: fmt(frames(to - from, rate)) }), from, to, localStart });
+    const node = el("gap", { name: "Gap", offset: fmt(frames(from, rate)), start: fmt(localStart), duration: fmt(frames(to - from, rate)) });
+    spine.push({ node, from, to, localStart });
+    spineNodes.push(node);
+    prevPrimaryClip = undefined;
   };
   for (const clip of [...primary.clips].sort((a, b) => a.timelineIn - b.timelineIn)) {
     const from = frameOf(clip.timelineIn), to = frameOf(clipEnd(clip));
     if (to <= from || from < cursor) continue;
     if (from > cursor) gap(cursor, from);
     const built = clipNode(clip, primary, 0, frames(from, rate), from, to);
-    if (built) spine.push({ node: built.node, from, to, localStart: built.localStart });
-    else gap(from, to);
+    if (built) {
+      if (clip.kind === "media" && clip.transitionIn && clip.enabled !== false && !primary.hidden && prevPrimaryClip && prevPrimaryClip.to === from) {
+        const maxDur = Math.min((prevPrimaryClip.to - prevPrimaryClip.from) * 2 - 2, (to - from) * 2 - 2);
+        const txFrames = Math.min(Math.max(2, frameOf(clip.transitionIn.duration)), Math.max(0, maxDur));
+        if (txFrames >= 2) {
+          const half = Math.floor(txFrames / 2);
+          const fx = fcpxmlTransitionEffect(clip.transitionIn);
+          const ref = effectFor(fx.name, fx.uid);
+          const label = transitionKindLabel(clip.transitionIn) ?? fx.name;
+          spineNodes.push(el("transition", {
+            name: label,
+            offset: fmt(frames(Math.max(0, from - half), rate)),
+            duration: fmt(frames(txFrames, rate)),
+          }, [el("filter-video", { ref, name: fx.name })]));
+        }
+      }
+      spine.push({ node: built.node, from, to, localStart: built.localStart, isClip: true });
+      spineNodes.push(built.node);
+      prevPrimaryClip = { from, to };
+    } else {
+      gap(from, to);
+    }
     cursor = to;
   }
   if (cursor < totalFrames) gap(cursor, totalFrames);
@@ -280,6 +332,12 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
           time: at(k), value: `${num(k.transform.scale!)} ${num(k.transform.scale!)}`, ...ease(k),
         })))]));
       }
+      const turns = sorted.filter(k => k.transform.rotation !== undefined);
+      if (turns.length) {
+        transform.add(el("param", { name: "rotation" }, [el("keyframeAnimation", {}, turns.map(k => el("keyframe", {
+          time: at(k), value: num(-k.transform.rotation!), ...ease(k),
+        })))]));
+      }
       out.push(transform);
     }
     const opacity = clip.opacity ?? 1;
@@ -308,7 +366,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   const sequence = el("sequence", {
     format: sequenceFormat, duration: fmt(frames(totalFrames, rate)), tcStart: "0s", tcFormat: dropFrame ? "DF" : "NDF",
     audioLayout: project.settings.audioChannels === 1 ? "mono" : "stereo", audioRate: AUDIO_RATES[project.settings.sampleRate] ?? "48k",
-  }, [el("spine", {}, spine.map(s => s.node))]);
+  }, [el("spine", {}, spineNodes)]);
   const doc = el("fcpxml", { version: "1.10" }, [
     resources,
     el("library", {}, [el("event", { name: project.name }, [el("project", { name: `${project.name} — ${timeline.name}` }, [sequence])])]),
@@ -356,11 +414,22 @@ function markerNode(marker: Marker, start: Q, duration: Q): Node {
 
 /** Scarlet's easing as Final Cut's keyframe interpolation. A hold has no equivalent and moves evenly. */
 function ease(k: TransformKeyframe): { interp?: string; curve?: string } {
+  if (Array.isArray(k.ease)) return { interp: "ease", curve: "smooth" };
   switch (k.ease) {
-    case "easeIn": return { interp: "easeIn", curve: "smooth" };
-    case "easeOut": return { interp: "easeOut", curve: "smooth" };
-    case "easeInOut": return { interp: "ease", curve: "smooth" };
-    default: return { interp: "linear", curve: "linear" };
+    case "easeIn":
+    case "cubicIn":
+    case "expoIn":
+      return { interp: "easeIn", curve: "smooth" };
+    case "easeOut":
+    case "cubicOut":
+    case "expoOut":
+      return { interp: "easeOut", curve: "smooth" };
+    case "easeInOut":
+    case "cubicInOut":
+    case "expoInOut":
+      return { interp: "ease", curve: "smooth" };
+    default:
+      return { interp: "linear", curve: "linear" };
   }
 }
 

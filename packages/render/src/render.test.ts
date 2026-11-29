@@ -13,6 +13,7 @@ import {
   assembleSegments,
   buildFilterGraph,
   checkFfmpeg,
+  closeCaptionBrowsers,
   detectMediaKind,
   effectFilters,
   encoderArgs,
@@ -24,6 +25,7 @@ import {
   ffColor,
   ffmpegVersion,
   hashFile,
+  hasChrome,
   isImagePath,
   keyframeExpr,
   lutFileStamps,
@@ -113,6 +115,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await closeCaptionBrowsers();
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -205,22 +208,27 @@ it("exports a resized frame range with optional captions and an equally long aud
   expect(await saved(true)).not.toBe(await saved(false));
 });
 
-it.skipIf(process.platform === "win32")("says before encoding that an FFmpeg without drawtext can't draw captions, and exports without them", async () => {
+it.skipIf(process.platform === "win32")("says before encoding that an FFmpeg without drawtext can't draw captions on drawtext fallback, and exports without them (while Chrome captions succeed)", async () => {
   const { project, timeline } = fixture();
   const ffmpegPath = await ffmpegWithoutText(dir);
   const cache = path.join(dir, "no-text-cache");
   const options = { mediaRoot: dir, quality: "delivery" as const, hwaccel: "none" as const, exportHeight: 90,
     exportRange: { start: 1, end: 2 }, segmentSeconds: 1, ffmpegPath };
   const file = path.join(dir, "no-text-captions.mp4");
-  const refused = renderFullCached(project, timeline, cache, file, options);
+  const refused = renderFullCached(project, timeline, cache, file, { ...options, captionRenderer: "drawtext" });
   await expect(refused).rejects.toBeInstanceOf(ffmpeg.MissingFilterError);
   await expect(refused).rejects.toThrow(ffmpeg.missingTextFilterMessage("draw the video’s captions"));
   expect(syncFs.existsSync(file)).toBe(false);
   // Nothing was encoded before the check.
   expect(syncFs.existsSync(cache) ? await fs.readdir(cache) : []).toEqual([]);
   const plain = path.join(dir, "no-text-plain.mp4");
-  await renderFullCached(project, timeline, cache, plain, { ...options, omitCaptions: true });
+  await renderFullCached(project, timeline, cache, plain, { ...options, captionRenderer: "drawtext", omitCaptions: true });
   expect((await probeMedia(plain)).duration).toBeCloseTo(1, 1);
+  if (hasChrome()) {
+    const chromeOut = path.join(dir, "no-text-chrome-captions.mp4");
+    await renderFullCached(project, timeline, cache, chromeOut, options);
+    expect((await probeMedia(chromeOut)).duration).toBeCloseTo(1, 1);
+  }
 });
 
 describe("ffmpeg", () => {
@@ -877,7 +885,7 @@ describe("render", () => {
       const graph = await buildFilterGraph(project, timeline, { start: .5, end: 1.5 }, { mediaRoot: dir, decoder: "videotoolbox" });
       try {
         expect(graph.args.includes("-hwaccel")).toBe(accelerated);
-        expect(graph.inputs).toHaveLength(1);
+        expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-"))).toHaveLength(1);
       } finally { await graph.cleanup(); }
       const threaded = await buildFilterGraph(project, timeline, { start: .5, end: 1.5 }, { mediaRoot: dir, decoder: "videotoolbox-hevc" });
       try { expect(threaded.args.includes("-hwaccel")).toBe(codec === "hvc1"); }
@@ -1128,10 +1136,14 @@ describe("render", () => {
     const { project, timeline } = fixture();
     const graph = await buildFilterGraph(project, timeline, { start: 0.5, end: 1.5 }, { mediaRoot: dir });
     try {
-      expect(graph.inputs.length).toBe(1); // only c1 is visible in 0.5..1.5 (colour + caption are sources)
+      expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-")).length).toBe(1); // only c1 is visible in 0.5..1.5
       // ffmpeg 7+ reads the graph file with -/filter_complex; older builds (Ubuntu's 6.x) need the script flag.
       expect(graph.args.some((a) => a === "-/filter_complex" || a === "-filter_complex_script")).toBe(true);
-      expect(graph.graph).toContain("drawtext=");
+      if (hasChrome()) {
+        expect(graph.inputs.some(f => path.basename(f).startsWith("caption-"))).toBe(true);
+      } else {
+        expect(graph.graph).toContain("drawtext=");
+      }
       expect(graph.graph).toContain("overlay=");
       expect(graph.graph).toContain("fade=t=in");
       expect(graph.hasAudio).toBe(true);
@@ -1322,7 +1334,7 @@ describe("render", () => {
       const timeline = edit(track(main), track(upper), track([words], "caption"));
       const sections = planSegments(stills, timeline, 1);
       expect(sections.map(range => [Math.round(range.start * 30), Math.round(range.end * 30)])).toEqual([[0, 25], [25, 41], [41, 70], [70, 95], [95, 120]]);
-      const preview = { quality: "preview" as const, height: 64, encoder: "libx264" };
+      const preview = { quality: "preview" as const, height: 64, encoder: "libx264", captionRenderer: "drawtext" as const };
       const keys = (format: Parameters<typeof segmentKey>[3]) => sections.map(range => segmentKey(stills, timeline, range, format));
       /** What a graph reads and how it composites it, without the folders this machine keeps things in. */
       const built = async (range: { start: number; end: number }, pictureOnly: boolean) => {
@@ -1410,9 +1422,19 @@ describe("render", () => {
         "5bcb4840aab84003b0954f034141f2f68c9efa084f78d8566a7c306a0e5c8fae",
       ]);
       // The caption ends where the third section does, and is drawn up to its last frame there.
-      const captioned = await buildFilterGraph(stills, timeline, sections[2]!, { mediaRoot: dir, pictureOnly: true });
+      const captioned = await buildFilterGraph(stills, timeline, sections[2]!, { mediaRoot: dir, pictureOnly: true, captionRenderer: "drawtext" });
       try { expect(/drawtext=.*(enable='[^']*')/.exec(captioned.graph)?.[1]).toBe("enable='between(t,-0.001,0.965667)'"); }
       finally { await captioned.cleanup(); }
+      if (hasChrome()) {
+        const chromeKeys = keys({ ...preview, captionRenderer: "chrome" });
+        const legacyKeys = keys(preview);
+        // Captioned sections (0..2) get new cache keys under Chrome; uncaptioned sections (3..4) stay identical.
+        expect(chromeKeys.slice(0, 3)).not.toEqual(legacyKeys.slice(0, 3));
+        expect(chromeKeys.slice(3)).toEqual(legacyKeys.slice(3));
+        const chromeCaptioned = await buildFilterGraph(stills, timeline, sections[2]!, { mediaRoot: dir, pictureOnly: true, captionRenderer: "chrome" });
+        try { expect(chromeCaptioned.graph).toContain("enable='between(t,-0.001,0.965667)'"); }
+        finally { await chromeCaptioned.cleanup(); }
+      }
       // An older import has no rate on record. Nothing says its footage is off the project's frames, so it renders as it did too.
       for (const asset of stills.media) asset.fps = undefined;
       await unchanged();

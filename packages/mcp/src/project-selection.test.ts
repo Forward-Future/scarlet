@@ -1,0 +1,283 @@
+import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ScarletClient, Task, type ProjectSummary } from "@scarlet/shared";
+import { createProject, emptyTimeline, makeMediaClip, type Project, type Timeline, type Transcript } from "@scarlet/timeline";
+import { pickLatestProject, resolveProjectSelection, sortProjectsNewestFirst } from "./project-selection.js";
+import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
+
+function textOf(r: CallToolResult): string {
+  return r.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map(c => c.text).join("\n");
+}
+
+interface StoredProject {
+  project: Project;
+  timeline: Timeline;
+  transcripts: Record<string, Transcript>;
+}
+
+function makeProject(id: string, name: string, updatedAt: string, opts: { archived?: boolean; mediaId?: string; transcriptWord?: string } = {}): StoredProject {
+  const project = createProject(name, { fps: 30 });
+  project.id = id;
+  project.createdAt = updatedAt;
+  project.updatedAt = updatedAt;
+  project.archived = opts.archived ?? false;
+  project.head = `v_${id}`;
+  const mediaId = opts.mediaId ?? `m_${id}`;
+  project.media = [
+    { id: mediaId, kind: "video", name: `${name}.mp4`, path: `${name}.mp4`, duration: 10, fps: 30, width: 1920, height: 1080, hasAudio: true, transcriptId: `tr_${id}` },
+  ];
+  const timeline = emptyTimeline(id);
+  timeline.version = `v_${id}`;
+  timeline.tracks[0]!.clips = [makeMediaClip(mediaId, 0, 10, 0)];
+  const transcripts: Record<string, Transcript> = {
+    [mediaId]: {
+      id: `tr_${id}`,
+      projectId: id,
+      mediaId,
+      segments: [{ id: "s1", text: opts.transcriptWord ?? name, start: 0.2, end: 0.8, words: [{ text: opts.transcriptWord ?? name, start: 0.2, end: 0.8 }] }],
+    },
+  };
+  return { project, timeline, transcripts };
+}
+
+function createMultiProjectApi(initial: StoredProject[]) {
+  const projects = new Map<string, StoredProject>(initial.map(entry => [entry.project.id, entry]));
+
+  const summaryOf = ({ project }: StoredProject): ProjectSummary => ({
+    id: project.id,
+    name: project.name,
+    settings: project.settings,
+    head: project.head,
+    archived: project.archived,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    mediaCount: project.media.length,
+    pendingChanges: 0,
+    openNotes: 0,
+    duration: 10,
+  });
+
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace(/^\/api/, "");
+    if (path === "/projects") {
+      return Response.json({ projects: [...projects.values()].map(summaryOf) });
+    }
+    const workspaceMatch = /^\/projects\/([^/]+)$/.exec(path);
+    if (workspaceMatch) {
+      const entry = projects.get(workspaceMatch[1]!);
+      if (!entry) return Response.json({ error: { code: "not_found", message: "project not found" } }, { status: 404 });
+      return Response.json({ project: entry.project, timeline: entry.timeline });
+    }
+    const timelineMatch = /^\/projects\/([^/]+)\/timeline$/.exec(path);
+    if (timelineMatch) {
+      const entry = projects.get(timelineMatch[1]!);
+      if (!entry) return Response.json({ error: { code: "not_found", message: "project not found" } }, { status: 404 });
+      return Response.json({ timeline: entry.timeline });
+    }
+    const transcriptMatch = /^\/projects\/([^/]+)\/media\/([^/]+)\/transcript$/.exec(path);
+    if (transcriptMatch) {
+      const entry = projects.get(transcriptMatch[1]!);
+      const tr = entry?.transcripts[transcriptMatch[2]!];
+      if (!tr) return Response.json({ error: { code: "not_found", message: "transcript not found" } }, { status: 404 });
+      return Response.json(tr);
+    }
+    if (/^\/projects\/[^/]+\/media\/[^/]+\/other-input$/.test(path)) {
+      return Response.json({ available: false, words: [], gaps: [] });
+    }
+    return Response.json({ error: { code: "not_found", message: `no route for ${path}` } }, { status: 404 });
+  };
+
+  const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch: fetchImpl });
+  return { api, projects, fetchImpl };
+}
+
+async function connect(api: ScarletClient, ctx: Partial<ScarletMcpContext> = {}) {
+  const server = createScarletMcpServer(api, {
+    author: { type: "agent", name: "antigravity" },
+    ...ctx,
+  });
+  const client = new Client({ name: "test-client", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  await client.connect(b);
+  return { client, close: async () => { await client.close(); await server.close(); } };
+}
+
+describe("project-selection helpers", () => {
+  const summary = (id: string, name: string, updatedAt: string, archived = false): ProjectSummary => ({
+    id, name, updatedAt, createdAt: updatedAt, archived,
+    settings: { fps: 30, width: 1920, height: 1080, aspect: "16:9", background: "#000000" },
+    head: null, mediaCount: 0, pendingChanges: 0, openNotes: 0,
+  });
+
+  it("picks the most recently updated non-archived project, falling back to archived only when all are archived", () => {
+    const old = summary("prj_1", "Old", "2026-11-20T10:00:00.000Z");
+    const newest = summary("prj_2", "Newest", "2026-11-28T10:00:00.000Z");
+    const archivedNewer = summary("prj_3", "Archived", "2026-11-29T10:00:00.000Z", true);
+
+    expect(sortProjectsNewestFirst([old, newest, archivedNewer]).map(p => p.id)).toEqual(["prj_3", "prj_2", "prj_1"]);
+    expect(pickLatestProject([old, newest, archivedNewer])?.id).toBe("prj_2");
+    expect(pickLatestProject([archivedNewer])?.id).toBe("prj_3");
+    expect(pickLatestProject([])).toBeUndefined();
+  });
+
+  it("resolves latest, id, exact name, case-insensitive name, and rejects ambiguity or missing targets", () => {
+    const p1 = summary("prj_1", "Demo", "2026-11-27T10:00:00.000Z");
+    const p2 = summary("prj_2", "Launch Cut", "2026-11-28T10:00:00.000Z");
+    const dup = summary("prj_3", "Demo", "2026-11-26T10:00:00.000Z");
+
+    expect(resolveProjectSelection([p1, p2])).toEqual({ project: p2, followLatest: true });
+    expect(resolveProjectSelection([p1, p2], "latest")).toEqual({ project: p2, followLatest: true });
+    expect(resolveProjectSelection([p1, p2], "prj_1")).toEqual({ project: p1, followLatest: false });
+    expect(resolveProjectSelection([p1, p2], "Launch Cut")).toEqual({ project: p2, followLatest: false });
+    expect(resolveProjectSelection([p1, p2], "launch cut")).toEqual({ project: p2, followLatest: false });
+    expect(() => resolveProjectSelection([p1, p2, dup], "Demo")).toThrow(/Multiple projects are named "Demo"/);
+    expect(() => resolveProjectSelection([p1, p2], "prj_nope")).toThrow(/was not found/);
+    expect(() => resolveProjectSelection([])).toThrow(/No projects found/);
+  });
+});
+
+describe("multi-project MCP server", () => {
+  it("refuses project switching on task-scoped sessions and requires projectId when switching is off", () => {
+    const { api } = createMultiProjectApi([makeProject("prj_1", "Past", "2026-11-26T10:00:00.000Z")]);
+    const task = Task.parse({
+      id: "tsk_1", state: "running", projectId: "prj_1", kind: "edit", agent: "gemini",
+      instruction: "Trim pauses", context: {}, createdBy: { type: "human", name: "Editor" },
+    });
+    expect(() => createScarletMcpServer(api, {
+      projectId: "prj_1", taskId: task.id, task, allowProjectSwitch: true, author: { type: "agent", name: "gemini" },
+    })).toThrow("Task-scoped MCP sessions cannot switch projects.");
+    expect(() => createScarletMcpServer(api, {
+      projectId: "latest", author: { type: "agent", name: "antigravity" },
+    })).toThrow("projectId is required unless project switching is enabled.");
+  });
+
+  it("automatically follows newly created projects on project_get and isolates per-project caches", async () => {
+    const { api, projects } = createMultiProjectApi([
+      makeProject("prj_old", "Past Video", "2026-11-26T10:00:00.000Z", { mediaId: "m_shared", transcriptWord: "pastword" }),
+    ]);
+    const session = await connect(api, { allowProjectSwitch: true, followLatest: true });
+    try {
+      const first = JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(first).toMatchObject({ id: "prj_old", name: "Past Video" });
+      expect(first).not.toHaveProperty("switchedFrom");
+
+      // Read transcript on old project to populate transcript caches.
+      const trOld = textOf(await session.client.callTool({ name: "transcript_get", arguments: { mediaId: "m_shared" } }) as CallToolResult);
+      expect(trOld).toContain("pastword");
+
+      // A newer project is created while this MCP server stays running (and even shares the same mediaId).
+      projects.set("prj_new", makeProject("prj_new", "Latest Video", "2026-11-28T12:00:00.000Z", { mediaId: "m_shared", transcriptWord: "latestword" }));
+
+      // Calling project_get automatically switches to the newer project and resets caches.
+      const second = JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(second).toMatchObject({
+        id: "prj_new",
+        name: "Latest Video",
+        switchedFrom: { id: "prj_old" },
+      });
+
+      const tlNew = JSON.parse(textOf(await session.client.callTool({ name: "timeline_get", arguments: { format: "full" } }) as CallToolResult));
+      expect(tlNew.version).toBe("v_prj_new");
+
+      // Transcript read must come from prj_new, never from prj_old's cache!
+      const trNew = textOf(await session.client.callTool({ name: "transcript_get", arguments: { mediaId: "m_shared" } }) as CallToolResult);
+      expect(trNew).toContain("latestword");
+      expect(trNew).not.toContain("pastword");
+
+      // Another newer project appears mid-edit: timeline_get stays on prj_new until project_get or project_select runs.
+      projects.set("prj_third", makeProject("prj_third", "Third Video", "2026-11-28T13:00:00.000Z"));
+      const tlMidEdit = JSON.parse(textOf(await session.client.callTool({ name: "timeline_get", arguments: { format: "full" } }) as CallToolResult));
+      expect(tlMidEdit.version).toBe("v_prj_new");
+      const third = JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(third).toMatchObject({ id: "prj_third", name: "Third Video", switchedFrom: { id: "prj_new" } });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("starts cleanly with zero projects and lazily resolves when the first project is created", async () => {
+    const { api, projects } = createMultiProjectApi([]);
+    const session = await connect(api, { allowProjectSwitch: true, followLatest: true });
+    try {
+      const empty = await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult;
+      expect(empty.isError).toBe(true);
+      expect(textOf(empty)).toContain("No projects found in Scarlet");
+
+      projects.set("prj_first", makeProject("prj_first", "First Project", "2026-11-28T15:00:00.000Z"));
+      const tl = JSON.parse(textOf(await session.client.callTool({ name: "timeline_get", arguments: { format: "full" } }) as CallToolResult));
+      expect(tl.version).toBe("v_prj_first");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("alerts pinned standalone sessions when a newer project exists and lets project_list/project_select switch", async () => {
+    const { api, projects } = createMultiProjectApi([
+      makeProject("prj_old", "Past Project", "2026-11-25T10:00:00.000Z"),
+      makeProject("prj_new", "Latest Project", "2026-11-28T10:00:00.000Z"),
+      makeProject("prj_arch", "Archived Project", "2026-11-29T10:00:00.000Z", { archived: true }),
+    ]);
+    // Mirrors an external MCP client (like Antigravity) whose config still passes --project prj_old.
+    const session = await connect(api, { projectId: "prj_old", allowProjectSwitch: true, followLatest: false });
+    try {
+      const pinned = JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(pinned).toMatchObject({
+        id: "prj_old",
+        name: "Past Project",
+        newerProject: { id: "prj_new", name: "Latest Project" },
+      });
+      expect(pinned.newerProject.note).toContain("project_select");
+
+      const listed = JSON.parse(textOf(await session.client.callTool({ name: "project_list", arguments: {} }) as CallToolResult));
+      expect(listed).toMatchObject({
+        currentProjectId: "prj_old",
+        followLatest: false,
+        latestProjectId: "prj_new",
+      });
+      expect(listed.projects.map((p: { id: string }) => p.id)).toEqual(["prj_new", "prj_old"]);
+
+      const withArchived = JSON.parse(textOf(await session.client.callTool({ name: "project_list", arguments: { includeArchived: true } }) as CallToolResult));
+      expect(withArchived.projects.map((p: { id: string }) => p.id)).toEqual(["prj_arch", "prj_new", "prj_old"]);
+
+      // Switch to latest project and resume following latest.
+      const switched = JSON.parse(textOf(await session.client.callTool({ name: "project_select", arguments: { projectId: "latest" } }) as CallToolResult));
+      expect(switched).toMatchObject({
+        id: "prj_new",
+        name: "Latest Project",
+        switched: true,
+        previousProjectId: "prj_old",
+        followLatest: true,
+      });
+
+      // Pin back by name, then delete that project: project_get explains how to switch.
+      const back = JSON.parse(textOf(await session.client.callTool({ name: "project_select", arguments: { projectId: "Past Project" } }) as CallToolResult));
+      expect(back).toMatchObject({ id: "prj_old", switched: true, followLatest: false });
+
+      projects.delete("prj_old");
+      const missing = await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult;
+      expect(missing.isError).toBe(true);
+      expect(textOf(missing)).toContain("prj_new");
+      expect(textOf(missing)).toContain("project_select");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("exposes project_list and project_select directly even under briefTools harnesses (Gemini/Antigravity)", async () => {
+    const { api } = createMultiProjectApi([makeProject("prj_1", "Latest", "2026-11-28T10:00:00.000Z")]);
+    const session = await connect(api, { agent: "gemini", allowProjectSwitch: true, followLatest: true });
+    try {
+      const { tools } = await session.client.listTools();
+      const names = tools.map(t => t.name);
+      expect(names).toEqual(expect.arrayContaining(["project_list", "project_select", "project_get"]));
+      expect(tools.find(t => t.name === "project_list")?.annotations?.readOnlyHint).toBe(true);
+      expect(tools.find(t => t.name === "project_select")?.annotations?.readOnlyHint).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+});

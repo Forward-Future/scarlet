@@ -21,13 +21,14 @@ import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { measuredLoudness, type Loudness } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { transitionPackFileMap } from "../services/transitions.js";
 
 /** Index visible clip intervals once so one still stats only the files that can contribute to its pixels. */
 function frameSources(timeline: Timeline) {
   const clips = timeline.tracks.filter(track => track.kind === "video" && !track.hidden)
     .flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.enabled ? [{
       start: clip.timelineIn, end: clipEnd(clip), mediaId: clip.mediaId,
-      luts: clip.effects.flatMap(effect => {
+      luts: [...clip.effects, ...(track.effects ?? [])].flatMap(effect => {
         const file = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
         return effect.enabled && effect.type === "lut" && typeof file === "string" ? [file] : [];
       }),
@@ -173,6 +174,7 @@ export function renderRoutes(ctx: Ctx) {
       const root = ctx.paths.media(project.id);
       const lutRoots = [ctx.paths.styleGuidesLibrary];
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
+      const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
       const pictures = previewPictures(root, { signal });
       let usedProxy = false;
       const accel = ctx.settings().render.hwaccel;
@@ -183,6 +185,8 @@ export function renderRoutes(ctx: Ctx) {
           decoder,
           lutRoots,
           fontDirs,
+          chromePath,
+          transitionPacks: transitionPackFileMap(ctx),
           pictureSource: async (asset, ...args) => {
             const picture = await pictures(asset, ...args);
             if (picture) usedProxy = true;
@@ -192,7 +196,7 @@ export function renderRoutes(ctx: Ctx) {
       } catch (error) {
         if ((!usedProxy && !decoder) || signal.aborted) throw error;
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs });
+        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
       }
     }, sameFormat ? `"${key}"` : undefined);
   });

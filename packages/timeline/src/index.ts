@@ -1,10 +1,12 @@
 export * from "./color.js";
+export * from "./easing.js";
 export * from "./schemaBase.js";
 export * from "./mediaSchema.js";
 export * from "./timelineSchema.js";
 export * from "./projectSchema.js";
 export * from "./changeSchema.js";
 export * from "./time.js";
+export * from "./speedRamp.js";
 export { firstIndex, firstIndexBy, intervalCandidates } from "./intervals.js";
 export * from "./ids.js";
 export * from "./ops.js";
@@ -30,3 +32,4 @@ export * from "./handoff.js";
 export * from "./fcpxml.js";
 export * from "./splitJoin.js";
 export * from "./multicam.js";
+export * from "./ass.js";

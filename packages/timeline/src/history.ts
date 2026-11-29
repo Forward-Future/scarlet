@@ -44,7 +44,7 @@ function conflict(field: string): never {
 function mergeFields<T extends object>(base: T, next: T, onto: T, field: string, exclude: string[] = []): T {
   const result = { ...onto };
   const changed = Object.keys({ ...base, ...next }).filter(k => !exclude.includes(k) && !equal(base[k as keyof T], next[k as keyof T]));
-  const groups = [["text", "words"], ["transform", "keyframes"], ["time", "end"]];
+  const groups = [["text", "words"], ["transform", "keyframes", "mask"], ["time", "end"]];
   for (const k of changed) {
     const coupled = groups.find(g => g.includes(k)) ?? [k];
     if (coupled.some(key => !equal(base[key as keyof T], onto[key as keyof T]))) conflict(field + "." + k);
