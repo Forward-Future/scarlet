@@ -412,8 +412,10 @@ mod tests {
         let translocated = Path::new("/private/var/folders/x/AppTranslocation/ABC/d/Scarlet.app/Contents/MacOS/scarlet-desktop");
         let mounted = Path::new("/Volumes/Scarlet/Scarlet.app/Contents/MacOS/scarlet-desktop");
         let installed = Path::new("/Applications/Scarlet.app/Contents/MacOS/scarlet-desktop");
-        assert_eq!(cannot_update_in_place(translocated).is_some(), cfg!(target_os = "macos"));
-        assert_eq!(cannot_update_in_place(mounted).is_some(), cfg!(target_os = "macos"));
+        // On Ubuntu only the package's own copy updates itself, so a copy anywhere else, these included, can't.
+        let elsewhere = cfg!(target_os = "macos") || cfg!(target_os = "linux");
+        assert_eq!(cannot_update_in_place(translocated).is_some(), elsewhere);
+        assert_eq!(cannot_update_in_place(mounted).is_some(), elsewhere);
         if !cfg!(target_os = "linux") {
             assert!(cannot_update_in_place(installed).is_none());
             assert!(cannot_update_in_place(Path::new(r"C:\Users\me\AppData\Local\Scarlet\scarlet-desktop.exe")).is_none());

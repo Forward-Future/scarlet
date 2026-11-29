@@ -175,6 +175,7 @@ function makeHost(srv: Srv, runner: RunAgentFn, wsUrl?: string, options: Partial
   return { host, saved, client };
 }
 
+// Three runs, each making its task folder owner-only: on Windows that goes through icacls and takes seconds.
 it("records the engine's resulting state and a question that no longer pauses the task", async () => {
   const startedAt = "2026-11-16T16:45:00.000Z";
   const claimed = { ...task, state: "claimed" as const, startedAt };
@@ -207,7 +208,7 @@ it("records the engine's resulting state and a question that no longer pauses th
   expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^task ${task.id}: \\w+ ended \\(exit code none\\) after \\d+m?s; 0 tool calls, 0 errors$`)));
   expect(requests.filter(path => path.endsWith("/complete"))).toHaveLength(2);
   expect(lines.join("\n")).not.toContain("Private");
-});
+}, 30_000);
 
 it("stays stopped when it is stopped while it is still starting", async () => {
   const sent: string[] = [];
