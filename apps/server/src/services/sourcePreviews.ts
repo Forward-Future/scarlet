@@ -275,7 +275,9 @@ class SourcePreviews {
 /** One per engine, so imports, cut previews and the media routes join the same encodes. */
 export const sourcePreviews = new SourcePreviews();
 
-const proxyQueue = new WeakMap<Ctx, { queued: Set<string>; tail: Promise<void> }>();
+/** The videos waiting for a full preview copy, in the order they are made, one at a time, and the one being made. */
+type ProxyQueue = { queued: Set<string>; waiting: string[]; worker?: Promise<void> };
+const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
 // The window polls every cache's status, so a status that can't be read is logged once a minute, not once a poll.
 const statusFailures = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
@@ -302,7 +304,7 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
 function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
   if (ctx.shutdown.aborted) return;
   let queue = proxyQueue.get(ctx);
-  if (!queue) proxyQueue.set(ctx, queue = { queued: new Set(), tail: Promise.resolve() });
+  if (!queue) proxyQueue.set(ctx, queue = { queued: new Set(), waiting: [] });
   const q = queue;
   const pending = [...new Set(mediaIds)].filter(id => !q.queued.has(id));
   if (!pending.length) return;
@@ -313,20 +315,49 @@ function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
   for (const id of pending) {
     if (registered.has(id)) ctx.log(`[media] proxy_queued media=${logId(id)}`);
     q.queued.add(id);
-    q.tail = q.tail.then(async () => {
+    q.waiting.push(id);
+  }
+  makeProxiesInTurn(ctx, q);
+}
+
+/** Make the waiting copies one after another, front of the line first, until none is left. */
+function makeProxiesInTurn(ctx: Ctx, q: ProxyQueue): void {
+  if (q.worker) return;
+  q.worker = (async () => {
+    for (let id = q.waiting.shift(); id !== undefined; id = q.waiting.shift()) {
       try {
         // Nothing to cache after all, so nothing is left waiting.
         // A source proxy speeds later previews. Nobody waits for it, so it yields to the editor's playback.
-        if (!(await editorFirst.run(() => true, () => cacheInTurn(ctx, id)))) ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid IS NULL").run(id);
+        if (!(await editorFirst.run(() => true, () => cacheInTurn(ctx, id!)))) ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid IS NULL").run(id);
       } catch (error) {
         if (!ctx.shutdown.aborted) ctx.log(`[media] ${id} couldn’t prepare its source proxy: ${error}`);
       } finally {
         q.queued.delete(id);
       }
-    });
-    // This promise may wait on another project. The encoder tracks its own project once it starts.
-    void ctx.track(q.tail);
-  }
+    }
+  })().finally(() => {
+    q.worker = undefined;
+    // A video that joined as the last turn ended still has its turn.
+    if (q.waiting.length) makeProxiesInTurn(ctx, q);
+  });
+  // This promise may wait on another project. The encoder tracks its own project once it starts.
+  void ctx.track(q.worker);
+}
+
+/**
+ * Scarlet is reading this video's pictures from its original because its copy isn't made yet: its copy is made next.
+ * On 2026-11-29 an editor imported about 50 camera files, and their copies were made one at a time in the order they
+ * came in. A pass read four kinds of pictures (picture cuts, screen text, motion, edges) of a 17-minute 4K recording
+ * from its original, each decode on its own, for hours, while that recording's copy waited behind dozens of others and
+ * was never made. `kind` says what was read, for the log.
+ */
+export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string): void {
+  const q = proxyQueue.get(ctx);
+  const ahead = q?.waiting.indexOf(mediaId) ?? -1;
+  if (!q || ahead <= 0) return;
+  q.waiting.splice(ahead, 1);
+  q.waiting.unshift(mediaId);
+  ctx.log(`[media] proxy_moved_up media=${logId(mediaId)} kind=${kind} ahead=${ahead}`);
 }
 
 /** One queued video's turn. False when it isn't a video Scarlet can cache, so its request can go. */

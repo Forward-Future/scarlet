@@ -14,6 +14,7 @@ import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js"
 import { clip, throttledPerCtx } from "../logText.js";
 import { machineBusy, pictureDecoder, pictureLane } from "./pictureWork.js";
 import { previewCopyByTime } from "./previewPictures.js";
+import { wantSourceProxy } from "./sourcePreviews.js";
 
 const copyFailures = throttledPerCtx();
 
@@ -234,6 +235,8 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
     if (!signal.aborted) copyFailures(ctx)(`${name}\0${media.id}`, `[${name}] ${media.id}: its preview copy couldn’t be looked up, the original is read: ${clip(errorMessage(error))}`);
     return undefined;
   }) : undefined;
+  // Read from the original this time: the recording's copy is made next, so its later windows read that.
+  if (frames.fromCopy && !copy && !signal.aborted) wantSourceProxy(ctx, media.id, name);
   // CUDA shrinks each frame on the GPU before it comes back to memory. VideoToolbox hands back every 4K frame whole:
   // ten seconds of a 4K recording took 2.6 s that way and 0.5 s on the CPU (M-series, 2026-11-13), so it decodes an
   // original only while the machine is too busy to give the CPU's decoder its cores.
