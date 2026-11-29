@@ -145,6 +145,8 @@ const FEATURES = [
 
   ["POST", "/transitions/import", "transition.import"],
   ["DELETE", "/transitions/:packId", "transition.delete"],
+  ["POST", "/luts/import", "lut.import"],
+  ["DELETE", "/luts/:lutId", "lut.delete"],
 
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],

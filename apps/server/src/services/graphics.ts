@@ -327,7 +327,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
           const at = checkAt + t;
           const range = { start: at, end: at + 1 / project.settings.fps };
           const root = ctx.paths.media(project.id);
-          const lutRoots = [ctx.paths.styleGuidesLibrary];
+          const lutRoots = ctx.paths.lutRoots;
           const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
           background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
             .catch((error: unknown) => {

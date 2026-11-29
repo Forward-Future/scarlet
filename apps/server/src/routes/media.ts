@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveMediaFileAsync } from "@scarlet/render";
+import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -633,10 +633,12 @@ export function mediaRoutes(ctx: Ctx) {
     }))?.color;
     const hdr = color?.hdr;
     const log = still ? undefined : logConversionOf(color);
-    // A LUT of the project's drawn on the frame, to see a look before it goes on the clips. Its name says its contents.
+    // A LUT drawn on the frame, to see a look before it goes on the clips: the project's own, or one the editor saved
+    // for every project. Its name says its contents.
     const lutName = c.req.query("lut");
-    const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName) : undefined;
-    if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's, as lut_create or asset_add gave it.");
+    const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName)
+      ?? resolveLutFile(lutName, ctx.paths.media(media.projectId), ctx.paths.lutRoots) : undefined;
+    if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, w, preview, area, !!grid, hdr,
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
     const frame = async (demand: AbortSignal) => {

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
-import type { TransitionPack } from "@scarlet/shared";
+import { isLutFileName, type SavedLut, type TransitionPack } from "@scarlet/shared";
 import { api, errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
 import { useFileDropTarget } from "../../lib/uiHooks";
+import { lutMention, useLutsStore } from "../../stores/luts";
 import { useProjectStore } from "../../stores/project";
 import { insertInDraft, useUiStore } from "../../stores/ui";
 import { interactiveFrameUrl } from "./thumbs";
 import { ConfirmDialog, Icon } from "../ui/primitives";
 
-type Filter = "all" | TransitionCategory | "packs";
+type Filter = "all" | TransitionCategory | "packs" | "luts";
 
 const MODE_LABEL: Record<TransitionPack["mode"], string> = {
   alpha: "Alpha",
@@ -22,7 +23,8 @@ const formatSec = (d: number) => `${Math.round(d * 10) / 10} s`;
 /**
  * Transitions popover: opens under the chat header from `⋯ → Transitions` (same floating card pattern as Learnings).
  * Hover any tile to preview the transition live on the current project's footage; click to insert it into the message
- * box; drop or click Import to add global custom video transition packs (.mov, .mp4, .webm).
+ * box; drop or click Import to add global custom video transition packs (.mov, .mp4, .webm), or LUTs (.cube, .3dl),
+ * which are saved for every project beside them, shown on the project's own footage, and named in a message with a click.
  */
 export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const media = useProjectStore(s => s.current?.media);
@@ -34,8 +36,13 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const [error, setError] = useState("");
   // The pack the editor pressed × on, until they say whether it goes: every project shares it.
   const [removing, setRemoving] = useState<TransitionPack>();
+  const [removingLut, setRemovingLut] = useState<SavedLut>();
   const asking = useRef(false);
-  asking.current = !!removing;
+  asking.current = !!removing || !!removingLut;
+  const luts = useLutsStore(s => s.luts);
+  const lutStatus = useLutsStore(s => s.status);
+  const loadLuts = useLutsStore(s => s.load);
+  useEffect(() => { if (lutStatus === "idle") void loadLuts(); }, [lutStatus, loadLuts]);
   // The desktop app hands a dropped file to the drop zone under the pointer, by its path: the panel is one, so a
   // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
   const { over: dragging, dropProps } = useFileDropTarget(
@@ -83,9 +90,9 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   }, []);
 
   // Pull two distinct frames from the project's actual footage so previews show the editor's own video.
-  const frames = useMemo(() => {
+  const frames = useMemo((): { a?: string; b?: string; look?: { mediaId: string; t: number } } => {
     const videos = (media ?? []).filter(m => m.kind === "video" && (m.duration ?? 0) > 0);
-    if (!videos.length) return { a: undefined as string | undefined, b: undefined as string | undefined };
+    if (!videos.length) return {};
     const mediaById = new Map(videos.map(v => [v.id, v]));
     const vTrack = timeline?.tracks.find(t => t.kind === "video");
     const clips = (vTrack?.clips ?? []).filter(c => c.kind === "media" && mediaById.has(c.mediaId));
@@ -98,6 +105,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
         return {
           a: interactiveFrameUrl(api.frameUrl(c1.mediaId, t1, 320)),
           b: interactiveFrameUrl(api.frameUrl(c2.mediaId, t2, 320)),
+          look: { mediaId: c1.mediaId, t: t1 },
         };
       }
     }
@@ -107,6 +115,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       return {
         a: interactiveFrameUrl(api.frameUrl(v1.id, Math.min(3, (v1.duration ?? 4) * 0.25), 320)),
         b: interactiveFrameUrl(api.frameUrl(v2.id, Math.min(3, (v2.duration ?? 4) * 0.35), 320)),
+        look: { mediaId: v1.id, t: Math.min(3, (v1.duration ?? 4) * 0.25) },
       };
     }
     const v = videos[0]!;
@@ -114,6 +123,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     return {
       a: interactiveFrameUrl(api.frameUrl(v.id, d * 0.16, 320)),
       b: interactiveFrameUrl(api.frameUrl(v.id, d * 0.72, 320)),
+      look: { mediaId: v.id, t: d * 0.16 },
     };
   }, [media, timeline]);
 
@@ -139,7 +149,16 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     onClose();
   }
 
-  /** A file the editor picked or dropped: its bytes, or in the desktop app where it is on disk. */
+  /** The editor picked a saved LUT: the message names it, as picking one from the / list does. */
+  function pickLut(lut: SavedLut) {
+    const ui = useUiStore.getState();
+    if (ui.agentDraft.trim()) insertInDraft(lutMention(lut));
+    else ui.setAgentDraft(`Use the ${lutMention(lut)} `);
+    ui.focusComposer();
+    onClose();
+  }
+
+  /** A file the editor picked or dropped: its bytes, or in the desktop app where it is on disk. A LUT is saved as one. */
   async function importFiles(files: FileList | (File | { path: string })[]) {
     const list = [...files];
     if (!list.length) return;
@@ -147,6 +166,11 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     setError("");
     try {
       for (const file of list) {
+        if (isLutFileName("path" in file ? file.path : file.name)) {
+          await useLutsStore.getState().add(file);
+          if (filter !== "all") setFilter("luts");
+          continue;
+        }
         const { pack } = await api.importTransitionPack(file);
         // Listed as it lands: a file after it that fails leaves this one saved on the engine.
         setPacks(prev => [pack, ...prev.filter(p => p.id !== pack.id)]);
@@ -173,6 +197,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   }, [filter]);
 
   const showPacks = filter === "all" || filter === "packs";
+  const showLuts = filter === "all" || filter === "luts";
 
   const tabs: { id: Filter; label: string }[] = [
     { id: "all", label: "All" },
@@ -180,6 +205,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     { id: "smooth", label: "Smooth" },
     { id: "light", label: "Light" },
     { id: "packs", label: packs.length ? `Packs ${packs.length}` : "Packs" },
+    { id: "luts", label: luts.length ? `LUTs ${luts.length}` : "LUTs" },
   ];
 
   return (
@@ -198,7 +224,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
             type="button"
             className="tx-import-btn"
             disabled={importing}
-            title="Import custom video transitions (.mov, .mp4, .webm)"
+            title="Import custom video transitions (.mov, .mp4, .webm) or LUTs (.cube, .3dl)"
             onClick={() => fileInput.current?.click()}
           >
             <Icon name="plus" size={11} />
@@ -217,7 +243,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
         <input
           ref={fileInput}
           type="file"
-          accept=".mov,.mp4,.m4v,.webm,.mkv,video/*"
+          accept=".mov,.mp4,.m4v,.webm,.mkv,video/*,.cube,.3dl"
           multiple
           hidden
           onChange={e => { if (e.target.files?.length) void importFiles(e.target.files); }}
@@ -270,6 +296,36 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
           </div>
         )}
 
+        {showLuts && luts.length > 0 && (
+          <div className="tx-section">
+            {filter === "all" && <div className="tx-section-label">LUTs</div>}
+            <div className="tx-grid">
+              {luts.map(lut => (
+                <LutTile
+                  key={lut.id}
+                  lut={lut}
+                  frame={frames.look && !brokenFrames ? interactiveFrameUrl(api.frameUrl(frames.look.mediaId, frames.look.t, 320, lut.path)) : undefined}
+                  onPick={() => pickLut(lut)}
+                  onDelete={() => setRemovingLut(lut)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {filter === "luts" && lutStatus !== "loading" && luts.length === 0 && (
+          <div className="tx-empty">
+            <p className="tx-empty-title">No LUTs yet.</p>
+            <p className="tx-empty-copy">
+              Drop or import a .cube or .3dl file: a camera's conversion or a colour look. Every project can use it.
+            </p>
+            <button type="button" className="tx-import-btn" disabled={importing} onClick={() => fileInput.current?.click()}>
+              <Icon name="plus" size={11} />
+              Import LUT
+            </button>
+          </div>
+        )}
+
         {builtins.length > 0 && (
           <div className="tx-section">
             {filter === "all" && packs.length > 0 && <div className="tx-section-label">Built-in</div>}
@@ -299,6 +355,41 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
         confirmLabel="Delete"
         danger
       />
+      <ConfirmDialog
+        open={!!removingLut}
+        onClose={() => setRemovingLut(undefined)}
+        onConfirm={async () => { setError(""); await useLutsStore.getState().remove(removingLut!.id); }}
+        title={`Delete “${removingLut?.name ?? ""}”?`}
+        body="Every project shares this LUT. A clip that uses it plays without it from then on."
+        confirmLabel="Delete"
+        danger
+      />
+    </div>
+  );
+}
+
+/** A saved LUT, on a frame of the project's own footage with the LUT drawn on it. */
+function LutTile({ lut, frame, onPick, onDelete }: { lut: SavedLut; frame?: string; onPick(): void; onDelete(): void }) {
+  return (
+    <div className="tx-pack-wrap">
+      <button type="button" className="tx-tile" data-tx="lut" title={`${lut.name} (${lut.fileName})`} onClick={onPick}>
+        <span className="tx-stage tx-stage-pack" aria-hidden="true">
+          {frame ? <img className="tx-video" src={frame} alt="" draggable={false} /> : <span className="tx-fallback tx-fallback-a" />}
+          <span className="tx-mode-badge">LUT</span>
+        </span>
+        <span className="tx-meta">
+          <span className="tx-name">{lut.name}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="tx-pack-del"
+        aria-label={`Remove ${lut.name}`}
+        title={`Remove ${lut.name}`}
+        onClick={e => { e.stopPropagation(); onDelete(); }}
+      >
+        <Icon name="x" size={10} />
+      </button>
     </div>
   );
 }

@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import type { StyleGuideRecord } from "@scarlet/shared";
+import type { SavedLut, StyleGuideRecord } from "@scarlet/shared";
 import type { MessageTimestamp } from "../../lib/messageTimestamps";
 import { errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
+import { lutMention, useLutsStore } from "../../stores/luts";
 import { skillCommands, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { styleGuideCommands, useStyleGuidesStore } from "../../stores/styleGuides";
 import { Icon } from "../ui/primitives";
@@ -26,7 +27,8 @@ interface Props {
 }
 
 /**
- * The message box's text, with the list that opens over it as the editor types: `/` lists the editing skills. What
+ * The message box's text, with the list that opens over it as the editor types: `/` lists the editing skills and,
+ * under them, the LUTs the editor saved, which go into the message by name. What
  * follows the sign filters the list, ↑ ↓ light a row, Enter or Tab puts its name in the box and Esc puts the list away.
  */
 export function SkillCommandInput({ inputRef, value, skills, id, placeholder, timestamps, onTimestamp, onChange, onSubmit, plain, disabled, ariaLabel }: Props) {
@@ -43,6 +45,9 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   const styleGuides = useStyleGuidesStore(s => s.styleGuides);
   const styleStatus = useStyleGuidesStore(s => s.status);
   const loadStyleGuides = useStyleGuidesStore(s => s.load);
+  const luts = useLutsStore(s => s.luts);
+  const lutStatus = useLutsStore(s => s.status);
+  const loadLuts = useLutsStore(s => s.load);
 
   const skillToken = caret === null || plain ? undefined : skillCommands(value).find(t => t.start < caret && caret <= t.end);
   const styleToken = caret === null || plain || skillToken ? undefined : styleGuideCommands(value).find(t => t.start < caret && caret <= t.end);
@@ -67,9 +72,12 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
     ? styleGuides.filter(g => g.name.includes(query) || g.description.toLowerCase().includes(query))
       .sort((a, b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) || Number(b.isDefault) - Number(a.isDefault))
     : [];
-  const matchCount = mode === "style" ? styleMatches.length : skillMatches.length;
+  // Saved LUTs sit under the skills in the same list: typing after / filters both, and the rows are stepped as one.
+  const lutMatches = open && mode === "skill" ? luts.filter(l => l.name.toLowerCase().includes(query)) : [];
+  const matchCount = mode === "style" ? styleMatches.length : skillMatches.length + lutMatches.length;
   const activeIndex = list.activeIndex(matchCount);
   const activeSkill: SkillCommand | undefined = mode === "skill" ? skillMatches[activeIndex] : undefined;
+  const activeLut: SavedLut | undefined = mode === "skill" ? lutMatches[activeIndex - skillMatches.length] : undefined;
   const activeStyle: StyleGuideRecord | undefined = mode === "style" ? styleMatches[activeIndex] : undefined;
   const activeName = activeStyle?.name ?? activeSkill?.name;
   // When no style guides exist yet and the editor types bare "@", pre-highlight "+ Create a style guide"
@@ -78,12 +86,14 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   const createSelected = index === "create" || defaultToCreate;
   const activeId = createSelected
     ? `${listId}-create-action`
+    : activeLut ? `${listId}-lut-${activeLut.id}`
     : activeName ? `${listId}-${mode}-${activeName}` : undefined;
 
   useEffect(() => {
     if (mode === "skill" && status === "idle") void load();
+    if (mode === "skill" && lutStatus === "idle") void loadLuts();
     if (mode === "style" && styleStatus === "idle") void loadStyleGuides();
-  }, [mode, status, load, styleStatus, loadStyleGuides]);
+  }, [mode, status, load, styleStatus, loadStyleGuides, lutStatus, loadLuts]);
   useEffect(() => {
     if (!open || mode !== "skill") setFavError("");
   }, [open, mode]);
@@ -92,6 +102,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   }, [activeId]);
 
   const chooseSkill = (row: SkillCommand) => list.replaceToken(token, "/" + row.name);
+  const chooseLut = (row: SavedLut) => list.replaceToken(token, lutMention(row));
   const toggleFavorite = (skill: SkillCommand) => {
     setFavError("");
     void updateSkill(skill.id, { favorite: !skill.favorite }).catch(err => setFavError(`${skill.name}: ${errorMessage(err)}`));
@@ -145,12 +156,13 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
           if (isComposing(e)) return;
           if (open && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
             if (list.navigate(e, matchCount)) return;
-            if (e.key === "Enter" || (e.key === "Tab" && (activeSkill || activeStyle || createSelected))) {
+            if (e.key === "Enter" || (e.key === "Tab" && (activeSkill || activeLut || activeStyle || createSelected))) {
               e.preventDefault();
               if (createSelected) {
                 if (!e.repeat) createAction();
               } else if (e.key === "Enter" && activeName === query && caret === token?.end) onSubmit();
               else if (activeSkill) chooseSkill(activeSkill);
+              else if (activeLut) chooseLut(activeLut);
               else if (activeStyle) chooseStyle(activeStyle);
               else if (mode === "skill" && status === "error") void load();
               else if (mode === "style" && styleStatus === "error") void loadStyleGuides();
@@ -208,7 +220,21 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
           </Fragment>;
         })}
       </div>
-      {!skillMatches.length && <div role="status" className="px-2 py-1 text-muted text-[12px]">
+      {lutMatches.length > 0 && <>
+        {skillMatches.length > 0 && <div className="composer-skill-divider" role="separator" />}
+        <div className="eyebrow px-2 pb-1">LUTs</div>
+        <div className="composer-skill-list">
+          {lutMatches.map(lut => <div key={lut.id} className={`composer-skill-row${lut === activeLut ? " is-active" : ""}`}>
+            <button type="button" role="option" tabIndex={-1}
+              id={`${listId}-lut-${lut.id}`} aria-selected={lut === activeLut} ref={lut === activeLut ? activeRow : undefined}
+              className="composer-skill-pick" title={lut.fileName}
+              onMouseDown={e => e.preventDefault()} onClick={() => chooseLut(lut)}>
+              <span className="text-[12px]">{lut.name}</span>
+            </button>
+          </div>)}
+        </div>
+      </>}
+      {!skillMatches.length && !lutMatches.length && <div role="status" className="px-2 py-1 text-muted text-[12px]">
         {status === "error" ? <>Couldn’t load skills. <button type="button" className="underline" onMouseDown={e => e.preventDefault()} onClick={() => void load()} title="Press Enter to retry">Retry</button></>
           : status !== "ready" ? "Loading skills…" : query ? "No matching skills." : "No skills turned on."}
       </div>}
