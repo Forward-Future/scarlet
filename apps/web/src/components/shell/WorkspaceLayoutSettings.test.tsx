@@ -539,7 +539,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
   });
 
-  it("always shows full text in beta editor bubbles while keeping Scarlet replies at three lines and default layout unchanged", async () => {
+  it("always shows full text in beta editor bubbles while keeping Scarlet replies at four lines and default layout unchanged", async () => {
     const db = buildDb(true);
     const project = db.projects.find(p => p.id === PRJ)!;
     const now = new Date().toISOString();
@@ -627,12 +627,13 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Both Scarlet reply shapes in the beta chat (.req-say.said and .simple-msg.from-scarlet .said) clamp at 3 lines.
+    // Both Scarlet reply shapes in the beta chat (.req-say.said and .simple-msg.from-scarlet .said) clamp at 4 lines.
     const scarletClosing = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said")!;
     const scarletReq = container.querySelector<HTMLElement>(".req-say.said:not(.is-yours)")!;
     expect(scarletClosing).not.toBeNull();
     expect(scarletReq).not.toBeNull();
-    expect([foldsAt(scarletClosing), foldsAt(scarletReq)]).toEqual([3, 3]);
+    // Four lines, the editor's ask of 2026-11-28.
+    expect([foldsAt(scarletClosing), foldsAt(scarletReq)]).toEqual([4, 4]);
 
     // Every editor text bubble shape in the beta layout shows its full text without clamping (finished, live, collapsed, loose, answer, and queued).
     const requestBubbles = [...container.querySelectorAll<HTMLElement>(".unit-msg .unit-bubble > p")];
@@ -987,6 +988,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
+
+    // The chat adds no line of counts under Scarlet's reply ("Made 5 graphics."): the column lists and counts the
+    // edits (the editor took it out on 2026-11-28).
+    expect(container.querySelector(".simple-made-line")).toBeNull();
 
     // Needs you stays individual (2 rows, ungrouped); Safe edits (3 graphics) collapses to 1 "3 Graphics" row.
     const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
