@@ -223,15 +223,15 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   expect(card.querySelector("h2")?.textContent).toBe("Checking with you");
   expect(card.querySelector("label")?.textContent).toBe("Ask me to check");
   const pick = card.querySelector<HTMLElement>("#check-in")!;
-  // Balanced until the editor says otherwise, and the line under it says what that step brings them.
+  // Balanced until the editor says otherwise, and the line under it says which kinds of cut that step brings them.
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you to check about one in four of the cuts that take words out, and of the repeated lines it left in: the ones it is least sure of. The cuts are already in the video and wait in Needs review until you keep them.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, or that leaves out a take saying something the kept one doesn’t, and about one in four of the lines you said twice that it left in. The cuts are already in the video and wait in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("Scarlet asks you to check about half of the cuts that take words out");
+  expect(card.querySelector(".transcription-status")?.textContent).toContain("or that picked between takes on taste, and about half of the lines you said twice");
 });
 
 const typeInto = (field: HTMLInputElement, value: string) => act(async () => {

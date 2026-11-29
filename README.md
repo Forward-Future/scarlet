@@ -55,7 +55,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 
 - **Three-column review workspace:** Chat on the left, **Needs review** in the middle, and the player and timeline on the right. Prefer the earlier two-column view? Turn on **Classic workspace layout** anytime in **Settings → General**.
 - **Safe edits out of your way:** Routine cuts and edits are grouped by type with plain-English summaries under **Safe edits**. Keep them all in one click, or expand the group to inspect individual edits.
-- **Judgment calls pinned for you:** Anything Scarlet isn't sure about waits at the top of **Needs review**. Control how often Scarlet checks in under **Settings → General → Checking with you** (`Less`, `Balanced`, or `More`).
+- **Judgment calls pinned for you:** Anything Scarlet isn't sure about waits at the top of **Needs review**. Choose which kinds of cut Scarlet asks you about under **Settings → General → Checking with you** (`Less`, `Balanced`, or `More`).
 - **Instant Before / After & cut transcripts:** Flip between the original footage and the new join on any open edit card, and view struck-through removed words in context.
 - **Searchable Transcript panel:** Open **Transcript** alongside the player to read along, search spoken phrases, click any word to jump the playhead, or select words to ask Scarlet to change that exact passage.
 - **Direct timeline fine-tuning:** Hover the left or right edge of any open cut or timed edit (captions, B-roll, graphics, zooms, reframes, music dips, or J/L splits) and drag to adjust timing with a live frame and word readout.

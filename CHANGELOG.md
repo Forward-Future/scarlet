@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Checking with you now picks which kinds of cut Scarlet asks you about instead of a share of them, and Scarlet listens to a cut it’s unsure how it sounds before asking, so Needs review holds fewer cuts that were fine all along.
 - Hovering a cut in the edits column now shows the timestamp range being cut (like “5:13 – 6:17”) beside its length.
 - Edits on the timeline now show as thin vertical ticks along the ruler instead of round dots — amber when they need you, grey while unreviewed, white once kept, and slim double-bars when crowded edits group together, with a subtle drop line on hover.
 - You can now pick what the player shows, the video or any raw file, from the top right of the player. Picking a raw file opens Notes mode: what you type or say is saved as a note at that moment of the file, nothing gets edited, and Scarlet reads your notes every time you ask for an edit. Esc or Back to the video returns to editing.
