@@ -110,6 +110,9 @@ export interface CdpPage {
   dispose?: () => void;
 }
 
+/** How long a broken pipe waits for Chrome's exit to say why it broke. */
+const PIPE_EXIT_GRACE_MS = 1_000;
+
 /** One headless Chrome, its temporary profile, and the DevTools protocol over its pipe. */
 export class Browser {
   private nextId = 1;
@@ -126,8 +129,8 @@ export class Browser {
     this.gone.catch(() => undefined);
     const out = child.stdio[4] as Readable;
     out.on("data", (chunk: Buffer) => this.read(chunk));
-    out.on("error", error => this.fail(error));
-    (child.stdio[3] as Writable).on("error", error => this.fail(error));
+    out.on("error", error => this.pipeBroke(error));
+    (child.stdio[3] as Writable).on("error", error => this.pipeBroke(error));
     child.on("exit", (code, sig) => {
       if (!this.closing) logRender(`[graphics] Chrome exited by itself (${sig ?? code}) while it was drawing`, "chrome-exit");
       this.fail(new Error(`Chrome exited (${sig ?? code}) while drawing the graphic${this.stderr.length ? `: ${this.stderr.join("").slice(-600)}` : ""}`));
@@ -187,6 +190,19 @@ export class Browser {
       } else for (const listen of this.listeners) listen(message);
     }
     if (from < chunk.length) this.parts.push(chunk.subarray(from));
+  }
+
+  /**
+   * The pipe to Chrome broke. That usually means Chrome is going, and its exit says why, with what it printed as it
+   * went, where the pipe says only "read ECONNRESET" or "write EPIPE". Which of the two Node hears first varies: on
+   * Linux CI the pipe often went first, and a crash read as a broken connection (2026-11-29). So the pipe's error
+   * stands only if Chrome hasn't exited a moment later.
+   */
+  private pipeBroke(error: Error) {
+    if (this.exited) return;
+    const timer = setTimeout(() => this.fail(error), PIPE_EXIT_GRACE_MS);
+    timer.unref?.();
+    this.child.once("exit", () => clearTimeout(timer));
   }
 
   private fail(error: Error) {
