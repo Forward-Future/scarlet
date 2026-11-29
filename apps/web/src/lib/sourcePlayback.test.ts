@@ -81,6 +81,29 @@ it("waits for Play after a codec error, follows a distant seek and stops at the 
   session.dispose();
 });
 
+it("loads the original again after a failed read, and takes it for unplayable only when it keeps failing", () => {
+  const { video, session, event, chunkUrl, onState } = open();
+  vi.spyOn(video, "error", "get").mockReturnValue({ code: 2 } as MediaError);
+  session.seek(50);
+  const set = vi.spyOn(video, "src", "set");
+  event("error");
+  expect(set.mock.calls).toEqual([["/original"]]);
+  expect(session.sourceTime()).toBe(50);
+  event("loadedmetadata");
+  expect(video.currentTime).toBe(50);
+  expect(onState).not.toHaveBeenCalledWith("failed");
+  event("error");
+  expect(set).toHaveBeenCalledTimes(2);
+  event("loadedmetadata");
+  // A third failure in a row is treated as before: prepared sections, from Play.
+  event("error");
+  expect(set).toHaveBeenCalledTimes(2);
+  expect(chunkUrl).not.toHaveBeenCalled();
+  session.prepare();
+  expect(chunkUrl.mock.calls).toEqual([[6]]);
+  session.dispose();
+});
+
 it("prepares one upcoming compatibility chunk while playing and drops stale lookahead on seek", async () => {
   const fetchChunk = vi.fn<typeof fetch>().mockResolvedValue(new Response());
   vi.stubGlobal("fetch", fetchChunk);
