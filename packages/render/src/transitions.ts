@@ -1,7 +1,11 @@
 /**
- * How a transition draws: the fades, blur and moves of each clip across its join, on the output clock. Where each
- * transition plays is planned in @scarlet/timeline (planTransitions), on the timeline as edited, inside the graph and
- * inside each section's cache key, so a transition only re-renders the sections around its join.
+ * Pro-quality transition compositing on the output clock.
+ *
+ * Where each transition plays is planned in @scarlet/timeline (`planTransitions`), on the timeline as edited, inside
+ * the graph and inside each section's cache key, so a transition only re-renders the sections around its join.
+ *
+ * Every per-frame filter uses `enable='between(t,s,e)'` so frames outside the transition window run at zero overhead,
+ * and evaluates purely from output time `t` relative to `m.start`/`m.end` so split section boundaries match seamlessly.
  */
 import { planTransitions, type TransitionMotion } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
@@ -14,35 +18,343 @@ export function motionsIn(motions: readonly TransitionMotion[] | undefined, from
   return (motions ?? []).filter(m => m.end > from && m.start < to).map(m => ({ ...m, start: m.start - from, end: m.end - from }));
 }
 
-/** How far through the motion the picture is at output time `t`, eased: 0 before it, 1 after. */
-function eased(m: TransitionMotion) {
-  const p = `clip((t-${fnum(m.start)})/${fnum(Math.max(1e-6, m.end - m.start))},0,1)`;
-  // A whip spends its time in the middle, where the blur hides the jump; the rest ease in and out.
-  return m.type === "whip" ? `(${p}*${p}*${p}*(${p}*(6*${p}-15)+10))` : `(${p}*${p}*(3-2*${p}))`;
+/** Progress 0..1 across a motion at time variable `tVar` (`t` for overlay/scale/rotate, `T` for blend/geq). */
+function progress(m: TransitionMotion, tVar: "t" | "T" = "t"): string {
+  const d = Math.max(1e-6, m.end - m.start);
+  return `clip((${tVar}-${fnum(m.start)})/${fnum(d)},0,1)`;
 }
 
-/** Filters on the layer's picture, once it is on the output clock. `ffColor` turns a colour into FFmpeg's. */
+/** Smooth cubic S-curve (0..1). */
+function cubic(p: string): string {
+  return `(${p}*${p}*(3-2*${p}))`;
+}
+
+/** Snappy quintic S-curve (0..1): fast acceleration through the midpoint, soft landing. */
+function quintic(p: string): string {
+  return `(${p}*${p}*${p}*(${p}*(6*${p}-15)+10))`;
+}
+
+/** How far through the motion the picture is at output time `t`, eased: 0 before it, 1 after. */
+function eased(m: TransitionMotion): string {
+  const p = progress(m, "t");
+  return m.type === "whip" || m.type === "spin" ? quintic(p) : cubic(p);
+}
+
+/** Bell curve 0 -> 1 -> 0 across the motion (for smooth optical blur and flare ramps). */
+function bell(m: TransitionMotion, tVar: "t" | "T" = "T", squared = false): string {
+  const s = `sin(PI*${progress(m, tVar)})`;
+  return squared ? `pow(${s},2)` : s;
+}
+
+/** Windowed midpoint crossfade 0..1 across [a, b] of progress p (e.g. [0.34, 0.66]). */
+function midRamp(m: TransitionMotion, a: number, b: number, tVar: "t" | "T" = "T"): string {
+  const p = progress(m, tVar);
+  const u = `clip((${p}-${fnum(a)})/${fnum(Math.max(1e-4, b - a))},0,1)`;
+  return cubic(u);
+}
+
+/** Timeline enable guard so heavy filters only run inside the transition span. */
+function activeWindow(m: TransitionMotion): string {
+  return `enable='between(t,${fnum(m.start)},${fnum(m.end)})'`;
+}
+
+/** Safe fade wrapper that works even when a transition started before the current section (`m.start < 0`). */
+function shiftedFade(m: TransitionMotion, options: string): string[] {
+  const early = Math.max(0, -m.start);
+  const f = `fade=${options}:st=${fnum(m.start + early)}:d=${fnum(Math.max(1e-6, m.end - m.start))}`;
+  return early ? [`setpts=PTS+${fnum(early)}/TB`, f, `setpts=PTS-${fnum(early)}/TB`] : [f];
+}
+
+/**
+ * Legacy linear filters for callers expecting a flat filter list.
+ * Prefer `applyLayerMotions` in the render graph for multi-branch pro motion blur and optical effects.
+ */
 export function motionFilters(motions: readonly TransitionMotion[], width: number, ffColor: (color: string) => string): string[] {
   const out: string[] = [];
-  // A fade can't start before the stream's clock does, as one begun before the section starts would. Run it on a
-  // clock moved on by that much, then move the clock back.
-  const fade = (m: TransitionMotion, options: string) => {
-    const early = Math.max(0, -m.start);
-    const f = `fade=${options}:st=${fnum(m.start + early)}:d=${fnum(Math.max(1e-6, m.end - m.start))}`;
-    return early ? [`setpts=PTS+${fnum(early)}/TB`, f, `setpts=PTS-${fnum(early)}/TB`] : [f];
-  };
   for (const m of motions) {
     const d = Math.max(1e-6, m.end - m.start);
-    if (m.type === "dissolve" && m.role === "in") out.push(...fade(m, "t=in:alpha=1"));
-    if (m.type === "dip") out.push(...fade(m, `t=${m.role === "out" ? "out" : "in"}:color=${ffColor(m.color)}`));
+    if (m.type === "dissolve" && m.role === "in") out.push(...shiftedFade(m, "t=in:alpha=1"));
+    if (m.type === "dip") out.push(...shiftedFade(m, `t=${m.role === "out" ? "out" : "in"}:color=${ffColor(m.color)}`));
     if (m.type === "whip") {
-      // A sideways blur through the middle of the move, as a fast pan smears.
       const vertical = m.direction === "up" || m.direction === "down";
       const size = Math.max(2, Math.round(width / 40));
       out.push(`avgblur=sizeX=${vertical ? 1 : size}:sizeY=${vertical ? size : 1}:enable='between(t,${fnum(m.start + d * 0.15)},${fnum(m.end - d * 0.15)})'`);
     }
   }
   return out;
+}
+
+/**
+ * Apply pro-quality per-layer transition stages (directional Gaussian motion blur, smooth S-curve dissolves,
+ * optical blur defocus, smooth zoom with mirrored edges, whip spin with overscan, soft-feathered diagonal wipe,
+ * depth dimming on slide, and luma-matte pack alpha).
+ *
+ * Returns the final stream label after appending any needed branch lines into `lines`.
+ */
+export function applyLayerMotions(
+  inLabel: string,
+  motions: readonly TransitionMotion[],
+  W: number,
+  H: number,
+  ffColor: (color: string) => string,
+  nextLabel: (prefix: string) => string,
+  lines: string[],
+  lumaMaskFor?: (m: TransitionMotion) => string | undefined,
+): string {
+  if (!motions.length) return inLabel;
+  let cur = inLabel;
+
+  const pipe = (filters: string[]) => {
+    if (!filters.length) return;
+    const out = nextLabel("tm");
+    lines.push(`${cur}${filters.join(",")}${out}`);
+    cur = out;
+  };
+
+  /** Blend a Gaussian-blurred copy over the sharp stream using a smooth bell curve (zero pop-in, zero box artifacts). */
+  const blendGaussian = (m: TransitionMotion, sigmaX: number, sigmaY: number, squared = true) => {
+    const sLbl = nextLabel("ts");
+    const bLbl = nextLabel("tb");
+    const bdLbl = nextLabel("tbd");
+    const out = nextLabel("tmb");
+    const w = bell(m, "T", squared);
+    lines.push(`${cur}format=yuva444p,split=2${sLbl}${bLbl}`);
+    lines.push(`${bLbl}gblur=sigma=${fnum(sigmaX)}:sigmaV=${fnum(sigmaY)}:steps=2:${activeWindow(m)}${bdLbl}`);
+    lines.push(`${sLbl}${bdLbl}blend=all_expr='A*(1-${w})+B*${w}':${activeWindow(m)}${out}`);
+    cur = out;
+  };
+
+  /** Smoothly animate alpha of an incoming layer in 4:4:4 precision inside the transition window. */
+  const animateAlpha = (m: TransitionMotion, alphaExpr01: string) => {
+    pipe([
+      "format=yuva444p",
+      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='255*clip(${alphaExpr01},0,1)':${activeWindow(m)}`,
+    ]);
+  };
+
+  for (const m of motions) {
+    if (m.type === "dissolve") {
+      if (m.role === "in") {
+        // Color-accurate 4:4:4 smooth S-curve crossfade.
+        animateAlpha(m, cubic(progress(m, "T")));
+      }
+      continue;
+    }
+
+    if (m.type === "dip") {
+      pipe(shiftedFade(m, `t=${m.role === "out" ? "out" : "in"}:color=${ffColor(m.color)}`));
+      continue;
+    }
+
+    if (m.type === "slide") {
+      if (m.role === "out") {
+        // Subtle 18% depth dim as the incoming clip glides over the held outgoing clip.
+        const e = cubic(progress(m, "T"));
+        pipe([
+          "format=yuva444p",
+          `geq=lum='p(X,Y)*(1-0.18*${e})':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)':${activeWindow(m)}`,
+        ]);
+      }
+      continue;
+    }
+
+    if (m.type === "whip") {
+      // Speed-matched directional Gaussian motion blur ramped by sin^2(PI*p) to match the quintic velocity curve.
+      const vertical = m.direction === "up" || m.direction === "down";
+      const sigma = Math.max(3, Math.round((vertical ? H : W) / 26));
+      blendGaussian(m, vertical ? 0.5 : sigma, vertical ? sigma : 0.5, true);
+      continue;
+    }
+
+    if (m.type === "blur") {
+      // Creamy optical Gaussian defocus across both clips + smooth S-curve crossfade.
+      const sigma = Math.max(4, Math.round(Math.min(W, H) / 28));
+      blendGaussian(m, sigma, sigma, false);
+      if (m.role === "in") animateAlpha(m, cubic(progress(m, "T")));
+      continue;
+    }
+
+    if (m.type === "zoom") {
+      const p = progress(m, "t");
+      const zoomOut = m.direction === "out";
+      const sigma = Math.max(3, Math.round(Math.min(W, H) / 36));
+      if (m.role === "out") {
+        if (zoomOut) {
+          // True zoom-out (1.0 -> 0.70) with mirrored edge reflection so borders never show black bars.
+          const pT = progress(m, "T");
+          const s = `(1-0.30*pow(${pT},2.0))`;
+          const ux = `((X-W/2)/${s}+W/2)`;
+          const uy = `((Y-H/2)/${s}+H/2)`;
+          const mx = `clip(if(lt(${ux},0),-${ux},if(gte(${ux},W),2*W-2-${ux},${ux})),0,W-1)`;
+          const my = `clip(if(lt(${uy},0),-${uy},if(gte(${uy},H),2*H-2-${uy},${uy})),0,H-1)`;
+          pipe([
+            "format=yuva444p",
+            `geq=lum='p(${mx},${my})':cb='p(${mx},${my})':cr='p(${mx},${my})':a='255':${activeWindow(m)}`,
+          ]);
+        } else {
+          // Zoom-in (1.0 -> 1.48) via bicubic scale + center crop: zero black edges.
+          const scaleExpr = `(1+0.48*pow(${p},2.2))`;
+          pipe([
+            `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${scaleExpr}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${scaleExpr}/2)*2,${H})':eval=frame:flags=bicubic`,
+            `crop=w=${W}:h=${H}:x='(iw-${W})/2':y='(ih-${H})/2'`,
+          ]);
+        }
+        blendGaussian(m, sigma, sigma, true);
+      } else {
+        // Incoming lands cleanly from 1.42 -> 1.0 with matching optical blur and tight midpoint blend.
+        const scaleExpr = `(1+0.42*pow(1-${p},2.2))`;
+        pipe([
+          `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${scaleExpr}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${scaleExpr}/2)*2,${H})':eval=frame:flags=bicubic`,
+          `crop=w=${W}:h=${H}:x='(iw-${W})/2':y='(ih-${H})/2'`,
+        ]);
+        blendGaussian(m, sigma, sigma, true);
+        animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
+      }
+      continue;
+    }
+
+    if (m.type === "spin") {
+      // Dynamic overscan (1.0 -> 1.38) keeps rotated corners filled cleanly (zero black triangles).
+      const p = progress(m, "t");
+      const b = `sin(PI*${p})`;
+      const dirSign = m.direction === "right" ? 1 : -1;
+      const eq = quintic(p);
+      const angle = m.role === "out" ? `(${dirSign * 0.38}*${eq})` : `(${-dirSign * 0.38}*(1-${eq}))`;
+      const overscan = `(1+0.38*${b})`;
+      const sigma = Math.max(3, Math.round(Math.min(W, H) / 34));
+      pipe([
+        `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${overscan}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${overscan}/2)*2,${H})':eval=frame:flags=bicubic`,
+        `rotate=a='${angle}':ow=${W}:oh=${H}:bilinear=1:${activeWindow(m)}`,
+      ]);
+      blendGaussian(m, sigma, sigma, true);
+      if (m.role === "in") animateAlpha(m, midRamp(m, 0.36, 0.64, "T"));
+      continue;
+    }
+
+    if (m.type === "wipe") {
+      if (m.role === "in") {
+        // Soft-feathered diagonal wipe reveal sweeping along direction (left sweeps right-to-left like push/slide).
+        const e = cubic(progress(m, "T"));
+        const front = `(${e}*1.28-0.14)`;
+        let coord: string;
+        if (m.direction === "right") coord = `((X/W)+0.14*(Y/H-0.5))`;
+        else if (m.direction === "up") coord = `((1-Y/H)+0.14*(X/W-0.5))`;
+        else if (m.direction === "down") coord = `((Y/H)+0.14*(X/W-0.5))`;
+        else coord = `((1-X/W)+0.14*(Y/H-0.5))`;
+        animateAlpha(m, `(${front}-${coord})/0.07+0.5`);
+      }
+      continue;
+    }
+
+    if (m.type === "light") {
+      if (m.role === "in") animateAlpha(m, cubic(progress(m, "T")));
+      continue;
+    }
+
+    if (m.type === "burn") {
+      if (m.role === "in") animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
+      continue;
+    }
+
+    if (m.type === "pack") {
+      if (m.role === "in") {
+        const lumaMask = m.packMode === "luma" ? lumaMaskFor?.(m) : undefined;
+        if (lumaMask) {
+          const base = nextLabel("tpl");
+          const out = nextLabel("tpa");
+          lines.push(`${cur}format=yuva444p${base}`);
+          lines.push(`${base}${lumaMask}alphamerge=${activeWindow(m)}${out}`);
+          cur = out;
+        } else if (m.packMode === "alpha") {
+          // Cut hidden cleanly behind opaque midpoint of transparent swipe.
+          animateAlpha(m, midRamp(m, 0.44, 0.56, "T"));
+        } else {
+          // Screen-blend overlay (light leaks / film burns) or fallback when pack file is missing.
+          animateAlpha(m, midRamp(m, 0.30, 0.70, "T"));
+        }
+      }
+      continue;
+    }
+  }
+
+  return cur;
+}
+
+/**
+ * Apply join-level overlays on top of the composited video stack (procedural light leaks, analog film burns,
+ * and imported transparent `.mov` alpha or `.mp4` screen-blend transition packs).
+ */
+export function applyJoinOverlays(
+  stackLabel: string,
+  joins: readonly TransitionMotion[],
+  W: number,
+  H: number,
+  nextLabel: (prefix: string) => string,
+  lines: string[],
+  packOverlayFor?: (m: TransitionMotion) => { label: string; mode: "alpha" | "screen" } | undefined,
+): string {
+  let stack = stackLabel;
+  for (const m of joins) {
+    if (m.type === "light") {
+      // Sweeping warm golden-amber organic light leak composited in true planar RGB (gbrp) with screen blend.
+      const base = nextLabel("lb");
+      const src = nextLabel("ls");
+      const glow = nextLabel("lg");
+      const out = nextLabel("lo");
+      const p = progress(m, "T");
+      const e = cubic(p);
+      const b = bell(m, "T", false);
+      const cx = `(0.18+0.64*${e})`;
+      const dist = `(pow(X/W-${cx},2)+pow(Y/H-0.44,2))`;
+      lines.push(`${stack}format=gbrp,split=2${base}${src}`);
+      lines.push(
+        `${src}geq=r='clip(255*${b}*exp(-3.6*${dist}),0,255)':g='clip(204*${b}*exp(-4.6*${dist}),0,255)':b='clip(118*${b}*exp(-6.8*${dist}),0,255)':${activeWindow(m)}${glow}`,
+      );
+      lines.push(`${base}${glow}blend=all_mode=screen:${activeWindow(m)},format=yuv420p${out}`);
+      stack = out;
+      continue;
+    }
+
+    if (m.type === "burn") {
+      // Sweeping crimson-amber-white analog film burn flare wave composited in true planar RGB (gbrp) with screen blend.
+      const base = nextLabel("fb");
+      const src = nextLabel("fs");
+      const flare = nextLabel("ff");
+      const out = nextLabel("fo");
+      const p = progress(m, "T");
+      const e = cubic(p);
+      const b = bell(m, "T", false);
+      const sweep = `(-0.15+1.30*${e})`;
+      const u = `(X/W+0.22*(Y/H-0.5)-${sweep})`;
+      const core = `exp(-26*pow(${u},2))`;
+      const halo = `exp(-7*pow(${u},2))`;
+      lines.push(`${stack}format=gbrp,split=2${base}${src}`);
+      lines.push(
+        `${src}geq=r='clip(255*${b}*(0.92*${halo}+0.35*${core}),0,255)':g='clip(255*${b}*(0.42*${halo}+0.58*${core}),0,255)':b='clip(255*${b}*(0.10*${halo}+0.42*${core}),0,255)':${activeWindow(m)}${flare}`,
+      );
+      lines.push(`${base}${flare}blend=all_mode=screen:${activeWindow(m)},format=yuv420p${out}`);
+      stack = out;
+      continue;
+    }
+
+    if (m.type === "pack" && (m.packMode === "alpha" || m.packMode === "screen")) {
+      const pack = packOverlayFor?.(m);
+      if (!pack) continue;
+      if (pack.mode === "alpha") {
+        const out = nextLabel("po");
+        lines.push(`${stack}${pack.label}overlay=x=0:y=0:eof_action=pass:${activeWindow(m)}${out}`);
+        stack = out;
+      } else {
+        const base = nextLabel("psb");
+        const out = nextLabel("pso");
+        lines.push(`${stack}format=gbrp${base}`);
+        lines.push(`${base}${pack.label}blend=all_mode=screen:shortest=0:eof_action=pass:${activeWindow(m)},format=yuv420p${out}`);
+        stack = out;
+      }
+      continue;
+    }
+  }
+  return stack;
 }
 
 /** What to add to the layer's overlay position for its moves, as expressions of the output time `t`. */

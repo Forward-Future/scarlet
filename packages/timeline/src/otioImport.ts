@@ -12,10 +12,10 @@
  */
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
-import type { CaptionClip, Clip, ColorClip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { CaptionClip, Clip, ColorClip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { RenderColor } from "./schemaBase.js";
-import { Timeline as TimelineSchema } from "./timelineSchema.js";
+import { Timeline as TimelineSchema, Transition as TransitionSchema } from "./timelineSchema.js";
 import { makeMediaClip } from "./builders.js";
 import { newId } from "./ids.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
@@ -280,21 +280,39 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
       clips: [],
     };
     let cursor = 0;
+    let pendingTransition: { exact?: Transition; duration?: number } | undefined;
     for (const raw of list(ot.children, "clips")) {
       const item = obj(raw);
       const schema = schemaOf(item);
-      if (schema === "Transition") continue; // transitions overlap neighbours; they don't take track time
+      if (schema === "Transition") {
+        // Transitions overlap neighbours and take no track time. Carry them onto the incoming video clip.
+        if (kind === "video") {
+          const parsed = TransitionSchema.safeParse(obj(obj(item.metadata).scarlet).transition);
+          if (parsed.success) {
+            pendingTransition = { exact: parsed.data };
+          } else {
+            const dur = seconds(item.in_offset) + seconds(item.out_offset);
+            if (Number.isFinite(dur) && dur > 0) {
+              pendingTransition = { duration: Math.min(3, Math.max(0.05, Math.round(dur * 1000) / 1000)) };
+            }
+          }
+        }
+        continue;
+      }
       // A clip with no range of its own plays all of its footage, from the footage's own start.
       const sr = item.source_range == null ? { start: 0, duration: seconds(obj(mediaRef(item).available_range).duration) } : range(item.source_range);
       const unusable = () => new OtioImportError(`This timeline has a ${schema === "Gap" ? "gap" : "clip"}${item.name ? ` (${String(item.name)})` : ""} whose start or length isn't a time Scarlet can use. Export it again and import the new file.`);
       // A length moves everything after it on the track. A start matters only where footage is read from it, below.
       if ((schema === "Gap" || schema === "Clip") && !(sr.duration >= 0 && Number.isFinite(sr.duration))) throw unusable();
       if (schema === "Gap") {
+        pendingTransition = undefined;
         cursor += sr.duration;
         if (cursor > MAX_TIMELINE_SECONDS) throw new OtioImportError("A Scarlet timeline can be up to 24 hours long.");
         continue;
       }
       if (schema !== "Clip") continue;
+      const incomingTransition = kind === "video" ? pendingTransition : undefined;
+      pendingTransition = undefined;
       const at = cursor;
       const speed = speedOf(item);
       const sc = obj(obj(item.metadata).scarlet);
@@ -338,10 +356,17 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
       if (match) used.add(match.id);
       const id = importedId(match);
       if (kind === "audio" && match && audioIds.has(match.id)) independentAudio.add(id);
+      const transitionIn: Transition | undefined = incomingTransition?.exact
+        ?? (incomingTransition?.duration !== undefined
+          ? (match?.transitionIn
+            ? { ...match.transitionIn, duration: incomingTransition.duration }
+            : { type: "dissolve", duration: incomingTransition.duration, direction: "left" })
+          : undefined);
       const inherited: Partial<MediaClip> = match
         ? {
             label: match.label,
             transform: match.transform,
+            ...(match.mask ? { mask: match.mask } : {}),
             keyframes: retimedKeys(match.keyframes, match, sourceIn, speed),
             volumeKeyframes: retimedKeys(match.volumeKeyframes, match, sourceIn, speed),
             opacity: match.opacity,
@@ -351,8 +376,9 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
             videoFadeIn: match.videoFadeIn,
             videoFadeOut: match.videoFadeOut,
             effects: match.effects,
+            ...(transitionIn ? { transitionIn } : {}),
           }
-        : { label: name || undefined };
+        : { label: name || undefined, ...(transitionIn ? { transitionIn } : {}) };
       track.clips.push(makeMediaClip(asset.id, sourceIn, sourceOut, at, { ...inherited, id, speed }));
     }
     // Unedited Scarlet overflow lanes can share their original track again.

@@ -15,6 +15,23 @@ export const ASPECT_PRESETS: Record<string, { width: number; height: number }> =
   "4:5": { width: 1080, height: 1350 },
 };
 
+/** Standard short-side resolution tiers offered in Project settings, largest first. */
+export const RESOLUTION_SHORT_SIDES = [2160, 1440, 1080, 720] as const;
+
+/** Dimensions for an aspect preset at a given short-side resolution (rounded to even pixels, at least 2). */
+export function sizeForShortSide(aspect: string | undefined, shortSide: number): { width: number; height: number } | undefined {
+  const preset = aspect && Object.hasOwn(ASPECT_PRESETS, aspect) ? ASPECT_PRESETS[aspect] : undefined;
+  if (!preset || !(shortSide > 0)) return undefined;
+  const k = shortSide / 1080;
+  const even = (v: number) => Math.max(2, Math.round((v * k) / 2) * 2);
+  return { width: even(preset.width), height: even(preset.height) };
+}
+
+/** Dimensions for an aspect preset scaled to keep the project's short-side resolution. */
+export function aspectSize(aspect: string | undefined, current: { width: number; height: number }): { width: number; height: number } | undefined {
+  return sizeForShortSide(aspect, Math.min(current.width, current.height));
+}
+
 /** Display size and clock of a video that can supply the project format. */
 export function videoFormat({ kind, width, height, fps }: MediaAsset): Partial<ProjectSettings> | undefined {
   if (kind !== "video" || !width || !height) return;

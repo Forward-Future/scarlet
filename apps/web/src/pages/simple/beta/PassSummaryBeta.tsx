@@ -3,6 +3,7 @@ import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type 
 import { brollSectionForEdit, continuousBrollSections, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
 import { ThreadAction } from "../../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../../components/review/threadEditState";
+import { editTransitionWord } from "../../../lib/editDetail";
 import { editRowWord } from "../../../lib/editKind";
 import { changeForEdit, cutRemovedSeconds, editRowTooltip } from "../../../lib/editRowTooltip";
 import { lengthLabel } from "../../../lib/format";
@@ -441,7 +442,9 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const displayAt = continuousBroll
         ? at
         : ((!reviewed(shown) && !isRevising ? shown.reviewRange?.start : undefined) ?? ((shown as ThreadEdit).at ?? shown.range.start));
-      const value = rowTabPlace === "done" ? decision : (continuousBroll ? "B-roll" : editRowWord(shown));
+      const value = rowTabPlace === "done"
+        ? decision
+        : (continuousBroll ? "B-roll" : (shown.kind === "transition" ? editTransitionWord(shown, changeForEdit(thread, shown.changeId), timeline) : undefined) ?? editRowWord(shown));
       const label = (shown.reason && shown.summary) || shown.label;
       const checkTitle = revised || shown.reason ? undefined : shown.check;
       const version = continuousBroll

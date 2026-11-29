@@ -67,6 +67,15 @@ export function AppShell() {
   useEffect(() => status === "ready" ? scheduleStorageScan() : undefined, [status]);
 
   useEffect(() => {
+    if (status !== "ready") return;
+    let active = true;
+    void api.settings().then(({ settings }) => {
+      if (active && settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [status]);
+
+  useEffect(() => {
     if (IS_MOCK) {
       void bootstrap();
       return;

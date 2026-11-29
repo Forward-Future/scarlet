@@ -161,7 +161,7 @@ export type EditStyleGuideRequest = z.infer<typeof EditStyleGuideRequest>;
 export const TaskStyleGuideDraft = z.object({
   description: z.string().trim().max(1024).regex(/^[^\r\n]*$/).optional(),
   instructions: z.string().trim().min(1).max(128 * 1024).optional(),
-  captionStyle: CaptionStyle.partial().optional().describe("Structured caption style matching this guide (fontFamily or attached font path, fontWeight, fontSize, color, backgroundColor, outlineColor, outlineWidth, y, align, maxWidth, uppercase, highlightColor)"),
+  captionStyle: CaptionStyle.partial().optional().describe("Structured caption style matching this guide (fontFamily or attached .woff2/.ttf/.otf font path, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, y, align, maxWidth, uppercase, highlightColor, highlightStyle, animation)"),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),

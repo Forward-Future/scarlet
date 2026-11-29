@@ -4,6 +4,12 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## November 28, 2026
+
+- Project settings now keeps your resolution when switching aspect ratios (such as 4K 16:9 to 4K 9:16), and lets you choose a resolution preset (4K, 1440p, 1080p, or 720p).
+- The sample project is now a real 44-second clip, already transcribed and cut to about 30 seconds, and you can open it straight from the sign-in screen with Try a sample project.
+- Four new skills: /clean-up-audio takes out hiss, hum and echo, /even-levels keeps voices steady and hits the platform's loudness, /hook suggests a cold open, and /transitions adds dissolves and dips only where something changes.
+
 ## November 27, 2026
 
 - Export now offers the standard smaller sizes for vertical, square and 4:5 videos, such as 1080 × 1920 from a 4K vertical video.
@@ -24,6 +30,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Space plays the video again right after you drag or click the edge of a cut or edit on the timeline.
 - The sound on the timeline now shows the audio track you picked in Media straight away, and stays steady while other files are added.
 - Simplified edit hover cards in the edits sidebar: dropped clip file names and repeated rationale, and combined live status and model into one short line (such as "Revising with GPT-6.2-Sol").
+- Stepping a marked stretch's end with ← or → now keeps the keys on it when its times in the message change, instead of moving them to the message box.
+- Pressing Esc while marking a stretch on the timeline, or dragging one of its ends, now only cancels the drag, and keeps the stretch and any open card.
+- Clicking or dragging the edge of a cut or edit after its preview stops no longer starts the video playing.
 - Leaving full screen no longer reloads the timeline's pictures.
 
 ## November 26, 2026

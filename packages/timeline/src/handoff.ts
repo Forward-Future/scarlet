@@ -4,11 +4,12 @@
  * show as Scarlet does.
  */
 import type { MediaAsset } from "./mediaSchema.js";
-import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
 import { clock } from "./time.js";
+import { transitionKindLabel } from "./transitions.js";
 
 /** A frame rate as a fraction: `num / den` frames a second. 29.97 is 30000/1001. */
 export interface ExactRate { num: number; den: number }
@@ -138,18 +139,24 @@ export function captionTracks(timeline: Timeline): Array<{ track: Track; cues: C
 export interface HandoffLoss { at?: number; what: string }
 
 const EFFECT_NAMES: Record<string, string> = {
-  blur: "Blur", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation", color: "Color adjustment",
-  sharpen: "Sharpen", lut: "LUT", denoise: "Noise reduction", expander: "Expander", eq: "EQ", compressor: "Compressor",
-  limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
+  blur: "Blur", spotBlur: "Spot blur", pixelate: "Pixelate", flip: "Flip", vignette: "Vignette", grain: "Film grain",
+  videoDenoise: "Video denoise", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation",
+  exposure: "Exposure", whiteBalance: "White balance", shadowsHighlights: "Shadows & highlights", colorBalance: "Color balance",
+  color: "Color adjustment", sharpen: "Sharpen", lut: "LUT",
+  denoise: "Noise reduction", deesser: "De-esser", declick: "Click removal", pan: "Stereo pan", reverb: "Reverb",
+  expander: "Expander", eq: "EQ", compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
 };
 
 function clipName(clip: MediaClip, media: Map<string, MediaAsset>) {
   return clip.label || media.get(clip.mediaId)?.name || "a clip";
 }
 
+/** Standard transitions that map directly to native DaVinci Resolve / Final Cut Pro transitions on export. */
+const NATIVE_HANDOFF_TRANSITIONS = new Set<Transition["type"]>(["dissolve", "dip", "push", "slide", "wipe"]);
+
 /**
- * What the timeline files can't carry: transitions, effects, rounded corners, eased zooms, caption styling and
- * recordings with several audio streams. The editor reads this before they finish the edit.
+ * What the timeline files can't carry cleanly: stylized transitions (exported as their closest native equivalent),
+ * effects, rounded corners, eased zooms, caption styling and recordings with several audio streams.
  */
 export function handoffLosses(project: Project, timeline: Timeline, sources?: Map<string, HandoffSource>): HandoffLoss[] {
   const media = new Map(project.media.map(m => [m.id, m]));
@@ -158,22 +165,51 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   for (const { track, clip } of clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
     const name = clipName(clip, media);
-    // Neither timeline file carries Scarlet's transitions: each join comes in as a straight cut.
-    if (clip.transitionIn && track.kind === "video" && !track.hidden) {
-      losses.push({ at: clip.timelineIn, what: `The ${clip.transitionIn.type} into “${name}” (it comes in as a straight cut)` });
+    // Standard transitions (dissolve, dip, push, slide, wipe) export natively in FCPXML and OTIO.
+    // Stylized Scarlet transitions export as their nearest native fallback and are noted here.
+    if (clip.transitionIn && track.kind === "video" && !track.hidden && !NATIVE_HANDOFF_TRANSITIONS.has(clip.transitionIn.type)) {
+      const label = transitionKindLabel(clip.transitionIn) ?? clip.transitionIn.type;
+      const fallback = clip.transitionIn.type === "whip" || clip.transitionIn.type === "spin" ? "Slide" : "Cross Dissolve";
+      const extra = clip.transitionIn.type === "pack" ? `; its video file is in the Media folder` : "";
+      losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (exported as ${fallback}${extra})` });
     }
     for (const effect of clip.effects.filter(e => e.enabled !== false)) {
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });
     }
     if (clip.transform?.cornerRadius) losses.push({ at: clip.timelineIn, what: `Rounded corners on “${name}”` });
+    if (clip.mask) losses.push({ at: clip.timelineIn, what: `Mask on “${name}”` });
+    if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
+      losses.push({ at: clip.timelineIn, what: `Animated crop on “${name}”` });
+    }
+    if (clip.transform?.flipX || clip.transform?.flipY) losses.push({ at: clip.timelineIn, what: `Flipped framing on “${name}”` });
+    if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: `Layer border on “${name}”` });
+    if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: `Drop shadow on “${name}”` });
+    if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on “${name}”` });
+    if (clip.reverse) losses.push({ at: clip.timelineIn, what: `Reverse playback on “${name}”` });
+    if (clip.freezeFrame) losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}”` });
+    if (clip.speedKeyframes?.length) losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}”` });
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });
     }
   }
+  for (const track of timeline.tracks) {
+    for (const effect of (track.effects ?? []).filter(e => e.enabled !== false)) {
+      losses.push({ what: `${EFFECT_NAMES[effect.type] ?? effect.type} on track “${track.name}”` });
+    }
+    for (const clip of track.clips) {
+      if (clip.kind !== "color" || clip.enabled === false) continue;
+      if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on a color card` });
+      if (clip.transform?.borderWidth) losses.push({ at: clip.timelineIn, what: "Layer border on a color card" });
+      if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: "Drop shadow on a color card" });
+    }
+  }
+  for (const effect of (timeline.audioEffects ?? []).filter(e => e.enabled !== false)) {
+    losses.push({ what: `Master ${EFFECT_NAMES[effect.type] ?? effect.type} on the final audio mix` });
+  }
   if (captionTracks(timeline).length) {
     const styled = timeline.captionStyle || timeline.tracks.some(t => t.kind === "caption" && (t.captionStyle ||
       t.clips.some(c => c.kind === "caption" && (c.style || c.words?.length))));
-    losses.push({ what: `How the captions look${styled ? ", and their word highlighting" : ""}: they come in as plain text` });
+    losses.push({ what: `How the captions look${styled ? ", and their word highlighting" : ""}: the SubRip files carry plain text` });
   }
   for (const asset of usedMedia(project, timeline)) {
     const streams = sources?.get(asset.id)?.audioStreams ?? 0;
@@ -204,6 +240,7 @@ export interface ReadMeInput {
   projectName: string;
   timelineFiles: { fcpxml: string; otio: string };
   captionFiles: string[];
+  styledFiles?: string[];
   losses: HandoffLoss[];
   warnings: string[];
 }
@@ -230,6 +267,8 @@ export function handoffReadMe(input: ReadMeInput): string {
     "The footage is in the Media folder. If you move this folder and an app can't find a clip, relink it to the Media folder: the files keep their names.",
   ];
   if (input.captionFiles.length) lines.push("", `Captions: ${input.captionFiles.join(", ")}`);
+  if (input.styledFiles?.length) lines.push("", "Styled subtitles (.ass)",
+    ...input.styledFiles, "Open these in a subtitle editor such as Aegisub to keep caption fonts, colours and positions. Install the same fonts on the receiving machine. Word-by-word highlighting is omitted.");
   if (input.warnings.length) lines.push("", "Check", ...input.warnings.map(w => `  ${w}`));
   if (input.losses.length) {
     lines.push("", "What doesn't carry over", ...input.losses.map(l => `  ${l.at !== undefined ? `${clock(l.at)}  ` : ""}${l.what}`));

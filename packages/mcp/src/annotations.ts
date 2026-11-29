@@ -13,7 +13,7 @@ const read: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idem
 const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 const READ_TOOLS = new Set<string>([
-  "project_get", "timeline_get", "timeline_at", "timeline_diff", "timeline_transcript", "timeline_join_audit",
+  "project_get", "project_list", "timeline_get", "timeline_at", "timeline_diff", "timeline_transcript", "timeline_join_audit",
   "transcript_get", "transcript_search", "waveform_get", "sound_picture", "media_profile", "music_beats", "audio_sync",
   "dialogue_scan", "dialogue_check_join", "dialogue_review_inspect",
   "change_get", "change_list", "notes_list", "render_status", "skills_list",

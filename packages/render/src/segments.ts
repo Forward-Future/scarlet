@@ -10,12 +10,15 @@ import path from "node:path";
 import { mergeRanges, planPlaybackSegments, planSegments, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { withRenderEncoder } from "./encoder.js";
+import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { renderProgramAudio } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import {
+  CAPTION_RENDER_REVISION,
   DELIVERY_AUDIO_REVISION,
+  MOTION_TRANSFORM_REVISION,
   PROXY_CLOCK_REVISION,
   RENDER_REVISION,
   SMOOTH_TRANSFORM_REVISION,
@@ -41,7 +44,9 @@ import {
 import { planTransitions } from "./transitions.js";
 
 export {
+  CAPTION_RENDER_REVISION,
   DELIVERY_AUDIO_REVISION,
+  MOTION_TRANSFORM_REVISION,
   PROXY_CLOCK_REVISION,
   RENDER_REVISION,
   SMOOTH_TRANSFORM_REVISION,
@@ -247,7 +252,8 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(timeline, media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [range]);
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource }, opts.mediaRoot, media, transitions, opts.lutRoots);
+  const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
+  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots);
   seg.cached = await fileHasContent(seg.file);
   warnings.push(...await fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }));
   // Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
@@ -312,7 +318,8 @@ export async function renderFullCached(
   const encoder = opts.videoEncoder.name;
   await fs.mkdir(cacheDir, { recursive: true });
 
-  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly, allowProxy: !pictureOnly && !!opts.pictureSource };
+  const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
+  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly, allowProxy: !pictureOnly && !!opts.pictureSource, captionRenderer };
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);

@@ -191,6 +191,28 @@ describe("scarlet server", () => {
     expect(tl.json.timeline.tracks.map((t) => t.id)).toEqual(["v1", "a1"]);
   });
 
+  it("keeps 4K resolution class when switching aspect and saves custom timeline dimensions", async () => {
+    const created = await api<{ project: Project }>("POST", "/projects", {
+      body: { name: "4K Project", settings: { width: 3840, height: 2160, aspect: "16:9", fps: 30 } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.json.project.id;
+
+    // Switching aspect without explicit width/height scales from the project's short side (2160)
+    const vertical = await api<{ project: Project }>("PATCH", `/projects/${id}`, {
+      body: { settings: { aspect: "9:16" } },
+    });
+    expect(vertical.status).toBe(200);
+    expect(vertical.json.project.settings).toMatchObject({ aspect: "9:16", width: 2160, height: 3840 });
+
+    // Saving explicit custom dimensions stores them verbatim
+    const custom = await api<{ project: Project }>("PATCH", `/projects/${id}`, {
+      body: { settings: { aspect: "custom", width: 2560, height: 1080 } },
+    });
+    expect(custom.status).toBe(200);
+    expect(custom.json.project.settings).toMatchObject({ aspect: "custom", width: 2560, height: 1080 });
+  });
+
   it("writes an upload before the request finishes and removes a truncated file", async () => {
     const files = scarlet.ctx.paths.media(project.id);
     const before = readdirSync(files);

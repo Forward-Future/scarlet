@@ -4,10 +4,10 @@
  */
 import { z } from "zod/v3";
 import { Seconds, Id, RenderColor } from "./schemaBase.js";
-import { duplicateClipId, WritableTimeline, Clip, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
+import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
 import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
-import { clipEnd, findClipLocation } from "./time.js";
+import { clipEnd, findClipLocation, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
 const MEET = 1e-9;
@@ -114,6 +114,7 @@ export const SetTimelineOp = z.object({
     name: z.string().optional(),
     background: RenderColor.optional(),
     captionStyle: CaptionStyle.partial().optional(),
+    audioEffects: z.array(Effect).optional(),
   }),
 });
 
@@ -240,6 +241,13 @@ function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
       if (next.transitionIn === null) delete next.transitionIn;
       // A null split edit says the sound cuts with its picture again.
       if (next.splitEdit === null) delete next.splitEdit;
+      // A null mask, keyframes, speed ramp, blend mode, reverse, or freeze frame takes it off.
+      if (next.mask === null) delete next.mask;
+      if (next.keyframes === null) delete next.keyframes;
+      if (next.speedKeyframes === null) delete next.speedKeyframes;
+      if (next.blendMode === null) delete next.blendMode;
+      if (next.reverse === null) delete next.reverse;
+      if (next.freezeFrame === null) delete next.freezeFrame;
       const merged = Clip.parse(next);
       found.track.clips[found.index] = merged;
       sortClips(found.track);
@@ -457,9 +465,28 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
   const delta = at - clip.timelineIn;
   if (delta <= 0) return clip;
   if (clip.kind === "media") {
-    return withoutSplitAt({ ...clip, timelineIn: at, sourceIn: clip.sourceIn + delta * (clip.speed ?? 1),
+    const shiftedKeys = {
       ...(clip.keyframes?.length && { keyframes: clip.keyframes.map(key => ({ ...key, time: key.time - delta })) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
+      ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
+    };
+    if (clip.freezeFrame) {
+      // Keep the frozen frame at `sourceIn`; shorten `sourceOut` by the trimmed duration.
+      return withoutSplitAt({
+        ...clip,
+        timelineIn: at,
+        sourceOut: Math.max(clip.sourceIn, clip.sourceOut - delta * (clip.speed ?? 1)),
+        ...shiftedKeys,
+      }, "leads") as T;
+    }
+    const cutSource = sourceAt(clip, at);
+    return withoutSplitAt({
+      ...clip,
+      timelineIn: at,
+      ...(clip.reverse
+        ? { sourceOut: Math.max(clip.sourceIn, cutSource) }
+        : { sourceIn: Math.min(clip.sourceOut, cutSource) }),
+      ...shiftedKeys,
     }, "leads") as T;
   }
   if (clip.kind === "caption") return trimCaption(clip, at, clip.timelineOut) as T;
@@ -471,8 +498,17 @@ export function trimTail<T extends Clip>(clip: T, at: number): T {
   const end = clipEnd(clip);
   if (at >= end) return clip;
   if (clip.kind === "media") {
-    const keep = at - clip.timelineIn;
-    return withoutSplitAt({ ...clip, sourceOut: clip.sourceIn + keep * (clip.speed ?? 1) }, "trails") as T;
+    if (clip.freezeFrame) {
+      const keep = Math.max(0, at - clip.timelineIn);
+      return withoutSplitAt({ ...clip, sourceOut: clip.sourceIn + keep * (clip.speed ?? 1) }, "trails") as T;
+    }
+    const cutSource = sourceAt(clip, at);
+    return withoutSplitAt({
+      ...clip,
+      ...(clip.reverse
+        ? { sourceIn: Math.min(clip.sourceOut, Math.max(0, cutSource)) }
+        : { sourceOut: Math.max(clip.sourceIn, cutSource) }),
+    }, "trails") as T;
   }
   if (clip.kind === "caption") return trimCaption(clip, clip.timelineIn, at) as T;
   return { ...clip, timelineOut: at } as T;

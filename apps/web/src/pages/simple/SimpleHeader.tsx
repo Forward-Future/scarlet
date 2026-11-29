@@ -27,6 +27,7 @@ export function SimpleHeader({ projectName, importing, importFailed, threadInput
   /** The video has edits and nothing waits on the editor or on Scarlet: Export is the next step. */
   exportReady: boolean;
 }) {
+  const alphaTransitions = useUiStore(s => s.alphaFeatures.transitions);
   return <header className="simple-header">
     <Link to="/" className="simple-back" onClick={() => player.pause()} title="All projects" aria-label="All projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
@@ -46,6 +47,7 @@ export function SimpleHeader({ projectName, importing, importFailed, threadInput
             <Icon name="bulb" />Learnings{toLearn > 0 && <span className="menu-dot" role="img" aria-label={`${plural(toLearn, "rule")} to review`} />}</MenuItem>
           <CachingMenuItem close={close} />
           <MenuItem onClick={() => { close(); setTranscript(v => !v); }}><Icon name="diff" />{transcript ? "Hide transcript" : "Transcript"}</MenuItem>
+          {alphaTransitions && <MenuItem onClick={() => { close(); setPanel("transitions"); }}><Icon name="transitions" />Transitions</MenuItem>}
           <div role="separator" className="my-1 border-t border-line" />
           <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
           <MenuItem to="/settings" onClick={close}><Icon name="settings" />App settings</MenuItem>

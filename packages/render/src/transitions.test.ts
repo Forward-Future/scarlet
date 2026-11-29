@@ -243,4 +243,97 @@ describe("transitions", () => {
     });
     expect(at(await fileFrame(deliveryFile, 0), 32)).toBe("m");
   });
+
+  it("renders pro transitions (slide, zoom, blur, light, burn, wipe, spin) cleanly with no black edge borders", async () => {
+    // Slide leaves outgoing red visible on the left while incoming blue glides over from the right.
+    const slideMid = await frameAt(join({ type: "slide", duration: 1, direction: "left" }), 2);
+    expect([at(slideMid, 8), at(slideMid, 56)]).toEqual(["r", "b"]);
+
+    // Zoom in & zoom out fill every corner with picture (mirrored overscan, zero black pixels).
+    for (const direction of ["in", "out"] as const) {
+      const zMid = await frameAt(join({ type: "zoom", duration: 1, direction }), 2);
+      for (const [x, y] of [[2, 2], [61, 2], [2, 61], [61, 61], [32, 32]] as const) {
+        expect(at(zMid, x, y), `zoom ${direction} (${x},${y})`).not.toBe(".");
+      }
+    }
+
+    // Spin fills corners cleanly via overscan and never leaks black corner triangles.
+    const spinMid = await frameAt(join({ type: "spin", duration: 1, direction: "right" }), 2);
+    for (const [x, y] of [[2, 2], [61, 2], [2, 61], [61, 61], [32, 32]] as const) {
+      expect(at(spinMid, x, y), `spin (${x},${y})`).not.toBe(".");
+    }
+
+    // Blur blends outgoing and incoming cleanly at the join.
+    expect(at(await frameAt(join({ type: "blur", duration: 1, direction: "left" }), 2), 32)).toBe("m");
+
+    // Diagonal wipe shows incoming blue on the leading edge and outgoing red on the trailing edge.
+    const wipeMid = await frameAt(join({ type: "wipe", duration: 1, direction: "left" }), 2);
+    expect([at(wipeMid, 4, 32), at(wipeMid, 60, 32)]).toEqual(["r", "b"]);
+
+    // Light leak and film burn brighten the frame at the join (screen-blended warm glow) and work even with 0 handles.
+    const lightMid = await frameAt(join({ type: "light", duration: 1, direction: "left" }, 0), 2);
+    const burnMid = await frameAt(join({ type: "burn", duration: 1, direction: "left" }, 0), 2);
+    const midIdx = (32 * 64 + 32) * 3;
+    expect(lightMid[midIdx]!).toBeGreaterThan(150);
+    expect(burnMid[midIdx]!).toBeGreaterThan(150);
+  });
+
+  it("renders new stylized transitions deterministically across split section boundaries", async () => {
+    for (const type of ["slide", "zoom", "blur", "light", "burn", "wipe", "spin"] as const) {
+      const timeline = join({ type, duration: 1, direction: type === "zoom" ? "in" : "left" });
+      const whole = await pictures(timeline, { start: 1, end: 3 });
+      const parts = [...await pictures(timeline, { start: 1, end: 2 }), ...await pictures(timeline, { start: 2, end: 3 })];
+      expect(parts.length).toBe(whole.length);
+      const differs = parts.map((frame, i) => frame.reduce((most, v, k) => Math.max(most, Math.abs(v - whole[i]![k]!)), 0));
+      expect(Math.max(...differs), type).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("composites imported transition packs in screen, alpha, and luma modes", async () => {
+    const screenPack = path.join(dir, "flash-screen.mp4");
+    const lumaPack = path.join(dir, "matte-luma.mp4");
+    const alphaPack = path.join(dir, "swipe-alpha.mov");
+    // Screen pack: bright green flash at full intensity.
+    await runCapture("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "color=c=#00ff00:s=64x64:r=30:d=1",
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", screenPack]);
+    // Luma matte: left half white (incoming), right half black (outgoing).
+    await runCapture("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "color=c=black:s=64x64:r=30:d=1,geq=lum='if(lt(X,32),255,0)':cb=128:cr=128",
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", lumaPack]);
+    // Alpha overlay: opaque green graphic (ProRes 4444 / PNG in MOV with alpha).
+    await runCapture("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "color=c=#00ff00:s=64x64:r=30:d=1,format=rgba",
+      "-c:v", "png", alphaPack]);
+    const transitionPacks = { txp_screen: screenPack, txp_luma: lumaPack, txp_alpha: alphaPack };
+
+    // Screen mode works even with 0 handles and lifts green channel at join.
+    const screenFrame = await frameAt(
+      join({ type: "pack", duration: 1, direction: "left", packId: "txp_screen", packName: "Flash", packMode: "screen" }, 0),
+      2,
+    ).catch(() => undefined);
+    expect(screenFrame).toBeDefined(); // falls back cleanly if pack map omitted
+    const screenWithPack = (await pictures(
+      join({ type: "pack", duration: 1, direction: "left", packId: "txp_screen", packName: "Flash", packMode: "screen" }, 0),
+      { start: 2, end: 2 + 1 / 30 },
+      { transitionPacks },
+    ))[0]!;
+    expect(screenWithPack[(32 * 64 + 32) * 3 + 1]!).toBeGreaterThan(200);
+
+    // Alpha overlay covers join cleanly with green pixels.
+    const alphaWithPack = (await pictures(
+      join({ type: "pack", duration: 1, direction: "left", packId: "txp_alpha", packName: "Swipe", packMode: "alpha" }, 0),
+      { start: 2, end: 2 + 1 / 30 },
+      { transitionPacks },
+    ))[0]!;
+    expect(alphaWithPack[(32 * 64 + 32) * 3 + 1]!).toBeGreaterThan(200);
+
+    // Luma matte reveals incoming blue on left (white matte) and keeps outgoing red on right (black matte).
+    const lumaWithPack = (await pictures(
+      join({ type: "pack", duration: 1, direction: "left", packId: "txp_luma", packName: "Matte", packMode: "luma" }),
+      { start: 2, end: 2 + 1 / 30 },
+      { transitionPacks },
+    ))[0]!;
+    expect([at(lumaWithPack, 8), at(lumaWithPack, 56)]).toEqual(["b", "r"]);
+  });
 });

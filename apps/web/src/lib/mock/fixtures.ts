@@ -3,7 +3,7 @@
  * generated public/sample.mp4 (20 s), a few versions (including a branch),
  * changes in every state, notes, renders, tasks, hosts, skills and settings.
  */
-import { builtInCommand, commandGuides, DEFAULT_TASK_MODELS, skillRuns } from "@scarlet/shared";
+import { builtInCommand, commandGuides, DEFAULT_ALPHA_FEATURES, DEFAULT_TASK_MODELS, skillRuns } from "@scarlet/shared";
 import type {
   Learning,
   AgentHost,
@@ -707,6 +707,7 @@ export function buildDb(chatLayouts = false): MockDb {
     talkingToYou: "",
     listening: "auto",
     taskModels: DEFAULT_TASK_MODELS,
+    alphaFeatures: DEFAULT_ALPHA_FEATURES,
   };
 
   return {

@@ -1,3 +1,4 @@
+export * from "./alpha.js";
 export * from "./api.js";
 export * from "./agents.js";
 export * from "./tasks.js";
@@ -7,6 +8,7 @@ export * from "./learnings.js";
 export * from "./usage.js";
 export * from "./graphics.js";
 export * from "./skills.js";
+export * from "./transitions.js";
 export * from "./builtInSfx.js";
 export * from "./styleGuides.js";
 export * from "./youtube.js";
