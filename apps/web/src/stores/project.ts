@@ -144,8 +144,6 @@ interface ProjectState {
   relinkMedia(mediaId: string, path: string): Promise<void>;
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
-  /** Save what the editor says a file is and how to use it. An empty note takes it off. */
-  setMediaNote(mediaId: string, note: string): Promise<void>;
   loadActivity(more?: boolean): Promise<void>;
 }
 
@@ -943,12 +941,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const projectId = get().current?.id;
       if (!projectId) return;
       const { media } = await api.relinkMedia(projectId, mediaId, path);
-      patch(projectId, d => ({ media: upsert(d.media, media) }));
-    },
-    async setMediaNote(mediaId, note) {
-      const projectId = get().current?.id;
-      if (!projectId) return;
-      const { media } = await api.setMediaNote(mediaId, note);
       patch(projectId, d => ({ media: upsert(d.media, media) }));
     },
     async setMediaAudioTrack(mediaId, audioTrack) {

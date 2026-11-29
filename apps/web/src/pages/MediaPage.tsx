@@ -5,7 +5,6 @@ import { api, errorMessage, IS_DESKTOP } from "../lib/client";
 import { desktop } from "../lib/desktop";
 import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock } from "../lib/format";
-import { isComposing } from "../lib/hotkeys";
 import { isLink } from "../lib/pendingImports";
 import { useProjectStore } from "../stores/project";
 import { ImportTranscriptionNotice, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
@@ -109,60 +108,6 @@ function AudioTrackPicker({ media, onError }: { media: MediaAsset; onError(messa
   );
 }
 
-/**
- * What the editor says a file is and how to use it, for Scarlet, under the file's length: "Tell Scarlet what this is"
- * until there is a note, then the note after "For Scarlet:", which a click opens to change. Optional: a file with none
- * is used as before.
- */
-function NoteLine({ media, onOpen }: { media: MediaAsset; onOpen(): void }) {
-  return media.editorNote ? (
-    <button type="button" className="media-note is-set" title="Change what Scarlet is told about this file" onClick={onOpen}>
-      <b>For Scarlet:</b> {media.editorNote}
-    </button>
-  ) : (
-    <div className="media-note"><button type="button" className="simple-link" onClick={onOpen}>Tell Scarlet what this is</button></div>
-  );
-}
-
-/** The note being written, across the row's full width. Enter or Save keeps it, Esc or Cancel leaves it as it was. */
-function NoteEditor({ media, onClose }: { media: MediaAsset; onClose(): void }) {
-  const note = media.editorNote ?? "";
-  const [draft, setDraft] = useState(note);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const save = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      if (draft.trim() !== note) await useProjectStore.getState().setMediaNote(media.id, draft);
-      onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="media-note-editor">
-      <div className="media-note-label" aria-hidden="true">Tell Scarlet what this is and how to use it</div>
-      <textarea className="field media-note-field" rows={2} autoFocus maxLength={2000} value={draft} disabled={busy}
-        aria-label={`Tell Scarlet what ${media.name} is and how to use it`}
-        placeholder="For example: Finished sponsor read. Insert it whole after the intro. Don’t cut it."
-        onChange={e => setDraft(e.target.value)}
-        onKeyDown={e => {
-          // While an input method composes, Enter commits its words and Esc puts its candidates away.
-          if (isComposing(e)) return;
-          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
-          else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void save(); }
-        }} />
-      <div className="media-note-actions">
-        <button type="button" className="btn-ghost media-note-save" disabled={busy} onClick={() => void save()}>Save</button>
-        <button type="button" className="simple-link" disabled={busy} onClick={onClose}>Cancel</button>
-      </div>
-      <InlineError>{error}</InlineError>
-    </div>
-  );
-}
-
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
 
 export function MediaPage({ uploads, onPlay, onClose }: {
@@ -178,8 +123,6 @@ export function MediaPage({ uploads, onPlay, onClose }: {
   const [pickerError, setPickerError] = useState("");
   // The unreadable file the editor is asked about before it is taken out.
   const [removal, setRemoval] = useState<MediaAsset | null>(null);
-  /** The file whose note is being written: one at a time. */
-  const [noteOpen, setNoteOpen] = useState<string | null>(null);
   const { items, start, startPaths, localImport, dismiss } = uploads;
   const [picking, setPicking] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -287,7 +230,6 @@ export function MediaPage({ uploads, onPlay, onClose }: {
                   )}
                 </div>
                 {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
-                {!m.missing && m.status !== "failed" && noteOpen !== m.id && <NoteLine media={m} onOpen={() => setNoteOpen(m.id)} />}
               </div>
               <div className="media-jobs">
                 {m.missing ? (
@@ -306,7 +248,6 @@ export function MediaPage({ uploads, onPlay, onClose }: {
                   </>
                 )}
               </div>
-              {!m.missing && m.status !== "failed" && noteOpen === m.id && <NoteEditor media={m} onClose={() => setNoteOpen(null)} />}
               {/* A file Scarlet couldn't read ends in a small ×, named on hover, that asks before taking it out of the project. */}
               {m.status === "failed" && <button type="button" className="edit-card-icon media-remove" aria-label={`Remove ${m.name}`} title="Remove"
                 onClick={() => setRemoval(m)}><Icon name="x" size={12} /></button>}
