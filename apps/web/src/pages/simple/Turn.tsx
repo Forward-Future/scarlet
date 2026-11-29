@@ -699,16 +699,14 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
           aria-label={`${shut ? "Expand" : "Collapse"} this edit: ${request.text}`} onClick={() => actions.collapse!(run.root)}><Icon name="chevron" size={11} /></TipButton>}
         <span className="simple-who">You</span>
         {beta ? <>
-          {/* The editor's words are a bubble at the chat's right, so what they said never reads as Scarlet's. Quiet
-              metrics sit on the bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
-          {revTarget ? <div className={`unit-bubble is-revision${revTarget.active ? " is-active-target" : ""}`}>
-            <RevisionTargetHeader target={revTarget} />
-            <div className="rev-body"><Said fixed lead={<MarkedFrameOnRequest projectId={projectId} task={task} />} text={request.text} /></div>
+          {/* The editor's words are always the same bubble at the chat's right. Single-edit revisions sit directly
+              under a quiet single-line reference naming the edit (and version) they revise. Quiet metrics sit on the
+              bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
+          {revTarget && <RevisionTargetHeader target={revTarget} />}
+          <div className={revTarget ? "unit-bubble is-revision" : "unit-bubble"}>
+            <Said fixed lead={<>{!revTarget && (about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
             {quietMetrics && metrics}
-          </div> : <div className="unit-bubble">
-            <Said fixed lead={<>{(about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
-            {quietMetrics && metrics}
-          </div>}
+          </div>
           <div className="unit-meta">
             <span className="unit-state">{standing}</span>
             {answerHere}

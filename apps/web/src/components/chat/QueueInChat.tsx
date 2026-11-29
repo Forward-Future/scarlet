@@ -47,12 +47,11 @@ export function QueueInChat({ items, hint, waits, rewording, onRemove, onReword,
       : first && waits ? <span className="queue-next is-waiting">{waits}</span>
       : <span className="queue-next">{first ? "Up next" : "Queued"}</span>;
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
-      {item.revisionTarget ? <div className="queue-bubble is-revision" title={item.text}>
-        <RevisionTargetHeader target={item.revisionTarget} />
-        <p className="rev-body"><span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span></p>
-      </div> : <p className="queue-bubble">
-        {item.target && <span className="queue-target">{item.target}</span>}
-        <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span></p>}
+      {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
+      <p className={item.revisionTarget ? "queue-bubble is-revision" : "queue-bubble"}>
+        {!item.revisionTarget && item.target && <span className="queue-target">{item.target}</span>}
+        <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span>
+      </p>
       <div className="queue-foot">
         {first && onStart && !editing && <button type="button" className="queue-start" aria-label={`Start now: ${item.text}`}
           title="Start now, before your calls" onClick={() => onStart(item.id)}><Icon name="play" size={10} /></button>}
