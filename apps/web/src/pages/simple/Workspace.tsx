@@ -66,7 +66,7 @@ import { WorkspaceComposer as WorkspaceComposerBeta } from "./beta/WorkspaceComp
 import { SimpleHeader } from "./SimpleHeader";
 import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
-import { NoteSavedNotice, NotesModeHeader, ShowingPicker, THE_VIDEO, notesByFile } from "./NotesMode";
+import { NoteSavedNotice, NotesList, NotesModeHeader, ShowingPicker, THE_VIDEO, notesByFile } from "./NotesMode";
 import { savedRewording, saveRewording } from "./rewordingStorage";
 import { savedCollapsed, savedDockList, savedOpenLists, saveCollapsed, saveDockList, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
@@ -3447,17 +3447,19 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
   const sentOnAim = sentUnder(aims.current);
+  const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
     welcome: !ordered.length && media.length > 0,
-    newEdit: !replyTo, playerVersion, mediaId: source?.id, thread: replyThread, dropTarget: false,
+    // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
+    newEdit: !replyTo || takingNotes, playerVersion, mediaId: source?.id, thread: takingNotes ? undefined : replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. A cut or an edit that's open stays open.
     onCreated: () => { follow.current = true; }, onSent: () => { setNoteAsEdit(false); sentOnAim(); },
-    notes: notesMode && !noteAsEdit && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
+    notes: takingNotes && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
       onEditInstead: () => setNoteAsEdit(true), onSaved: (note: Note, text: string) => setNoteSaved({ note, text }) } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
     messageClock, pausedAt: replyTo ? pausedAt : undefined, targetTime,
-    targetTag: boxTag, targetTagNote: answerNote, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
+    targetTag: takingNotes ? undefined : boxTag, targetTagNote: takingNotes ? undefined : answerNote, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
     // A queued request's words have the box to themselves: its row in the queue, lit, says which request they are.
     rewording: rewordingItem && { id: rewordingItem.id, text: rewording!.text,
       onChange: (text: string) => setRewording(r => r && { ...r, text }),
@@ -3476,7 +3478,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
-    askedSubject={askedInfo?.subject} askedTask={activeAskedTask}
+    askedSubject={takingNotes ? undefined : askedInfo?.subject} askedTask={takingNotes ? undefined : activeAskedTask}
     // A question about a cut opens that cut from the question over the box, as long as it isn't open already.
     onOpenAsked={replyThread?.question?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread) : undefined} />
     : <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}
@@ -3517,7 +3519,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         <ChatRail compact={compact} id="simple-chat" className="simple-rail" label="Chat" storageKey="scarlet.simpleChatWidth" initialWidth={beta ? sideRailWidth : simpleRailWidth} minWidth={SIMPLE_RAIL_MIN}
           // With the Transcript open the chat leaves it its narrowest, so the two never take the player's room between them.
           // The new layout also leaves room for its column of edits at its narrowest.
-          reserve={(beta ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
+          reserve={(beta && !notesMode ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={replyThread ? replyThread.question ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
@@ -3529,8 +3531,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             <span>{menuError || "Some files need attention."}</span>
             {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}
           </div>}
-          <div {...chatDropProps} className="simple-thread" onClick={beta ? undefined : letGoOnChatPress}>
-            <div ref={chat} className="simple-chat" onScroll={beta ? e => {
+          <div {...chatDropProps} className="simple-thread" data-notes-mode={notesMode ? "" : undefined} onClick={beta ? undefined : letGoOnChatPress}>
+            {/* Notes mode is a mode of its own: the column holds the open file's notes, not the conversation, which is
+                kept as it was for the way back. */}
+            {notesMode && <NotesList name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id) ?? []}
+              onSeek={time => player.seek(time, true)}
+              onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
+            <div ref={chat} className="simple-chat" hidden={notesMode} onScroll={beta ? e => {
               const pane = e.currentTarget;
               follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
             } : undefined}>
@@ -3571,12 +3578,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                 <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>}
               {/* In the new layout's three columns, queued bubbles stay inside the one chat scroll flow so no pinned block
                   can overlap or slice chat text. */}
-              {beta && !compact && queueRows}
+              {beta && !compact && !notesMode && queueRows}
             </div>
             {!beta && <ReviewDock key={current.id} store={dock} threadIds={threadIds} list={[dockList, setDockList]} laterRequests={ordered.length}
               onListOpen={listOpen} onKeepConfident={keepConfident} />}
-            {beta && compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" />}
-            {beta && compact && queueRows}
+            {beta && compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
+            {beta && compact && !notesMode && queueRows}
             {/* The tag in the box shows where a message goes. This line says it for screen readers only. */}
             {!rewordingItem && (replyThread || !aimMatches) && <div className="simple-target" role="status">
               <span>{aimLabel}</span>
@@ -3591,7 +3598,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             </div>}
           </div>
         </ChatRail>
-        {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}
+        {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
+        {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode}
           open={railOpen} onOpen={(section, open) => setRailOpen(was => ({ ...was, [section]: open }))}
           selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined} quietWorking={quietWorking}
           onDoneLow={keepLowRisk} onHover={lightMark} />}

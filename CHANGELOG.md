@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Notes mode now looks like a mode of its own: a purple "Notes mode" label and notice say you're in it, the edits list steps aside, and the left column shows only that file's notes, as chat bubbles from the bottom up, in place of the conversation.
 - Sound effects on the whole video, such as a compressor, a limiter or reverb, now sound the same in the player as in the exported video, with no jumps in level where playback sections meet.
 - Loudness set on the whole video is now worked out once for the whole video, so the player and the export play at the same level.
 - A long video with loudness set on the whole mix no longer exports with sound for only its first quarter.

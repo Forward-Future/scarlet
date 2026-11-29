@@ -70,7 +70,7 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onHover, compact = false, reserve = 0 }: {
+export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
@@ -84,6 +84,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
   /** Light the timeline's marker while hovering a row. */
   onHover?(time?: number, target?: HoveredReviewRow): void;
   compact?: boolean;
+  /** Out of sight while Notes mode is on: it keeps its place and state for the way back. */
+  hidden?: boolean;
   /** Extra horizontal room to keep free beyond the player's minimum (e.g. an open Transcript column). */
   reserve?: number;
 }) {
@@ -466,7 +468,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
 
   return <ChatRail compact={compact} railRef={host} id="simple-review-rail" className="review-rail" label="Edit lists"
     side="left" resizes="edits" storageKey="scarlet.simpleReviewWidth" initialWidth={sideRailWidth}
-    minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve}>
+    minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve} hidden={hidden}>
     <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>

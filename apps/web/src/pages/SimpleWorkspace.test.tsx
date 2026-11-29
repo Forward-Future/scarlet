@@ -16622,6 +16622,20 @@ it("lets the editor pick what the player shows, and opens Notes mode on a raw fi
   expect(heading.textContent).toContain("Notes mode");
   expect(heading.querySelector('[role="tooltip"]')?.textContent).toContain("Nothing gets edited now.");
   expect(picker()?.textContent).toContain(file.name);
+  // It is a mode of its own: the edits column steps aside, and the chat's column lists the file's notes instead of the
+  // conversation. A press on a note goes to it; its × takes it off.
+  expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(true);
+  expect(container.querySelector<HTMLElement>(".simple-chat")?.hidden).toBe(true);
+  const notesList = container.querySelector(".notes-list")!;
+  expect(notesList.textContent).toContain("You’re in Notes mode");
+  expect(notesList.textContent).toContain(file.name);
+  expect(notesList.querySelector(".notes-list-row")?.textContent).toContain("Best take");
+  await click(notesList.querySelector(".notes-list-row")!);
+  expect(usePlayerStore.getState().time).toBeCloseTo(4);
+  const dismiss = vi.spyOn(useProjectStore.getState(), "dismissNote").mockResolvedValue();
+  await click(notesList.querySelector(".notes-list-remove")!);
+  expect(dismiss).toHaveBeenCalledWith(data.id, "note_raw");
+  dismiss.mockRestore();
   // The box saves notes on that file, and the file's notes are dots on its timeline.
   expect(composer.props!.notes).toMatchObject({ mediaId: file.id, name: file.name });
   expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThan(0);
@@ -16635,6 +16649,9 @@ it("lets the editor pick what the player shows, and opens Notes mode on a raw fi
   await click(container.querySelector(".notes-mode-back")!);
   expect(container.querySelector(".notes-mode-head")).toBeNull();
   expect(composer.props!.notes).toBeUndefined();
+  expect(container.querySelector(".notes-list")).toBeNull();
+  expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(false);
+  expect(container.querySelector<HTMLElement>(".simple-chat")?.hidden).toBe(false);
 
   // Esc goes back too.
   await click(picker()!);
