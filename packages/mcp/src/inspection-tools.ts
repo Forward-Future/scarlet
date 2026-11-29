@@ -332,8 +332,9 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // Offered only to a model that watches a video file it opens (see agentCapabilities).
   tool("watch_video",
-    `Watch up to ${WATCH_MINUTES} minutes of video, picture and sound together. Give a recording in its own seconds (mediaId), or leave it out for the edit as the viewer will see and hear it, in timeline seconds (version, default head). A stretch can be one moment or the whole edit. ` +
-      "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better, how the edit holds together from start to end. " +
+    `Watch video with sound. Up to ${WATCH_MINUTES} minutes, picture and sound together: give a recording in its own seconds (mediaId), or leave it out for the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
+      "Watch a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest and costs least, and several can be watched in turn. Play the whole edit through only when the editor asks to see all of it. " +
+      "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
       `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second with its sound, ${watchCost}, and what you watch stays in your context. ` +
       "Something on screen for under a second can fall between two pictures: `slow` plays a short stretch that many times slower, without sound, for that many pictures of each second. For one exact frame, or small text, use media_frame or frame_contact_sheet.",
     WatchOptions,
@@ -369,8 +370,9 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   // A request whose model can't watch has another model watch for it, when one that can is signed in.
   const watcherName = watcher && (watcher.agent === "gemini" && !watcher.model ? "Gemini" : watcher.model ?? watcher.agent);
   if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
-    `Have ${watcherName}, a model that watches video, watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). A stretch can be one moment or the whole edit. ` +
-      "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better, how the edit holds together from start to end. Ask what you need to decide. " +
+    `Have ${watcherName}, a model that watches video, watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
+      "Ask about a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest. Have the whole edit watched only when the editor asks for all of it. " +
+      "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. " +
       "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound. For one exact frame, or small text, use media_frame or frame_contact_sheet. " +
       "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given.",
     { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words") },

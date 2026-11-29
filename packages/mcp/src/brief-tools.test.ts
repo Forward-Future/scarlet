@@ -60,14 +60,15 @@ describe("brief tools", () => {
     // where Claude Code, which can do neither, hasn't.
     expect(index.filter(line => !line.startsWith("source_audio:") && !line.startsWith("watch_video:"))).toEqual(full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name)).map(t => indexLine(t.name, t.description!)));
     expect(index.some(line => line.startsWith("source_audio: Listen to up to 20 seconds"))).toBe(true);
-    expect(index.some(line => line.startsWith("watch_video: Watch up to 30 minutes of video, picture and sound together."))).toBe(true);
+    expect(index.some(line => line.startsWith("watch_video: Watch video with sound."))).toBe(true);
     for (const line of index) expect(line.length).toBeLessThanOrEqual(line.indexOf(":") + 2 + INDEX_LINE_MAX);
     expect(call.inputSchema.required).toEqual(["name"]);
     // A call through it may save an edit or open a web page, so the harness treats it as the boldest tool it reaches.
     expect(call.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     // agy dropped the largest of Scarlet's tools past about 60 KB of definitions (2026-11-19). 54 KB listed each tool
-    // by its first sentence and parameters; one line each stays well under 15 KB.
-    expect(size(brief)).toBeLessThan(15_000);
+    // by its first sentence and parameters; one line each stays well under 16 KB, a quarter of that limit (15 KB until
+    // the watch tools joined the listing, 2026-11-29).
+    expect(size(brief)).toBeLessThan(16_000);
   });
 
   it("grows the listing by one index line per tool, however large the tool", async () => {
