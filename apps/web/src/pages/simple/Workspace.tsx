@@ -16,7 +16,7 @@ import type { PausedAt } from "../../components/agent/Composer";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
 import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { MediaDrawer } from "../../components/media/MediaDrawer";
-import { useVideoCaching } from "../../components/media/MediaMenuItems";
+import { useVideoCachingActive } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
 import { TransitionsPanel } from "../../components/review/TransitionsPanel";
 import { usePlaybackCache } from "../../components/player/usePlaybackCache";
@@ -43,14 +43,14 @@ import { cutChange } from "../../lib/appliedCutPlayback";
 import { cutViewBase } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
-import { buildThreads, firstCutDeliveries, isRecheck, isRedo, revisionTarget, stagedCuts, type Thread } from "../../lib/threads";
+import { buildThreads, firstCutDeliveries, isRecheck, isRedo, reuseThreads, revisionTarget, stagedCuts, type Thread } from "../../lib/threads";
 import { runIsActive } from "../../lib/taskRun";
 import { aboutOne, lastAttempt, laterAttempts, notesStillAsked, redoWords, requestRoots, stagingTask, takenFromQueue, threadRuns, waitingToStart } from "../../lib/requestRuns";
 import { callRevisions, decidedPassCalls, isOpenPass, keepGoesTo, noRevisions, openPass, passForYouOrder, passRevision, reviewCalls, revisedFrom, revisionCut, savedChoices,
   type Call, type CutChoice, type PassForYouItem } from "../../lib/passCalls";
 import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/carriedCuts";
 import { canPreviewMedia } from "../../lib/upload";
-import { useFileDragActive, useFileDropTarget } from "../../lib/uiHooks";
+import { useFileDragActive, useFileDropTarget, useSameItems } from "../../lib/uiHooks";
 import { showingWorkingCut, takeUpLatest, useShownCut } from "../../stores/shownCut";
 import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
@@ -80,6 +80,7 @@ import { Turn as TurnBeta } from "./beta/TurnBeta";
 import { ChatSlotContext, ChatSlotStore } from "./beta/chatSlots";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./beta/RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
+import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall } from "./useAppliedCut";
 import { useCutAdjust } from "./useCutAdjust";
 import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useDraftTimeline, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
@@ -126,6 +127,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     [current.tasks, activeBranch],
   );
   const branchTaskIds = useMemo(() => new Set(tasks.map(t => t.id)), [tasks]);
+  // The requests' own tasks: a transcription's progress replaces `tasks` about once a second, and leaves this the same.
+  const requestTasks = useSameItems(useMemo(() => tasks.filter(t => t.kind !== "transcribe"), [tasks]));
   const branchThreadIds = useMemo(() => new Set(tasks.map(t => t.context.threadId ?? t.id)), [tasks]);
   const otherBranchTaskIds = useMemo(
     () => new Set(current.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.id)),
@@ -135,22 +138,22 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     () => new Set(current.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.context.threadId ?? t.id)),
     [current.tasks, activeBranch],
   );
-  const changes = useMemo(
+  const changes = useSameItems(useMemo(
     () => current.changes.filter(c => {
       if (c.taskId) return !otherBranchTaskIds.has(c.taskId);
       if (c.threadId) return branchThreadIds.has(c.threadId) || (!otherBranchThreadIds.has(c.threadId) && activeBranch === "main");
       return activeBranch === "main";
     }),
     [current.changes, otherBranchTaskIds, branchThreadIds, otherBranchThreadIds, activeBranch],
-  );
-  const notes = useMemo(() => current.notes.filter(n => {
+  ));
+  const notes = useSameItems(useMemo(() => current.notes.filter(n => {
     if (n.changeId) return changes.some(c => c.id === n.changeId);
     const linked = current.tasks.find(t => t.context.noteIds?.includes(n.id));
     if (linked) return branchTaskIds.has(linked.id);
     return activeBranch === "main";
-  }), [current.notes, changes, current.tasks, branchTaskIds, activeBranch]);
+  }), [current.notes, changes, current.tasks, branchTaskIds, activeBranch]));
   // While the videos cache, an empty chat says the editor needn't wait for it to finish.
-  const caching = useVideoCaching().active;
+  const caching = useVideoCachingActive();
   // The working cut on screen. While the video plays, the saves a pass makes under it wait until it stops.
   const { head, timeline } = useShownCut();
   const fps = current.project.settings.fps;
@@ -196,11 +199,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return () => { window.removeEventListener("pointerdown", byEditor, true); window.removeEventListener("keydown", byEditor, true); };
   }, []);
 
+  const threadsBefore = useRef<Thread[]>(undefined);
   const threads = useMemo(() => {
-    // A retry taken out of line before it began still belongs to its request, which then says it stopped.
-    const again = laterAttempts(tasks);
-    return buildThreads({ changes, tasks: tasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, tasks) });
-  }, [changes, tasks, notes]);
+    // A retry taken out of line before it began still belongs to its request, which then says it stopped. A
+    // transcription is no request's: its progress ticks leave the requests (and their threads) as they were.
+    const again = laterAttempts(requestTasks);
+    // Threads that say what they said before stay the same objects, so their turns and memos keep what they have.
+    return threadsBefore.current = reuseThreads(threadsBefore.current,
+      buildThreads({ changes, tasks: requestTasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, requestTasks) }));
+  }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
   const threadIds = useMemo(() => ordered.map(t => t.id), [ordered]);
   const { justLanded, landedAt } = useLandingTracker(changes, current.reviewStatus);
@@ -288,20 +295,33 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }, [railWorkingCount, railDoneCount]);
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
-  const listOf = (threadId: string): PassList => [lists[threadId], next => {
-    // In the new layout a row that is with Scarlet or decided is under Working or Done: going to it opens that part
-    // of the column.
-    if (beta) {
-      const to = typeof next === "function" ? next(lists[threadId]) : next;
-      if (to === "working" || to === "done") setRailOpen(was => was[to] ? was : { ...was, [to]: true });
-    }
-    setLists(all => {
-      const open = typeof next === "function" ? next(all[threadId]) : next;
-      if (open === all[threadId]) return all;
-      const others = open !== "all" ? all : Object.fromEntries(Object.entries(all).filter(([, list]) => list !== "all"));
-      return { ...others, [threadId]: open };
+  // Each request's pair stays the same object until its open list changes, and its setter is always the same one, so
+  // a redraw of the workspace doesn't draw every request again.
+  const listsNow = useRef(lists);
+  listsNow.current = lists;
+  const [listPairs] = useState(() => new Map<string, PassList>());
+  const listOf = (threadId: string): PassList => {
+    const open = lists[threadId];
+    const held = listPairs.get(threadId);
+    if (held && held[0] === open) return held;
+    const setOpen: PassList[1] = held?.[1] ?? (next => {
+      // In the new layout a row that is with Scarlet or decided is under Working or Done: going to it opens that part
+      // of the column.
+      if (beta) {
+        const to = typeof next === "function" ? next(listsNow.current[threadId]) : next;
+        if (to === "working" || to === "done") setRailOpen(was => was[to] ? was : { ...was, [to]: true });
+      }
+      setLists(all => {
+        const open = typeof next === "function" ? next(all[threadId]) : next;
+        if (open === all[threadId]) return all;
+        const others = open !== "all" ? all : Object.fromEntries(Object.entries(all).filter(([, list]) => list !== "all"));
+        return { ...others, [threadId]: open };
+      });
     });
-  }];
+    const pair: PassList = [open, setOpen];
+    listPairs.set(threadId, pair);
+    return pair;
+  };
   // The pass whose full list is open in the chat, and the row the pointer is over there.
   const [openList, setOpenList] = useState<string>();
   // The request whose own row opened an edit, and which edit. Moving to another edit leaves it behind.
@@ -3202,7 +3222,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const words = editingPaused ? undefined : waitsOnEditor(task);
     return words ? { words, startNow: waitFor(task)?.kind === "review" ? () => void queueAction(startBeforeCalls(task.id)).catch(() => {}) : undefined } : undefined;
   };
-  const chatActions: ChatActions = { ...actions, waitsOn, ...(nextQueuedId && { nextQueuedId }) };
+  const chatActionsNow: ChatActions = { ...actions, waitsOn, ...(nextQueuedId && { nextQueuedId }) };
+  // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
+  // (for a request in line) and `cutName` (for a request about one cut or edit) answer for the requests there are.
+  const chatActions = useStableChatActions(chatActionsNow, [
+    requestTasks.filter(t => t.state === "queued").map(t => {
+      const held = waitsOn(t);
+      return held ? `${t.id}:${held.words}:${held.startNow ? 1 : 0}` : "";
+    }).join("|"),
+    requestTasks.filter(t => !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined))
+      .map(t => cutName(t.context) ?? "").join("|"),
+  ]);
   // The queued request whose words are in the message box to change, and the words as they stand there. Scarlet
   // doesn't start it meanwhile. A message being written waits, and is in the box again once these words are done.
   // They are kept as they are typed, as an unsent message is: after a quit the request is in the box again with the

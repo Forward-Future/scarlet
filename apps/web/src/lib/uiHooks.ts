@@ -227,3 +227,18 @@ export function useKeepSelectedInView(
     return () => observer.disconnect();
   }, [container, selectedKey, selector]);
 }
+
+/** Whether two lists hold the very same items in the same order. */
+export function sameItems<T>(a: readonly T[], b: readonly T[]) {
+  return a === b || (a.length === b.length && a.every((item, i) => item === b[i]));
+}
+
+/**
+ * `list`, or the list given last time when it holds the very same items in the same order: a list filtered anew on
+ * each draw stays the same object while what it holds doesn't change, so what is worked out from it isn't redone.
+ */
+export function useSameItems<T>(list: T[]): T[] {
+  const held = useRef(list);
+  if (!sameItems(held.current, list)) held.current = list;
+  return held.current;
+}

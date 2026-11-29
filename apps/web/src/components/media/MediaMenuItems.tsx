@@ -6,7 +6,7 @@ import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
 import { ProgressLine } from "../ui/ProgressLine";
-import { cachePercent, useSourceCaches } from "./sourceCaches";
+import { cachePercent, useSourceCaches, useSourceCachesValue } from "./sourceCaches";
 import { useMediaProcessing } from "./useMediaProcessing";
 
 /**
@@ -55,6 +55,17 @@ export function useVideoCaching() {
       : ready === videos.length ? (videos.length === 1 ? "Video cached for playback" : `All ${videos.length} videos cached for playback`)
       : `${ready} of ${plural(videos.length, "video")} cached`,
   };
+}
+
+/**
+ * Whether the project's videos are caching now, as `useVideoCaching().active` says it, for a view that needs only
+ * that: it isn't drawn again as the figure moves.
+ */
+export function useVideoCachingActive(): boolean {
+  const media = useProjectStore(s => s.current?.media);
+  const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
+  const caching = useSourceCachesValue(caches => (media ?? []).some(m => m.kind === "video" && caches.get(m.id)?.state === "caching"));
+  return !paused && caching;
 }
 
 export function useTranscriptionStatus(): { active: boolean; queued: boolean; progress?: number; percent?: string } {
