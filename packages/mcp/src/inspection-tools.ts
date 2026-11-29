@@ -94,9 +94,9 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
    * otherwise; a closer look at an area, or a grid, is always drawn from the original. On 2026-11-29 an editor's
    * 4K 10-bit camera files took over a minute and a half a frame from the original, 133 of 173 frames slow.
    */
-  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean) {
+  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string) {
     const res = await client.withResource("media", mediaId, async path => {
-      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${area || grid ? "" : "&preview=1"}`);
+      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${area || grid ? "" : "&preview=1"}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`);
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
       const response = await fetchImpl(url, { headers });
@@ -113,7 +113,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), every media asset (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, provenance of generated assets, for a graphic Scarlet drew the page it was drawn from, relative to the project's folder, and color when the file declares HDR, which Scarlet already tone-maps to SDR, a camera Log curve, which stays flat as shot until a look is applied with the lut effect, or other colour tags), the head version, the edit's duration, and a per-track summary. For an assigned task, editContext contains the editor’s recorded selection, change or cut index, and note IDs when supplied. Media ids are what transcript, waveform and clip tools take as mediaId. For clip-level detail use timeline_get.",
+    "Get the project: settings (fps, width x height, aspect), every media asset (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, provenance of generated assets, for a graphic Scarlet drew the page it was drawn from, relative to the project's folder, and color when the file declares HDR, which Scarlet already tone-maps to SDR, a camera Log curve (and gamut), which Scarlet already converts to normal colour when it knows the curve, or other colour tags), the head version, the edit's duration, and a per-track summary. For an assigned task, editContext contains the editor’s recorded selection, change or cut index, and note IDs when supplied. Media ids are what transcript, waveform and clip tools take as mediaId. For clip-level detail use timeline_get.",
     {},
     async () => {
       const asked = nextBaseAsk();

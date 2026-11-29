@@ -6,6 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Footage shot in a camera Log profile (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, DJI D-Log) now shows in normal colour in playback, thumbnails and exports instead of flat and grey, with no LUT to find. Scarlet also reads the picture profile a Sony camera writes into its clips, and can add a LUT file it makes to the project itself.
+- Ask Scarlet in chat for a look, like “warmer and softer”, “teal and orange” or “faded film”, and it makes a LUT for it, checks it on a frame, and puts it on your clips.
+- Drop a LUT (.cube or .3dl) on the message box, or import it in Transitions, and it's saved for every project beside your transition packs, shown on your own footage. Type / to pick it by name, or press it in Transitions to use it in chat.
 - Scarlet's own looks at single frames now come from the small preview copy when there is one, instead of the full camera file, so they come back much sooner on large recordings. Close-up looks still use the original.
 - When Scarlet needs to look at a video whose preview copy hasn't been made yet, that copy is made next instead of waiting behind every other import.
 - When you ask Scarlet a question (like “why is this page shown here?”), it now just answers and leaves your video alone. If it sees a fix, it asks whether to make it, with a one-press Yes, instead of preparing a suggestion you didn't ask for.

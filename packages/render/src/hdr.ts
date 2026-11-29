@@ -1,7 +1,7 @@
 /**
  * Picture colour a file declares: HDR, which every picture Scarlet makes from it tone-maps to ordinary SDR, and camera
- * Log, which is reported and left as shot. HDR on a normal screen is a matter of correctness, so code does it; how a
- * flat Log picture should look is taste, so that stays the model's choice (the `lut` effect).
+ * Log, which Scarlet converts to ordinary colour with the camera maker's published curve when it knows it
+ * (`logConversion.ts`). The look on top of that is taste, so it stays the model's choice.
  */
 import { ffmpegFilters } from "./exec.js";
 
@@ -14,6 +14,8 @@ export interface PictureColor {
   hdr?: HdrTransfer;
   /** A camera Log curve the file names, as named ("Apple Log", "S-Log3"). The picture is flat until a look is applied. */
   log?: string;
+  /** The camera's colour gamut, when its own metadata names it ("S-Gamut3.Cine"). */
+  gamut?: string;
   /** The file's colour tags as ffprobe names them, when they aren't BT.709 or unset. */
   primaries?: string;
   transfer?: string;
@@ -52,7 +54,8 @@ const LOG_NAMES: Array<[RegExp, string]> = [
   [/\bred[_-]?log(?:3g10|film)?\b/i, "RED Log"],
 ];
 
-function logName(texts: string[]): string | undefined {
+/** The camera Log curve a text names, as Scarlet names it ("S-Log3"), or undefined. */
+export function logName(texts: string[]): string | undefined {
   for (const text of texts) for (const [pattern, name] of LOG_NAMES) if (pattern.test(text)) return name;
   return undefined;
 }

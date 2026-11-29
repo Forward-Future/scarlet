@@ -104,6 +104,7 @@ const FEATURES = [
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
+  ["POST", "/projects/:id/luts", "media.lut_add"],
   ["PUT", "/projects/:id/media/:mediaId/relink", "media.relink"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
   ["POST", "/media/:mediaId/transcribe", "media.transcribe"],
@@ -144,6 +145,8 @@ const FEATURES = [
 
   ["POST", "/transitions/import", "transition.import"],
   ["DELETE", "/transitions/:packId", "transition.delete"],
+  ["POST", "/luts/import", "lut.import"],
+  ["DELETE", "/luts/:lutId", "lut.delete"],
 
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],

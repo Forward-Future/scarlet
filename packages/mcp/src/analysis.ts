@@ -4,7 +4,7 @@
  * No I/O here so everything is unit-testable.
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
-import { clipEnd, formatTimecode, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
@@ -414,13 +414,19 @@ function mediaWords(m: MediaAsset, requestedAt: string | undefined): string {
 
 /**
  * What a file declares about its picture's colour, when it isn't ordinary SDR: HDR, which Scarlet tone-maps to SDR
- * itself, a camera Log curve, which stays as shot, or colour tags other than BT.709.
+ * itself, a camera Log curve, which Scarlet converts to ordinary colour when it knows it, or colour tags other than BT.709.
  */
 export function colorEvidence(color: MediaAsset["color"]): string | undefined {
   if (!color) return undefined;
   const parts: string[] = [];
   if (color.hdr) parts.push(`HDR ${color.hdr === "hlg" ? "HLG" : "PQ"}, shown, read and exported tone-mapped to SDR BT.709`);
-  if (color.log) parts.push(`camera Log (${color.log}), flat and low in contrast as shot, no look applied`);
+  if (color.log) {
+    const shot = `camera Log (${[color.log, color.gamut].filter(Boolean).join(", ")})`;
+    parts.push(CONVERTED_LOG_CURVES.includes(color.log)
+      ? `${shot}, converted to normal Rec.709 colour wherever Scarlet shows, reads or exports it, so grade it as normal footage; `
+        + "a clip's own fromLog effect switched off keeps it flat, and a clip with its own lut effect is left to that LUT"
+      : `${shot}, flat and low in contrast as shot: Scarlet has no conversion for this curve, so a lut effect converts it`);
+  }
   if (!parts.length && (color.primaries || color.transfer)) {
     parts.push(`colour tagged ${[color.primaries && `primaries ${color.primaries}`, color.transfer && `transfer ${color.transfer}`].filter(Boolean).join(", ")}`);
   }

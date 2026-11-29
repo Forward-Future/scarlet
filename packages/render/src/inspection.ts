@@ -9,6 +9,8 @@ import { drawtextFontArg } from "./fonts.js";
 import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer } from "./hdr.js";
+import { logConversionFilters } from "./effects.js";
+import type { LogConversion } from "./logConversion.js";
 import { waveformFromPcm } from "./waveform.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type HeardAudio } from "./audioTrack.js";
 
@@ -108,6 +110,8 @@ interface SheetOptions {
   decoder?: "cuda" | "videotoolbox";
   /** The file's HDR transfer (`MediaAsset.color.hdr`): the pictures are tone-mapped to SDR, on the CPU. */
   hdr?: HdrTransfer;
+  /** The file's camera Log conversion: the pictures are shown in ordinary colour, on the CPU, from the original or its preview copy alike. */
+  log?: LogConversion;
   /** Hears why the window was read the slower way: the GPU could not decode it, or its pictures could not be kept from one read. */
   onFallback?: (reason: string) => void;
 }
@@ -120,8 +124,8 @@ export async function contactSheet(file: string, range: TimeRange, opts: SheetOp
 }
 
 /** CUDA keeps frames on the GPU, where an HDR picture can't be tone-mapped. VideoToolbox frames come back to memory. */
-const onCpuForHdr = <O extends { hdr?: HdrTransfer; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
-  opts.hdr && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
+const onCpuForHdr = <O extends { hdr?: HdrTransfer; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
+  (opts.hdr || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
 
 async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
   const duration = range.end - range.start;
@@ -139,6 +143,8 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const args = input(file, range, opts.decoder);
   // An HDR picture is tone-mapped once it is sheet-sized, so the model sees what a normal screen shows.
   const toneMap = await toneMapFilters(opts.hdr);
+  // A Log picture is converted once it is sheet-sized too, whether read from the original or its preview copy.
+  const fromLog = logConversionFilters(opts.log);
   const duration = range.end - range.start;
   const origin = opts.origin + range.start;
   const bin = resolveFfmpeg();
@@ -155,7 +161,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
       ? shrinkFirst(opts.decoder, "192:108", activityFilterAt(opts.activityThreshold ?? ACTIVITY_THRESHOLD) + ",metadata=print:key=lavfi.bbox.w:file='pipe\\:2'")
       : shrinkFirst(opts.decoder, "160:-2", "scale=160:-2,select='gt(scene,0.22)',showinfo=checksum=0");
     const tiles = retainPictures ? ["-map", "0:v:0", "-an", "-vf",
-      shrinkFirst(opts.decoder, sheetSize, toneMap.length ? [sheetScale, ...toneMap, "scale=out_range=pc", "format=yuv420p"].join(",")
+      shrinkFirst(opts.decoder, sheetSize, toneMap.length || fromLog.length ? [sheetScale, ...toneMap, ...fromLog, "scale=out_range=pc", "format=yuv420p"].join(",")
         : sheetScale + ":out_range=pc,format=yuv420p|yuv422p|yuv444p"), "-fps_mode", "passthrough",
       "-enc_time_base", "demux", "-threads", "1", "-c:v", "rawvideo", "-f", "nut", "pipe:1"] : [];
     const scan = await runCapture(bin, [...args, ...(activity ? ["-map", "0:v:0"] : []), "-an", "-vf", filter,
@@ -167,7 +173,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const times = sampleTimes(duration, opts.fps, opts.count, changes ?? scenes,
     opts.focus === undefined ? undefined : opts.focus - origin);
   const labels = await hasDrawtext(bin);
-  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : toneMap);
+  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog]);
   const selectedInput = pictures
     ? [...FFMPEG_QUIET_ARGS, "-copyts", "-color_range", "pc", "-f", "nut", "-i", "pipe:0"] : args;
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, graph),

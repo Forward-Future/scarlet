@@ -73,6 +73,8 @@ export interface PromptContext {
   skills: Skill[];
   /** Imported custom video transition packs available when the Transitions alpha feature is on. */
   transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
+  /** LUTs the editor saved for every project, by the name they go by and the file a `lut` effect names. */
+  savedLuts?: Array<{ name: string; file: string }>;
   /** The skill a skill_edit task revises. Such a task edits no video, so its prompt is about the skill alone. */
   editSkill?: Skill;
   /** The style guide a style_guide_edit task designs or updates. Edits no video. */
@@ -713,6 +715,11 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.transitionPacks?.length) {
     const packLines = ctx.transitionPacks.map(p => `- "${p.name}" (packId: ${p.id}, ${p.mode}, ${p.duration} s)`);
     parts.push(`# Imported transition packs\n\nThe editor has imported custom video transitions you can apply with \`timeline_transition\` (type: "pack", packId or packName):\n${packLines.join("\n")}`);
+  }
+  if (ctx.savedLuts?.length) {
+    parts.push(`# The editor's saved LUTs\n\nThe editor saved these LUTs for every project and names them in a message as "Name" LUT. Put one on clips with the \`lut\` effect and its file:\n${
+      ctx.savedLuts.map(l => `- "${l.name}" -> \`{ "type": "lut", "params": { "file": "${l.file}" } }\``).join("\n")
+    }\nOn Log footage a LUT is taken to convert from Log itself, as a camera maker's does. When one is a look made for normal colour, add \`"look": true\` to its params and Scarlet converts the footage from Log before it.`);
   }
   if (ctx.talkingToYou?.trim()) parts.push(talkingToYouSection(ctx.talkingToYou));
 

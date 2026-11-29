@@ -71,7 +71,7 @@ describe("HDR sources", () => {
       }
       const probe = await probeMedia(hlg);
       expect(probe.color).toMatchObject({ hdr: "hlg", primaries: "bt2020" });
-      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({});
+      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ read: 2 });
 
       const project = createProject("HDR", { width: 160, height: 90, fps: 10 });
       const asset = { id: "cam", name: "HLG", kind: "video" as const, path: hlg, ...probeToAssetFields(probe) };

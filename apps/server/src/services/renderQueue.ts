@@ -546,7 +546,7 @@ export class RenderQueue {
       };
       const onProgress = (p: number) => { progress = Math.min(1, Math.max(0, p)); publishProgress(); };
       const onWarning = (warning: string) => this.ctx.log(`[render] ${id} warning: ${clip(warning, 300)}`);
-      const lutRoots = [this.ctx.paths.styleGuidesLibrary];
+      const lutRoots = this.ctx.paths.lutRoots;
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
