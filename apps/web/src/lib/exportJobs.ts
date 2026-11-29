@@ -35,22 +35,25 @@ export function exportCounting(job: ExportJob): boolean {
 
 /**
  * How the last export ended. `context` is the video it was for: a saved file is the video's export only until the video
- * changes. `sidecar`: the file was the video's captions or timeline, not the video, so it doesn't make the video
- * exported; `video` is then the video's own last export, which still is.
+ * changes. `sidecar`: the file was the video's captions or timeline, or the folder for another app, not the video, so
+ * it doesn't make the video exported; `video` is then the video's own last export, which still is. An export that
+ * stopped keeps it the same way.
  */
 export type ExportResult = { phase: "done"; path: string; context: string; sidecar?: true; video?: { path: string; context: string } }
   /**
    * `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it.
    * `reported`: the reason as a problem report carries it, without the file's name, its folder or the engine's address.
    */
-  | { phase: "failed"; error: string; reported?: string; file: ExportFile; context: string; seen?: boolean };
+  | { phase: "failed"; error: string; reported?: string; file: ExportFile; context: string; seen?: boolean; video?: { path: string; context: string } };
 export type ExportState = ExportJob | ExportResult;
 
 /**
  * The video's own last export, the file and the video it was of. A caption or timeline file saved since doesn't take
  * its place: Export said "Exported · Interview.vtt" and stopped saying the video hadn't been exported (2026-11-26).
+ * Nor does the folder for another app, or an export that stopped: the file saved before is still the video's.
  */
 export function videoExport(state: ExportState | undefined): { path: string; context: string } | undefined {
+  if (state?.phase === "failed") return state.video;
   if (state?.phase !== "done") return undefined;
   return state.sidecar ? state.video : { path: state.path, context: state.context };
 }
@@ -117,6 +120,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
   const said = (event: string, level?: "warn") =>
     appLog("export", event, { project: projectId, format: file.format, resumed: resumed ? true : undefined, ms: Math.round(performance.now() - began) }, { level });
   if (prior && "cancel" in prior) { said("ignored"); return; }
+  // The video's own export before this one: a file that isn't the video, or an export that stops, leaves it standing.
+  const exported = videoExport(prior);
   let result: ExportResult | undefined;
   let ticket: number | null = resumed?.export?.ticket ?? null;
   const wait = new AbortController();
@@ -137,6 +142,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
       if (s.jobs[projectId] !== job) return s;
       if (outcome) return { jobs: { ...s.jobs, [projectId]: outcome } };
       if (prior?.phase === "done") return { jobs: { ...s.jobs, [projectId]: prior } };
+      // An export given up after one that stopped leaves the video's own export, if it had one, as it was.
+      if (exported) return { jobs: { ...s.jobs, [projectId]: { phase: "done", ...exported } } };
       const jobs = { ...s.jobs };
       delete jobs[projectId];
       return { jobs };
@@ -182,7 +189,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       if (cancelled) return;
       const saved = await desktop.finishFolderExport(ticket, files);
       ticket = null;
-      result = { phase: "done", path: saved, context: job.context };
+      result = { phase: "done", path: saved, context: job.context, sidecar: true, ...(exported && { video: exported }) };
       return;
     }
     let url: () => string;
@@ -249,8 +256,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
     }
     ticket = null;
     const sidecar = file.format === "srt" || file.format === "vtt" || file.format === "otio";
-    const video = sidecar ? videoExport(prior as ExportState | undefined) : undefined;
-    result = sidecar ? { phase: "done", path: saved, context: job.context, sidecar: true, ...(video && { video }) }
+    result = sidecar ? { phase: "done", path: saved, context: job.context, sidecar: true, ...(exported && { video: exported }) }
       : { phase: "done", path: saved, context: job.context };
   } catch (err) {
     const message = errorMessage(err);
@@ -271,7 +277,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       for (const own of [path, cut > 0 ? path!.slice(0, cut) : "", path?.slice(cut + 1), file.name]) if (own) error = error.split(own).join("…");
       error = withoutAddresses(error);
       // The sheet shows the editor the reason as it came. A report of it goes to someone else, so it carries this one.
-      result = { phase: "failed", error: message, reported: error, file, context: job.context };
+      result = { phase: "failed", error: message, reported: error, file, context: job.context, ...(exported && { video: exported }) };
       if (error.length > 300) error = `${error.slice(0, 299)}…`;
       appLog("error", "export", { phase: job.phase, format: file.format, resumed: resumed ? true : undefined, error }, { level: "warn" });
     }

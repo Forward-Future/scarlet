@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransitionPack } from "@scarlet/shared";
 import { api } from "../../lib/client";
+import { dropTargets } from "../../lib/dropTargets";
 import { editDetail, editTransitionWord } from "../../lib/editDetail";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -103,8 +104,35 @@ describe("TransitionsPanel and clear transition labels", () => {
       removeBtn.click();
       await Promise.resolve();
     });
+    // The × asks first: every project shares the pack. Cancel keeps it and the panel stays open.
+    expect(deleteSpy).not.toHaveBeenCalled();
+    const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]");
+    expect(dialog()?.textContent).toContain("Delete “Ink sweep”?");
+    const button = (name: string) => [...dialog()!.querySelectorAll("button")].find(b => b.textContent?.trim() === name)!;
+    await act(async () => { button("Cancel").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); button("Cancel").click(); await Promise.resolve(); });
+    expect(dialog()).toBeNull();
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Ink sweep");
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!.click(); await Promise.resolve(); });
+    await act(async () => { button("Delete").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); button("Delete").click(); await Promise.resolve(); await Promise.resolve(); });
     expect(deleteSpy).toHaveBeenCalledWith("txp_1");
     expect(host.textContent).not.toContain("Ink sweep");
+  });
+
+  it("takes a file dropped on it in the desktop app as a pack, by where it is on disk", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const importSpy = vi.spyOn(api, "importTransitionPack").mockResolvedValue({ pack });
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+    // The desktop app gives a dropped file to the drop zone under the pointer: the panel is one.
+    const panel = host.querySelector<HTMLElement>(".tx-panel")!;
+    expect(panel.hasAttribute("data-file-drop")).toBe(true);
+    await act(async () => { dropTargets.get(panel)!.drop(["/Users/me/Movies/ink_sweep.mov"]); await Promise.resolve(); });
+    expect(importSpy).toHaveBeenCalledWith({ path: "/Users/me/Movies/ink_sweep.mov" });
+    expect(host.textContent).toContain("Ink sweep");
   });
 
   it("lists each imported pack as it lands, and says why the one that failed didn't", async () => {

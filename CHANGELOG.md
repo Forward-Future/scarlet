@@ -4,6 +4,16 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## November 29, 2026
+
+- A light leak, film burn or overlay pack on a join where neither clip has footage to spare no longer dims the picture at the cut.
+- A matte transition pack now plays on a clip shown smaller or larger than the frame, where before the video couldn't be made.
+- A video file dropped on the Transitions panel now becomes a transition pack, instead of going into the project or onto your next message.
+- Deleting a transition pack now asks first, since every project shares it.
+- The Read me in the folder for Resolve, Final Cut or Premiere now lists the transitions those apps won't play as Scarlet does: ones off the main video track, a dip's color, which way a push, slide or wipe moves, and that Premiere brings every transition in as a dissolve.
+- Export no longer says the video is exported when only the folder for another app was saved, and still says it after a captions file couldn't be saved.
+- A recording whose words Scarlet has trouble timing, such as a strong accent, another language or talk over music, no longer loses its whole transcript.
+
 ## November 28, 2026
 
 - When Scarlet takes out the first of two tries at a line and the second try starts with no pause, the cut now ends where the second try begins, instead of leaving the tail of the word before it.

@@ -183,11 +183,13 @@ export function withoutUnheardSegments(segments: TranscriptSegment[], levels: Ga
     const verdicts = seg.words.map(heard).filter((v): v is boolean => v !== undefined);
     return verdicts.length > 0 && verdicts.filter(Boolean).length * 2 < verdicts.length;
   };
-  // A recording none of whose lines the aligner heard holds no speech, however loud it is: a music bed came back as
+  // A recording none of whose words the aligner heard holds no speech, however loud it is: a music bed came back as
   // "Thank you." twice, each word stretched over 18 s, the aligner placed none of its words, and the one stray word
-  // split the first sentence of the video in the transcript (2026-11-26). A line it couldn't spell has no say.
+  // split the first sentence of the video in the transcript (2026-11-26). A line it couldn't spell has no say. One
+  // word heard anywhere is speech: talk the aligner follows badly (an accent, another language, a voice over music)
+  // has under half of every line heard, and would otherwise lose its whole transcript.
   const judged = segments.filter(seg => seg.words.some(w => heard(w) !== undefined));
-  const noSpeech = judged.length > 0 && judged.every(notHeard);
+  const noSpeech = judged.length > 0 && !judged.some(seg => seg.words.some(w => heard(w)));
   const unheard = segments.map((seg, i) => (noSpeech && judged.includes(seg)) || (peaks[i] !== undefined &&
     (peaks[i]! < UNHEARD_DBFS || (typical !== undefined && peaks[i]! <= typical - UNHEARD_BELOW_LINES_DB && notHeard(seg)))));
   const dropped = segments.filter((_, i) => unheard[i]);

@@ -209,6 +209,10 @@ it("takes out every line of a recording the aligner heard none of, however loud:
   expect(withoutUnheardSegments(spoken, levelsOf(63, [[0, 63, -20]]), w => w.text === "hello").dropped).toEqual([]);
   // Without the aligner's word nothing is known, and nothing goes.
   expect(withoutUnheardSegments(lines, levels).dropped).toEqual([]);
+  // Speech the aligner follows badly (an accent, another language, talk over music) is still speech: it heard a
+  // word here and there, under half of each line, and the recording keeps its whole transcript.
+  const hard = [seg(["no", 1, 1.3], ["lo", 1.4, 1.6], ["creo", 1.7, 2.2]), seg(["pero", 3, 3.3], ["es", 3.4, 3.5], ["verdad", 3.6, 4.2])];
+  expect(withoutUnheardSegments(hard, levelsOf(5, [[0, 5, -20]]), w => w.text === "no" || w.text === "es").dropped).toEqual([]);
 });
 
 it("takes out every line of a silent track, which has no level of its own to compare with", () => {

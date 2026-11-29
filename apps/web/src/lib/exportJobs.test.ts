@@ -132,6 +132,29 @@ it("doesn't count a caption or timeline file as the video's export, and keeps th
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 17, path: "/Users/me/cut.otio" });
   await exportFile(project, { name: "cut.otio", format: "otio", video: { kind: "export", quality: "delivery" } });
   expect(videoExport(job())).toEqual({ path: "/Users/me/cut.mp4", context });
+  // A caption file that couldn't be saved leaves the video exported too, also once another try is given up.
+  vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 18, path: "/Users/me/cut.srt" });
+  asked.save.mockRejectedValueOnce("Could not write to the chosen folder (permission denied)");
+  await exportFile(project, { name: "cut.srt", format: "srt", video: { kind: "full", quality: "delivery" } });
+  expect(job()).toMatchObject({ phase: "failed" });
+  expect(videoExport(job())).toEqual({ path: "/Users/me/cut.mp4", context });
+  vi.mocked(desktop.chooseVideoExport).mockResolvedValue(null);
+  await exportFile(project, { name: "cut.srt", format: "srt", video: { kind: "full", quality: "delivery" } });
+  expect(videoExport(job())).toEqual({ path: "/Users/me/cut.mp4", context });
+});
+
+it("doesn't count the folder for another app as the video's export", async () => {
+  const context = fullRenderContext(project.project);
+  vi.spyOn(api, "handoff").mockResolvedValue({ files: [] } as never);
+  vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Users/me/Exports/Interview");
+  vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 19, path: "/Users/me/Exports/Interview" });
+  await exportFile(project, { name: "Interview", format: "folder", video: { kind: "export", quality: "delivery" } });
+  expect(job()).toMatchObject({ phase: "done", path: "/Users/me/Exports/Interview", sidecar: true });
+  expect(videoExport(job())).toBeUndefined();
+  // Made after the video, it leaves the video exported.
+  useExports.setState({ jobs: { [PRJ]: { phase: "done", path: "/Users/me/cut.mp4", context } } });
+  await exportFile(project, { name: "Interview", format: "folder", video: { kind: "export", quality: "delivery" } });
+  expect(videoExport(job())).toEqual({ path: "/Users/me/cut.mp4", context });
 });
 
 it("saves a folder for another app: asks the engine what goes in it, linked where it will be, and has the app write it", async () => {

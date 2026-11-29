@@ -195,6 +195,11 @@ export interface TransitionMotion {
   packMode?: TransitionPackMode;
   /** `out` is the picture leaving, `in` the one arriving. */
   role: "out" | "in";
+  /**
+   * The pictures change at a straight cut under the join's overlay: neither clip has footage to lay under the other,
+   * so neither fades. Only the overlay plays across the join.
+   */
+  hardCut?: true;
 }
 
 /** What one join got. */
@@ -345,8 +350,9 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
           const up = Math.min(half, clipEnd(clip) - at);
           const start = at - down, end = at + up;
           if (down + up >= 2 / fps) {
-            move(outgoing.id, { start, end, type: t.type, direction, color, ...packMeta, role: "out" });
-            move(clip.id, { start, end, type: t.type, direction, color, ...packMeta, role: "in" });
+            // Nothing lies under either picture here, so a fade would show the background at the cut: both stay whole.
+            move(outgoing.id, { start, end, type: t.type, direction, color, ...packMeta, role: "out", hardCut: true });
+            move(clip.id, { start, end, type: t.type, direction, color, ...packMeta, role: "in", hardCut: true });
             joins.push({ ...join, start, end,
               note: down + up < t.duration - 1e-6 ? `A clip either side is shorter than half the transition, so it runs ${seconds(down + up)}.` : undefined });
             continue;
