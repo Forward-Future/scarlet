@@ -14,11 +14,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Forward-Future/scarlet-releases/releases?q=Ubuntu">Ubuntu 24.04 Preview</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Forward-Future/scarlet-releases/releases">Early Access</a>
-  &nbsp;·&nbsp;
-  <a href="skills/README.md">Editing Workflows</a>
-  &nbsp;·&nbsp;
-  <a href="#run-from-source">Run from Source</a>
+  <a href="#editing-skills--learnings">Editing Skills</a>
 </p>
 
 <p align="center">
@@ -29,7 +25,7 @@
 
 Most of video editing isn't creative. It's scrubbing for false starts, nudging pauses, cutting the same "um" for the fortieth time, syncing cameras, and timing captions.
 
-Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet renders only the seconds that changed, and you make the creative calls.** Tell Scarlet what you want—by voice, in writing, or by drawing on a frame—and hear the edit on your timeline in seconds without touching your source files.
+Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet renders only the seconds that changed, and you make the creative calls.**
 
 > “Tighten the pause before ‘three things.’ Let me hear it both ways.”
 
@@ -73,12 +69,10 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 - **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready.
 - **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
 - **Listening model (`Settings → Models`):** When editing with a model that can't hear audio, let a hearing model (such as Gemini) automatically listen to cuts to catch stumbles and clipped words that transcripts miss.
-- **Usage & storage tracking (`Settings → Usage`):** See token usage across projects, providers, and models, check subscription plan limits, and clear rebuildable render caches in one click.
 
 ### Style guides, captions, motion graphics & formats
 
 - **Reusable Style Guides (`Settings → Style guides`):** Define your visual and audio look once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default guide, or type `@name` in chat or skills.
-- **Chrome-rendered captions & motion graphics:** Both styled captions (with word highlighting and CJK/Thai/multilingual wrapping) and HTML/CSS/JS motion graphics render locally via bundled headless Chrome (transparent ProRes 4444 for graphics) for consistent results on every machine.
 - **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
 
 ### Local media perception & cut safety
@@ -86,7 +80,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 So your agent edits from real measurements instead of guesswork, Scarlet analyzes your footage locally:
 
 - **Verbatim local transcription & word alignment:** Uses bundled **Whisper large-v3-turbo** out of the box (downloaded on first use), refined with local forced alignment (English and Spanish) and acoustic filler detection. Also supports optional **CrisperWhisper 2.0**, custom local models/adapters, or OpenAI Whisper (cloud).
-- **Audio & join safety:** 16 kHz waveforms, room-tone awareness for noisy rooms, multi-track voice selection, audio crossfades, and safety gates that prevent cuts inside spoken words.
+- **Audio & join safety:** Room-tone awareness for noisy rooms, multi-track voice selection, audio crossfades, and safety gates that prevent cuts inside spoken words.
 - **Visual intelligence:** Local OCR reads on-screen text and matches it to spoken narration; local face tracking follows faces and gaze for punch-ins and multi-camera angle switching; screen-motion detection keeps screen recordings crisp.
 
 ---
@@ -139,7 +133,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills. Every skill
 
 - **Direct MP4 export:** Export the full cut or a custom range at project size or standard smaller presets (including vertical, square, and 4:5 sizes) in **Compressed**, **High** (hardware-accelerated), or **Original quality**. Exports keep running in the background while you continue editing.
 - **Caption files:** Export captions on their own as SubRip (`.srt`) or WebVTT (`.vtt`) for the whole video or a custom range.
-- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Choose **For Resolve, Final Cut or Premiere…** in the Export window to save a self-contained handoff folder containing `.fcpxml` (Resolve, Final Cut Pro), `.otio` (Premiere Pro 26.5+, Resolve), copies of used footage, `.srt` captions, editable `.ass` styled subtitles when caption styling is present, and a plain-English `Read me.txt` explaining how to import into each app and noting anything that doesn't carry over.
+- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Choose **For Resolve, Final Cut or Premiere…** in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
 - **Publish to YouTube:** Connect your channel in **Settings → General** (OAuth tokens stay encrypted locally on your machine), then open **Export → Publish to YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
 
 ---
@@ -174,7 +168,7 @@ pnpm desktop:dev
 
 ### Architecture, external MCP clients & Docker
 
-Scarlet is a native Tauri 2 desktop app built on a Rust shell, a local Node + SQLite engine, FFmpeg, and bundled headless Chrome. (On macOS and Windows, packaged releases can install FFmpeg in one click inside the app—no terminal needed; the Ubuntu package installs it automatically.)
+Scarlet is a native Tauri 2 desktop app built on a Rust shell, a local Node + SQLite engine, FFmpeg, and bundled headless Chrome.
 
 - **Connect external MCP clients** (such as Antigravity, Cursor, or Claude Desktop): configure `scarlet-engine mcp` or `pnpm mcp` as a stdio MCP server. With no flags, it connects to the running Scarlet desktop app and automatically follows the latest project.
 - **Run the engine headless:** Start the containerized engine with `docker compose up -d`.
