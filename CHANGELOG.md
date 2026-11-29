@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- A To do now has Done (D) beside Add and Revise, for a good callout you'll handle yourself, later or outside Scarlet (like an end screen you add on YouTube). It moves to Done without counting as a rejection, so Scarlet doesn't learn that it was a bad suggestion, and ⌘Z takes it back.
 - While Scarlet reads what you said, its background work on imported files now steps aside until it has.
 - Exported logs and problem reports now say what computer Scarlet is on and how busy it was beside anything slow.
 - On a PC with an NVIDIA graphics card that can't read your camera's format (such as 10-bit 4:2:2 footage), Scarlet stops trying the card for every frame and goes straight to the processor after the first try, so frames, previews and Scarlet's own looks at the footage stop doing the work twice.

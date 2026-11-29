@@ -2935,7 +2935,7 @@ it("names B-roll from the web B-roll, and opens where it came from behind the ca
   expect([openTitle(), editPanel()!.querySelector(".edit-source"), sourceIcon()?.getAttribute("aria-expanded")]).toEqual(["The Ledger’s article", null, "false"]);
 });
 
-it("opens a marker Scarlet left for the editor as a to-do: what to add first, nothing to compare or keep, and Add, Revise and the × that rejects it", async () => {
+it("opens a marker Scarlet left for the editor as a to-do: what to add first, nothing to compare or keep, and Add, Revise, Done and the × that rejects it", async () => {
   appliedEdits();
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -2959,10 +2959,9 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   // Nothing in the video changed there, so there's no Before to play and nothing to keep.
   expect(panel.querySelector(".review-compare, .edit-card-before")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("title")]))
-    .toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["", "Reject edit (X)"]]);
-  // There is no Later, Done or Keep: L, D and K record nothing.
+    .toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["", "Reject edit (X)"]]);
+  // There is no Later or Keep: L and K record nothing.
   await press("l");
-  await press("d");
   await press("k");
   await act(async () => {});
   expect(localStorage.getItem(`scarlet.kept-edits.v1/${PRJ}/${threadWith("chg_approved_2").id}`) ?? "").not.toContain("chg_approved_2/1");
@@ -2973,6 +2972,36 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   expect(useUiStore.getState().composerFocus).not.toBe(focusBefore);
   expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_approved_2" });
   expect(createTask).not.toHaveBeenCalled();
+});
+
+it("marks a to-do Done with D: no request to Scarlet and no rejection, it is kept as done, says Done in Done, and ⌘Z takes it back", async () => {
+  appliedEdits();
+  vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
+      { changeId: "chg_approved_2", spot: 1, label: "Boat comparison footage", at: 9.2, range: { start: 7.7, end: 10.7 }, previous: [], kind: "other" as const,
+        marker: true as const, check: "Add the other boat renders", todo: "Add the other boat renders" },
+    ] }));
+  const rejectEdits = vi.fn(async (..._request: unknown[]) => "ver_back");
+  const createTask = vi.fn();
+  useProjectStore.setState({ createTask, rejectEdits: rejectEdits as never });
+  const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  await click(rowNamedIn(turnFor("chg_approved_2"), "Boat comparison footage"));
+  await act(async () => {});
+  const kept = () => localStorage.getItem(`scarlet.kept-edits.v1/${PRJ}/${threadWith("chg_approved_2").id}`) ?? "";
+  await press("d");
+  await act(async () => {});
+  // It is kept, as a Keep is, and nothing is sent or rejected: the to-do was a good call the editor has in hand.
+  expect(kept()).toContain("chg_approved_2/1");
+  expect(keepSpy).toHaveBeenCalled();
+  expect(rejectEdits).not.toHaveBeenCalled();
+  expect(createTask).not.toHaveBeenCalled();
+  expect(openTitle()).not.toBe("Boat comparison footage");
+  // ⌘Z takes the Done back, and the to-do waits on the editor again.
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
+  await act(async () => {});
+  expect(kept()).not.toContain("chg_approved_2/1");
 });
 
 it("rejects a to-do with its ×: the engine takes its marker off with no request to Scarlet, and moves straight to the next edit", async () => {
@@ -15044,7 +15073,7 @@ it("shows draft timestamps on the player timeline, with seeking reserved for the
   expect(marks()).toEqual([]);
 });
 
-it("keeps a to-do marked Done before the card lost Done in Done, marked Done across tab switches", async () => {
+it("keeps a to-do marked Done with D in Done, marked Done across tab switches", async () => {
   appliedEdits();
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -15059,14 +15088,12 @@ it("keeps a to-do marked Done before the card lost Done in Done, marked Done acr
   const row = () => editRowsIn(turn)[0]!;
   expect([need()?.getAttribute("title"), row().classList.contains("is-decided"), row().querySelector(".simple-pass-value")?.textContent])
     .toEqual(["2 unreviewed (1 needs you)", false, "To do"]);
-  // The card has no Done any more: D leaves it waiting. One marked Done earlier is recorded as a kept edit is.
+  // Done (D) on its card records it as a kept edit is, as one marked Done before the card lost Done was.
   await click(row());
   await act(async () => {});
   await press("d");
   await act(async () => {});
-  expect([editPanel() !== null, need()?.getAttribute("title")]).toEqual([true, "2 unreviewed (1 needs you)"]);
   await press("Escape");
-  await act(async () => keepEdits(PRJ, threadWith("chg_approved_2").id, [{ changeId: "chg_approved_2", spot: 1 }]));
   expect([need()?.getAttribute("title"), need()?.querySelector(".simple-review-tab-count")]).toEqual(["1 safe edit", null]);
   expect([row().classList.contains("is-decided"), ticked(row()), row().querySelector(".simple-pass-value")?.textContent])
     .toEqual([true, true, "Done"]);
@@ -15080,7 +15107,7 @@ it("keeps a to-do marked Done before the card lost Done in Done, marked Done acr
   expect([row().classList.contains("is-decided"), row().querySelector(".simple-pass-value")?.textContent]).toEqual([true, "Done"]);
 });
 
-it("offers a To do marker Add, Revise and Reject only: L parks nothing, and Revise (R) aims the box at it while it still waits", async () => {
+it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Revise (R) aims the box at it while it still waits", async () => {
   appliedEdits();
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -15099,7 +15126,7 @@ it("offers a To do marker Add, Revise and Reject only: L parks nothing, and Revi
 
   await click(rows()[0]!);
   await act(async () => {});
-  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["", "Reject edit (X)"]]);
+  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["", "Reject edit (X)"]]);
   // L no longer parks it: the to-do still waits, and its card stays open.
   await press("l");
   await act(async () => {});
