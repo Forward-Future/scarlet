@@ -43,6 +43,8 @@ export type UndoStep = {
   kind: "keepAll";
   word: "Mark all done" | "Keep all";
   parts: { threadId: string; refs: KeptRef[] }[];
+  /** How many the button said it would keep, when it counts rows that hold several edits (a moment, one stretch of B-roll). */
+  count?: number;
 } | {
   /** Taking back a Keep from a kept row's hover control: ⌘Z keeps it again. */
   kind: "unkeep";
@@ -180,7 +182,7 @@ const restoredBy = (step: UndoStep) => step.kind === "keep" ? editKey(step.edit)
   : step.kind === "revision" && step.edit ? editKey(step.edit)
   : step.kind === "call" ? `call:${step.index}` : undefined;
 const stepName = (step: UndoStep) => step.kind === "keepAll"
-  ? (n => `${n} ${n === 1 ? "edit" : "edits"}`)(step.parts.reduce((n, part) => n + part.refs.length, 0)) : step.name;
+  ? (n => `${n} ${n === 1 ? "edit" : "edits"}`)(step.count ?? step.parts.reduce((n, part) => n + part.refs.length, 0)) : step.name;
 
 export interface UndoOptions {
   /** The project as it is now, read again after waiting for a Reject on its way or stopping a request. */

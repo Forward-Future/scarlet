@@ -7,7 +7,9 @@ import path from "node:path";
 import { mediaSourceWindow, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
-import { captionRendererKind } from "./chromeCaptions.js";
+import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
+import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
+import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
@@ -41,6 +43,8 @@ export interface SegmentInfo {
   file: string;
   /** True when the segment was already in the cache. */
   cached: boolean;
+  /** Where it is kept when Chrome was to draw its captions and FFmpeg's text drew them: a drawtext render's place. */
+  drawtext?: { key: string; file: string };
 }
 
 /** Old cache entries did not record whether the graph selected a proxy. Only
@@ -262,11 +266,51 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
   });
 }
 
+/** The font file a caption's style finds for each renderer, and its identity, looked up once for a plan's sections. */
+export type CaptionFonts = (style: { fontFamily: string; fontWeight?: CaptionFontWeight }, wide: boolean, renderer: "chrome" | "drawtext") => unknown;
+
+export function captionFonts(opts: FontOptions = {}): CaptionFonts {
+  const found = new Map<string, unknown>();
+  return ({ fontFamily, fontWeight }, wide, renderer) => {
+    const key = JSON.stringify([fontFamily, fontWeight, renderer === "drawtext" && wide, renderer]);
+    if (!found.has(key)) {
+      const file = renderer === "chrome" ? resolveWebFontFile(fontFamily, opts, fontWeight) : resolveFontFile(fontFamily, opts, wide, fontWeight)?.file;
+      const info = file && statSync(file, { throwIfNoEntry: false });
+      found.set(key, file ? [file, info ? [info.size, info.mtimeMs, info.ctimeMs] : null] : undefined);
+    }
+    return found.get(key);
+  };
+}
+
+/** The font files a section's captions are drawn in. A style guide's or a project's font can arrive after it was cached. */
+function captionFontStamps(timeline: Timeline, range: TimeRange, settings: Project["settings"], renderer: "chrome" | "drawtext", fonts: CaptionFonts) {
+  const stamps = new Map<string, unknown>();
+  for (const track of timeline.tracks) {
+    if (track.kind !== "caption" || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "caption" || clip.enabled === false) continue;
+      const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
+      if (!p || !holdsFrame(p, settings.fps)) continue;
+      const style = mergeCaptionStyle(timeline.captionStyle, track.captionStyle, clip.style);
+      const stamp = fonts(style, NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text), renderer);
+      if (stamp) stamps.set(stableStringify(stamp), stamp);
+    }
+  }
+  return [...stamps.keys()].sort().map(key => stamps.get(key));
+}
+
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
-  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[]): SegmentInfo {
-  let key = plannedSegmentKey(project, timeline, range, format, media, transitions);
+  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
   const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
-  if (luts.length) key = sha256(stableStringify([key, luts]));
-  const file = path.join(cacheDir, `${key}.mp4`);
-  return { range, key, file, cached: false };
+  const captions = hasVisibleCaptions(timeline, range, project.settings.fps, project.settings.sampleRate);
+  const renderer = format.captionRenderer ?? captionRendererKind();
+  const place = (captionRenderer: "chrome" | "drawtext") => {
+    let key = plannedSegmentKey(project, timeline, range, { ...format, captionRenderer }, media, transitions);
+    if (luts.length) key = sha256(stableStringify([key, luts]));
+    // Only a section with captions in a font file found: every other key stays as it was.
+    const fontFiles = captions ? captionFontStamps(timeline, range, project.settings, captionRenderer, fonts) : [];
+    if (fontFiles.length) key = sha256(stableStringify([key, fontFiles]));
+    return { key, file: path.join(cacheDir, `${key}.mp4`) };
+  };
+  return { range, ...place(renderer), cached: false, ...(captions && renderer === "chrome" && { drawtext: place("drawtext") }) };
 }

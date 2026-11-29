@@ -112,7 +112,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
               : <span className="inline-flex gap-2 items-center"><Spinner /> Preparing a compatible preview…</span>}
           </div> : <div>
             <p className="font-medium">{hasMedia ? "No playable footage yet" : "Blank project"}</p>
-            {!hasMedia && <p className="mt-1 text-sm text-muted">Drop footage anywhere, or ask Scarlet to start from scratch.</p>}
+            {!hasMedia && <p className="mt-1 text-sm text-muted">Drop footage here, or ask Scarlet to start from scratch.</p>}
             <button className="btn-ghost mt-3" onClick={onMedia}><Icon name="film" /> {hasMedia ? "View media" : "Add footage"}</button>
           </div>}
         </div>

@@ -6,6 +6,21 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Pressing ⌘Z right after Add on a to-do now takes back that Add, not the Keep before it.
+- Rejecting a safe edit that Scarlet has to put back itself now goes on to the next safe edit, as Keep does, instead of jumping up to Needs review.
+- Keep all safe edits and its ⌘Z message now give the same count when one row holds several edits.
+- Footage dropped on the edits column, the Transcript or the chat's top bar is added to Media again, as on the player. Only the chat itself attaches files to your message.
+- A blank project now says "Drop footage here" on the player, since files dropped in the chat attach to your message instead.
+- Rejecting a B-roll section made by two requests now takes it out at once, without asking Scarlet.
+- A YouTube upload that finishes just as you press Cancel or close the project now shows its link instead of saying it was cancelled.
+- YouTube uploads no longer fail near the end after a brief connection hiccup.
+- If you take the "runs:" line out of your dialogue skill, Scarlet no longer puts it back every time it starts.
+- Scarlet no longer freezes while a sleeping external drive or a dropped network share wakes up, when drawing waveforms or checking storage.
+- Captions that had to be drawn without Chrome are drawn properly again once Chrome works, instead of staying that way.
+- A caption font from a style guide or attachment that's added later now shows in every part of the video, not just the parts never played before.
+- Bold captions no longer make a preview or export fail on a computer missing that font.
+- Stopping a preview right as captions start no longer leaves a hidden Chrome running.
+- Problem reports from Windows no longer keep part of a user name that has a space in it.
 - Scarlet's own looks at single frames now come from the small preview copy when there is one, instead of the full camera file, so they come back much sooner on large recordings. Close-up looks still use the original.
 - When Scarlet needs to look at a video whose preview copy hasn't been made yet, that copy is made next instead of waiting behind every other import.
 - When you ask Scarlet a question (like “why is this page shown here?”), it now just answers and leaves your video alone. If it sees a fix, it asks whether to make it, with a one-press Yes, instead of preparing a suggestion you didn't ask for.

@@ -28,7 +28,15 @@ pub(super) fn redact(text: &str, token: Option<&str>) -> String {
 fn without_home(text: &str, home: Option<&std::path::Path>) -> String {
     let mut out = text.to_string();
     // Whole, so `/Users/ana` leaves `/Users/anabel` to the rule after it. A name with a space in it is only known here.
-    let own = home.filter(|h| h.parent().is_some()).and_then(|h| h.to_str()).and_then(|h| Regex::new(&format!(r"{}\b", regex::escape(h))).ok());
+    let own = home.filter(|h| h.parent().is_some()).and_then(|h| h.to_str()).and_then(|h| {
+        let mut forms = vec![regex::escape(h)];
+        if h.contains('\\') {
+            // As JSON writes it, each backslash doubled, and with forward slashes.
+            forms.push(regex::escape(&h.replace('\\', r"\\")));
+            forms.push(regex::escape(&h.replace('\\', "/")));
+        }
+        Regex::new(&format!(r"(?:{})\b", forms.join("|"))).ok()
+    });
     if let Some(own) = own {
         out = own.replace_all(&out, "~").into_owned();
     }
@@ -444,6 +452,8 @@ mod tests {
         assert_eq!(own("/Volumes/Work/ana maria", "open '/Volumes/Work/ana maria/Movies/cut.mp4'"), "open '~/Movies/cut.mp4'");
         assert_eq!(own("/Users/ana maria", "open /Users/ana maria/Movies/cut.mp4"), "open ~/Movies/cut.mp4");
         assert_eq!(own(r"C:\Users\Ana Maria", r"C:\Users\Ana Maria\Videos\cut.mp4 is open"), r"~\Videos\cut.mp4 is open");
+        assert_eq!(own(r"C:\Users\Ana Maria", r#"{"exe":"C:\\Users\\Ana Maria\\scarlet.exe"}"#), r#"{"exe":"~\\scarlet.exe"}"#);
+        assert_eq!(own(r"C:\Users\Ana Maria", "c:/users/x and C:/Users/Ana Maria/Videos"), "~ and ~/Videos");
         assert_eq!(own("/home/ana", "/home/anabel/notes and /home/ana"), "~/notes and ~");
         // A home that is the whole disk, or none, changes nothing else.
         assert_eq!(own("/", "/usr/local/bin/ffmpeg"), "/usr/local/bin/ffmpeg");

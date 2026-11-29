@@ -3,11 +3,11 @@ import { basename, join } from "node:path";
 import {
   decodeWaveformCache,
   encodeWaveformCache,
-  fileInDirectory,
+  fileInDirectoryAsync,
   MAX_WAVEFORM_CACHE_BYTES,
   MAX_WAVEFORM_POINTS,
   mediaFilePath,
-  resolveMediaFile,
+  resolveMediaFileAsync,
   WAVEFORM_CACHE_VERSION,
   type MediaPathRef,
 } from "@scarlet/render";
@@ -134,10 +134,11 @@ export async function readWaveformCache(ctx: Ctx, projectId: string, mediaId: st
   const binary = await waveformFile(base + ".waveform");
   let p = base + (binary ? ".waveform" : ".json");
   let file = binary ?? await waveformFile(p);
+  // Asked off the engine's thread: a linked recording may be on a drive that takes seconds to wake.
   const sourceAvailable = sourceForRebuild
     ? typeof sourceForRebuild === "string"
-      ? !!fileInDirectory(ctx.paths.media(projectId), sourceForRebuild)
-      : !!resolveMediaFile(ctx.paths.media(projectId), sourceForRebuild)
+      ? !!await fileInDirectoryAsync(ctx.paths.media(projectId), sourceForRebuild)
+      : !!await resolveMediaFileAsync(ctx.paths.media(projectId), sourceForRebuild)
     : false;
   if (!file && (audioTrack === undefined || audioTrack === 0) && !sourceAvailable) {
     // Offline recordings keep their newest readable waveform. With the original available, build on its corrected clock.

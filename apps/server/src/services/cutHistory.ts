@@ -123,7 +123,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
     let result = timeline;
     const byChange = new Map<string, RejectedEdit[]>();
     for (const edit of others) byChange.set(edit.changeId, [...byChange.get(edit.changeId) ?? [], edit]);
-    for (const [changeId, edits] of byChange) {
+    const found = [...byChange].map(([changeId, edits]) => {
       const change = ctx.repos.changes.get(changeId);
       const version = change?.appliedVersion ?? change?.toVersion;
       if (!change || change.projectId !== projectId || change.state !== "approved" || !version || edits.some(e => e.revised)) throw unclear();
@@ -131,27 +131,45 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       const spots = new Set(edits.map(e => e.spot));
       // The footage a built video left out is the change's too, a cut of its own on each row after the named edits:
       // while those stand, the named edits aren't every edit, and taking the change out would put their footage back.
-      const everyEdit = named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
-      if (everyEdit && rejected.length === edits.length) {
-        // Every edit the change made is rejected and nothing else is: the change comes out, with what was made on it kept.
-        try {
-          result = planRevert(ctx.repos.versions.links(projectId), head, version, fps, id => resolveTimeline(ctx, project, id), id => ctx.repos.changes.get(id));
-        } catch (e) {
-          if (e instanceof HistoryConflict) throw unclear();
-          throw e;
-        }
-        continue;
+      const everyEdit = !!named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
+      return { change, version, edits, everyEdit };
+    });
+    let reverted = false;
+    if (!cuts.length && found.length && found.every(f => f.everyEdit)) {
+      // Every edit each change made is rejected and nothing else is: the changes come out, with what was made on them
+      // kept. A section two requests made comes out whole too. History is read with all but the last change already out,
+      // so no change is replayed onto another that is going.
+      const versions = [...new Set(found.map(f => f.version))];
+      const links = [...ctx.repos.versions.links(projectId)];
+      let from = head;
+      versions.slice(0, -1).forEach((version, i) => {
+        const pending = `pending-reject-${i}`;
+        links.push({ version: pending, parent: from, revertsVersion: version, changeId: null, createdAt: now() });
+        from = pending;
+      });
+      try {
+        result = planRevert(links, from, versions.at(-1)!, fps, id => resolveTimeline(ctx, project, id), id => ctx.repos.changes.get(id));
+        reverted = true;
+      } catch (e) {
+        if (!(e instanceof HistoryConflict)) throw e;
+        // Several changes that can't come out together still go back edit by edit where the engine can tell how.
+        if (found.length === 1) throw unclear();
       }
-      const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
-      const after = ctx.repos.versions.get(projectId, version)?.timeline;
-      if (!before || !after || !change.ops?.length) throw unclear();
-      for (const edit of edits) {
-        const range = named?.[edit.spot]?.range;
-        const next = range && (edit.marker ? putBackMarkers(result, before, after, range, fps)
-          : putBackLooks(result, before, after, change.ops, range, named!.map(item => item.range), fps)
-            ?? putBackSplit(result, before, after, change.ops, range));
-        if (!next) throw unclear();
-        result = next;
+    }
+    if (!reverted) {
+      for (const { change, version, edits } of found) {
+        const named = change.timelineEdits;
+        const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
+        const after = ctx.repos.versions.get(projectId, version)?.timeline;
+        if (!before || !after || !change.ops?.length) throw unclear();
+        for (const edit of edits) {
+          const range = named?.[edit.spot]?.range;
+          const next = range && (edit.marker ? putBackMarkers(result, before, after, range, fps)
+            : putBackLooks(result, before, after, change.ops, range, named!.map(item => item.range), fps)
+              ?? putBackSplit(result, before, after, change.ops, range));
+          if (!next) throw unclear();
+          result = next;
+        }
       }
     }
     // Last first, so the joins before each one are still where the editor saw them.

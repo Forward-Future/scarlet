@@ -150,6 +150,8 @@ export interface FilterGraph {
   fps: number;
   duration: number;
   range: TimeRange;
+  /** Chrome was to draw the captions and couldn't, so FFmpeg's text drew them. */
+  captionFallback?: true;
   /** Remove the temp directory holding the script and caption files. */
   cleanup: () => Promise<void>;
 }
@@ -876,6 +878,7 @@ async function writeFilterGraph(
 
   // Captions, always above video.
   let hasCaptionLayer = false;
+  let captionFallback = false;
   if (!opts.audioOnly && hasVisibleCaptions(timeline, range, fps, SR)) {
     const resolved = resolveCaptionRenderer({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
     const chromeCaptions = resolved.renderer === "chrome" && resolved.chromePath
@@ -899,6 +902,7 @@ async function writeFilterGraph(
         if (!resolved.orDrawtext || opts.signal?.aborted || error instanceof AbortError) throw error;
         logRender(() => `[captions] Chrome could not draw the captions, so FFmpeg's text drew them: ${logReason(error)}`, "caption-fallback");
         warn(`Chrome could not draw the captions (${failureReason(error)}); drew them with FFmpeg's text instead.`);
+        captionFallback = true;
         return undefined;
       })
       : undefined;
@@ -988,6 +992,7 @@ async function writeFilterGraph(
     fps,
     duration: D,
     range: { start: R0, end: R1 },
+    ...(captionFallback ? { captionFallback: true as const } : {}),
     cleanup,
   };
 }

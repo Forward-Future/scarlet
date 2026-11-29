@@ -67,6 +67,9 @@ describe("the skills Scarlet comes with", () => {
     await app.ctx.close();
     app = createApp({ dataDir, env: {}, log: () => {} });
   };
+  /** The stock dialogue guide as an earlier release shipped it, before its header said which commands it guides. */
+  const seedBeforeRuns = () => seedSkillList(app.ctx, [{ folder: "dialogue-pass",
+    content: BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content.replace(`${RUNS}\n`, "") }]);
   const oldSettings = (dialogue: unknown) => app.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)")
     .run(JSON.stringify({ dialogue, render: { handleSeconds: 4 } }));
 
@@ -146,7 +149,7 @@ describe("the skills Scarlet comes with", () => {
   });
 
   it("keeps the two-frame crossfade an editor had by default when their own dialogue guide doesn't ask for one", async () => {
-    await upgrade();
+    seedBeforeRuns();
     // Before preferences moved into the guide, Scarlet added the crossfade at every join by itself.
     const content = "House rules for this interview.\nKeep the host's first take.\n";
     const mine = updateSkill(app.ctx, editor, publicGuide()!, { content });
@@ -162,7 +165,7 @@ describe("the skills Scarlet comes with", () => {
   });
 
   it("carries preferences into a renamed disabled guide without replacing its content, identity or state", async () => {
-    await upgrade();
+    seedBeforeRuns();
     const content = "House rules for this interview.\r\nKeep the host’s first take.\r\n";
     const mine = updateSkill(app.ctx, editor, publicGuide()!, { name: "my-interview", enabled: false, content });
     // This library predates bundledName. The first revision still identifies the guide the editor renamed.
@@ -374,6 +377,20 @@ describe("the skills Scarlet comes with", () => {
     await upgrade();
     expect(saved()).toEqual(withRuns(own));
     expect(publicGuide()).toBeUndefined();
+  });
+
+  it("adds the runs: line to an edited copy once, and leaves it out for good once the editor takes it out", async () => {
+    seed(shipped);
+    updateSkill(app.ctx, editor, saved(), { content: text("My own pass.") });
+    await upgrade();
+    const upgraded = saved();
+    expect(skillRuns(upgraded).length).toBeGreaterThan(0);
+    const mine = updateSkill(app.ctx, editor, upgraded, { content: upgraded.content.replace(`${RUNS}\n`, "") });
+    expect(skillRuns(mine)).toEqual([]);
+    await upgrade();
+    await upgrade();
+    expect(saved()).toEqual(mine);
+    expect(app.ctx.repos.skillVersions.list(mine.id).at(-1)?.version).toBe(mine.version);
   });
 
   it("makes a stock skill edited under an earlier build the editor's own, and keeps unedited ones current", async () => {

@@ -305,6 +305,31 @@ it("ends as cancelled when the project goes to the trash during the upload", asy
   expect(events.at(-1)?.phase).toBe("cancelled");
 });
 
+it("finishes with the link when the editor cancels or the project closes as YouTube makes the video", async () => {
+  const size = renderBytes;
+  const last = `bytes ${2 * CHUNK}-${size - 1}/${size}`;
+  let id = "";
+  onChunk = call => {
+    if (rangeOf(call) !== last) return youtubeChunk(call);
+    cancelYouTubeUpload(workspace.ctx, id);
+    return json(200, { id: "vid_123" });
+  };
+  id = publish().id;
+  let job = (await settle(), getYouTubeUpload(workspace.ctx, id)!);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_123", watchUrl: "https://www.youtube.com/watch?v=vid_123", progress: 1 });
+  expect(events.at(-1)).toMatchObject({ id, phase: "done", videoId: "vid_123" });
+  expect(cancelYouTubeUpload(workspace.ctx, id).phase).toBe("done");
+
+  onChunk = call => {
+    if (rangeOf(call) !== last) return youtubeChunk(call);
+    workspace.ctx.stopMedia(project.id, true);
+    return json(200, { id: "vid_456" });
+  };
+  job = await publishAndSettle();
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_456" });
+  expect(workspace.ctx.repos.activity.select("type = ?", ["youtube.published"]).map(a => (a.data as { videoId: string }).videoId).sort()).toEqual(["vid_123", "vid_456"]);
+});
+
 it("refreshes the sign-in once when YouTube turns down the first upload request", async () => {
   let n = 0;
   onInit = () => (n++ === 0 ? json(401, { error: { message: "Invalid Credentials" } }) : new Response(null, { status: 200, headers: { Location: SESSION } }));
@@ -378,11 +403,12 @@ it("treats an unexpected chunk status as a failed upload", async () => {
   expect(job).toMatchObject({ phase: "failed", errorCode: "youtube_upload_failed", error: "YouTube couldn’t complete the upload. Try again." });
 });
 
-it("resends from the byte YouTube says it holds and counts a reply without a Range as the whole chunk", async () => {
+it("resends from the byte YouTube says it holds, and from the start when a reply has no Range", async () => {
   const size = renderBytes;
   const replies = [
-    () => new Response(null, { status: 308 }),
     () => new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK + 99}` } }),
+    // Google's way of saying it holds none of the file: the next chunk must not leave a hole.
+    () => new Response(null, { status: 308 }),
     () => new Response(null, { status: 308, headers: { Range: "items=whatever" } }),
   ];
   onChunk = call => (replies.shift() ?? youtubeChunk)(call);
@@ -390,10 +416,20 @@ it("resends from the byte YouTube says it holds and counts a reply without a Ran
   expect(job.phase).toBe("done");
   expect(chunks().map(rangeOf)).toEqual([
     `bytes 0-${CHUNK - 1}/${size}`,
-    `bytes ${CHUNK}-${2 * CHUNK - 1}/${size}`,
     `bytes ${CHUNK + 100}-${2 * CHUNK + 99}/${size}`,
-    `bytes ${2 * CHUNK + 100}-${size - 1}/${size}`,
+    `bytes 0-${CHUNK - 1}/${size}`,
+    `bytes 0-${CHUNK - 1}/${size}`,
+    `bytes ${CHUNK}-${2 * CHUNK - 1}/${size}`,
+    `bytes ${2 * CHUNK}-${size - 1}/${size}`,
   ]);
+  expect(logs).toContainEqual(expect.stringMatching(new RegExp(`^\\[youtube\\] upload complete id=${job.id} .* retries=2$`)));
+});
+
+it("gives up when YouTube keeps holding none of the file", async () => {
+  onChunk = () => new Response(null, { status: 308 });
+  const job = await publishAndSettle();
+  expect(job).toMatchObject({ phase: "failed", errorCode: "youtube_upload_failed", error: "YouTube couldn’t complete the upload. Try again." });
+  expect(chunks().map(rangeOf)).toEqual(Array(4).fill(`bytes 0-${CHUNK - 1}/${renderBytes}`));
 });
 
 it("fails when YouTube holds every byte but never confirms the video", async () => {

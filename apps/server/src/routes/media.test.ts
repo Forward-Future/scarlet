@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -588,6 +589,42 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
     expect(existsSync(clipB)).toBe(true);
     expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
   } finally {
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+it("looks for a linked recording without holding up the engine when it reads a waveform or checks storage", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-linked-drive-"));
+  const drive = [external, realpathSync(external)];
+  // A drive that is asleep or a share that has gone takes seconds to answer: a sync call there holds every request.
+  const touched: string[] = [];
+  for (const name of ["statSync", "lstatSync"] as const) {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    vi.spyOn(fs, name).mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+      if (drive.some(dir => String(path).startsWith(dir))) touched.push(`${name} ${String(path)}`);
+      return real(path, ...rest);
+    }) as never);
+  }
+  syncBuiltinESMExports();
+  try {
+    const file = join(external, "talk.wav");
+    writeFileSync(file, "sound");
+    ctx.paths.ensureProject(project.id);
+    ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path: realpathSync(file), storage: "linked", kind: "audio", duration: 1 }, "ready");
+    writeFileSync(join(ctx.paths.segments(project.id), `${"a".repeat(64)}.mp4`), "seg");
+
+    expect((await api("GET", "/media/talk/waveform?cachedOnly=1")).status).toBe(404);
+    expect((await storageProjects(ctx)).find(p => p.id === project.id)?.missingSource).toBe(false);
+    fs.unlinkSync(file);
+    expect((await storageProjects(ctx)).find(p => p.id === project.id)?.missingSource).toBe(true);
+    const cleared = await api("POST", "/storage/cleanup", { kind: "cache", projects: [{ id: project.id, deletedAt: null }] });
+    expect(cleared.status).toBe(409);
+    expect((await cleared.json() as { error: { code: string } }).error.code).toBe("storage_source_missing");
+    expect(touched).toEqual([]);
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
     rmSync(external, { recursive: true, force: true });
   }
 });

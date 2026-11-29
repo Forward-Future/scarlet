@@ -99,8 +99,8 @@ it.each([true, false])("routes chat drops to message attachments and stage drops
   const stage = container.querySelector<HTMLElement>(".workspace-stage")!;
   expect(fileDropZone(chatArea)).toBe(thread);
   expect(fileDropZone(stage)).toBe(stage);
-  // The outer workspace wrapper is not a drop zone itself, so hovering stage never hides chat.
-  expect(container.querySelector(".edit-workspace")?.hasAttribute("data-file-drop")).toBe(false);
+  // The rest of the workspace hands its drops to Media, as the stage does; the chat and the stage stay their own zones.
+  expect(fileDropZone(container.querySelector(".simple-header"))).toBe(container.querySelector(".edit-workspace"));
 
   // Dragging over the chat conversation shows the chat overlay and keeps the stage unobscured (with a quiet hint).
   under.mockReturnValue(chatArea);
@@ -143,6 +143,31 @@ it.each([true, false])("routes chat drops to message attachments and stage drops
   expect(dialog!.querySelector(".image-preview-title")?.textContent).toBe("reference.png");
   await act(async () => { dialog!.querySelector<HTMLButtonElement>("[data-close]")!.click(); });
   expect(document.querySelector("dialog.image-preview-dialog[open]")).toBeNull();
+
+  act(() => { stop(); });
+});
+
+it("adds footage let go over the edits column to Media, lighting the stage while it is held there", async () => {
+  type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
+  let fire!: (event: Drop) => void;
+  vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });
+  const uploadAttachment = vi.spyOn(api, "uploadAttachment");
+  const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({ media: data.media[0]! });
+
+  await mount(true);
+  const stop = listenForFileDrops("macos");
+  const under = vi.spyOn(document, "elementFromPoint");
+  const column = container.querySelector<HTMLElement>(".review-rail")!;
+  const stage = container.querySelector<HTMLElement>(".workspace-stage")!;
+  expect(column).not.toBeNull();
+
+  under.mockReturnValue(column);
+  await act(async () => { fire({ type: "enter", paths: ["/Users/me/clip.mov"], position: { x: 500, y: 300 } } as Drop); });
+  expect(stage.textContent).toContain("Add to project media");
+  await act(async () => { fire({ type: "drop", paths: ["/Users/me/clip.mov"], position: { x: 500, y: 300 } } as Drop); });
+  expect(importMedia).toHaveBeenCalled();
+  expect(uploadAttachment).not.toHaveBeenCalled();
+  expect(stage.textContent).not.toContain("Add to project media");
 
   act(() => { stop(); });
 });

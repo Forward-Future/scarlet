@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, renameSync } from "node:fs";
-import { readdir, unlink } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { resolveMediaFile } from "@scarlet/render";
+import { resolveMediaFileAsync } from "@scarlet/render";
 import type { StorageProject, StorageSelection } from "@scarlet/shared";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
@@ -38,23 +38,33 @@ export function projectBusy(ctx: Ctx, id: string): boolean {
   return cacheWorkers.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid));
 }
 
-function missingSource(ctx: Ctx, id: string): boolean {
+const lstatOf = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return undefined;
+  throw error;
+});
+
+/**
+ * Whether any of a project's recordings can't be found. Asked off the engine's thread: a linked recording may be on a
+ * drive that takes seconds to wake, or a network share that has gone away.
+ */
+export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
   const media = ctx.db.prepare("SELECT json_extract(json,'$.path') AS path, json_extract(json,'$.storage') AS storage FROM media WHERE project_id=?").all(id) as Array<{ path: string; storage: string | null }>;
   const dir = ctx.paths.media(id);
   const hasLibrary = media.some(asset => asset.storage !== "linked");
-  if (hasLibrary && !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return true;
-  return media.some(asset => {
+  if (hasLibrary && !(await lstatOf(dir))?.isDirectory()) return true;
+  const missing = await Promise.all(media.map(async asset => {
     if (!asset.path) return true;
     if (asset.storage === "linked") {
-      const resolved = resolveMediaFile(dir, { path: asset.path, storage: "linked" });
+      const resolved = await resolveMediaFileAsync(dir, { path: asset.path, storage: "linked" });
       if (!resolved) return true;
-      const file = lstatSync(resolved, { throwIfNoEntry: false });
+      const file = await lstatOf(resolved);
       return !file?.isFile() || file.size === 0;
     }
     if (basename(asset.path) !== asset.path) return true;
-    const file = lstatSync(join(dir, asset.path), { throwIfNoEntry: false });
+    const file = await lstatOf(join(dir, asset.path));
     return !file?.isFile() || file.size === 0;
-  });
+  }));
+  return missing.includes(true);
 }
 
 const segmentName = /^(?:[a-f0-9]{64}\.mp4|(?:mix|program)-[a-f0-9]{64}\.m4a)$/;
@@ -69,17 +79,18 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
       throw e;
     }) : [];
     const segments = files.filter(f => f.isFile() && segmentName.test(f.name)).map(f => f.name);
-    result.push({ ...row, segments, busy: projectBusy(ctx, row.id), missingSource: segments.length > 0 && missingSource(ctx, row.id) });
+    result.push({ ...row, segments, busy: projectBusy(ctx, row.id), missingSource: segments.length > 0 && await missingSource(ctx, row.id) });
   }
   return result;
 }
 
-export function validateSelection(ctx: Ctx, selected: StorageSelection) {
+/** `sourceMissing` is what `missingSource` said of the project, asked before the transaction this check runs in. */
+export function validateSelection(ctx: Ctx, selected: StorageSelection, sourceMissing = false) {
   const current = ctx.db.prepare("SELECT deleted_at FROM projects WHERE id=?").get(selected.id) as { deleted_at: string | null } | undefined;
   if (!current || current.deleted_at !== selected.deletedAt) throw conflict("storage_changed", "The project changed. Rescan storage.");
   if (projectBusy(ctx, selected.id)) throw conflict("storage_busy", "Scarlet is working. Try again after the current jobs finish.");
   checkedProjectDir(ctx, selected.id);
-  if (!selected.deletedAt && missingSource(ctx, selected.id)) {
+  if (!selected.deletedAt && sourceMissing) {
     throw conflict("storage_source_missing", "Reconnect missing project media before clearing its cache.");
   }
 }

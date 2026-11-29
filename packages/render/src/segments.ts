@@ -23,6 +23,7 @@ import {
   RENDER_REVISION,
   SMOOTH_TRANSFORM_REVISION,
   TRANSITION_RENDER_REVISION,
+  captionFonts,
   deliveryPicture,
   lutFileStamps,
   segmentInfo,
@@ -117,16 +118,28 @@ export interface CachedRenderResult {
   warnings: string[];
 }
 
-async function writeSegment(project: Project, timeline: Timeline, segment: SegmentInfo, opts: RenderOptions): Promise<string[]> {
+interface SegmentWrite {
+  warnings: string[];
+  /** FFmpeg's text drew the captions Chrome was to draw, and the section was kept in its drawtext place. */
+  drawtext?: true;
+}
+
+/** Captions FFmpeg's text drew when Chrome couldn't are kept as a drawtext render, so Chrome draws them next time. */
+function keepAsDrawtext(segment: SegmentInfo): void {
+  if (segment.drawtext) Object.assign(segment, segment.drawtext);
+}
+
+async function writeSegment(project: Project, timeline: Timeline, segment: SegmentInfo, opts: RenderOptions): Promise<SegmentWrite> {
   // A long export plans all its segments up front. Playback may have filled this one since then.
   if (await fileHasContent(segment.file)) {
     segment.cached = true;
-    return [];
+    return { warnings: [] };
   }
   return withStagedFile(segment.file, "part.mp4", async temp => {
     const result = await renderRange(project, timeline, segment.range, temp, { ...opts, cacheIntermediate: true });
-    await publishSegment(temp, segment.file);
-    return result.warnings;
+    const drawtext = result.captionFallback ? segment.drawtext : undefined;
+    await publishSegment(temp, drawtext?.file ?? segment.file);
+    return { warnings: result.warnings, ...(drawtext && { drawtext: true as const }) };
   });
 }
 
@@ -173,7 +186,10 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
     const result = await renderRange(project, part!, range, temps[0]!, {
       ...opts, cacheIntermediate: true, onProgress: undefined, splits: segments.map((segment, k) => ({ range: segment.range, output: temps[k]! })),
     });
-    for (const [k, segment] of segments.entries()) await publishSegment(temps[k]!, segment.file);
+    for (const [k, segment] of segments.entries()) {
+      if (result.captionFallback) keepAsDrawtext(segment);
+      await publishSegment(temps[k]!, segment.file);
+    }
     return result.warnings;
   } finally {
     await Promise.all(temps.map(temp => fs.rm(temp, { force: true })));
@@ -183,7 +199,7 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
 interface SegmentJob {
   controller: AbortController;
   progress: Set<(fraction: number) => void>;
-  result: Promise<string[]>;
+  result: Promise<SegmentWrite>;
 }
 
 const writingSegments = new Map<string, SegmentJob>();
@@ -211,12 +227,13 @@ async function fillSegment(project: Project, timeline: Timeline, segment: Segmen
   job.progress.add(report);
   let abort: (() => void) | undefined;
   try {
-    if (!signal) return await job.result;
-    const cancelled = new Promise<never>((_, reject) => {
+    const cancelled = signal && new Promise<never>((_, reject) => {
       abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
     });
-    return await Promise.race([job.result, cancelled]);
+    const written = await (cancelled ? Promise.race([job.result, cancelled]) : job.result);
+    if (written.drawtext) keepAsDrawtext(segment);
+    return written.warnings;
   } finally {
     if (abort) signal?.removeEventListener("abort", abort);
     job.progress.delete(report);
@@ -253,7 +270,7 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const transitions = planTransitions(timeline, media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [range]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots);
+  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
   warnings.push(...await fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }));
   // Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
@@ -323,7 +340,8 @@ export async function renderFullCached(
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);
-  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots));
+  const fonts = captionFonts(opts);
+  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots, fonts));
   for (let i = 0; i < segments.length; i += 32) {
     await Promise.all(segments.slice(i, i + 32).map(async seg => { seg.cached = await fileHasContent(seg.file); }));
   }

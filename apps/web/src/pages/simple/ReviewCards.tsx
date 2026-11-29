@@ -195,7 +195,7 @@ function KeepAll({ count, keep, active }: { count: number; keep(): void; active:
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy, batch }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onPressReject, onEngineReject, onSentReject, madeBy, batch }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -241,6 +241,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   rejectTarget?: AgentContext;
   openEditKey?: string;
   rejectedEdits?: RejectedEdit[];
+  onPressReject?(): void;
   onEngineReject(asked: boolean): void;
   onSentReject(sent: { task?: Task; version?: string }): void;
   /** The task model that made it, when the chat's model handed it off. */
@@ -321,7 +322,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
           edits={rejectedEdits} editsOn={appliedTarget.version}
           titleOverride={inBatch ? "Reject just this edit" : undefined}
-          onEngine={onEngineReject} onSent={onSentReject} />}
+          onPress={onPressReject} onEngine={onEngineReject} onSent={onSentReject} />}
       </span>
     </div>
   </section>;

@@ -177,6 +177,38 @@ it("undoes a request whose only edit is rejected, whatever it changed", () => {
   expect(ctx.repos.versions.get(project.id, after.head!)!.timeline.markers).toEqual([]);
 });
 
+it("takes out a B-roll section two requests made, with no model, when both its shots are rejected at once", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov" }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "city", name: "city.mov", kind: "video", path: "city.mov" }, "ready");
+  const plain = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+  const first = storeVersion(ctx, project.id, applyOps(plain, [{ op: "addTrack", track: { id: "broll", kind: "video", name: "B-roll", muted: false, hidden: false, clips: [] } }]), { parent: null });
+  const base = { projectId: project.id, author: { type: "agent" as const, id: "codex", name: "codex" }, state: "approved" as const, noteIds: [], renders: [], ranges: [],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  // Each request lays one shot, the second where the first ends: the editor's list shows them as one B-roll row.
+  let head = first;
+  for (const [id, start] of [["chg_city", 10], ["chg_street", 14]] as const) {
+    const ops = [{ op: "addClip" as const, trackId: "broll", clip: makeMediaClip("city", 0, 4, start, { id: `clip_${id}` }) }];
+    const next = storeVersion(ctx, project.id, applyOps(head, ops), { parent: head.version, changeId: id });
+    ctx.repos.changes.put({ ...base, id, threadId: `thread_${id}`, description: "B-roll", fromVersion: head.version, toVersion: next.version,
+      appliedOnto: head.version, appliedVersion: next.version, ops, timelineEdits: [{ label: "City B-roll", range: { start, end: start + 4 } }] });
+    head = next;
+  }
+  ctx.repos.projects.update(project.id, { head: head.version });
+  const shots = [
+    { changeId: "chg_city", spot: 0, label: "City B-roll", range: { start: 10, end: 14 } },
+    { changeId: "chg_street", spot: 0, label: "City B-roll", range: { start: 14, end: 18 } },
+  ];
+  const { project: after, change } = rejectEdits(ctx, user, project.id, "thread_chg_street", shots, head.version, ctx.repos.projects.get(project.id)!.branch ?? "main");
+  const timeline = ctx.repos.versions.get(project.id, after.head!)!.timeline;
+  expect(timeline.tracks).toEqual(first.tracks);
+  expect(change).toMatchObject({ rejects: true, description: "Rejected 2 edits", timelineEdits: [
+    { label: "City B-roll", range: { start: 10, end: 14 }, replaces: { changeId: "chg_city", spot: 0 } },
+    { label: "City B-roll", range: { start: 14, end: 18 }, replaces: { changeId: "chg_street", spot: 0 } },
+  ] });
+});
+
 it("takes a rejected to-do's marker off with no model and leaves the change's other edits as they were", () => {
   const { ctx } = app;
   const user = localUser(ctx);

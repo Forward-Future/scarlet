@@ -1081,6 +1081,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(keepAllBtn).toBeTruthy();
     const rejectBtn = container.querySelector<HTMLButtonElement>(".edit-card-reject")!;
     expect(rejectBtn.getAttribute("aria-label")).toBe("Reject just this edit");
+    // The timeline zooms to the edit shown (#873); fitted again, every edit of the group still has its dot.
+    expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThanOrEqual(1);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true, cancelable: true })); });
+    await act(async () => {});
     expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThanOrEqual(3);
 
     // Step forward with ] hotkey -> 2 of 3, and composer aim row follows edit #2.

@@ -662,6 +662,8 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
           activeJobs: 0,
         };
         browserPool.set(chromePath, entry);
+        // Closes itself if no render takes it: the one that started it may have been stopped meanwhile.
+        idleUntilClosed(entry);
         return entry;
       } catch (error) {
         await fs.rm(hostDir, { recursive: true, force: true }).catch(() => undefined);
@@ -694,13 +696,17 @@ function releaseBrowser(entry: PooledBrowser): void {
     void destroyEntry(entry);
     return;
   }
-  if (entry.activeJobs === 0 && browserPool.get(entry.chromePath) === entry) {
-    if (entry.idleTimer) clearTimeout(entry.idleTimer);
-    entry.idleTimer = setTimeout(() => {
-      if (entry.activeJobs === 0) void destroyEntry(entry);
-    }, BROWSER_IDLE_MS);
-    entry.idleTimer.unref();
-  }
+  idleUntilClosed(entry);
+}
+
+/** Close a warm browser no render is using once it has been idle for a while. */
+function idleUntilClosed(entry: PooledBrowser): void {
+  if (entry.activeJobs !== 0 || browserPool.get(entry.chromePath) !== entry) return;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => {
+    if (entry.activeJobs === 0) void destroyEntry(entry);
+  }, BROWSER_IDLE_MS);
+  entry.idleTimer.unref();
 }
 
 /** A request to Chrome, waited for until it answers, the render is stopped, or its time is up. */
