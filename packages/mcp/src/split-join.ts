@@ -1,4 +1,4 @@
-import { clipEnd, clock, type MediaClip, type SplitJoinPlaced, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { clipEnd, clock, mediaSourceToTimeline, sourceAt, type MediaClip, type SplitJoinPlaced, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 
 /** What one split join will sound like, measured from the transcript of each side's recording, for the model to judge. */
 export interface SplitJoinEvidence {
@@ -19,8 +19,12 @@ export interface SplitJoinEvidence {
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const isWord = (w: TranscriptWord) => w.end > w.start && /\w/.test(w.text);
-const between = (words: readonly TranscriptWord[], from: number, to: number) =>
-  words.filter(w => isWord(w) && w.start >= Math.min(from, to) - 1e-3 && w.end <= Math.max(from, to) + 1e-3).map(w => w.text.trim());
+const between = (words: readonly TranscriptWord[], from: number, to: number, reverse = false) => {
+  const lo = Math.min(from, to) - 1e-3, hi = Math.max(from, to) + 1e-3;
+  const hit = words.filter(w => isWord(w) && w.start >= lo && w.end <= hi);
+  if (reverse) hit.sort((a, b) => (b.start + b.end) - (a.start + a.end));
+  return hit.map(w => w.text.trim());
+};
 
 /**
  * What each split join will sound like, read from the transcripts: how soon the voice comes in and goes out against
@@ -37,23 +41,39 @@ export function splitJoinEvidence(after: Timeline, joins: readonly SplitJoinPlac
     const left = clip(after, join.left.clipId), right = clip(after, join.right.clipId);
     // Before the split each side's sound ended or started where the join's sound cut then.
     const wasAt = join.at + join.was;
-    if (left) {
+    if (left && !left.freezeFrame) {
       const said = words(left.mediaId);
       if (said) {
-        const wasOut = left.sourceIn + (wasAt - left.timelineIn) * left.speed;
-        const last = said.findLast(w => isWord(w) && w.end <= left.sourceOut + 1e-3 && w.start >= left.sourceIn - 1e-3);
-        if (last) evidence.voiceOut = round(left.timelineIn + (last.end - left.sourceIn) / left.speed - join.at);
-        (left.sourceOut > wasOut ? evidence.nowHeard : evidence.noLongerHeard).push(...between(said, wasOut, left.sourceOut));
+        let lastSource: number | undefined;
+        for (const w of said) {
+          if (!isWord(w) || w.start < left.sourceIn - 1e-3 || w.end > left.sourceOut + 1e-3) continue;
+          const edge = left.reverse ? w.start : w.end;
+          if (lastSource === undefined || (left.reverse ? edge < lastSource : edge > lastSource)) lastSource = edge;
+        }
+        if (lastSource !== undefined) evidence.voiceOut = round(mediaSourceToTimeline(left, lastSource) - join.at);
+        if (Math.abs(soundAt - wasAt) > 1e-6) {
+          const wasOut = sourceAt(left, wasAt), nowOut = sourceAt(left, soundAt);
+          (soundAt > wasAt ? evidence.nowHeard : evidence.noLongerHeard).push(...between(said, wasOut, nowOut, left.reverse));
+        }
       }
     }
-    if (right) {
+    if (right && !right.freezeFrame) {
       const said = words(right.mediaId);
       if (said) {
-        const wasIn = right.sourceIn + (wasAt - right.timelineIn) * right.speed;
-        const first = said.find(w => isWord(w) && w.start >= right.sourceIn - 1e-3 && w.end <= right.sourceOut + 1e-3);
-        if (first && first.start < right.sourceIn + (clipEnd(right) - right.timelineIn) * right.speed)
-          evidence.voiceIn = round(right.timelineIn + (first.start - right.sourceIn) / right.speed - join.at);
-        (right.sourceIn < wasIn ? evidence.nowHeard : evidence.noLongerHeard).push(...between(said, right.sourceIn, wasIn));
+        let firstSource: number | undefined;
+        for (const w of said) {
+          if (!isWord(w) || w.start < right.sourceIn - 1e-3 || w.end > right.sourceOut + 1e-3) continue;
+          const edge = right.reverse ? w.end : w.start;
+          if (firstSource === undefined || (right.reverse ? edge > firstSource : edge < firstSource)) firstSource = edge;
+        }
+        if (firstSource !== undefined) {
+          const voiceAt = mediaSourceToTimeline(right, firstSource);
+          if (voiceAt < clipEnd(right)) evidence.voiceIn = round(voiceAt - join.at);
+        }
+        if (Math.abs(soundAt - wasAt) > 1e-6) {
+          const wasIn = sourceAt(right, wasAt), nowIn = sourceAt(right, soundAt);
+          (soundAt < wasAt ? evidence.nowHeard : evidence.noLongerHeard).push(...between(said, nowIn, wasIn, right.reverse));
+        }
       }
     }
     return evidence;

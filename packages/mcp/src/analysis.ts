@@ -4,7 +4,7 @@
  * No I/O here so everything is unit-testable.
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
-import { clipEnd, formatTimecode, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, formatTimecode, mediaSourceToTimeline, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
@@ -83,16 +83,17 @@ export function downsample(values: number[], n: number): number[] {
  * through a media clip. Words outside the clip's source range are dropped.
  */
 export function mapWordsThroughClip(clip: MediaClip, words: TranscriptWord[]): TranscriptWord[] {
-  const speed = clip.speed ?? 1;
+  if (clip.freezeFrame) return [];
   const out: TranscriptWord[] = [];
   for (const w of words) {
     // Keep words whose midpoint lands inside the kept source range.
     const mid = (w.start + w.end) / 2;
     if (mid < clip.sourceIn || mid >= clip.sourceOut) continue;
-    const start = clip.timelineIn + Math.max(0, w.start - clip.sourceIn) / speed;
-    const end = clip.timelineIn + Math.min(clip.sourceOut - clip.sourceIn, w.end - clip.sourceIn) / speed;
-    out.push({ ...w, start: round3(start), end: round3(Math.max(start, end)) });
+    const t0 = mediaSourceToTimeline(clip, Math.min(clip.sourceOut, Math.max(clip.sourceIn, w.start)));
+    const t1 = mediaSourceToTimeline(clip, Math.min(clip.sourceOut, Math.max(clip.sourceIn, w.end)));
+    out.push({ ...w, start: round3(Math.min(t0, t1)), end: round3(Math.max(t0, t1)) });
   }
+  if (clip.reverse) out.sort((a, b) => a.start - b.start);
   return out;
 }
 

@@ -130,6 +130,43 @@ describe("mapWordsThroughClip", () => {
     const words = mapWordsThroughClip(clip, flattenWords(transcript));
     expect(words[1]).toMatchObject({ text: "back", start: 0.225, end: 0.35 });
   });
+  it("maps reversed clips onto their true playback times", () => {
+    const reversedWords = [
+      { text: "early", start: 11, end: 11.5 },
+      { text: "late", start: 19, end: 19.5 },
+      { text: "edge", start: 19.6, end: 20.2 },
+    ];
+    const reversed = makeMediaClip("m1", 10, 20, 0, { reverse: true });
+    const mappedRev = mapWordsThroughClip(reversed, reversedWords);
+    expect(mappedRev).toEqual([
+      { text: "edge", start: 0, end: 0.4 },
+      { text: "late", start: 0.5, end: 1 },
+      { text: "early", start: 8.5, end: 9 },
+    ]);
+    expect(captionWordMapper(reversedWords)(reversed)).toEqual(mappedRev);
+  });
+  it("maps speed-ramped clips onto their true playback times", () => {
+    // Linear ramp 1x -> 3x over 4 s consumes 8 s of source; the remaining 2 s play at 3x (0.667 s).
+    const ramped = makeMediaClip("m1", 0, 10, 0, {
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 4, speed: 3, ease: "linear" },
+      ],
+    });
+    const rampedWords = [
+      { text: "ramp", start: 8, end: 9.5 },
+      { text: "tail", start: 9.5, end: 10.2 },
+    ];
+    expect(mapWordsThroughClip(ramped, rampedWords)).toEqual([
+      { text: "ramp", start: 4, end: 4.5 },
+      { text: "tail", start: 4.5, end: 4.667 },
+    ]);
+  });
+  it("returns no words for freeze-frame clips", () => {
+    const frozen = makeMediaClip("m1", 4, 6, 10, { freezeFrame: true });
+    expect(mapWordsThroughClip(frozen, flattenWords(transcript))).toEqual([]);
+    expect(captionWordMapper(flattenWords(transcript))(frozen)).toEqual([]);
+  });
   it("dedupes words from overlapping clips of the same media", () => {
     const a = mapWordsThroughClip(makeMediaClip("m1", 4, 5, 10), flattenWords(transcript));
     const b = mapWordsThroughClip(makeMediaClip("m1", 4, 5, 10), flattenWords(transcript));

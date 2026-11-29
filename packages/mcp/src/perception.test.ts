@@ -42,6 +42,45 @@ describe("timeline perception", () => {
     expect(missing).toEqual([{ start: 4, end: 6 }]);
   });
 
+  it("maps reversed clips accurately in source placement and timelineWords", () => {
+    const revTl = emptyTimeline("p");
+    const revClip = makeMediaClip("mic", 10, 20, 30, { id: "rev", reverse: true });
+    revTl.tracks[1]!.clips = [revClip];
+    expect(sourceToTimeline(revTl, "mic", 18)).toEqual([{ trackId: "a1", clipId: "rev", time: 32, audible: true }]);
+    const revRange = sourceRangeToTimeline(revTl, "mic", 17, 19);
+    expect(revRange.placed.map(p => [p.start, p.end])).toEqual([[31, 33]]);
+    expect(revRange.missing).toEqual([]);
+    const revWords = timelineWords(revTl, new Map([["mic", words([["first", 11, 11.5], ["second", 18, 18.5]])]]));
+    expect(revWords.map(w => [w.text, w.start, w.end])).toEqual([["second", 31.5, 32], ["first", 38.5, 39]]);
+  });
+
+  it("maps speed-ramped clips accurately in source placement and timelineWords", () => {
+    const rampTl = emptyTimeline("p");
+    const rampClip = makeMediaClip("mic", 10, 15, 2, {
+      id: "ramp",
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 2, speed: 4, ease: "linear" },
+      ],
+    });
+    rampTl.tracks[1]!.clips = [rampClip];
+    expect(sourceToTimeline(rampTl, "mic", 11.75)).toEqual([{ trackId: "a1", clipId: "ramp", time: 3, audible: true }]);
+    const rampRange = sourceRangeToTimeline(rampTl, "mic", 10, 11.75);
+    expect(rampRange.placed.map(p => [p.start, p.end])).toEqual([[2, 3]]);
+    expect(rampRange.missing).toEqual([]);
+    const rampWords = timelineWords(rampTl, new Map([["mic", words([["fast", 10, 11.75]])]]));
+    expect(rampWords.map(w => [w.text, w.start, w.end])).toEqual([["fast", 2, 3]]);
+  });
+
+  it("maps freeze-frame clips silently at sourceIn only", () => {
+    const freezeTl = emptyTimeline("p");
+    freezeTl.tracks[1]!.clips = [makeMediaClip("mic", 10, 20, 5, { id: "frz", freezeFrame: true })];
+    expect(sourceToTimeline(freezeTl, "mic", 10)).toEqual([{ trackId: "a1", clipId: "frz", time: 5, audible: false }]);
+    expect(sourceToTimeline(freezeTl, "mic", 15)).toEqual([]);
+    expect(sourceRangeToTimeline(freezeTl, "mic", 12, 18)).toEqual({ placed: [], missing: [{ start: 12, end: 18 }] });
+    expect(timelineWords(freezeTl, new Map([["mic", words([["held", 10, 10.5], ["later", 14, 14.5]])]]))).toEqual([]);
+  });
+
   it("reads the edit's words in playback order with stable indices and marks each join", () => {
     const tl = cutTimeline();
     const mic = words([["So", .5, .7], ["today", .8, 1.1], ["we", 1.2, 1.3], ["uh", 4.5, 4.8], ["Today", 6.3, 6.6], ["we", 6.7, 6.8], ["build.", 6.9, 7.3]]);

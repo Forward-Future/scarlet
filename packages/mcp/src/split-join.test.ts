@@ -39,6 +39,65 @@ describe("splitJoinEvidence", () => {
     expect(j).toMatchObject({ split: "L", soundAt: 4.5, voiceOut: 0.6, voiceIn: 0.8, nowHeard: ["Right,", "so"], noLongerHeard: ["Because"] });
     expect(splitJoinEvidence(applyOps(tl, ops), joins, () => null)[0]).toEqual({ at: 3.8, soundAt: 4.5, split: "L", nowHeard: [], noLongerHeard: [] });
   });
+
+  it("maps reversed sound clips in split-join evidence in playback order", () => {
+    const revTl = emptyTimeline("p");
+    revTl.tracks[1]!.clips = [
+      makeMediaClip("host", 1, 5, 0, { id: "l_rev", reverse: true }),
+      makeMediaClip("guest", 10, 15, 4, { id: "r_rev", reverse: true }),
+    ];
+    const [rev] = splitJoinEvidence(revTl, [{
+      at: 5, trackId: "v1", leftClipId: "l", rightClipId: "r", was: 0, shift: -1,
+      left: { clipId: "l_rev", mediaId: "host", trackId: "a1", sourceOut: 1 },
+      right: { clipId: "r_rev", mediaId: "guest", trackId: "a1", sourceIn: 15 },
+    }], id => id === "host"
+      ? [word("dropped", 0.2, 0.6), word("near", 1.2, 1.5), word("early", 4.0, 4.3)]
+      // Out-of-order / overlapping-speaker guest words so reversed playback order is sorted by midpoint, not input order.
+      : [word("later", 10.5, 10.8), word("first", 14.5, 14.8), word("third", 14.05, 14.2), word("second", 14.3, 14.6)]);
+    expect(rev).toEqual({
+      at: 5, soundAt: 4, split: "J",
+      voiceOut: -1.2, voiceIn: -0.8,
+      nowHeard: ["first", "second", "third"], noLongerHeard: ["dropped"],
+    });
+  });
+
+  it("maps speed-ramped sound clips in split-join evidence", () => {
+    const rampTl = emptyTimeline("p");
+    const ramp = [
+      { time: 0, speed: 1, ease: "linear" as const },
+      { time: 2, speed: 4, ease: "linear" as const },
+    ];
+    rampTl.tracks[1]!.clips = [
+      makeMediaClip("host", 10, 15, 0, { id: "l_ramp", speedKeyframes: ramp }),
+      makeMediaClip("guest", 10, 15, 2, { id: "r_ramp", speedKeyframes: ramp }),
+    ];
+    const [ramped] = splitJoinEvidence(rampTl, [{
+      at: 1, trackId: "v1", leftClipId: "l", rightClipId: "r", was: 0, shift: 1,
+      left: { clipId: "l_ramp", mediaId: "host", trackId: "a1", sourceOut: 15 },
+      right: { clipId: "r_ramp", mediaId: "guest", trackId: "a1", sourceIn: 10 },
+    }], id => id === "host"
+      ? [word("before", 10.2, 11.0), word("ramped", 11.75, 13.0)]
+      : [word("lost", 9.2, 9.8), word("after", 11.75, 12.2)]);
+    expect(ramped).toEqual({
+      at: 1, soundAt: 2, split: "L",
+      voiceOut: 0.442, voiceIn: 2,
+      nowHeard: ["ramped"], noLongerHeard: ["lost"],
+    });
+  });
+
+  it("skips freeze-frame sound clips in split-join evidence", () => {
+    const freezeTl = emptyTimeline("p");
+    freezeTl.tracks[1]!.clips = [
+      makeMediaClip("host", 2, 5.8, 0, { id: "l_frz", freezeFrame: true }),
+      makeMediaClip("guest", 10, 14, 3.8, { id: "r_frz", freezeFrame: true }),
+    ];
+    const [frozen] = splitJoinEvidence(freezeTl, [{
+      at: 3.8, trackId: "v1", leftClipId: "l", rightClipId: "r", was: 0, shift: 0,
+      left: { clipId: "l_frz", mediaId: "host", trackId: "a1", sourceOut: 5.8 },
+      right: { clipId: "r_frz", mediaId: "guest", trackId: "a1", sourceIn: 10 },
+    }], said);
+    expect(frozen).toEqual({ at: 3.8, soundAt: 3.8, split: "straight", nowHeard: [], noLongerHeard: [] });
+  });
 });
 
 describe("splitJoinLabel", () => {
