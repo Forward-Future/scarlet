@@ -278,7 +278,7 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
   const sections: string[] = [
     `# You are designing a reusable style guide in Scarlet
 
-The editor is building a unified look-and-feel style guide named \`@${guide.name}\` with four tabs beside this chat:
+The editor is building a unified look-and-feel style guide named \`@${guide.name}\` with four parts, shown beside this chat as the Graphics preview over one list of the rest:
 1. **Graphics** — captions, lower thirds, callout boxes, and motion graphics (chapter titles, stat callouts, end cards) shown as a live 16:9 preview sheet.
 2. **Transitions** — preferred clip transitions (\`dissolve\`, \`dip\`, \`push\`, \`slide\`, \`whip\`), duration, direction, usage rule, and optional paired sound effect.
 3. **Sounds** — built-in starter SFX or custom uploaded audio files (\`.wav\`, \`.mp3\`, \`.m4a\`) with default dB level and usage rule.
@@ -297,7 +297,7 @@ ${starterSfxList}
 - ${hasPreview ? "This style guide already has a Graphics preview. Call `style_guide_preview_get` before changing the visual sheet so you preserve what the editor already likes." : "This style guide has no Graphics preview yet."}
 - Save updates with \`style_guide_update\`. You can update any combination of \`description\`, \`instructions\`, \`captionStyle\`, \`transitions\`, \`sounds\`, and \`colorLook\`; omitted sections stay as they are. When updating \`transitions\` or \`sounds\`, include existing items you want to keep alongside your changes (give each item a short stable \`id\` like \`tr_push\` or \`sfx_whoosh\`). When designing or updating graphics/captions, also populate \`captionStyle\` (fontFamily, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, highlightColor, highlightStyle, animation, y, align, maxWidth, uppercase) so \`captions_generate\` automatically matches this style guide.
 - Keep exact layout, sizing, color-ratio, and template rules scoped to recurring brand pieces (captions, title cards, chapter titles, lower thirds, callout boxes, end cards). Frame palette, typography, and art direction as loose inspiration for custom or illustrative motion graphics rather than rigid templates.
-- Call \`style_guide_preview_render\` whenever you create or change the Graphics visual look (or when there is no preview yet) to render a crisp 1920×1080 (16:9) visual style sheet showing the look in action (Chapter Title, Callout Box, Lower Third, and Caption sample). If the editor only asked to adjust transitions, sounds, or the camera color look, \`style_guide_update\` alone updates those tabs immediately.
+- Call \`style_guide_preview_render\` whenever you create or change the Graphics visual look (or when there is no preview yet) to render a crisp 1920×1080 (16:9) visual style sheet showing the look in action (Chapter Title, Callout Box, Lower Third, and Caption sample). If the editor only asked to adjust transitions, sounds, or the camera color look, \`style_guide_update\` alone updates that list immediately.
 - If \`missingFonts\` is returned by \`style_guide_preview_render\`, switch to an installed font from \`installedFonts\` or ask the editor with \`task_question\` if they requested a custom font.
 - \`task_question\` pauses and asks the editor when a key creative decision truly needs their input.
 

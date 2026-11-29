@@ -243,7 +243,7 @@ it("sends attached files without requiring a typed message, derives a slug from 
   }
 });
 
-it("renders the Tabbed Stage (Graphics, Transitions, Sounds, Color look) and persists edits across tabs", async () => {
+it("shows the graphics over one list of the style's transitions, sounds and color look, with no tabs, and saves what a × takes out", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-26T10:00:00.000Z";
   let guide: StyleGuideRecord = {
@@ -293,46 +293,32 @@ it("renders the Tabbed Stage (Graphics, Transitions, Sounds, Color look) and per
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map(t => t.textContent?.trim())).toEqual(["Graphics", "Transitions1", "Sounds1", "Color look"]);
-    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(el.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    const stage = el.querySelector(".style-guide-preview-pane")!;
+    expect(stage.querySelector(".style-guide-preview-frame")).not.toBeNull();
+    expect(stage.textContent).toContain("Editorial dark kit");
+    expect([...stage.querySelectorAll(".sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh", "Warm Studio"]);
+    expect(stage.textContent).toContain("Default between sections");
+    expect(stage.textContent).toContain("0.45s · −14 dB");
+    expect(stage.textContent).toContain("StudioWarm.cube");
+    expect(stage.textContent).toContain("To add or change anything, ask Scarlet in the chat or drop a file.");
+    // Nothing is set by hand beside the chat.
+    expect(stage.querySelectorAll("input, select, textarea")).toHaveLength(0);
 
-    // Switch to Transitions tab
-    await act(async () => tabs[1]!.click());
-    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
-    expect(el.textContent).toContain("Section push");
-    expect(el.textContent).toContain("Default between sections");
-    expect(el.textContent).toContain("Soft whoosh");
-
-    // Switch to Sounds tab and add a built-in starter sound
-    await act(async () => tabs[2]!.click());
-    expect(el.textContent).toContain("Soft whoosh");
-    expect(el.textContent).toContain("-14 dB");
-    expect(el.textContent).toContain("Subtle pop");
-    const addButtons = [...el.querySelectorAll<HTMLButtonElement>(".sg-starter-card button")].filter(b => b.textContent?.trim() === "Add");
-    expect(addButtons.length).toBeGreaterThan(0);
-    await act(async () => addButtons[0]!.click());
-    expect(update).toHaveBeenCalledWith(guide.id, expect.objectContaining({
-      sounds: expect.arrayContaining([
-        expect.objectContaining({ id: "sfx_whoosh" }),
-        expect.objectContaining({ source: "builtin", builtInId: "subtle-pop" }),
-      ]),
-    }));
-
-    // Switch to Color look tab and verify prompt-only readouts (no manual sliders or inputs) + Before/After split
-    await act(async () => tabs[3]!.click());
-    const splitSlider = el.querySelector<HTMLElement>('[role="slider"][aria-label="Before and after split position"]');
+    // The color look shows before and after in the picture, with what it changes on its row.
+    const lookRow = [...stage.querySelectorAll<HTMLButtonElement>(".sg-item-main")].find(b => b.textContent?.includes("Warm Studio"))!;
+    await act(async () => lookRow.click());
+    const splitSlider = stage.querySelector<HTMLElement>('[role="slider"][aria-label="Before and after split position"]');
     expect(splitSlider).not.toBeNull();
-    expect(splitSlider!.getAttribute("aria-valuenow")).toBe("50");
-    await act(async () => {
-      splitSlider!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-    });
-    expect(splitSlider!.getAttribute("aria-valuenow")).toBe("55");
-    expect(el.textContent).toContain("Warm Studio");
-    expect(el.textContent).toContain("StudioWarm.cube");
-    expect(el.textContent).toContain("Warmth");
-    expect(el.textContent).toContain("+24");
-    expect(el.querySelectorAll(".sg-tab-panel input")).toHaveLength(0);
+    expect(stage.querySelector(".style-guide-preview-frame")).toBeNull();
+    expect(stage.textContent).toContain("Warmth +24");
+    await act(async () => lookRow.click());
+    expect(stage.querySelector(".style-guide-preview-frame")).not.toBeNull();
+
+    // A row's × takes it out of the style.
+    await act(async () => stage.querySelector<HTMLButtonElement>('[aria-label="Remove Warm Studio"]')!.click());
+    expect(update).toHaveBeenLastCalledWith(guide.id, { colorLook: null });
+    expect([...stage.querySelectorAll(".sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh"]);
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -399,9 +385,8 @@ it("imports a dropped structured .style.json file defining all settings directly
     });
     expect(importFile).toHaveBeenCalledWith(styleJson, { styleGuideId: "sg_drop", name: "studio.style.json" });
     expect(el.textContent).toContain("Imported settings from studio.style.json.");
-    // Tab badges update immediately with the imported transitions, sounds, and color look
-    const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map(t => t.textContent?.trim())).toEqual(["Graphics", "Transitions1", "Sounds1", "Color look"]);
+    // The list fills at once with the imported transitions, sounds, and color look
+    expect([...el.querySelectorAll(".sg-item-list .sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh", "Warm Studio"]);
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -440,39 +425,21 @@ async function showEditor(path: string, check: (el: HTMLDivElement, router: Retu
     vi.unstubAllGlobals();
   }
 }
-const stageTab = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.trim().startsWith(label))!;
-
-it("makes a new style guide once for a sound dropped on its Sounds tab, and adds the sound to it", async () => {
-  const now = "2026-11-28T10:00:00.000Z";
-  const created: StyleGuideRecord = { id: "sg_new", name: "style-guide", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now };
-  const asset = { id: "ast_whoosh", name: "whoosh.wav", size: 2048, mime: "audio/wav", createdAt: now };
-  let guide: StyleGuideRecord = created;
+it("keeps a sound file dropped on the page for the next message, for Scarlet to add", async () => {
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
-  const create = vi.spyOn(api, "createStyleGuide").mockImplementation(async () => ({ styleGuide: guide }));
-  const upload = vi.spyOn(api, "uploadStyleGuideAsset").mockImplementation(async () => {
-    guide = { ...guide, assets: [asset] };
-    return { asset, styleGuide: guide, duration: 0.6 };
-  });
-  vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
-  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
-    guide = { ...guide, ...(patch.sounds && { sounds: patch.sounds }) };
-    return { styleGuide: guide };
-  });
-  await showEditor("/settings/style-guides/new", async (el, router) => {
-    await act(async () => stageTab(el, "Sounds").click());
-    const zone = el.querySelector<HTMLElement>(".sg-tab-body[data-file-drop]")!;
+  const create = vi.spyOn(api, "createStyleGuide");
+  const upload = vi.spyOn(api, "uploadStyleGuideAsset");
+  await showEditor("/settings/style-guides/new", async el => {
+    const zone = el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
     await act(async () => dropTargets.get(zone)!.drop(["/Users/me/whoosh.wav"]));
-    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "style-guide", isDefault: false });
-    expect(upload).toHaveBeenCalledExactlyOnceWith("sg_new", { path: "/Users/me/whoosh.wav" }, "whoosh.wav");
-    expect(update).toHaveBeenCalledExactlyOnceWith("sg_new", { sounds: [expect.objectContaining({ name: "whoosh", source: "asset", assetId: "ast_whoosh", duration: 0.6 })] });
-    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_new");
-    // The page stays on Sounds, with the new sound listed.
-    expect(stageTab(el, "Sounds").getAttribute("aria-selected")).toBe("true");
-    expect([...el.querySelectorAll('[aria-label="Saved sound effects"] .sg-item-name')].map(n => n.textContent)).toEqual(["whoosh"]);
+    expect([...el.querySelectorAll(".composer-file-name")].map(n => n.textContent)).toEqual(["whoosh.wav"]);
+    // Nothing is made or uploaded until the message is sent.
+    expect(create).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
   });
 });
 
-it("takes a removed starter sound off the transition paired with it, so the Transitions tab doesn't name a sound that's gone", async () => {
+it("takes a removed starter sound off the transition paired with it, so its row doesn't name a sound that's gone", async () => {
   const now = "2026-11-28T10:00:00.000Z";
   const push = { id: "tr_push", name: "Section push", type: "push" as const, duration: 0.4, direction: "left" as const, soundId: "sfx_tick", usageRule: "", isDefault: true };
   let guide: StyleGuideRecord = {
@@ -487,53 +454,11 @@ it("takes a removed starter sound off the transition paired with it, so the Tran
     return { styleGuide: guide };
   });
   await showEditor(`/settings/style-guides/${guide.id}`, async el => {
-    await act(async () => stageTab(el, "Sounds").click());
     await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Remove Tech tick"]')!.click());
     expect(update).toHaveBeenCalledExactlyOnceWith("sg_paired", { sounds: [], transitions: [{ ...push, soundId: undefined }] });
-    await act(async () => stageTab(el, "Transitions").click());
-    const chips = [...el.querySelectorAll('[aria-label="Style guide transitions"] .sg-meta-chip')].map(c => c.textContent?.trim());
+    const chips = [...el.querySelectorAll(".sg-item-list .sg-meta-chip")].map(c => c.textContent?.trim());
     expect(chips).toEqual(["Push left · 0.40s"]);
     expect(el.textContent).not.toContain("sfx_tick");
-  });
-});
-
-it("stops a sound that is playing when the editor leaves its tab", async () => {
-  /** An <audio> element as the player drives it. */
-  class FakeAudio extends EventTarget {
-    static made: FakeAudio[] = [];
-    volume = 1;
-    currentTime = 0;
-    duration = Number.NaN;
-    paused = true;
-    ended = false;
-    constructor(public src: string) { super(); FakeAudio.made.push(this); }
-    play() { this.paused = false; return Promise.resolve(); }
-    pause() { this.paused = true; }
-  }
-  vi.stubGlobal("Audio", FakeAudio);
-  vi.stubGlobal("requestAnimationFrame", () => 1);
-  vi.stubGlobal("cancelAnimationFrame", () => {});
-  vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
-  const now = "2026-11-28T10:00:00.000Z";
-  const guide: StyleGuideRecord = {
-    id: "sg_long", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [],
-    sounds: [{ id: "sfx_bed", name: "Long riser", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, duration: 90, usageRule: "" }],
-    createdAt: now, updatedAt: now,
-  };
-  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
-  vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: guide, edits: [] });
-  await showEditor(`/settings/style-guides/${guide.id}`, async el => {
-    await act(async () => stageTab(el, "Sounds").click());
-    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Play Long riser"]')!.click());
-    const playing = FakeAudio.made.at(-1)!;
-    expect(playing.paused).toBe(false);
-    expect(el.querySelector('[aria-label="Stop Long riser"]')).not.toBeNull();
-    // Leaving the tab takes the stop control out of view, so the sound stops with it.
-    await act(async () => stageTab(el, "Graphics").click());
-    expect(playing.paused).toBe(true);
-    await act(async () => stageTab(el, "Sounds").click());
-    expect(el.querySelector('[aria-label="Stop Long riser"]')).toBeNull();
-    expect(el.querySelector('[aria-label="Play Long riser"]')).not.toBeNull();
   });
 });
 

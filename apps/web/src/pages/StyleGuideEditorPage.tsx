@@ -5,10 +5,9 @@ import {
   slugifyStyleGuideName,
   type StyleGuideAsset,
   type StyleGuideRecord,
-  type StyleGuideSound,
-  type StyleGuideTransition,
   type Task,
   type TaskEvent,
+  type UpdateStyleGuideRequest,
 } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { SkillCommandInput } from "../components/agent/SkillCommandInput";
@@ -24,14 +23,10 @@ import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
 import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
-import { ColorLookStage } from "./style-guide/ColorLookStage";
-import { SoundsStage } from "./style-guide/SoundsStage";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
+import { StyleStage } from "./style-guide/StyleStage";
 import { useStyleSoundPlayer } from "./style-guide/stageAudio";
-import { TransitionsStage } from "./style-guide/TransitionsStage";
 import "../simple.css";
-
-type StageTab = "graphics" | "transitions" | "sounds" | "color";
 
 interface StagedFile {
   key: string;
@@ -85,10 +80,7 @@ export function StyleGuideEditorPage() {
   const [savingMeta, setSavingMeta] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  const [stageTab, setStageTab] = useState<StageTab>("graphics");
   const player = useStyleSoundPlayer(guide);
-  // A sound's stop control is in the tab that started it, so the sound stops when the editor leaves that tab.
-  useEffect(() => player.stop, [stageTab, player.stop]);
 
   const [edits, setEdits] = useState<Task[]>([]);
   const [activeEvents, setActiveEvents] = useState<TaskEvent[]>([]);
@@ -310,30 +302,10 @@ export function StyleGuideEditorPage() {
     fileInputRef.current?.click();
   };
 
-  const ensureGuideForDirectEdit = async (): Promise<StyleGuideRecord> => {
-    if (guide) return guide;
-    // A save that began before the guide was made here (a sound dropped on a new page) goes on with that guide.
-    const made = createdHere.current && useStyleGuidesStore.getState().styleGuides.find(g => g.id === createdHere.current);
-    if (made) return made;
-    const requestedSlug = slugifyStyleGuideName(name);
-    const derived = requestedSlug || uniqueSlug("style-guide", library);
-    const created = await create({ name: derived, isDefault });
-    createdHere.current = created.id;
-    setLoaded(created);
-    setName(created.name);
-    if (isNew) navigate(`/settings/style-guides/${created.id}`, { replace: true });
-    return created;
-  };
-
-  const saveTransitions = async (transitions: StyleGuideTransition[]) => {
-    const target = await ensureGuideForDirectEdit();
-    const saved = await update(target.id, { transitions });
-    setLoaded(saved);
-  };
-
-  const saveSounds = async (sounds: StyleGuideSound[], transitions?: StyleGuideTransition[]) => {
-    const target = await ensureGuideForDirectEdit();
-    const saved = await update(target.id, { sounds, ...(transitions && { transitions }) });
+  /** Saves what a press in the style's list took out of it. */
+  const saveStylePart = async (patch: Pick<UpdateStyleGuideRequest, "transitions" | "sounds" | "colorLook">) => {
+    if (!guide) return;
+    const saved = await update(guide.id, patch);
     setLoaded(saved);
   };
 
@@ -548,7 +520,7 @@ export function StyleGuideEditorPage() {
               <div className="style-guide-chat-empty">
                 <p>Describe your look for captions, lower thirds, boxes, graphics, transitions, sound effects, or camera color — or drop a style settings file (.json, .md, .yaml, .pdf), logo, font, audio clip, or .cube file anywhere.</p>
                 <p className="text-dim mt-2 text-[12px]">
-                  Scarlet updates the live preview tabs beside you and applies this style automatically across projects.
+                  Scarlet updates the live preview beside you and applies this style automatically across projects.
                 </p>
               </div>
             )}
@@ -726,92 +698,34 @@ export function StyleGuideEditorPage() {
         </aside>
 
         <main className="style-guide-preview-pane" aria-label="Style guide preview">
-          <div className="sg-stage-shell">
-            <div className="sg-tab-bar" role="tablist" aria-label="Style guide sections">
-              {([
-                { id: "graphics", label: "Graphics" },
-                { id: "transitions", label: "Transitions", count: guide?.transitions.length ?? 0 },
-                { id: "sounds", label: "Sounds", count: guide?.sounds.length ?? 0 },
-                { id: "color", label: "Color look", dot: Boolean(guide?.colorLook) },
-              ] as Array<{ id: StageTab; label: string; count?: number; dot?: boolean }>).map(tab => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={stageTab === tab.id}
-                  className={`sg-tab ${stageTab === tab.id ? "is-active" : ""}`}
-                  onClick={() => setStageTab(tab.id)}
-                >
-                  <span>{tab.label}</span>
-                  {tab.count ? <span className="sg-tab-count tnum">{tab.count}</span> : null}
-                  {tab.dot ? <span className="sg-tab-dot" aria-hidden="true" /> : null}
-                </button>
-              ))}
-            </div>
-
-            <div className="sg-tab-panel" role="tabpanel" aria-label={stageTab}>
-              {stageTab === "graphics" && (
-                <div className="style-guide-preview-stage">
-                  {previewUrl ? (
-                    <button
-                      type="button"
-                      className="style-guide-preview-frame is-clickable"
-                      onClick={() => setLightboxOpen(true)}
-                      title="Click to inspect full size"
-                    >
-                      <img src={previewUrl} alt={`Live preview of @${guide!.name}`} />
-                    </button>
-                  ) : fallbackPreset ? (
-                    <div className="style-guide-preview-frame">
-                      <StyleSpecimen preset={fallbackPreset} />
-                    </div>
-                  ) : (
-                    <div className="style-guide-preview-frame is-empty">
-                      <span className="style-guide-preview-placeholder-title">Live preview</span>
-                      <span className="style-guide-preview-placeholder-body">
-                        Describe the look you want or drop a logo, font, or screenshot in chat.
-                      </span>
-                    </div>
-                  )}
-                  {guide?.description && (
-                    <p className="style-guide-preview-caption">{guide.description}</p>
-                  )}
-                </div>
-              )}
-
-              {stageTab === "transitions" && (
-                <TransitionsStage
-                  guide={guide}
-                  disabled={working || savingMeta}
-                  player={player}
-                  onSave={saveTransitions}
-                />
-              )}
-
-              {stageTab === "sounds" && (
-                <SoundsStage
-                  guide={guide}
-                  disabled={working || savingMeta}
-                  player={player}
-                  onSave={saveSounds}
-                  onGuideUpdated={handleGuideUpdated}
-                  onDropStyleFiles={items => void handleIncomingFiles(items)}
-                  onCreateGuide={ensureGuideForDirectEdit}
-                />
-              )}
-
-              {stageTab === "color" && (
-                <ColorLookStage
-                  guide={guide}
-                  onSuggestPrompt={prompt => {
-                    setAsk(prompt);
-                    setAskErr(null);
-                    boxRef.current?.focus();
-                  }}
-                />
-              )}
-            </div>
-          </div>
+          <StyleStage
+            guide={guide}
+            disabled={working || savingMeta}
+            player={player}
+            onSave={saveStylePart}
+            onGuideUpdated={handleGuideUpdated}
+            graphics={previewUrl ? (
+              <button
+                type="button"
+                className="style-guide-preview-frame is-clickable"
+                onClick={() => setLightboxOpen(true)}
+                title="Click to inspect full size"
+              >
+                <img src={previewUrl} alt={`Live preview of @${guide!.name}`} />
+              </button>
+            ) : fallbackPreset ? (
+              <div className="style-guide-preview-frame">
+                <StyleSpecimen preset={fallbackPreset} />
+              </div>
+            ) : (
+              <div className="style-guide-preview-frame is-empty">
+                <span className="style-guide-preview-placeholder-title">Live preview</span>
+                <span className="style-guide-preview-placeholder-body">
+                  Describe the look you want or drop a logo, font, or screenshot in chat.
+                </span>
+              </div>
+            )}
+          />
         </main>
         {dropping && (
           <div className="sg-drop-overlay" aria-hidden="true">
