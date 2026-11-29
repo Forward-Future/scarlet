@@ -60,7 +60,7 @@ describe("editRowTooltip", () => {
     }));
     expect(withBefore).toEqual({
       tip: "Trimmed the wait after “but”",
-      meta: "Cut · −1.8 s",
+      meta: "Cut −1.8 s",
     });
 
     const fromOps = editRowTooltip(
@@ -69,7 +69,7 @@ describe("editRowTooltip", () => {
     );
     expect(fromOps).toEqual({
       tip: "Trimmed the wait after “but”",
-      meta: "Cut · −1.8 s",
+      meta: "Cut −1.8 s",
     });
     expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))).toBeCloseTo(1.8);
   });
@@ -261,7 +261,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { version: 2 })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · −1.2 s",
+      meta: "Cut −1.2 s",
       detail: "Listen for the breath at the join.",
     });
 
@@ -276,7 +276,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Revising…", by: "GPT-6.2-Sol" })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · −1.2 s · Revising with GPT-6.2-Sol",
+      meta: "Cut −1.2 s · Revising with GPT-6.2-Sol",
     });
 
     expect(editRowTooltip(edit({
@@ -289,7 +289,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Kept" })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · −1.2 s · Kept",
+      meta: "Cut −1.2 s · Kept",
     });
 
     expect(editRowTooltip(edit({ label: "Need cutaway shot", marker: true, todo: "Drop in product B-roll from Alex.", range: { start: 30, end: 30 } }))).toEqual({
@@ -314,7 +314,7 @@ describe("editRowTooltip", () => {
       version: 1,
     })).toEqual({
       tip: "Trimmed pause before pricing",
-      meta: "Cut · −1.8 s",
+      meta: "Cut −1.8 s",
       detail: "1.8 s of dead air before the price reveal.",
     });
 
@@ -329,7 +329,7 @@ describe("editRowTooltip", () => {
       by: "GPT-6.2-Sol",
     })).toEqual({
       tip: "Trimmed pause before pricing",
-      meta: "Cut · −1.8 s · Revising with GPT-6.2-Sol",
+      meta: "Cut −1.8 s · Revising with GPT-6.2-Sol",
     });
 
     expect(callRowTooltip({

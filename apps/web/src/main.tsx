@@ -6,9 +6,11 @@ import { startPlaybackLog } from "./lib/playbackLog";
 import { startUiLog } from "./lib/uiLog";
 import { BootSplash } from "./components/shell/BootSplash";
 import { StartupRecovery } from "./components/shell/StartupRecovery";
+import { ReportProblemHost } from "./components/shell/ReportProblem";
 import { UpdateButton } from "./components/shell/UpdateButton";
 import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
 import { enableUpdateStatus } from "./lib/updateStatus";
+import { startTitleBar } from "./lib/titleBar";
 import "./index.css";
 import "./workspace.css";
 
@@ -33,6 +35,7 @@ async function launch() {
       view.render(desktopOnly);
       return;
     }
+    startTitleBar(platform);
     // Loading the router and stores starts the editor. Wait for the native
     // handshake first, including when using the interview fixture.
     if (updates) {
@@ -66,8 +69,12 @@ async function launch() {
       root.textContent = "Scarlet couldn’t start. Close Scarlet and open it again.";
       return;
     }
-    view.render(<StartupRecovery title="Scarlet couldn’t start"
-      detail={`${error instanceof Error ? error.message : String(error)}\nClose Scarlet and open it again.`} />);
+    // The editor never loaded, and its form for Add details with it: the report's own form is here beside the screen.
+    view.render(<>
+      <StartupRecovery title="Scarlet couldn’t start"
+        detail={`${error instanceof Error ? error.message : String(error)}\nClose Scarlet and open it again.`} />
+      <ReportProblemHost />
+    </>);
   }
 }
 

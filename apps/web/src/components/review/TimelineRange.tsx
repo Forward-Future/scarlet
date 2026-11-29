@@ -356,7 +356,10 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       {menu && !live && range && <RangeMenu at={menu} onClear={() => { setMenu(undefined); onRange(undefined); }} onClose={() => setMenu(undefined)} />}
     </>;
   }
-  return { begin, layer, marking: !!live, onContextMenu };
+  const precise = live?.precise !== undefined && live.at !== undefined
+    ? { time: live.at, at: Math.max(0, Math.min(100, percent(live.at))) }
+    : undefined;
+  return { begin, layer, marking: !!live, precise, onContextMenu };
 }
 
 /** Floating range readout and clear button anchored directly above the marked stretch on the timeline. */

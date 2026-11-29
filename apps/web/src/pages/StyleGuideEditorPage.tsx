@@ -86,6 +86,8 @@ export function StyleGuideEditorPage() {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [stageTab, setStageTab] = useState<StageTab>("graphics");
   const player = useStyleSoundPlayer(guide);
+  // A sound's stop control is in the tab that started it, so the sound stops when the editor leaves that tab.
+  useEffect(() => player.stop, [stageTab, player.stop]);
 
   const [edits, setEdits] = useState<Task[]>([]);
   const [activeEvents, setActiveEvents] = useState<TaskEvent[]>([]);
@@ -296,6 +298,9 @@ export function StyleGuideEditorPage() {
 
   const ensureGuideForDirectEdit = async (): Promise<StyleGuideRecord> => {
     if (guide) return guide;
+    // A save that began before the guide was made here (a sound dropped on a new page) goes on with that guide.
+    const made = createdHere.current && useStyleGuidesStore.getState().styleGuides.find(g => g.id === createdHere.current);
+    if (made) return made;
     const requestedSlug = slugifyStyleGuideName(name);
     const derived = requestedSlug || uniqueSlug("style-guide", library);
     const created = await create({ name: derived, isDefault });
@@ -312,9 +317,9 @@ export function StyleGuideEditorPage() {
     setLoaded(saved);
   };
 
-  const saveSounds = async (sounds: StyleGuideSound[]) => {
+  const saveSounds = async (sounds: StyleGuideSound[], transitions?: StyleGuideTransition[]) => {
     const target = await ensureGuideForDirectEdit();
-    const saved = await update(target.id, { sounds });
+    const saved = await update(target.id, { sounds, ...(transitions && { transitions }) });
     setLoaded(saved);
   };
 
@@ -777,6 +782,7 @@ export function StyleGuideEditorPage() {
                   onSave={saveSounds}
                   onGuideUpdated={handleGuideUpdated}
                   onDropStyleFiles={items => void handleIncomingFiles(items)}
+                  onCreateGuide={ensureGuideForDirectEdit}
                 />
               )}
 

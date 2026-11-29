@@ -10,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
 import {
-  deleteTransitionPack, getTransitionPack, importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES,
+  deleteTransitionPack, getTransitionPack, importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, transitionPackExtension,
 } from "../services/transitions.js";
 import { jsonBody, multipartError } from "./util.js";
 
@@ -34,6 +34,8 @@ export function transitionRoutes(ctx: Ctx) {
       const info = isAbsolute(body.path) ? await stat(body.path).catch(() => null) : null;
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_TRANSITION_PACK_BYTES) throw tooLarge();
+      // Refused here, before the file is opened: a stream nobody reads keeps its file open.
+      transitionPackExtension(body.path);
       const pack = await importTransitionPack(ctx, {
         filename: basename(body.path),
         stream: createReadStream(body.path),

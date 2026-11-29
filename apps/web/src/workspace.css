@@ -23,7 +23,9 @@
   overflow: auto;
 }
 /* The simple view drops the heading row, so give the player the same room on top as below. */
-.simple-stage .cut-preview { padding-top: 16px; }
+.simple-stage .cut-preview { padding-top: 16px; padding-bottom: 12px; }
+/* The player's column is the darkest of the three, so the picture reads as the screen and the columns need only a faint seam. */
+.simple-stage, .simple-stage .cut-preview { background: #0b0b0b; }
 /* Ambient light: the footage's own colours glow softly into the dark round the player and under the timeline. The canvas
    holds a coarse, blurred copy of the picture where it sits on screen. The monitor and the timeline's panel are a little
    see-through so it shows behind them, and unlit they look as they did. */
@@ -35,8 +37,11 @@
 .ambient-light[data-css-tone="true"] { filter: saturate(1.4) brightness(.8); }
 .cut-preview > .watch-viewport { position: relative; z-index: 1; }
 .cut-preview > .cut-transport { position: relative; z-index: 2; }
-.cut-preview .watch-monitor { background: rgb(0 0 0 / 50%); }
-.cut-preview .timeline-panel { background: rgb(26 25 24 / 82%); }
+.cut-preview .watch-monitor { border-color: transparent; background: transparent; }
+/* The picture floats: no box round the player, just rounded corners and a soft shadow, with the ambient light framing it. */
+.cut-preview .video-surface:not(.picture-marks) > .video-frame { border-radius: 10px; overflow: hidden;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 4%); }
+.cut-preview .timeline-panel { background: rgb(20 20 20 / 78%); }
 @media (prefers-reduced-transparency: reduce) { .ambient-light { display: none; } }
 .cut-preview[data-expanded="true"] { position: fixed; inset: 0; z-index: 45; padding: 0; background: #000; overflow: hidden; }
 .cut-preview:fullscreen { width: 100%; height: 100%; }
@@ -113,7 +118,7 @@
 .composer-aim-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .composer-aim-verb { color: var(--color-muted); }
 .composer-aim-target { color: var(--color-fg); font-weight: 500; }
-.composer-aim-time { font-family: var(--font-mono, monospace); font-size: 11.5px; color: var(--color-fg); font-variant-numeric: tabular-nums; }
+.composer-aim-time { font-family: var(--font-time); font-size: 11.5px; color: var(--color-fg); font-variant-numeric: tabular-nums; }
 button.composer-aim-time { display: inline; margin: 0 -4px; padding: 1px 4px; border: 0; border-radius: 4px; background: none; cursor: pointer; transition: background .12s ease; }
 button.composer-aim-time:hover { background: rgba(255, 255, 255, .08); }
 button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, .35); outline-offset: 0; }
@@ -200,7 +205,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 
 .monitor-playback { position: absolute; z-index: 6; bottom: 10px; left: 10px; display: flex; flex-wrap: wrap; align-items: center; max-width: calc(100% - 20px); gap: 2px; padding: 1px 9px 1px 2px; border-radius: 7px; background: rgb(16 16 16 / 86%); }
 .watch-monitor .monitor-controls { z-index: 6; }
-.monitor-clock { color: #b6b3ac; font: 11px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor-clock { color: #b6b3ac; font: 11px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .monitor-clock strong { font-weight: 500; color: #f4f0e8; }
 /* Slow cut loads and cold renders: brief outgoing-frame hold, dimmed lead-in still, thin bottom hairline, and an
    escalating frosted status pill after 1.5s. */
@@ -283,7 +288,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 @media (hover: hover) {
   .watch-monitor { border-color: transparent; }
   .video-frame[data-picture]::after {
-    content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; border-radius: inherit;
     border: 1px solid rgb(255 255 255 / 22%); opacity: 0; transition: opacity .15s ease;
   }
   .video-frame:hover::after { opacity: 1; }
@@ -308,23 +313,23 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .cut-preview[data-expanded="true"][data-idle="true"] .watch-monitor:not(:has(:focus-visible, [aria-expanded="true"])) :is(.monitor-playback:not([data-loading]), .monitor-controls) {
   opacity: 0; transition: opacity .3s ease;
 }
-.timeline-panel { position: relative; width: 100%; min-width: 0; padding: 0 11px 11px; border: 1px solid #383735; border-radius: 9px; background: #1a1918; }
+.timeline-panel { position: relative; width: 100%; min-width: 0; padding: 0 11px 11px; border: 1px solid rgb(255 255 255 / 7%); border-radius: 12px; background: #161616; }
 .timeline-track { --ruler-height: 30px; --lane-height: clamp(78px, 9.8vh, 96px); --wave-height: calc(var(--lane-height) * .3); position: relative; }
 .timeline-slider { position: relative; height: calc(var(--ruler-height) + var(--lane-height)); border-radius: 4px; cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
 .timeline-ruler { position: absolute; inset: 0 0 auto; height: calc(var(--ruler-height) - 4px); overflow: hidden; pointer-events: none; }
 .timeline-ruler > span { position: absolute; bottom: 0; width: 1px; }
-.ruler-major { height: 6px; background: #87847f; }
-.ruler-major > span { position: absolute; left: 3px; bottom: 9px; color: #aaa69e; font: 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ruler-major { height: 6px; background: #5f5f5f; }
+.ruler-major > span { position: absolute; left: 3px; bottom: 9px; color: #8f8f8f; font: 11px/1 var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .timeline-lanes {
   position: absolute; inset: var(--ruler-height) 0 0; display: flex; flex-direction: column; overflow: hidden;
-  border-radius: inherit; background: #2d2b28; pointer-events: none; isolation: isolate;
+  border-radius: 7px; background: #1c1c1c; pointer-events: none; isolation: isolate;
 }
 .timeline-media { display: flex; flex-direction: column; width: 100%; height: 100%; transform-origin: left center; }
 .timeline-media + .timeline-media { position:absolute; inset:0; }
 .timeline-filmstrip { flex: 1 1 auto; min-height: 0; display: grid; grid-auto-flow: column; grid-template-rows: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); overflow: hidden; }
-.timeline-waveform { flex: 0 0 var(--wave-height); min-height: 0; width: 100%; color: #e1d9c5; background: #35332e; border-top: 1px solid #292824; }
+.timeline-waveform { flex: 0 0 var(--wave-height); min-height: 0; width: 100%; color: rgb(255 255 255 / 55%); background: #171717; }
 .timeline-waveform > svg { display: block; }
-.timeline-waveform.is-loading { background-image: linear-gradient(rgb(225 217 197 / 15%), rgb(225 217 197 / 15%)); background-size: 100% 1px; background-position: center; background-repeat: no-repeat; }
+.timeline-waveform.is-loading { background-image: linear-gradient(rgb(255 255 255 / 15%), rgb(255 255 255 / 15%)); background-size: 100% 1px; background-position: center; background-repeat: no-repeat; }
 .waveform-ripple {
   height: 100%; opacity: .37;
   background: repeating-linear-gradient(90deg, currentColor 0 1.5px, transparent 1.5px 5px);
@@ -375,7 +380,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 @keyframes chat-flash { 0%, 45% { box-shadow: 0 0 0 6px rgba(244, 241, 233, .075), inset 0 0 0 999px rgba(244, 241, 233, .075); }
   100% { box-shadow: 0 0 0 6px transparent, inset 0 0 0 999px transparent; } }
 .timeline-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 22px; margin-top: 6px; }
-.timeline-clock { color: var(--color-fg); font: 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timeline-clock { color: var(--color-fg); font: 12px/1 var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .timeline-clock > span { color: #8a867f; }
 .timeline-zoom-row { display: flex; align-items: center; gap: 4px; color: #aaa69e; }
 .timeline-zoom-row button { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: transparent; color: inherit; font: 500 15px/1 var(--font-sans); }
@@ -385,16 +390,16 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-zoom-row button:focus-visible { outline: 2px solid var(--color-fg); outline-offset: -2px; }
 .timeline-zoom-slider { appearance: none; -webkit-appearance: none; width: 120px; height: 16px; margin: 0 2px; background: transparent; cursor: pointer; }
 .timeline-zoom-slider:disabled { cursor: default; opacity: .5; }
-.timeline-zoom-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(90deg, #aaa69e var(--zoom-at, 0%), #383735 var(--zoom-at, 0%)); }
-.timeline-zoom-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: #f1f1f1; }
-.timeline-zoom-slider::-moz-range-track { height: 3px; border-radius: 2px; background: #383735; }
-.timeline-zoom-slider::-moz-range-progress { height: 3px; border-radius: 2px; background: #aaa69e; }
+.timeline-zoom-slider::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: linear-gradient(90deg, #8f8f8f var(--zoom-at, 0%), #2e2e2e var(--zoom-at, 0%)); }
+.timeline-zoom-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border-radius: 50%; background: #f1f1f1; box-shadow: 0 1px 3px rgb(0 0 0 / 60%); }
+.timeline-zoom-slider::-moz-range-track { height: 2px; border-radius: 1px; background: #2e2e2e; }
+.timeline-zoom-slider::-moz-range-progress { height: 2px; border-radius: 1px; background: #8f8f8f; }
 .timeline-zoom-slider::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: #f1f1f1; }
 .timeline-zoom-slider:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; border-radius: 4px; }
 /* Why the last ⌘Z couldn't take its step back, beside the zoom. */
 .timeline-undo { display: flex; align-items: center; gap: 10px; min-width: 0; margin-left: auto; font: 12px/1 var(--font-sans); }
 .timeline-undo-error { min-width: 0; overflow: hidden; color: var(--color-bad); text-overflow: ellipsis; white-space: nowrap; }
-.timeline-zoom-level { min-width: 4ch; margin-left: 2px; color: #8a867f; font: 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.timeline-zoom-level { min-width: 4ch; margin-left: 2px; color: #8a867f; font: 12px/1 var(--font-time); font-variant-numeric: tabular-nums; text-align: right; }
 .timeline-filmstrip > div, .filmstrip-held > div { min-width: 0; overflow: hidden; background: var(--color-raised); }
 .timeline-filmstrip img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .timeline-filmstrip img[hidden] { display: none; }
@@ -416,7 +421,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-filmstrip .filmstrip-held img { opacity: 1; transition: none; }
 .timeline-playhead-time {
   position: absolute; top: 1px; padding: 1px 4px; border-radius: 3px; background: #f4f1e9; color: #1a1918;
-  font: 11px/14px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
+  font: 11px/14px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
 }
 .timeline-message-time { position: absolute; z-index: 2; top: 0; bottom: 0; border-left: 1px dashed #d8d5ce; pointer-events: none; }
 .timeline-message-time::before { content: ""; position: absolute; top: 0; left: -3px; width: 5px; height: 5px;
@@ -428,8 +433,8 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   transform: translate3d(-50%, 0, 0); will-change: left, transform; pointer-events: none;
 }
 .timeline-playhead::after {
-  content: ""; position: absolute; inset: 6px 0 0; width: 1.5px; margin-inline: auto;
-  background: #f4f1e9; box-shadow: 0 0 0 .5px rgb(0 0 0 / 45%); border-radius: 1px;
+  content: ""; position: absolute; inset: 6px 0 0; width: 2px; margin-inline: auto;
+  background: #fff; box-shadow: 0 0 6px rgb(255 255 255 / 60%), 0 0 0 .5px rgb(0 0 0 / 40%); border-radius: 1px;
 }
 /* A jump glides: the playhead and its time slide to the new place (GLIDE_MS in TimelineScrubber). */
 /* A stretch the editor marks for their message: a drag along the ruler draws it, and each end has a handle. */
@@ -447,11 +452,11 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-range-handle.is-held::before { box-shadow: 0 0 0 3px rgba(244, 241, 233, .3); }
 .timeline-range-handle.is-snapped::before { box-shadow: 0 0 0 3px rgba(255, 160, 156, .75); }
 .timeline-range-time { position: absolute; z-index: 5; top: 1px; transform: translateX(-50%); padding: 1px 5px; border-radius: 3px; background: #f4f1e9; color: #1a1918;
-  font: 11px/14px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+  font: 11px/14px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
 /* Floating pill centered above a settled marked range so the editor sees a direct × right on the timeline. */
 .timeline-range-pill { position: absolute; z-index: 6; bottom: calc(100% + 5px); transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 3px 0 8px; border-radius: 999px;
-  background: #f4f1e9; color: #1a1918; font: 600 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap;
+  background: #f4f1e9; color: #1a1918; font: 600 11px/1 var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap;
   box-shadow: 0 2px 8px rgb(0 0 0 / 45%), 0 0 0 .5px rgb(0 0 0 / 35%); cursor: default; }
 .timeline-range-pill.is-lit { box-shadow: 0 0 0 2px rgba(244, 241, 233, .4), 0 2px 8px rgb(0 0 0 / 45%); }
 .cut-transport:has(.edit-card) .timeline-range-pill { bottom: calc(100% + 2px); }
@@ -488,7 +493,42 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   border: 5px solid transparent; border-top-color: #e9e7df; border-bottom: 0; }
 .scrub-loupe-picture { position: relative; display: block; width: 100%; aspect-ratio: var(--lens-aspect); overflow: hidden; border-radius: 5px; background: #171715; }
 .scrub-loupe :is(.scrub-loupe-picture, .scrub-loupe-cell) img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; max-width: none; object-fit: fill; }
-.scrub-loupe-time { display: block; text-align: center; font: 600 11px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+.scrub-loupe-time { display: block; text-align: center; font: 600 11px/18px var(--font-time); font-variant-numeric: tabular-nums; }
+
+/* Inline magnified audio lens inside the timeline's waveform lane while scrubbing frame-by-frame or holding a range/cut end. */
+.timeline-slider.is-wave-zoom .timeline-waveform > svg { opacity: .3; }
+.timeline-slider.is-wave-zoom .timeline-playhead { z-index: 6; }
+.waveform-zoom-lens {
+  position: absolute; z-index: 5; bottom: -3px; height: calc(var(--wave-height) + 12px);
+  border-radius: 7px; background: #181817; color: rgb(255 255 255 / 88%);
+  border: 1px solid rgb(244 241 233 / 36%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 72%), 0 0 0 2px rgb(11 11 11 / 85%);
+  overflow: hidden; pointer-events: none;
+}
+.waveform-zoom-lens > svg { display: block; width: 100%; height: 100%; }
+.waveform-zoom-frame {
+  position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--lens-cursor); width: var(--lens-frame-width);
+  transform: translateX(-50%); background: rgb(244 241 233 / 9%); border-inline: 1px solid rgb(244 241 233 / 15%);
+}
+.waveform-zoom-needle {
+  position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--lens-cursor); width: 1.5px;
+  transform: translateX(-50%); background: #fff; box-shadow: 0 0 6px rgb(255 255 255 / 55%);
+}
+.waveform-zoom-mask-l, .waveform-zoom-mask-r { position: absolute; z-index: 2; top: 0; bottom: 0; width: 20px; pointer-events: none; }
+.waveform-zoom-mask-l { left: 0; background: linear-gradient(90deg, #181817 0%, transparent 100%); }
+.waveform-zoom-mask-r { right: 0; background: linear-gradient(270deg, #181817 0%, transparent 100%); }
+.waveform-zoom-badge {
+  position: absolute; z-index: 7; bottom: calc(var(--wave-height) + 12px); transform: translateX(-50%);
+  padding: 1px 7px; border-radius: 999px; background: #1d1c1a; border: 1px solid rgb(244 241 233 / 26%);
+  color: rgb(244 241 233 / 82%); font: 500 9.5px/14px var(--font-time); font-variant-numeric: tabular-nums;
+  white-space: nowrap; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 55%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-waveform > svg { transition: opacity .12s ease; }
+  .waveform-zoom-lens { animation: waveform-lens-in .12s ease-out both; transform-origin: center bottom; }
+  .waveform-zoom-badge { animation: waveform-appear .12s ease-out both; }
+}
+@keyframes waveform-lens-in { from { opacity: 0; transform: scale(.96, .88); } }
 
 .timeline-track.is-marking .timeline-playhead-time { visibility: hidden; }
 /* The close-up, as precise seeking: a strip of pictures, one a frame, slides under a line fixed in its middle. The held frame is
@@ -497,7 +537,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   width: calc(var(--loupe-picture) * 9); transform: translateX(-50%); display: grid; gap: 6px; padding: 8px;
   border: 1px solid #55524e; border-radius: 8px; background: #1a1918; box-shadow: 0 8px 24px rgb(0 0 0 / 45%); pointer-events: none; }
 .timeline-range-loupe-head { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-.timeline-range-loupe-head b { padding: 2px 6px; border-radius: 3px; background: #f4f1e9; color: #1a1918; font: 600 12px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+.timeline-range-loupe-head b { padding: 2px 6px; border-radius: 3px; background: #f4f1e9; color: #1a1918; font: 600 12px/1.2 var(--font-time); font-variant-numeric: tabular-nums; }
 .timeline-range-loupe-head small { color: rgba(255, 160, 156, .95); font-size: 11px; }
 .timeline-range-loupe-row { position: relative; height: calc(var(--picture-height) + 18px); overflow: hidden; border-radius: 3px;
   background: linear-gradient(to top, #2d2b28 18px, transparent 18px); }
@@ -513,7 +553,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-range-loupe-tick { position: absolute; left: 50%; top: calc(100% + 2px); width: 1px; height: 4px; background: #87847f; }
 .timeline-range-loupe-tick.is-second { height: 8px; background: #c9c5bd; }
 .timeline-range-loupe-tick.is-edge { top: 0; height: calc(100% + 12px); width: 2px; margin-left: -1px; background: rgba(255, 160, 156, .9); }
-.timeline-range-loupe-picture > small { position: absolute; left: calc(50% + 4px); top: calc(100% + 4px); color: #aaa69e; font: 10px/1 var(--font-mono); white-space: nowrap; }
+.timeline-range-loupe-picture > small { position: absolute; left: calc(50% + 4px); top: calc(100% + 4px); color: #aaa69e; font: 10px/1 var(--font-time); white-space: nowrap; }
 /* The side of the line the range holds is shaded on the tick band. */
 .timeline-range-loupe-row::after { content: ""; position: absolute; inset: auto 50% 0 0; height: 18px; background: rgba(244, 241, 233, .14); pointer-events: none; }
 .timeline-range-loupe[data-inside="after"] .timeline-range-loupe-row::after { inset: auto 0 0 50%; }
@@ -524,7 +564,8 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding { transition: left .26s cubic-bezier(.3, .7, .3, 1), transform .26s cubic-bezier(.3, .7, .3, 1); }
 .timeline-playhead::before {
   content: ""; position: absolute; z-index: 1; left: 1.5px; top: 1px;
-  width: 9px; height: 9px; background: #f4f1e9; clip-path: polygon(0 0, 100% 0, 100% 54%, 50% 100%, 0 54%);
+  width: 9px; height: 9px; background: #fff; clip-path: polygon(0 0, 100% 0, 100% 54%, 50% 100%, 0 54%);
+  filter: drop-shadow(0 0 3px rgb(255 255 255 / 55%));
 }
 .edit-card-icon { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none;
   color: var(--color-dim); cursor: pointer; }
@@ -547,7 +588,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .other-takes-head { font-size: 11.5px; color: var(--color-dim); }
 .other-takes ul { display: grid; gap: 2px; }
 .other-takes li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; align-items: baseline; }
-.other-take-time { font: 11px var(--font-mono); color: var(--color-dim); font-variant-numeric: tabular-nums; text-align: left; }
+.other-take-time { font: 11px var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; text-align: left; }
 .other-take-text { overflow-wrap: anywhere; }
 
 .reading-time { color: var(--color-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -561,7 +602,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .reading-speaker i[data-tone="3"] { background: #aaa1bd; }
 .reading-speaker i[data-tone="host"], .reading-speaker i[data-tone="0"] { background: #9db9aa; }
 .reading-speaker i[data-tone="unknown"] { background: transparent; border: 1px solid var(--color-dim); }
-.reading-time { margin-left: auto; padding: 1px 3px; font-family: var(--font-mono, monospace); border-radius: 3px; }
+.reading-time { margin-left: auto; padding: 1px 3px; font-family: var(--font-time); border-radius: 3px; }
 .reading-time:only-child { margin-left: 0; }
 .reading-time:hover, .reading-time:focus-visible { color: var(--color-fg); background: var(--color-raised); }
 .reading-passage { margin: 0; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }

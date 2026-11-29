@@ -18,6 +18,16 @@ export function motionsIn(motions: readonly TransitionMotion[] | undefined, from
   return (motions ?? []).filter(m => m.end > from && m.start < to).map(m => ({ ...m, start: m.start - from, end: m.end - from }));
 }
 
+/**
+ * FFmpeg sizes the filters after a per-frame `scale` once, from the size that scale gives at time 0, and they keep
+ * that size and its `iw` and `ih` for every frame. The stages that grow a layer run on a clock this many seconds on,
+ * so time 0 is never inside a motion and that size is the layer's own, wherever in the motion a section starts.
+ * The clock is moved by whole ticks and back by the same, so every frame keeps its place: setpts drops a fraction of
+ * a tick, which on a clock that counts frames (1001/30000 s) is a frame. A million seconds is a whole number of
+ * ticks at any rate written to six places; on a 1001 clock it is a millisecond out, which a motion doesn't show.
+ */
+const SIZE_CLOCK = 1_000_000;
+
 /** Progress 0..1 across a motion at time variable `tVar` (`t` for overlay/scale/rotate, `T` for blend/geq). */
 function progress(m: TransitionMotion, tVar: "t" | "T" = "t"): string {
   const d = Math.max(1e-6, m.end - m.start);
@@ -124,13 +134,38 @@ export function applyLayerMotions(
     cur = out;
   };
 
-  /** Smoothly animate alpha of an incoming layer in 4:4:4 precision inside the transition window. */
+  /**
+   * Smoothly animate alpha of an incoming layer in 4:4:4 precision inside the transition window. The layer's own
+   * alpha is scaled, not replaced: a see-through picture, rounded corners or a mask stay as they are while it arrives.
+   */
   const animateAlpha = (m: TransitionMotion, alphaExpr01: string) => {
     pipe([
       "format=yuva444p",
-      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='255*clip(${alphaExpr01},0,1)':${activeWindow(m)}`,
+      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)*clip(${alphaExpr01},0,1)':${activeWindow(m)}`,
     ]);
   };
+
+  /**
+   * Grow the layer about its own middle by `factor` (of the motion's progress) inside the motion, and leave it at
+   * its own size outside it: a clip shown smaller or larger than the frame stays the size it is shown. `fit` is
+   * given the motion on the clock these stages run on and the layer's size as it is then, and brings it back to
+   * the layer's own size.
+   */
+  const grownInMotion = (m: TransitionMotion, factor: (p: string) => string, fit: (late: TransitionMotion, grownBy: (side: string) => string) => string) => {
+    const late = { ...m, start: m.start + SIZE_CLOCK, end: m.end + SIZE_CLOCK };
+    const f = `if(between(t,${fnum(late.start)},${fnum(late.end)}),${factor(progress(late, "t"))},1)`;
+    // By a multiple of four, so half of it is a whole chroma sample and the middle stays where it was.
+    const grownBy = (side: string) => `trunc(${side}*(${f}-1)/4)*4`;
+    pipe([
+      `setpts=PTS+round(${SIZE_CLOCK}/TB)`,
+      `scale=w='iw+${grownBy("iw")}':h='ih+${grownBy("ih")}':eval=frame:flags=bicubic`,
+      fit(late, grownBy),
+      `setpts=PTS-round(${SIZE_CLOCK}/TB)`,
+    ]);
+  };
+  /** Cut the grown layer back to its own size, about its middle. */
+  const cropToOwnSize = (_late: TransitionMotion, grownBy: (side: string) => string) =>
+    `crop=w=iw:h=ih:x='(${grownBy("ow")})/2':y='(${grownBy("oh")})/2'`;
 
   for (const m of motions) {
     if (m.type === "dissolve") {
@@ -175,12 +210,12 @@ export function applyLayerMotions(
     }
 
     if (m.type === "zoom") {
-      const p = progress(m, "t");
       const zoomOut = m.direction === "out";
       const sigma = Math.max(3, Math.round(Math.min(W, H) / 36));
       if (m.role === "out") {
         if (zoomOut) {
           // True zoom-out (1.0 -> 0.70) with mirrored edge reflection so borders never show black bars.
+          // Its alpha is mirrored with the picture, so what was see-through stays so.
           const pT = progress(m, "T");
           const s = `(1-0.30*pow(${pT},2.0))`;
           const ux = `((X-W/2)/${s}+W/2)`;
@@ -189,24 +224,16 @@ export function applyLayerMotions(
           const my = `clip(if(lt(${uy},0),-${uy},if(gte(${uy},H),2*H-2-${uy},${uy})),0,H-1)`;
           pipe([
             "format=yuva444p",
-            `geq=lum='p(${mx},${my})':cb='p(${mx},${my})':cr='p(${mx},${my})':a='255':${activeWindow(m)}`,
+            `geq=lum='p(${mx},${my})':cb='p(${mx},${my})':cr='p(${mx},${my})':a='alpha(${mx},${my})':${activeWindow(m)}`,
           ]);
         } else {
           // Zoom-in (1.0 -> 1.48) via bicubic scale + center crop: zero black edges.
-          const scaleExpr = `(1+0.48*pow(${p},2.2))`;
-          pipe([
-            `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${scaleExpr}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${scaleExpr}/2)*2,${H})':eval=frame:flags=bicubic`,
-            `crop=w=${W}:h=${H}:x='(iw-${W})/2':y='(ih-${H})/2'`,
-          ]);
+          grownInMotion(m, p => `(1+0.48*pow(${p},2.2))`, cropToOwnSize);
         }
         blendGaussian(m, sigma, sigma, true);
       } else {
         // Incoming lands cleanly from 1.42 -> 1.0 with matching optical blur and tight midpoint blend.
-        const scaleExpr = `(1+0.42*pow(1-${p},2.2))`;
-        pipe([
-          `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${scaleExpr}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${scaleExpr}/2)*2,${H})':eval=frame:flags=bicubic`,
-          `crop=w=${W}:h=${H}:x='(iw-${W})/2':y='(ih-${H})/2'`,
-        ]);
+        grownInMotion(m, p => `(1+0.42*pow(1-${p},2.2))`, cropToOwnSize);
         blendGaussian(m, sigma, sigma, true);
         animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
       }
@@ -215,17 +242,14 @@ export function applyLayerMotions(
 
     if (m.type === "spin") {
       // Dynamic overscan (1.0 -> 1.38) keeps rotated corners filled cleanly (zero black triangles).
-      const p = progress(m, "t");
-      const b = `sin(PI*${p})`;
       const dirSign = m.direction === "right" ? 1 : -1;
-      const eq = quintic(p);
-      const angle = m.role === "out" ? `(${dirSign * 0.38}*${eq})` : `(${-dirSign * 0.38}*(1-${eq}))`;
-      const overscan = `(1+0.38*${b})`;
       const sigma = Math.max(3, Math.round(Math.min(W, H) / 34));
-      pipe([
-        `scale=w='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${W}*${overscan}/2)*2,${W})':h='if(between(t,${fnum(m.start)},${fnum(m.end)}),trunc(${H}*${overscan}/2)*2,${H})':eval=frame:flags=bicubic`,
-        `rotate=a='${angle}':ow=${W}:oh=${H}:bilinear=1:${activeWindow(m)}`,
-      ]);
+      // The turn takes the layer's own size out of the middle of the overscanned one.
+      grownInMotion(m, p => `(1+0.38*sin(PI*${p}))`, late => {
+        const eq = quintic(progress(late, "t"));
+        const angle = m.role === "out" ? `(${dirSign * 0.38}*${eq})` : `(${-dirSign * 0.38}*(1-${eq}))`;
+        return `rotate=a='${angle}':ow=iw:oh=ih:bilinear=1:${activeWindow(late)}`;
+      });
       blendGaussian(m, sigma, sigma, true);
       if (m.role === "in") animateAlpha(m, midRamp(m, 0.36, 0.64, "T"));
       continue;

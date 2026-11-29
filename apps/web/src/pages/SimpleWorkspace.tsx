@@ -1,5 +1,6 @@
 import { useUiStore } from "../stores/ui";
 import { Workspace } from "./simple/Workspace";
+import { InstantTips } from "../components/ui/InstantTips";
 
 /**
  * The simple workspace: uses the default three-column layout, or switches live to the classic two-column layout
@@ -7,5 +8,9 @@ import { Workspace } from "./simple/Workspace";
  */
 export function SimpleWorkspace() {
   const newLayout = useUiStore(s => s.newLayout);
-  return <Workspace key={newLayout ? "default" : "classic"} beta={newLayout} />;
+  // The buttons on the card above the timeline name themselves the moment the pointer rests on them.
+  return <>
+    <Workspace key={newLayout ? "default" : "classic"} beta={newLayout} />
+    <InstantTips within=".edit-card" />
+  </>;
 }

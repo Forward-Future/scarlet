@@ -132,13 +132,12 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     setImporting(true);
     setError("");
     try {
-      const added: TransitionPack[] = [];
       for (const file of list) {
         const { pack } = await api.importTransitionPack(file);
-        added.push(pack);
+        // Listed as it lands: a file after it that fails leaves this one saved on the engine.
+        setPacks(prev => [pack, ...prev.filter(p => p.id !== pack.id)]);
+        if (filter !== "all") setFilter("packs");
       }
-      setPacks(prev => [...added.reverse(), ...prev.filter(p => !added.some(a => a.id === p.id))]);
-      if (filter !== "all") setFilter("packs");
     } catch (err) {
       setError(errorMessage(err));
     } finally {

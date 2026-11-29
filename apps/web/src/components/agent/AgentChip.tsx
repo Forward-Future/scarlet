@@ -4,7 +4,7 @@ import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
 import { isDesktop, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { isChoiceHidden, modelChoices, selectVisibleModel, useModelPreferences } from "../../stores/modelPicker";
+import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
 import { ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
@@ -52,7 +52,11 @@ export function useAgentAvailability() {
   const favorites = useModelPreferences((s) => s.favorites);
   const tuningByModel = useModelPreferences((s) => s.tuningByModel);
   const available = modelChoices(agents);
-  const choices = available.filter((m) => !isChoiceHidden({ hidden, shown, favorites }, m, available));
+  // The model already picked stays listed though it is off its provider's recommended ones, as a task's does in Settings,
+  // so the next request goes to it and not to another model. One the editor hid themselves is hidden, and so is one of a
+  // provider whose models are all opt-in, where taking a model off the list is how it is hidden.
+  const picked = (m: ModelChoice) => m.agent === pick.agent && m.model === pick.model && !hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent);
+  const choices = available.filter((m) => !isChoiceHidden({ hidden, shown, favorites }, m, available) || picked(m));
   const selected = selectVisibleModel(choices, pick, agents);
   const same = pick.agent === selected?.agent && pick.model === selected?.model;
   const remembered = selected ? tuningByModel[selected.key] : undefined;

@@ -278,6 +278,113 @@ describe("transitions", () => {
     expect(burnMid[midIdx]!).toBeGreaterThan(150);
   });
 
+  it("keeps the incoming picture's own transparency through its transition, with no jump when it ends", async () => {
+    // Blue comes in half see-through. As its transition ends at 2.5 s it is half there, as it is just after.
+    const blue = (frame: Buffer) => frame[(32 * 64 + 32) * 3 + 2]!;
+    const jumps: Record<string, number> = {};
+    for (const type of ["dissolve", "blur", "zoom", "spin", "wipe", "light", "burn"] as const) {
+      const timeline = join({ type, duration: 1, direction: type === "zoom" ? "in" : "left" });
+      (timeline.tracks[0]!.clips[1] as MediaClip).opacity = 0.5;
+      const [ending, after] = [await frameAt(timeline, 2.4), await frameAt(timeline, 2.6)];
+      expect(blue(after), type).toBeGreaterThan(100);
+      expect(blue(after), type).toBeLessThan(150);
+      jumps[type] = Math.abs(blue(ending) - blue(after));
+    }
+    for (const [type, jump] of Object.entries(jumps)) expect(jump, `${type}: ${JSON.stringify(jumps)}`).toBeLessThan(30);
+    // The picture a zoom out leaves keeps its own too: half see-through red is as red just into the zoom as before it.
+    const leaving = join({ type: "zoom", duration: 1, direction: "out" });
+    (leaving.tracks[0]!.clips[0] as MediaClip).opacity = 0.5;
+    const red = async (time: number) => (await frameAt(leaving, time))[(32 * 64 + 32) * 3]!;
+    expect(await red(1.4)).toBeGreaterThan(100);
+    expect(await red(1.4)).toBeLessThan(150);
+    expect(Math.abs(await red(1.6) - await red(1.4))).toBeLessThan(30);
+  });
+
+  it("zooms and spins about the middle of each picture, at the size its clip shows it", async () => {
+    // Red and blue again, each with a white square in its middle.
+    for (const colour of ["red", "blue"]) {
+      await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+        "-i", `color=c=${colour}:s=64x64:r=30:d=4,drawbox=x=24:y=24:w=16:h=16:color=white:t=fill`,
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, `${colour}-mark.mp4`)]);
+    }
+    project.media.push(movie("red-mark"), movie("blue-mark"));
+    const shown = (scale: number) => ({ x: 0, y: 0, scale, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 });
+    const marked = (transition: Transition, scale = 1) => edit([
+      makeMediaClip("red-mark", 1, 3, 0, { id: "red-clip", transform: shown(scale) }),
+      makeMediaClip("blue-mark", 1, 3, 2, { id: "blue-clip", transitionIn: transition, transform: shown(scale) }),
+    ]);
+    /** The middle of the white in a frame, weighed by how bright it is: only the squares have any green. */
+    const white = (frame: Buffer) => {
+      let sum = 0, x = 0, y = 0;
+      for (let i = 0; i < 64 * 64; i++) { const g = frame[i * 3 + 1]!; sum += g; x += g * (i % 64); y += g * Math.floor(i / 64); }
+      return { x: x / sum, y: y / sum };
+    };
+    const apart = (a: Buffer, b: Buffer) => a.reduce((most, v, k) => Math.max(most, Math.abs(v - b[k]!)), 0);
+    const kinds = [["zoom", "in"], ["zoom", "out"], ["spin", "right"]] as const;
+
+    // The pictures grow and shrink by up to a half through the transition, and their squares never leave the middle,
+    // whether its section starts before it or partway through it.
+    const off: Record<string, number> = {}, split: Record<string, number> = {};
+    for (const [type, direction] of kinds) {
+      const timeline = marked({ type, duration: 1, direction });
+      const whole = await pictures(timeline, { start: 1, end: 3 });
+      const parts = [...await pictures(timeline, { start: 1, end: 2 }), ...await pictures(timeline, { start: 2, end: 3 })];
+      const furthest = (frames: Buffer[]) => Math.max(...frames.map(white).map(middle => Math.max(Math.abs(middle.x - 31.5), Math.abs(middle.y - 31.5))));
+      off[`${type} ${direction}`] = Math.round(Math.max(furthest(whole), furthest(parts)) * 10) / 10;
+      split[`${type} ${direction}`] = Math.max(...whole.map((frame, i) => apart(frame, parts[i]!)));
+    }
+    for (const [kind, distance] of Object.entries(off)) expect(distance, `${kind}: ${JSON.stringify(off)}`).toBeLessThanOrEqual(1);
+    for (const [kind, most] of Object.entries(split)) expect(most, `${kind}: ${JSON.stringify(split)}`).toBeLessThanOrEqual(8);
+
+    // A clip shown at half size, or punched in to one and a half, is that size through the section its transition
+    // is in: the frames either side of the transition are the frames drawn without it, but for the colour at an
+    // edge, which a blurred transition's finer colour sampling draws a shade apart (16 of 255; the wrong size is 255).
+    const resized: Record<string, number> = {};
+    for (const [type, direction] of kinds) {
+      for (const scale of [0.5, 1.5]) {
+        const timeline = marked({ type, duration: 1, direction }, scale);
+        const before = (await pictures(timeline, { start: 1, end: 2 }))[6]!;
+        const after = (await pictures(timeline, { start: 2, end: 3 }))[24]!;
+        resized[`${type} ${direction} at ${scale}`] = Math.max(apart(before, await frameAt(timeline, 1.2)), apart(after, await frameAt(timeline, 2.8)));
+      }
+      // At half size the picture also stays inside its own half of the frame while it moves.
+      const moving = await frameAt(marked({ type, duration: 1, direction }, 0.5), 2);
+      expect([at(moving, 2, 2), at(moving, 61, 61)], `${type} ${direction}`).toEqual([".", "."]);
+      const middle = white(moving);
+      expect(Math.max(Math.abs(middle.x - 31.5), Math.abs(middle.y - 31.5)), `${type} ${direction}`).toBeLessThanOrEqual(1);
+    }
+    for (const [kind, most] of Object.entries(resized)) expect(most, `${kind}: ${JSON.stringify(resized)}`).toBeLessThanOrEqual(24);
+  });
+
+  it("leaves every frame in its place around a zoom or a spin, on footage whose clock counts frames at 29.97", async () => {
+    // Each frame a shade lighter than the one before, in a file timed in frames of 1001/30000 s: a frame shown a
+    // tick early or late is four levels off.
+    const rate = 30000 / 1001;
+    await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+      "-i", "color=c=black:s=64x64:r=30000/1001:d=2,geq=lum='16+4*N':cb=128:cr=128", "-c:v", "mpeg4", "-q:v", "2", path.join(dir, "shades.avi")]);
+    const broadcast: Project = createProject("Broadcast", { width: 64, height: 64, fps: rate, aspect: "custom" });
+    broadcast.media = [{ id: "shades", kind: "video", name: "shades", path: "shades.avi", duration: 2, fps: rate, width: 64, height: 64, hasAudio: false, hasAlpha: false }];
+    const shade = async (timeline: Timeline, from: number, to: number) => {
+      const graph = await buildFilterGraph(broadcast, timeline, { start: from / rate, end: to / rate }, { mediaRoot: dir, pictureOnly: true });
+      try {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+        return Array.from({ length: stdout.length / (64 * 64) }, (_, frame) => stdout[frame * 64 * 64 + 32 * 64 + 32]!);
+      } finally { await graph.cleanup(); }
+    };
+    for (const type of ["zoom", "spin"] as const) {
+      // Two takes of 30 frames, joined by a transition ten frames long.
+      const timeline = { ...edit([
+        makeMediaClip("shades", 0, 30 / rate, 0, { id: "first" }),
+        makeMediaClip("shades", 30 / rate, 60 / rate, 30 / rate, { id: "second", transitionIn: { type, duration: 10 / rate, direction: type === "zoom" ? "in" : "left" } }),
+      ]), projectId: broadcast.id };
+      // Frames 10 and 50 are clear of the transition, in sections that hold it.
+      const [early] = await shade(timeline, 10, 11), [late] = await shade(timeline, 50, 51);
+      const sections = [...await shade(timeline, 0, 30), ...await shade(timeline, 30, 60)];
+      expect([sections.length, Math.abs(sections[10]! - early!) <= 1, Math.abs(sections[50]! - late!) <= 1], `${type}: ${sections[10]} for ${early}, ${sections[50]} for ${late}`)
+        .toEqual([60, true, true]);
+    }
+  });
+
   it("renders new stylized transitions deterministically across split section boundaries", async () => {
     for (const type of ["slide", "zoom", "blur", "light", "burn", "wipe", "spin"] as const) {
       const timeline = join({ type, duration: 1, direction: type === "zoom" ? "in" : "left" });

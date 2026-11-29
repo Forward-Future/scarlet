@@ -25,6 +25,21 @@ it("asks for a full-size picture, not a negative one, when a clip's crops add up
   }
 });
 
+it("asks for the original picture, not a smaller copy, under a track effect that works in pixels", () => {
+  const asset = { id: "a", kind: "video", name: "A", path: "a.mp4", width: 3840, height: 2160 } as MediaAsset;
+  const clip = { kind: "media", effects: [] } as unknown as MediaClip;
+  const on = (type: string, enabled = true) => [{ type, enabled, params: {} }];
+  expect(proxyHeightForClip(clip, asset, 960, 540)).toBe(540);
+  // A blur's reach is in pixels of the picture it is given: on a copy a quarter the size it would be four times as strong.
+  for (const type of ["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]) {
+    expect(proxyHeightForClip(clip, asset, 960, 540, on(type)), type).toBeUndefined();
+  }
+  // A look that is the same at any size, a track's sound, and an effect switched off leave the copy usable.
+  for (const effects of [on("color"), on("lut"), on("vignette"), on("flip"), on("compressor"), on("blur", false), []]) {
+    expect(proxyHeightForClip(clip, asset, 960, 540, effects)).toBe(540);
+  }
+});
+
 describe("smooth animated transforms", () => {
   it("detects when keyframes actually animate x, y or scale", () => {
     expect(hasAnimatedTransform({})).toBe(false);

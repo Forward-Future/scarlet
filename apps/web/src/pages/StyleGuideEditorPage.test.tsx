@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { api } from "../lib/client";
+import { dropTargets } from "../lib/dropTargets";
 import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -410,4 +411,127 @@ it("imports a dropped structured .style.json file defining all settings directly
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+/** The editor page on a route, torn down with its stores after the check. */
+async function showEditor(path: string, check: (el: HTMLDivElement, router: ReturnType<typeof createMemoryRouter>) => Promise<void>) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
+  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/style-guides/new", element: <StyleGuideEditorPage /> },
+    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
+  ], { initialEntries: [path] });
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await check(el, router);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    useHostsStore.setState(useHostsStore.getInitialState());
+    useUiStore.setState(useUiStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+}
+const stageTab = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.trim().startsWith(label))!;
+
+it("makes a new style guide once for a sound dropped on its Sounds tab, and adds the sound to it", async () => {
+  const now = "2026-11-28T10:00:00.000Z";
+  const created: StyleGuideRecord = { id: "sg_new", name: "style-guide", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now };
+  const asset = { id: "ast_whoosh", name: "whoosh.wav", size: 2048, mime: "audio/wav", createdAt: now };
+  let guide: StyleGuideRecord = created;
+  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+  const create = vi.spyOn(api, "createStyleGuide").mockImplementation(async () => ({ styleGuide: guide }));
+  const upload = vi.spyOn(api, "uploadStyleGuideAsset").mockImplementation(async () => {
+    guide = { ...guide, assets: [asset] };
+    return { asset, styleGuide: guide, duration: 0.6 };
+  });
+  vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
+  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
+    guide = { ...guide, ...(patch.sounds && { sounds: patch.sounds }) };
+    return { styleGuide: guide };
+  });
+  await showEditor("/settings/style-guides/new", async (el, router) => {
+    await act(async () => stageTab(el, "Sounds").click());
+    const zone = el.querySelector<HTMLElement>(".sg-tab-body[data-file-drop]")!;
+    await act(async () => dropTargets.get(zone)!.drop(["/Users/me/whoosh.wav"]));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "style-guide", isDefault: false });
+    expect(upload).toHaveBeenCalledExactlyOnceWith("sg_new", { path: "/Users/me/whoosh.wav" }, "whoosh.wav");
+    expect(update).toHaveBeenCalledExactlyOnceWith("sg_new", { sounds: [expect.objectContaining({ name: "whoosh", source: "asset", assetId: "ast_whoosh", duration: 0.6 })] });
+    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_new");
+    // The page stays on Sounds, with the new sound listed.
+    expect(stageTab(el, "Sounds").getAttribute("aria-selected")).toBe("true");
+    expect([...el.querySelectorAll('[aria-label="Saved sound effects"] .sg-item-name')].map(n => n.textContent)).toEqual(["whoosh"]);
+  });
+});
+
+it("takes a removed starter sound off the transition paired with it, so the Transitions tab doesn't name a sound that's gone", async () => {
+  const now = "2026-11-28T10:00:00.000Z";
+  const push = { id: "tr_push", name: "Section push", type: "push" as const, duration: 0.4, direction: "left" as const, soundId: "sfx_tick", usageRule: "", isDefault: true };
+  let guide: StyleGuideRecord = {
+    id: "sg_paired", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [push],
+    sounds: [{ id: "sfx_tick", name: "Tech tick", source: "builtin", builtInId: "crisp-tick", volumeDb: -14, duration: 0.2, usageRule: "" }],
+    createdAt: now, updatedAt: now,
+  };
+  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
+  vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
+  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
+    guide = { ...guide, ...(patch.sounds && { sounds: patch.sounds }), ...(patch.transitions && { transitions: patch.transitions }) };
+    return { styleGuide: guide };
+  });
+  await showEditor(`/settings/style-guides/${guide.id}`, async el => {
+    await act(async () => stageTab(el, "Sounds").click());
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Remove Tech tick"]')!.click());
+    expect(update).toHaveBeenCalledExactlyOnceWith("sg_paired", { sounds: [], transitions: [{ ...push, soundId: undefined }] });
+    await act(async () => stageTab(el, "Transitions").click());
+    const chips = [...el.querySelectorAll('[aria-label="Style guide transitions"] .sg-meta-chip')].map(c => c.textContent?.trim());
+    expect(chips).toEqual(["Push left · 0.40s"]);
+    expect(el.textContent).not.toContain("sfx_tick");
+  });
+});
+
+it("stops a sound that is playing when the editor leaves its tab", async () => {
+  /** An <audio> element as the player drives it. */
+  class FakeAudio extends EventTarget {
+    static made: FakeAudio[] = [];
+    volume = 1;
+    currentTime = 0;
+    duration = Number.NaN;
+    paused = true;
+    ended = false;
+    constructor(public src: string) { super(); FakeAudio.made.push(this); }
+    play() { this.paused = false; return Promise.resolve(); }
+    pause() { this.paused = true; }
+  }
+  vi.stubGlobal("Audio", FakeAudio);
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
+  const now = "2026-11-28T10:00:00.000Z";
+  const guide: StyleGuideRecord = {
+    id: "sg_long", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [],
+    sounds: [{ id: "sfx_bed", name: "Long riser", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, duration: 90, usageRule: "" }],
+    createdAt: now, updatedAt: now,
+  };
+  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
+  vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: guide, edits: [] });
+  await showEditor(`/settings/style-guides/${guide.id}`, async el => {
+    await act(async () => stageTab(el, "Sounds").click());
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Play Long riser"]')!.click());
+    const playing = FakeAudio.made.at(-1)!;
+    expect(playing.paused).toBe(false);
+    expect(el.querySelector('[aria-label="Stop Long riser"]')).not.toBeNull();
+    // Leaving the tab takes the stop control out of view, so the sound stops with it.
+    await act(async () => stageTab(el, "Graphics").click());
+    expect(playing.paused).toBe(true);
+    await act(async () => stageTab(el, "Sounds").click());
+    expect(el.querySelector('[aria-label="Stop Long riser"]')).toBeNull();
+    expect(el.querySelector('[aria-label="Play Long riser"]')).not.toBeNull();
+  });
 });

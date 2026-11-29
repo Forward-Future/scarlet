@@ -10,9 +10,10 @@ import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
 import { TimelineRuler } from "./TimelineRuler";
 import { useTimelineZoom } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
+import { hasZoomableAudio, waveformLensLayout, WaveformZoomLens } from "./WaveformZoomLens";
 import { lengthLabel } from "../../lib/format";
 import { LOUPE_PX_PER_FRAME, lastFrameBefore, rangeEdges, useRangeSelect } from "./TimelineRange";
-import { useCutTrim, type CutAdjustOptions } from "./TimelineCutTrim";
+import { useCutTrim, type CutAdjustOptions, type NudgedEdge } from "./TimelineCutTrim";
 import type { ProgressFocus } from "../player/SimpleProgress";
 import { HeldStillsContext, MediaLanes, stripUrl, type FrameAt, type HeldStills, type PreviewStrip } from "./TimelineFilmstrip";
 import { bandLabel, dotState, gapAt, gapLabel, isPill, LANDING_PLAYS, layoutMarks, MARK_GAP, nearestMark, ZOOM_STEPS, type MarkLayout, type TimelineDot, type TimelineGap } from "./timelineMarkerLayout";
@@ -105,6 +106,9 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   const context = [...subject, waveform?.timeline?.version, duration];
   const key = JSON.stringify(context);
   const kept = useRef<KeptView>(undefined);
+  // The edge of the open edit that ← → last moved. Its move is a new working cut, which builds the timeline again:
+  // the one built in its place gives that edge the keys back.
+  const nudged = useRef<NudgedEdge>(undefined);
   const held = useRef<HeldStills>(undefined);
   const subjectKey = JSON.stringify(subject);
   const carry = useMemo(() => ({ subject: subjectKey, built: key, start: start ?? 0, duration, held }), [subjectKey, key, start, duration]);
@@ -120,13 +124,13 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
     playbackLog("timeline rebuilt", changed);
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return <HeldStillsContext.Provider value={carry}>
-    <Scrubber key={key} {...props} subject={subjectKey} kept={kept} />
+    <Scrubber key={key} {...props} subject={subjectKey} kept={kept} nudged={nudged} />
   </HeldStillsContext.Provider>;
 }
 
-function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, kept, foot,
+function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, kept, nudged, foot,
   pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30 }:
-  TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined> }) {
+  TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
   const litMark = useStore(useContext(EditHoverContext));
   // The message box's icon is open: the passage the message is about lights up.
   const aimLit = useUiStore(s => s.aimLit);
@@ -436,7 +440,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const sheet = useMemo(() => previewStrip ? { fps: previewStrip.fps, url: (frames: number[]) => stripUrl(previewStrip, frames) } : undefined, [previewStrip]);
   const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, range, onRange: onRange ?? noRange, onSeek,
     onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom });
-  const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, edges,
+  const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
     frameAt, sheet, pictureAspect, onSeek, onScrubStart, beforeGesture: stopZoom });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
   const liveBandLabel = cutTrim.liveBand && cutAdjust?.bandPrefix
@@ -468,9 +472,15 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     </div>
   </div>;
 
+  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise ?? cutTrim.precise;
+  const waveZoomActive = !!waveform && !!waveLens
+    && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
+    && hasZoomableAudio(waveform, waveLens.time, start, end);
+  const sliderClass = `timeline-slider${hotGap ? " is-gap-aimed" : ""}${waveZoomActive ? " is-wave-zoom" : ""}`;
+
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
     <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time}>
-    <TimelineSlider ref={slider} className={hotGap ? "timeline-slider is-gap-aimed" : "timeline-slider"} playhead={playhead} start={start} end={end} from={from} span={span}
+    <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
       width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} loupe={!!lens} fps={fps} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
       aria-label="Position in the video" aria-description="Drag up from the picture or waveform to scrub one frame at a time."
       onContextMenu={onRange ? marking.onContextMenu : undefined}
@@ -579,6 +589,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         <span key={time} className="timeline-message-time" aria-hidden="true" data-time={time} style={{ left: `${percent(time)}%` }} />)}
       {cutTrim.layer}
       {marking.layer}
+      {waveZoomActive && waveform && waveLens && <WaveformZoomLens waveform={waveform} time={waveLens.time} at={waveLens.at}
+        span={span} start={start} end={end} width={width} fps={fps} />}
       {lens && <FloatingScrubLoupe lens={lens} first={firstFrame} last={lastFrame} fps={fps}
         frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} />}
     </TimelineSlider>

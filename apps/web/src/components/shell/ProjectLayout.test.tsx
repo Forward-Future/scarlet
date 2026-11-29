@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { api } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
+import { useUiStore } from "../../stores/ui";
 import { startup } from "./BootSplash";
 import { ProjectLayout } from "./ProjectLayout";
 
@@ -111,4 +113,33 @@ it("waits for the edit history only for a note's link", async () => {
   expect(await show(`/p/${project.id}?panel=history`)).toBe(`/p/${project.id}?panel=history`);
   expect(await show(`/p/${project.id}?thread=chg_1`)).toBe(`/p/${project.id}?thread=chg_1`);
   expect(await show(`/p/${project.id}`)).toBe(`/p/${project.id}`);
+});
+
+it("ends hold-to-talk on a custom ⌘ shortcut when ⌘ is let go, and when the window loses focus", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { project } = await api.createProject({ name: "Hold to talk" });
+  useShortcutsStore.getState().setBinding("voiceHold", "Mod+J");
+  onTestFinished(() => resetShortcutsStore());
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const hold = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", code: "KeyJ", metaKey: true, bubbles: true, cancelable: true }));
+  try {
+    await act(async () => root.render(<MemoryRouter initialEntries={[`/p/${project.id}`]}><Routes>
+      <Route path="/p/:id" element={<ProjectLayout />} />
+    </Routes></MemoryRouter>));
+    await act(async () => vi.waitFor(() => expect(useProjectStore.getState().current?.id).toBe(project.id)));
+
+    hold();
+    expect(useUiStore.getState().voiceHold).toBe(true);
+    // macOS sends no keyup for J while ⌘ is down. Letting go of ⌘ is the only release Scarlet hears.
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", code: "MetaLeft", bubbles: true }));
+    expect(useUiStore.getState().voiceHold).toBe(false);
+
+    hold();
+    expect(useUiStore.getState().voiceHold).toBe(true);
+    window.dispatchEvent(new Event("blur"));
+    expect(useUiStore.getState().voiceHold).toBe(false);
+  } finally {
+    await act(() => root.unmount());
+  }
 });

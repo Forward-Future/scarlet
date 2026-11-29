@@ -256,7 +256,7 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
 
 export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <header className="page-heading">
+    <header className="page-heading" data-tauri-drag-region="deep">
       <div>
         <h1>{title}</h1>
       </div>

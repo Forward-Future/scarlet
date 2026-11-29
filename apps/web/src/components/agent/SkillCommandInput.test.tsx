@@ -1,0 +1,77 @@
+// @vitest-environment happy-dom
+import { act, useRef, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildDb } from "../../lib/mock/fixtures";
+import { useSkillsStore, type SkillCommand } from "../../stores/skills";
+import { SkillCommandInput } from "./SkillCommandInput";
+
+const skillsStore = useSkillsStore.getState();
+const base = buildDb().skills[0]!;
+const skill = (name: string, description: string, favorite?: true): SkillCommand => ({
+  ...base, id: `skl_${name}`, name, source: undefined, bundledName: undefined, content: `---\nname: ${name}\n---\n\nDo it.\n`, description,
+  favorite,
+});
+// A favourite whose description mentions another skill's name, and that skill, which isn't a favourite.
+const punch = skill("punch-in", "Zoom in on key beats, works after dialogue-pass.", true);
+const dialogue = skill("dialogue-pass", "Cut false starts and pauses.");
+const captions = skill("add-captions", "Add burned-in captions.");
+const dip = skill("dip-music", "Lower the music under dialogue.", true);
+
+let root: Root;
+let container: HTMLDivElement;
+const onSubmit = vi.fn();
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  useSkillsStore.setState({ status: "ready" });
+  onSubmit.mockClear();
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  useSkillsStore.setState(skillsStore, true);
+  vi.unstubAllGlobals();
+});
+
+function Box({ skills }: { skills: SkillCommand[] }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [value, setValue] = useState("");
+  return <SkillCommandInput inputRef={field} value={value} skills={skills} id="box" placeholder="Describe an edit, / skills" onChange={setValue} onSubmit={onSubmit} />;
+}
+const show = (skills: SkillCommand[]) => act(async () => root.render(<MemoryRouter><Box skills={skills} /></MemoryRouter>));
+const field = () => container.querySelector("textarea")!;
+const type = (value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), value);
+  field().setSelectionRange(value.length, value.length);
+  field().dispatchEvent(new Event("input", { bubbles: true }));
+});
+const enter = () => act(async () => { field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+const rows = () => Array.from(container.querySelectorAll('.composer-skill-list [role="option"]'), o => o.firstChild?.textContent);
+
+it("puts the skill whose name starts with what was typed over a favourite that only mentions it, so Enter picks the one typed", async () => {
+  await show([punch, captions, dialogue]);
+  await act(() => field().focus());
+  // A bare / keeps the favourites on top.
+  await type("/");
+  expect(rows()).toEqual(["/punch-in", "/add-captions", "/dialogue-pass"]);
+  // "dia" starts dialogue-pass's name; punch-in only says "dialogue-pass" in its description.
+  await type("/dia");
+  expect(rows()).toEqual(["/dialogue-pass", "/punch-in"]);
+  await enter();
+  expect(field().value).toBe("/dialogue-pass ");
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it("keeps favourites first among the skills whose names start with what was typed, and among the rest", async () => {
+  await show([punch, captions, dialogue, dip]);
+  await act(() => field().focus());
+  await type("/di");
+  // Names that start with "di": the favourite first. Then the ones that only mention it, the favourite first.
+  expect(rows()).toEqual(["/dip-music", "/dialogue-pass", "/punch-in"]);
+  await type("/d");
+  expect(rows()).toEqual(["/dip-music", "/dialogue-pass", "/punch-in", "/add-captions"]);
+});

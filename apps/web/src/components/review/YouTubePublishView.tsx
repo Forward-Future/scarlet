@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
   fullRenderContext,
+  ScarletApiError,
   type YouTubeChapter,
   type YouTubeUploadJob,
   type YouTubeVisibility,
@@ -120,11 +121,14 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     const timer = window.setInterval(() => {
       if (status?.state === "connecting") void loadStatus();
       if (uploading && upload?.id) {
-        void api.youtubeUpload(upload.id).then(r => applyUpload(r.upload)).catch(() => {});
+        // A job the engine no longer has, as after it restarted, is gone: reading its list again says the upload stopped.
+        void api.youtubeUpload(upload.id).then(r => applyUpload(r.upload)).catch(err => {
+          if (err instanceof ScarletApiError && err.status === 404) void loadProjectUploads(current.id);
+        });
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [active, status?.state, uploading, upload?.id, loadStatus, applyUpload]);
+  }, [active, status?.state, uploading, upload?.id, current.id, loadStatus, applyUpload, loadProjectUploads]);
 
   const connected = status?.state === "connected" && !status.needsReconnect;
   const doneCurrent = upload?.phase === "done" && upload.context === context;

@@ -145,6 +145,41 @@ it("stores independent aspect ratios and resolutions per version, and renames an
   expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 400, code: "last_branch" });
 });
 
+it("keeps a version that still has a request waiting its turn, a question, or an edit waiting on the editor", async () => {
+  const { ctx } = workspace;
+  const { cut } = twoVersions();
+  expect((await api("POST", path("/branches"), { name: "Short", from: cut.version, expectedHead: cut.version, expectedBranch: "main" })).status).toBe(200);
+  const busy = { status: 409, code: "branch_busy" };
+  const remove = () => api("DELETE", path("/branches/Short"));
+
+  // Waiting its turn, then waiting for the editor's answer.
+  const request = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Tighten the dialogue",
+    context: { branch: "Short", version: cut.version }, createdBy: { type: "human", name: "Editor" } });
+  expect(request.state).toBe("queued");
+  expect(await remove()).toMatchObject(busy);
+  ctx.repos.tasks.put({ ...request, state: "waiting_for_user" });
+  expect(await remove()).toMatchObject(busy);
+
+  // Finished, with a pass whose calls wait on the editor: it could never go in once its version had gone.
+  ctx.repos.tasks.put({ ...request, state: "done" });
+  const at = new Date().toISOString();
+  const pass: Change = { id: "chg_calls", projectId: project.id, taskId: request.id, description: "Tightened the dialogue", author: { type: "agent", id: "claude", name: "Claude" },
+    state: "ready", intent: "suggestion", noteIds: [], renders: [], ranges: [], fromVersion: cut.version, toVersion: cut.version, ops: [], createdAt: at, updatedAt: at };
+  ctx.repos.changes.put(pass);
+  expect(await remove()).toMatchObject(busy);
+  // The same request on another version holds nothing here.
+  expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 200 });
+  expect(branchOf()).toBe("Short");
+  expect((await api("POST", path("/branches"), { name: "Other", from: cut.version, expectedHead: cut.version, expectedBranch: "Short" })).status).toBe(200);
+
+  // Decided, nothing waits: a check Scarlet runs beside a request isn't the editor's to wait for or stop.
+  ctx.repos.changes.put({ ...pass, state: "approved" });
+  ctx.repos.tasks.put({ ...request, id: "tsk_side_check", kind: "learning_check", state: "queued" });
+  const removed = await remove();
+  expect(removed.status).toBe(200);
+  expect(removed.json.project.branch).toBe("Other");
+});
+
 it("refuses a branch with no name, from a cut that moved on, from a version it doesn't have, or one taken or unknown", async () => {
   const { first, cut } = twoVersions();
   const ask = (body: Record<string, unknown>) => api("POST", path("/branches"), { expectedHead: cut.version, expectedBranch: "main", ...body });

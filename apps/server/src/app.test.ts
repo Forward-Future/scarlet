@@ -1470,6 +1470,7 @@ describe("scarlet server", () => {
     const paths = r.json.files.map((f) => f.path);
     expect(paths).toEqual(expect.arrayContaining(["Test Cut.fcpxml", "Test Cut.otio", "Read me.txt", "Media/test.mp4"]));
     const copy = r.json.files.find((f) => f.path === "Media/test.mp4") as { source: string; size: number };
+    // The file's real path: on a Mac the temporary folder is reached through a link, and on Windows its short name expands.
     expect(copy.source).toBe(realpathSync.native(join(dataDir, "projects", project.id, "media", media.path)));
     expect(copy.size).toBe(testMp4.length);
     expect(r.json.mediaBytes).toBe(testMp4.length);

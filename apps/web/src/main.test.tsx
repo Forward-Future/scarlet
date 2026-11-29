@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act, type ReactElement } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const { info, loadEditor, log, render, saveEditorModel } = vi.hoisted(() => ({
@@ -52,13 +53,52 @@ it("requires a successful native handshake before loading even a demo", async ()
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     await import("./main");
+    // The recovery screen, with the report's form beside it.
     await vi.waitFor(() => expect(render).toHaveBeenCalledWith(expect.objectContaining({
-      props: expect.objectContaining({ title: "Scarlet couldn’t start", detail: expect.stringContaining("Native bridge unavailable") }),
+      props: { children: [
+        expect.objectContaining({ props: expect.objectContaining({ title: "Scarlet couldn’t start", detail: expect.stringContaining("Native bridge unavailable") }) }),
+        expect.anything(),
+      ] },
     })));
     expect(loadEditor).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith([expect.stringContaining("startup-failed name=Error")], "error");
   } finally {
     consoleError.mockRestore();
+  }
+});
+
+it("opens Add details from the screen a failed start leaves, after its report is sent", async () => {
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  info.mockRejectedValueOnce(new Error("Native bridge unavailable"));
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const container = document.createElement("div");
+  document.body.append(container);
+  // The window's root is a stand-in here, so what main asked it to show is drawn by a real one.
+  const { createRoot } = await vi.importActual<typeof import("react-dom/client")>("react-dom/client");
+  const root = createRoot(container);
+  try {
+    await import("./main");
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+    const { desktop } = await import("./lib/desktop");
+    Object.assign(desktop, {
+      sendProblemReport: vi.fn(async () => ({ id: "rep_1", reference: "AAAA-BBBB" })),
+      onReportProblem: vi.fn(async () => () => {}),
+    });
+    await act(async () => root.render(shown().at(-1) as ReactElement));
+    const press = (text: string) => act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === text)!.click());
+    expect(container.textContent).toContain("Scarlet couldn’t start");
+    await press("Report a problem");
+    expect(container.textContent).toContain("Report sent");
+    await press("Add details");
+    const form = container.querySelector("dialog[open]");
+    expect(form?.textContent).toContain("What were you doing when it happened?");
+    expect(form?.textContent).toContain("Report AAAA-BBBB · sent");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    consoleError.mockRestore();
+    vi.unstubAllGlobals();
   }
 });
 

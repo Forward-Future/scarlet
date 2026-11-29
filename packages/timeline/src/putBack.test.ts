@@ -222,3 +222,94 @@ it("adjusts synced multi-track opening cuts and closing cuts with an audio fade-
   expect(clipEnd(movedClose.tracks[1]!.clips[0]!)).toBeCloseTo(19 + tail, 4);
   expect(movedClose.tracks[1]!.clips[0]!.kind === "media" && movedClose.tracks[1]!.clips[0]!.audioFadeOut).toBeCloseTo(2 / FPS, 4);
 });
+
+/** One take cut at 10–12 s, with captions and B-roll laid over it either side of the join at 10 s. */
+function cutWithOverlays() {
+  const tl = emptyTimeline("project");
+  tl.tracks[0]!.clips = [makeMediaClip("take", 0, 10, 0, { id: "v_l", volume: 0 }), makeMediaClip("take", 12, 30, 10, { id: "v_r", volume: 0 })];
+  tl.tracks[1]!.clips = [makeMediaClip("take", 0, 10, 0, { id: "a_l" }), makeMediaClip("take", 12, 30, 10, { id: "a_r" })];
+  const caption = (id: string, timelineIn: number, timelineOut: number, words?: [string, number, number][]) => ({
+    id, kind: "caption" as const, timelineIn, timelineOut, text: words?.map(w => w[0]).join(" ") ?? id, enabled: true,
+    ...(words && { words: words.map(([text, start, end]) => ({ text, start, end })) }),
+  });
+  const captions = makeTrack("caption", "Captions", "c1");
+  captions.clips = [
+    caption("one", 7, 8),
+    caption("two", 8.5, 9.4, [["two", 8.5, 8.9], ["more", 9.1, 9.4]]),
+    caption("three", 9.5, 9.9),
+    caption("four", 10.1, 10.45),
+    caption("five", 10.5, 11.5, [["five", 10.5, 10.8], ["alive", 11.1, 11.5]]),
+    caption("six", 13, 14),
+  ];
+  const broll = makeTrack("video", "B-roll", "v2");
+  broll.clips = [makeMediaClip("b", 0, 1.4, 8.2, { id: "b_before", volume: 0 }), makeMediaClip("b", 5, 6.6, 10.4, { id: "b_after", volume: 0 })];
+  tl.tracks.push(broll, captions);
+  return tl;
+}
+const spans = (timeline: Timeline, trackId: string) => timeline.tracks.find(t => t.id === trackId)!.clips
+  .map(c => [c.id, ...[c.timelineIn, clipEnd(c)].map(t => Math.round(t * 1e6) / 1e6)]);
+/** No two clips of one track play at once. */
+const overlaps = (timeline: Timeline) => timeline.tracks.flatMap(t => t.clips.flatMap((c, i) =>
+  t.clips.slice(i + 1).filter(d => d.timelineIn < clipEnd(c) - 1e-6 && clipEnd(d) > c.timelineIn + 1e-6).map(d => [c.id, d.id])));
+
+it("takes what plays over the newly cut footage out with it when a cut's start is dragged to cut more", () => {
+  // The cut's start goes 1 s earlier: 9–10 s of the video is cut too, and everything after moves up 1 s.
+  const moved = adjustCut(cutWithOverlays(), 10, 2, -1, 0, FPS)!;
+  expect(spans(moved, "v1")).toEqual([["v_l", 0, 9], ["v_r", 9, 27]]);
+  expect(overlaps(moved)).toEqual([]);
+  // A caption that ran into the cut stretch ends where it starts, one wholly inside it goes, and the rest move up.
+  expect(spans(moved, "c1")).toEqual([["one", 7, 8], ["two", 8.5, 9], ["four", 9.1, 9.45], ["five", 9.5, 10.5], ["six", 12, 13]]);
+  const two = moved.tracks.find(t => t.id === "c1")!.clips[1]!;
+  expect(two.kind === "caption" && [two.text, two.words]).toEqual(["two", [{ text: "two", start: 8.5, end: 8.9 }]]);
+  // B-roll that ran into it is cut where it starts, on the footage it was showing.
+  expect(moved.tracks.find(t => t.id === "v2")!.clips.map(c => c.kind === "media" && [c.id, c.timelineIn, c.sourceIn, c.sourceOut].map(v => typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v)))
+    .toEqual([["b_before", 8.2, 0, 0.8], ["b_after", 9.4, 5, 6.6]]);
+  expect(timelineDuration(moved)).toBeCloseTo(27);
+});
+
+it("takes what plays over the newly cut footage out with it when a cut's end is dragged to cut more", () => {
+  // The cut's end goes 1 s later: 10–11 s of the video is cut too, and everything after moves up 1 s.
+  const moved = adjustCut(cutWithOverlays(), 10, 2, 0, 1, FPS)!;
+  expect(spans(moved, "v1")).toEqual([["v_l", 0, 10], ["v_r", 10, 27]]);
+  expect(overlaps(moved)).toEqual([]);
+  // A caption wholly inside the cut stretch goes, one that ran out of it starts at the join, and the rest move up.
+  expect(spans(moved, "c1")).toEqual([["one", 7, 8], ["two", 8.5, 9.4], ["three", 9.5, 9.9], ["five", 10, 10.5], ["six", 12, 13]]);
+  const five = moved.tracks.find(t => t.id === "c1")!.clips[3]!;
+  expect(five.kind === "caption" && [five.text, five.words?.map(w => [w.text, Math.round(w.start * 1e6) / 1e6, Math.round(w.end * 1e6) / 1e6])]).toEqual(["alive", [["alive", 10.1, 10.5]]]);
+  expect(moved.tracks.find(t => t.id === "v2")!.clips.map(c => c.kind === "media" && [c.id, c.timelineIn, c.sourceIn, c.sourceOut].map(v => typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v)))
+    .toEqual([["b_before", 8.2, 0, 1.4], ["b_after", 10, 5.6, 6.6]]);
+  expect(timelineDuration(moved)).toBeCloseTo(27);
+});
+
+it("cuts more at both edges at once, and at the opening of the video", () => {
+  const both = adjustCut(cutWithOverlays(), 10, 2, -1, 1, FPS)!;
+  expect(overlaps(both)).toEqual([]);
+  expect(spans(both, "c1")).toEqual([["one", 7, 8], ["two", 8.5, 9], ["five", 9, 9.5], ["six", 11, 12]]);
+  expect(spans(both, "v2")).toEqual([["b_before", 8.2, 9], ["b_after", 9, 10]]);
+
+  // An opening cut of 2 s, dragged to cut 1 s more: the caption over that second goes, the next starts at 0:00.
+  const open = emptyTimeline("project");
+  open.tracks[0]!.clips = [makeMediaClip("take", 2, 20, 0, { id: "v" })];
+  const captions = makeTrack("caption", "Captions", "c1");
+  captions.clips = [
+    { id: "gone", kind: "caption", timelineIn: 0.2, timelineOut: 0.9, text: "gone", enabled: true },
+    { id: "cut", kind: "caption", timelineIn: 0.95, timelineOut: 1.5, text: "cut", enabled: true },
+    { id: "kept", kind: "caption", timelineIn: 3, timelineOut: 4, text: "kept", enabled: true },
+  ];
+  open.tracks.push(captions);
+  const opened = adjustCut(open, 0, 2, 0, 1, FPS)!;
+  expect(spans(opened, "v1")).toEqual([["v", 0, 17]]);
+  expect(spans(opened, "c1")).toEqual([["cut", 0, 0.5], ["kept", 2, 3]]);
+});
+
+it("leaves what plays over the video as it was, moved along, when a cut's edge is dragged to cut less", () => {
+  const tl = cutWithOverlays();
+  // 0.5 s put back on the clip before the join: nothing before it moves, everything after it moves 0.5 s later.
+  const left = adjustCut(tl, 10, 2, 0.5, 0, FPS)!;
+  expect(spans(left, "c1")).toEqual([["one", 7, 8], ["two", 8.5, 9.4], ["three", 9.5, 9.9], ["four", 10.6, 10.95], ["five", 11, 12], ["six", 13.5, 14.5]]);
+  expect(spans(left, "v2")).toEqual([["b_before", 8.2, 9.6], ["b_after", 10.9, 12.5]]);
+  // 0.5 s put back on the clip after it: the same.
+  const right = adjustCut(tl, 10, 2, 0, -0.5, FPS)!;
+  expect(spans(right, "c1")).toEqual(spans(left, "c1"));
+  expect(spans(right, "v2")).toEqual(spans(left, "v2"));
+});

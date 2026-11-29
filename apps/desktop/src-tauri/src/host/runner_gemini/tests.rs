@@ -578,7 +578,7 @@ done
 #[test]
 fn lets_a_request_use_agys_own_tools_inside_its_folders_only() {
     let roots = vec!["/w".to_string(), "/Applications/Google Chrome.app".to_string()];
-    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots);
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots[..1], &roots[1..]);
     assert!(allow(json!({ "name": "mcp__scarlet__timeline_get" })));
     assert!(allow(json!({ "name": "run_shell_command", "rawInput": { "command": "ffmpeg -version" } })));
     assert!(allow(json!({ "name": "write_file", "locations": [{ "path": "/w/artifacts/page.html" }] })));
@@ -592,7 +592,7 @@ fn lets_a_request_use_agys_own_tools_inside_its_folders_only() {
 #[test]
 fn reads_a_relative_path_from_the_task_folder_so_one_that_climbs_out_is_refused() {
     let roots = vec!["/w".to_string(), "/Applications/Google Chrome.app".to_string()];
-    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots);
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots[..1], &roots[1..]);
     // Three folders up from a task folder is Scarlet's own, where its token is kept.
     assert!(!allow(json!({ "name": "read_file", "rawInput": { "path": "../../../agent.json" } })));
     assert!(!allow(json!({ "name": "read_file", "rawInput": { "file_path": "artifacts/../../secret" } })));
@@ -608,7 +608,7 @@ fn reads_a_relative_path_from_the_task_folder_so_one_that_climbs_out_is_refused(
 #[test]
 fn takes_text_with_a_line_break_for_what_a_file_holds_not_a_path() {
     let roots = vec!["/w".to_string()];
-    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots);
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots, &[]);
     let write = |content: &str| json!({ "name": "write_file", "rawInput": { "file_path": "artifacts/card.js", "content": content } });
     assert!(allow(write("// The lower third's card.\nexport const card = { width: 640 };\n")));
     assert!(allow(write("/* card */\r\n.card { color: white }")));
@@ -642,8 +642,190 @@ fn reads_a_path_that_starts_with_a_backslash_as_one_from_a_root_on_windows() {
     assert!(names_path(&format!("/{}", "x".repeat(4094)), false) && !names_path(&format!("/{}", "x".repeat(4095)), false));
     // The request is refused where the path is one.
     let roots = vec!["C:\\work\\task".to_string()];
-    let allowed = workspace_permission(&json!({ "toolCall": { "name": "read_file", "rawInput": { "path": "\\Users\\me\\secret.txt" } } }), &roots);
+    let allowed = workspace_permission(&json!({ "toolCall": { "name": "read_file", "rawInput": { "path": "\\Users\\me\\secret.txt" } } }), &roots, &[]);
     assert_eq!(allowed, !cfg!(windows));
+}
+
+/// The shell made `notes.txt` a link to Scarlet's own file, and agy's file tool, which no sandbox holds, read the token
+/// through it: the check read the path as text. A plain name was never looked at, either.
+#[cfg(unix)]
+#[test]
+fn follows_links_and_hard_links_out_of_the_task_folder_so_a_link_the_shell_made_there_leads_nowhere_else() {
+    let base = tempfile::tempdir().unwrap();
+    let task = base.path().join("work").join("tsk_1");
+    std::fs::create_dir_all(&task).unwrap();
+    let token = base.path().join("desktop-session.json");
+    std::fs::write(&token, "{\"token\":\"secret\"}").unwrap();
+    std::fs::write(task.join("notes.md"), "notes").unwrap();
+    std::os::unix::fs::symlink(&token, task.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink(task.join("notes.md"), task.join("b.md")).unwrap();
+    std::os::unix::fs::symlink(base.path().join("nowhere.txt"), task.join("c.txt")).unwrap();
+    std::fs::hard_link(&token, task.join("d.json")).unwrap();
+    let roots = vec![task.to_string_lossy().into_owned()];
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots, &[]);
+    let inside = |name: &str| task.join(name).to_string_lossy().into_owned();
+    // A link to a file outside, by its full path, by its plain name, or under any key a file tool names a file with.
+    assert!(!allow(json!({ "name": "read_file", "locations": [{ "path": inside("notes.txt") }] })));
+    assert!(!allow(json!({ "name": "view_file", "rawInput": { "path": "notes.txt" } })));
+    assert!(!allow(json!({ "name": "write_file", "rawInput": { "file_path": "notes.txt", "content": "x" } })));
+    assert!(!allow(json!({ "name": "list_dir", "rawInput": { "paths": ["notes.md", "notes.txt"] } })));
+    // A link to nowhere, which a write would make the file at the far end of, and a second hard link to a file.
+    assert!(!allow(json!({ "name": "write_file", "rawInput": { "file_path": "c.txt", "content": "x" } })));
+    assert!(!allow(json!({ "name": "read_file", "rawInput": { "absolute_path": inside("d.json") } })));
+    // A real file, a new one, one in a new folder, and a link that stays inside are all fine.
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "path": "notes.md" } })));
+    assert!(allow(json!({ "name": "write_file", "locations": [{ "path": inside("artifacts/page.html") }], "rawInput": { "file_path": "artifacts/page.html" } })));
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "path": "b.md" } })));
+    assert!(allow(json!({ "name": "list_dir", "rawInput": { "dir_path": "." } })));
+}
+
+/// A link to a folder, then `..`: the text tidies to a path inside the task folder, and the system opens one outside it.
+#[cfg(unix)]
+#[test]
+fn reads_a_path_as_the_system_walks_it_too_so_a_link_then_two_dots_leads_nowhere_else() {
+    let base = tempfile::tempdir().unwrap();
+    let task = base.path().join("work").join("tsk_1");
+    let data = base.path().join("app").join("data");
+    std::fs::create_dir_all(task.join("sub")).unwrap();
+    std::fs::create_dir_all(task.join("deep").join("inner")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("desktop-session.json"), "{\"token\":\"secret\"}").unwrap();
+    std::fs::write(task.join("file.txt"), "notes").unwrap();
+    std::os::unix::fs::symlink(&data, task.join("d")).unwrap();
+    std::os::unix::fs::symlink(task.join("sub"), task.join("in")).unwrap();
+    std::os::unix::fs::symlink(task.join("deep").join("inner"), task.join("far")).unwrap();
+    std::fs::hard_link(data.join("desktop-session.json"), task.join("deep").join("copy.json")).unwrap();
+    let roots = vec![task.to_string_lossy().into_owned()];
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots, &[]);
+    let inside = |name: &str| format!("{}/{name}", task.display());
+    // Tidied, `d/../data/…` is a file not yet in the task folder. Opened, it is Scarlet's own, through the link.
+    assert!(!allow(json!({ "name": "view_file", "rawInput": { "path": "d/../data/desktop-session.json" } })));
+    assert!(!allow(json!({ "name": "read_file", "kind": "read", "rawInput": { "absolute_path": inside("d/../data/desktop-session.json") } })));
+    assert!(!allow(json!({ "name": "write_file", "kind": "edit", "rawInput": { "file_path": "d/../data/desktop-session.json", "content": "x" } })));
+    assert!(!allow(json!({ "name": "write_file", "locations": [{ "path": inside("d/../data/new.json") }] })));
+    // The same after a folder that isn't there yet, and onto a second hard link the tidied path never reaches.
+    assert!(!allow(json!({ "name": "read_file", "rawInput": { "path": "new/../d/../data/desktop-session.json" } })));
+    assert!(!allow(json!({ "name": "read_file", "rawInput": { "path": "far/../copy.json" } })));
+    // `..` that stays in the task folder is fine: above a real folder, a link to one inside, and one not made yet.
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "path": "sub/../file.txt" } })));
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "absolute_path": inside("sub/../file.txt") } })));
+    assert!(allow(json!({ "name": "write_file", "rawInput": { "file_path": "in/page.html", "content": "x" } })));
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "path": "in/../file.txt" } })));
+    assert!(allow(json!({ "name": "write_file", "rawInput": { "file_path": "new/../page.html", "content": "x" } })));
+}
+
+/// The same through a request's session: its task folder is where it writes, and its programs' folders are only read.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_requests_session_refuses_a_link_out_of_its_folder_and_a_write_into_its_programs_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let task = task_dir(&dir);
+    let programs = dir.path().join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::write(programs.join("ffmpeg"), "#!/bin/sh\n").unwrap();
+    std::fs::write(dir.path().join("desktop-session.json"), "{\"token\":\"secret\"}").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("desktop-session.json"), task.join("notes.txt")).unwrap();
+    let ask = |id: u32, call: Value| {
+        let options = json!([{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }]);
+        format!("      echo '{}'", json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": { "toolCall": call, "options": options } }))
+    };
+    let asks = [
+        ask(91, json!({ "name": "view_file", "rawInput": { "path": "notes.txt" } })),
+        ask(92, json!({ "name": "write_file", "kind": "edit", "rawInput": { "file_path": programs.join("ffmpeg") } })),
+        ask(93, json!({ "name": "read_file", "kind": "read", "rawInput": { "file_path": programs.join("ffmpeg") } })),
+        ask(94, json!({ "name": "write_file", "kind": "edit", "rawInput": { "file_path": "artifacts/page.html", "content": "<p>Ana</p>" } })),
+    ].join("\n");
+    let log_path = dir.path().join("requests.jsonl");
+    let script = dir.path().join("fake-agy-files");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-files"}}}}'
+      ;;
+    *'"method":"session/prompt"'*'Scarlet refused'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+{}
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            log_path.display(),
+            asks
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts, _) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
+    opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: vec![programs.clone()] });
+    let res = run_gemini(opts).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+    let sent = std::fs::read_to_string(&log_path).unwrap();
+    let answer = |id: u64| {
+        let reply = sent.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|msg| msg.get("id").and_then(Value::as_u64) == Some(id) && msg.get("result").is_some());
+        reply.and_then(|msg| msg.pointer("/result/outcome/optionId").and_then(Value::as_str).map(str::to_string))
+    };
+    // A link the shell made to Scarlet's own file, read by its plain name; and a program's folder, written to.
+    assert_eq!((answer(91).as_deref(), answer(92).as_deref()), (Some("no"), Some("no")));
+    // The program's folder read, and the task folder written to.
+    assert_eq!((answer(93).as_deref(), answer(94).as_deref()), (Some("yes"), Some("yes")));
+}
+
+/// The folders a request's programs live in were one list with its task folder, so a file tool could write into them.
+#[test]
+fn lets_a_call_only_read_never_write_the_folders_a_requests_programs_live_in() {
+    let (write, read) = (vec!["/w".to_string()], vec!["/opt/scarlet-fixture/bin".to_string()]);
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &write, &read);
+    assert!(!allow(json!({ "name": "write_file", "kind": "edit", "rawInput": { "file_path": "/opt/scarlet-fixture/bin/ffmpeg", "content": "x" } })));
+    assert!(!allow(json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": "/opt/scarlet-fixture/bin/new" }] })));
+    assert!(!allow(json!({ "name": "move", "kind": "move", "rawInput": { "source": "/w/a", "destination": "/opt/scarlet-fixture/bin/ffmpeg" } })));
+    assert!(!allow(json!({ "name": "write_file", "rawInput": { "file_path": "/opt/scarlet-fixture/bin/ffmpeg" } })));
+    assert!(allow(json!({ "name": "read_file", "kind": "read", "rawInput": { "file_path": "/opt/scarlet-fixture/bin/ffmpeg" } })));
+    assert!(allow(json!({ "name": "run_shell_command", "kind": "execute", "rawInput": { "command": "/opt/scarlet-fixture/bin/ffmpeg -version" } })));
+    // And when agy leaves `kind` out, a tool that reads, searches or runs a command still has them, and one that edits doesn't.
+    assert!(allow(json!({ "name": "read_file", "rawInput": { "Path": "/opt/scarlet-fixture/bin/ffmpeg" } })));
+    assert!(allow(json!({ "name": "run_command", "rawInput": { "CommandLine": "/opt/scarlet-fixture/bin/ffmpeg -version" } })));
+    assert!(!allow(json!({ "name": "edit_file", "rawInput": { "Path": "/opt/scarlet-fixture/bin/ffmpeg", "Target": "a", "Replacement": "b" } })));
+    // `edit_file` puts the text to replace under `Target`: `~50ms` is no path from the home folder.
+    assert!(allow(json!({ "name": "edit_file", "kind": "edit", "rawInput": { "Path": "/w/artifacts/page.css", "Target": "~50ms fade", "Replacement": "100ms fade" } })));
+    assert!(allow(json!({ "name": "write_file", "kind": "edit", "rawInput": { "file_path": "/w/artifacts/page.html" } })));
+    assert!(!allow(json!({ "name": "read_file", "kind": "read", "rawInput": { "file_path": "/etc/passwd" } })));
+}
+
+/// A folder given as nothing was read as the root of the disk, which every path is inside.
+#[test]
+fn reads_a_folder_given_with_steps_in_it_and_leaves_out_one_given_as_nothing() {
+    let allow = |call: Value, write: &[&str]| workspace_permission(&json!({ "toolCall": call }), &write.iter().map(|r| r.to_string()).collect::<Vec<_>>(), &[]);
+    assert!(allow(json!({ "name": "write_file", "locations": [{ "path": "/w/artifacts/page.html" }] }), &["/w/sub/.."]));
+    assert!(!allow(json!({ "name": "read_file", "locations": [{ "path": "/w/../etc/passwd" }] }), &["/w/sub/.."]));
+    assert!(!allow(json!({ "name": "list_dir", "rawInput": { "paths": ["/w/artifacts", "/w2"] } }), &["/w/sub/.."]));
+    assert!(!allow(json!({ "name": "read_file", "locations": [{ "path": std::env::current_dir().unwrap().to_string_lossy() }] }), &[""]));
+    assert!(!allow(json!({ "name": "read_file", "locations": [{ "path": "/etc/passwd" }] }), &["", "   "]));
+    // With no folder to read it from, a relative path is refused.
+    assert!(!allow(json!({ "name": "read_file", "locations": [{ "path": "notes.md" }] }), &[""]));
+}
+
+/// A name longer than any file system takes, in a folder that is there, can't be looked at: it is refused.
+#[cfg(unix)]
+#[test]
+fn refuses_a_path_it_cant_look_at() {
+    let task = tempfile::tempdir().unwrap();
+    let roots = vec![task.path().to_string_lossy().into_owned()];
+    let long = task.path().join("a".repeat(300)).join("b.txt");
+    assert!(!workspace_permission(&json!({ "toolCall": { "name": "read_file", "kind": "read", "rawInput": { "path": long.to_string_lossy() } } }), &roots, &[]));
 }
 
 #[cfg(unix)]

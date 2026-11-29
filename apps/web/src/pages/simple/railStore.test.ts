@@ -246,7 +246,7 @@ describe("RailStore", () => {
     expect(pauseRow!.tipText).toBe("3 Pause Cuts");
     expect(row!.label).toBe("4 Dialogue Cuts · −5.0 s");
     expect(row!.tipText).toBe("4 Dialogue Cuts");
-    expect(row!.tipMeta).toBe("Cut · −5.0 s");
+    expect(row!.tipMeta).toBe("Cut −5.0 s");
     expect(row!.tipDetail).toBe("Cut “I can only compare this…”\nCut “um, wait”\nand 2 more");
   });
 
@@ -276,7 +276,7 @@ describe("RailStore", () => {
     const [bareRow, descRow, namedRow] = store.view().sections.low;
     expect(namedRow!.label).toBe("2 Cuts: false start, tangent");
     expect(namedRow!.tipText).toBe("2 Cuts");
-    expect(namedRow!.tipMeta).toBe("Cut · −3.5 s");
+    expect(namedRow!.tipMeta).toBe("Cut −3.5 s");
     expect(namedRow!.tipDetail).toBe("Cut false start\nCut tangent");
 
     expect(descRow!.label).toBe("2 Cuts: the false start and the tangent at 14 s");
@@ -285,7 +285,7 @@ describe("RailStore", () => {
 
     expect(bareRow!.label).toBe("2 Cuts · −3.5 s");
     expect(bareRow!.tipText).toBe("2 Cuts");
-    expect(bareRow!.tipMeta).toBe("Cut · −3.5 s");
+    expect(bareRow!.tipMeta).toBe("Cut −3.5 s");
     expect(bareRow!.tipDetail).toBeUndefined();
   });
 
@@ -616,6 +616,35 @@ describe("RailStore", () => {
       });
       expect(store.view().display.sections.low).toHaveLength(0);
       expect(store.view().display.done).toBe(2);
+      store.dispose();
+    });
+
+    it("moves a big batch kept together as one row: the column changes once at each step, and its row keeps its key", () => {
+      vi.useFakeTimers();
+      const store = new RailStore();
+      const cuts = (place: "optional" | "done") => Array.from({ length: 40 }, (_, i) => makeRow({
+        key: `s/${i}`, threadId: "t1", threadOrder: 0, at: 10 + i * 5, label: `Cut ${i}`, place, editKind: "cut",
+        ...(place === "done" ? { value: "Kept", decision: "Kept" } : { value: "−1.0 s" }),
+      }));
+      store.report("t1", { you: 0, optional: 40, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows: cuts("optional") });
+      store.setLowOpen(true);
+      const batchKey = store.view().display.sections.low[0]!.key;
+      expect(store.view().display.sections.low.map(r => r.batch?.length)).toEqual([40]);
+
+      // Keep all 40 -> they linger in Safe edits as one Kept row.
+      store.report("t1", { you: 0, optional: 0, working: 0, done: 40, threadOrder: 0, listLoaded: true, rows: cuts("done") });
+      const seen: string[] = [];
+      store.subscribe(() => {
+        const v = store.view();
+        seen.push(`low ${v.display.sections.low.map(r => `${r.key} ${r.batch?.length ?? 1}${r.leaving ? " leaving" : ""}`).join(", ")} | done ${v.display.sections.done.map(r => `${r.batch?.length ?? 1}${r.arriving ? " arriving" : ""}`).join(", ")}`);
+      });
+
+      vi.advanceTimersByTime(LINGER_MS);
+      expect(seen).toEqual([`low ${batchKey} 40 leaving | done `]);
+      vi.advanceTimersByTime(LINGER_FADE_MS);
+      expect(seen.slice(1)).toEqual(["low  | done 40 arriving"]);
+      vi.advanceTimersByTime(ARRIVE_MS);
+      expect(seen.slice(2)).toEqual(["low  | done 40"]);
       store.dispose();
     });
 
