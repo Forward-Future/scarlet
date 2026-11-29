@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -59,9 +59,17 @@ function createMultiProjectApi(initial: StoredProject[]) {
     duration: 10,
   });
 
-  const fetchImpl: typeof fetch = async (input) => {
+  /** Every call that would change something, as "POST /projects/prj_1/renders". */
+  const writes: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const path = url.pathname.replace(/^\/api/, "");
+    const method = init?.method ?? "GET";
+    if (method !== "GET") writes.push(`${method} ${path}`);
+    const renderMatch = /^\/projects\/([^/]+)\/renders$/.exec(path);
+    if (renderMatch && method === "POST") {
+      return Response.json({ render: { id: `rnd_${renderMatch[1]}`, projectId: renderMatch[1], state: "queued" } });
+    }
     if (path === "/projects") {
       return Response.json({ projects: [...projects.values()].map(summaryOf) });
     }
@@ -91,7 +99,7 @@ function createMultiProjectApi(initial: StoredProject[]) {
   };
 
   const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch: fetchImpl });
-  return { api, projects, fetchImpl };
+  return { api, projects, fetchImpl, writes };
 }
 
 async function connect(api: ScarletClient, ctx: Partial<ScarletMcpContext> = {}) {
@@ -141,6 +149,8 @@ describe("project-selection helpers", () => {
 });
 
 describe("multi-project MCP server", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it("refuses project switching on task-scoped sessions and requires projectId when switching is off", () => {
     const { api } = createMultiProjectApi([makeProject("prj_1", "Past", "2026-11-26T10:00:00.000Z")]);
     const task = Task.parse({
@@ -194,6 +204,77 @@ describe("multi-project MCP server", () => {
       expect(tlMidEdit.version).toBe("v_prj_new");
       const third = JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
       expect(third).toMatchObject({ id: "prj_third", name: "Third Video", switchedFrom: { id: "prj_new" } });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("when following latest, holds a tool that changes something until the model says which project it means", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T11:00:00.000Z"));
+    const { api, projects, writes } = createMultiProjectApi([makeProject("prj_old", "Past Video", "2026-11-26T10:00:00.000Z")]);
+    const session = await connect(api, { projectId: "prj_old", allowProjectSwitch: true, followLatest: true });
+    const render = () => session.client.callTool({ name: "render_request", arguments: { range: { start: 0, end: 2 } } }) as Promise<CallToolResult>;
+    try {
+      // The latest project is the one being edited: a change goes in.
+      expect(JSON.parse(textOf(await render()))).toMatchObject({ projectId: "prj_old" });
+      expect(writes).toEqual(["POST /projects/prj_old/renders"]);
+
+      // The editor makes a new project. A read stays where it was; a change is held, and says what to do.
+      projects.set("prj_new", makeProject("prj_new", "Latest Video", "2026-11-28T12:00:00.000Z"));
+      vi.setSystemTime(new Date("2026-11-28T12:00:10.000Z"));
+      expect(JSON.parse(textOf(await session.client.callTool({ name: "timeline_get", arguments: { format: "full" } }) as CallToolResult)).version).toBe("v_prj_old");
+      const held = await render();
+      expect(held.isError).toBe(true);
+      expect(textOf(held)).toBe(
+        'Nothing was changed: render_request was about to change "Past Video" (prj_old), but "Latest Video" (prj_new) is now the latest project. '
+        + 'Call project_get to follow "Latest Video", or project_select with projectId "prj_old" to stay on "Past Video", then call render_request again.');
+      // Asked again at once, it is still held: the answer is one of the two calls, not a second try.
+      expect((await render()).isError).toBe(true);
+      expect(writes).toEqual(["POST /projects/prj_old/renders"]);
+
+      // project_get follows the new project, and the change goes into it.
+      expect(JSON.parse(textOf(await session.client.callTool({ name: "project_get", arguments: {} }) as CallToolResult))).toMatchObject({ id: "prj_new", switchedFrom: { id: "prj_old" } });
+      expect(JSON.parse(textOf(await render()))).toMatchObject({ projectId: "prj_new" });
+      expect(writes).toEqual(["POST /projects/prj_old/renders", "POST /projects/prj_new/renders"]);
+
+      // A third project appears. project_select stays on the one chosen, and nothing asks again.
+      projects.set("prj_third", makeProject("prj_third", "Third Video", "2026-11-28T13:00:00.000Z"));
+      vi.setSystemTime(new Date("2026-11-28T13:00:10.000Z"));
+      expect((await render()).isError).toBe(true);
+      expect(JSON.parse(textOf(await session.client.callTool({ name: "project_select", arguments: { projectId: "prj_new" } }) as CallToolResult))).toMatchObject({ id: "prj_new", followLatest: false });
+      expect(JSON.parse(textOf(await render()))).toMatchObject({ projectId: "prj_new" });
+      projects.set("prj_fourth", makeProject("prj_fourth", "Fourth Video", "2026-11-28T14:00:00.000Z"));
+      vi.setSystemTime(new Date("2026-11-28T14:00:10.000Z"));
+      expect(JSON.parse(textOf(await render()))).toMatchObject({ projectId: "prj_new" });
+      expect(writes.filter(w => !w.includes("prj_old"))).toEqual(Array(3).fill("POST /projects/prj_new/renders"));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("when following latest, looks for a newer project at most every few seconds between changes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T11:00:00.000Z"));
+    const { projects, fetchImpl, writes } = createMultiProjectApi([makeProject("prj_old", "Past Video", "2026-11-26T10:00:00.000Z")]);
+    let listings = 0;
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch: async (input, init) => {
+      if (new URL(String(input)).pathname.replace(/^\/api/, "") === "/projects") listings += 1;
+      return fetchImpl(input, init);
+    } });
+    const session = await connect(api, { projectId: "prj_old", allowProjectSwitch: true, followLatest: true });
+    const render = () => session.client.callTool({ name: "render_request", arguments: { range: { start: 0, end: 2 } } }) as Promise<CallToolResult>;
+    try {
+      for (let i = 0; i < 4; i++) expect((await render()).isError).toBeFalsy();
+      expect(listings).toBe(1);
+      // A project chosen by name is never second-guessed, so nothing is listed for it.
+      await session.client.callTool({ name: "project_select", arguments: { projectId: "prj_old" } });
+      listings = 0;
+      projects.set("prj_new", makeProject("prj_new", "Latest Video", "2026-11-28T12:00:00.000Z"));
+      vi.setSystemTime(new Date("2026-11-28T12:00:10.000Z"));
+      expect((await render()).isError).toBeFalsy();
+      expect(listings).toBe(0);
+      expect(writes).toEqual(Array(5).fill("POST /projects/prj_old/renders"));
     } finally {
       await session.close();
     }

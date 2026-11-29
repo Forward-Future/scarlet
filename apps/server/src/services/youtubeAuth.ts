@@ -98,6 +98,13 @@ function stateFor(ctx: Ctx): ContextState {
 // Private owner-only encrypted file storage
 // ---------------------------------------------------------------------------
 
+/**
+ * The files this process has already made owner-only on Windows. Doing it launches PowerShell and holds the engine
+ * until it ends, and these files are read on every status check and several times in a token refresh, so each is
+ * restricted as it is written and once more at most, the first time it is read.
+ */
+const restrictedOnWindows = new Set<string>();
+
 function protectPrivateFile(file: string, fd: number) {
   const stat = fstatSync(fd);
   if (!stat.isFile()) throw new Error("Private credential store must be a regular file.");
@@ -105,7 +112,9 @@ function protectPrivateFile(file: string, fd: number) {
     if (stat.mode & 0o077) fchmodSync(fd, 0o600);
     return;
   }
+  if (restrictedOnWindows.has(file)) return;
   restrictWindowsAccess(file, "File");
+  restrictedOnWindows.add(file);
 }
 
 function writePrivateFile(file: string, content: string): void {
@@ -118,7 +127,11 @@ function writePrivateFile(file: string, content: string): void {
     } finally {
       closeSync(fd);
     }
+    // The file moved into place keeps the access it was given, so what was just restricted needn't be again.
+    const restricted = restrictedOnWindows.delete(tmp);
+    restrictedOnWindows.delete(file);
     renameSync(tmp, file);
+    if (restricted) restrictedOnWindows.add(file);
   } finally {
     if (existsSync(tmp)) {
       try { unlinkSync(tmp); } catch { /* ignore cleanup error */ }
@@ -127,7 +140,11 @@ function writePrivateFile(file: string, content: string): void {
 }
 
 function readPrivateFile(file: string): string | null {
-  if (!existsSync(file)) return null;
+  if (!existsSync(file)) {
+    // Whatever turns up here later is another file.
+    restrictedOnWindows.delete(file);
+    return null;
+  }
   if (!lstatSync(file).isFile()) throw new Error("Invalid private credential file.");
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {

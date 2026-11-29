@@ -47,6 +47,7 @@ async function typeInto(input: HTMLInputElement, text: string) {
   });
 }
 const leave = (input: HTMLInputElement) => act(async () => { input.focus(); input.blur(); });
+const inDialog = (c: HTMLElement, text: string) => [...c.querySelectorAll<HTMLButtonElement>("dialog button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
 
 it("lists Cutting and Motion graphics, on the chat's model, and saves a model picked for one", async () => {
   const { container, update, cleanup } = await setup();
@@ -98,10 +99,39 @@ it("adds a task named New task, renames it, describes it, and deletes one", asyn
     await leave(cutting);
     expect(cutting.value).toBe("Cutting");
     expect(update.mock.calls.length).toBe(calls);
-    // Delete takes the row out.
+    // Delete asks first, then takes the row out.
+    const before = update.mock.calls.length;
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Motion graphics"]')!.click());
+    expect([update.mock.calls.length, names(container)]).toEqual([before, ["Cutting", "Motion graphics", "Captions"]]);
+    await act(async () => inDialog(container, "Delete").click());
+    expect(container.querySelector("dialog")).toBeNull();
     expect(names(container)).toEqual(["Cutting", "Captions"]);
     expect(saved().taskModels.map(t => t.id)).toEqual(["cutting", "new-task"]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it("keeps a task on Cancel", async () => {
+  const { container, update, cleanup } = await setup();
+  try {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Cutting"]')!.click());
+    await act(async () => inDialog(container, "Cancel").click());
+    expect([container.querySelector("dialog"), update.mock.calls.length, names(container)]).toEqual([null, 0, ["Cutting", "Motion graphics"]]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it("asks before it deletes a task", async () => {
+  const { container, update, cleanup } = await setup();
+  try {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Motion graphics"]')!.click());
+    const dialog = container.querySelector("dialog")!;
+    expect(update).not.toHaveBeenCalled();
+    expect([dialog.open, dialog.querySelector("h2")?.textContent, dialog.querySelector(".text-muted")?.textContent,
+      [...dialog.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])])
+      .toEqual([true, "Delete “Motion graphics”?", "Scarlet stops handing this kind of work to a model of its own. The chat’s model does it instead.", [["Cancel", "btn-ghost"], ["Delete", "btn-danger"]]]);
   } finally {
     await cleanup();
   }

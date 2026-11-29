@@ -15859,6 +15859,34 @@ it("goes on from the last edit kept to another request's edit that says Needs yo
   });
 });
 
+it("says a flagged edit's place on its card among everything in the new layout's Needs review, as the column counts it", async () => {
+  await inNewLayout(async () => {
+    appliedEdits();
+    idle();
+    const wrap = threadWith("chg_approved_2"), other = threadWith("chg_approved_1");
+    // Two requests: one with two flagged edits and one with a third, between them on the timeline.
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+      edits: threadId === wrap.id ? [{ changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY }]
+        : threadId === other.id ? [{ changeId: "chg_approved_1", spot: 0, label: "false start", range: { start: 1, end: 2 }, previous: [], check: "The join may click" },
+          { changeId: "chg_approved_1", spot: 1, label: "long pause", range: { start: 18, end: 19 }, previous: [], check: "The pause may be meant" }] : [] }));
+    await showFolded();
+    await act(async () => {});
+    const place = () => editPanel()?.querySelector(".edit-card-count")?.textContent;
+    const count = () => editsColumn().querySelector(".review-rail-count")?.textContent;
+    expect([columnRows("Needs review").map(columnWords), count()]).toEqual([["false start", "wrap", "long pause"], "3"]);
+    // The card counts what the column counts, in the order ↑ ↓ step through it, whichever request each edit is from.
+    await click(columnRows("Needs review")[0]!);
+    await act(async () => {});
+    expect([columnOpen(), place()]).toEqual(["false start", "1 of 3"]);
+    await press("ArrowDown");
+    await act(async () => {});
+    expect([columnOpen(), place()]).toEqual(["wrap", "2 of 3"]);
+    await press("ArrowDown");
+    await act(async () => {});
+    expect([columnOpen(), place()]).toEqual(["long pause", "3 of 3"]);
+  });
+});
+
 it("keeps the new layout's column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
   await inNewLayout(async () => {
     appliedEdits();

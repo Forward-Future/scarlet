@@ -43,6 +43,7 @@ import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type 
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
 import { adjacentPictureReads, collectCanvasCovers, directExportPicture, hasIndexedClock } from "./graphOptimize.js";
 import {
+  FRAME_CLOCKED,
   FRAME_SLACK,
   atempoFactors,
   canPerspective,
@@ -164,6 +165,8 @@ interface MediaPicture {
   held: boolean;
   /** One picture on every project frame (`fillsFrames`). */
   filled: boolean;
+  /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
+  countsFrames: boolean;
   toneMap: string[];
   /** Fully opaque until its corners are rounded (a picture without alpha and no effect that could give it some), over several frames. */
   opaque: boolean;
@@ -269,7 +272,11 @@ async function writeFilterGraph(
     const file = await packFileFor(m.packId);
     if (!file) return undefined;
     const cacheKey = `${mode}:${m.packId}:${fnum(m.start)}:${fnum(m.end)}`;
-    if (packStreamCache.has(cacheKey)) return packStreamCache.get(cacheKey);
+    // A matte is read by each layer it reveals, the picture's lead-in before the join and the clip itself after it,
+    // and a stream can be read once: the second layer to name it was given the first input's picture as its matte.
+    // So each layer has a matte of its own, off the one input.
+    const shared = mode !== "luma";
+    if (shared && packStreamCache.has(cacheKey)) return packStreamCache.get(cacheKey);
     const joinDur = Math.max(1 / fps, m.end - m.start);
     const packDur = (await packDurationFor(file)) ?? joinDur;
     const visStart = Math.max(0, m.start);
@@ -296,7 +303,7 @@ async function writeFilterGraph(
         `[${idx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setpts=(PTS-STARTPTS)*${fnum(1 / speedRatio)}${shiftExpr},fps=${fnum(fps)},format=${fmt}${out}`,
       );
     }
-    packStreamCache.set(cacheKey, out);
+    if (shared) packStreamCache.set(cacheKey, out);
     return out;
   };
 
@@ -395,7 +402,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, toneMap, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, countsFrames, toneMap, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const freeze = Boolean(clip.freezeFrame);
     const reversed = Boolean(clip.reverse) && !freeze;
@@ -406,7 +413,15 @@ async function writeFilterGraph(
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
-    const offset = (seconds: number) => (still || freeze) ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)` : signed(seconds, "/TB");
+    // A take's clock can tick once a frame too: its file's own does (`countsFrames`), or it has been put on the
+    // project's frames (`fps`) before it is moved, as an animated or speed-ramped take is. A time written to six
+    // places is a hair under a whole number of such ticks as often as over it, and the take then played a frame
+    // early, with nothing on its last frame. There, a thousandth of a tick of give keeps a whole tick whole. A shift
+    // that is truly between two ticks still drops to the one before, as it did, so a frame is never later than its
+    // time. On a finer clock the fraction dropped is far inside a frame, and the shift is written as it was.
+    let framed = countsFrames;
+    const offset = (seconds: number) => (still || freeze) ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)`
+      : `${signed(seconds, "/TB")}${framed && seconds !== 0 ? "+0.001" : ""}`;
     const shift = p.pos - localStart;
     // A still's output clock rounds `p.pos` to the nearest frame tick; carry that same fractional offset into
     // `perspective`'s clip-local start time so segments stitch cleanly even when `timelineIn` is off-grid.
@@ -446,6 +461,7 @@ async function writeFilterGraph(
           chain.push(`fps=${fnum(fps)}`);
           if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
           overlayFilled = true;
+          framed = true;
         }
       }
       if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
@@ -478,6 +494,7 @@ async function writeFilterGraph(
         if (ramped && rampSlices) {
           chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
           overlayFilled = true;
+          framed = true;
         } else {
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
         }
@@ -518,7 +535,11 @@ async function writeFilterGraph(
     }
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m));
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
-    overlay(lbl, pos, moves, p, overlayFilled, clip.blendMode);
+    // A layer merged with a matte runs on for as long as the matte does, holding its last picture. The lead-in
+    // before a join ends while its matte still plays, so its window ends on its own last frame, as a filled layer's
+    // does: on the join's frame a see-through picture was drawn twice, once held and once as the clip itself.
+    const outlasted = [...lumaMasks.keys()].some(m => m.end > p.pos + p.vis);
+    overlay(lbl, pos, moves, p, overlayFilled || outlasted, clip.blendMode);
   };
 
   const videoForColor = (clip: ColorClip, p: Placement, trackEffects?: Effect[]) => {
@@ -773,6 +794,8 @@ async function writeFilterGraph(
           held,
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
+          // A preview copy is an MP4, on a fine clock whatever its original's.
+          countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already.
           toneMap: proxy ? [] : await toneMapFor(hdr),
           tf,

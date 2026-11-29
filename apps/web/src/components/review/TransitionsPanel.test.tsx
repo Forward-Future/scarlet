@@ -44,6 +44,7 @@ describe("TransitionsPanel and clear transition labels", () => {
     vi.restoreAllMocks();
   });
 
+  const inDialog = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("dialog button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
   const buttonByText = (pattern: RegExp) =>
     [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => pattern.test(b.textContent ?? ""));
 
@@ -98,13 +99,54 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(importSpy).toHaveBeenCalledWith(file);
     expect(host.textContent).toContain("Ink sweep");
 
+    // The × asks first: the pack's file is deleted with it.
     const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!;
+    await act(async () => { removeBtn.click(); });
+    expect(deleteSpy).not.toHaveBeenCalled();
     await act(async () => {
-      removeBtn.click();
+      inDialog("Remove").click();
       await Promise.resolve();
     });
     expect(deleteSpy).toHaveBeenCalledWith("txp_1");
+    expect(host.querySelector("dialog")).toBeNull();
     expect(host.textContent).not.toContain("Ink sweep");
+  });
+
+  it("keeps a pack on Cancel or Esc, with the popover still open", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [pack] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const deleteSpy = vi.spyOn(api, "deleteTransitionPack").mockResolvedValue({});
+    const onClose = vi.fn();
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={onClose} />);
+      await Promise.resolve();
+    });
+    const x = () => host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!;
+    await act(async () => { x().click(); });
+    await act(async () => { inDialog("Cancel").click(); });
+    expect([host.querySelector("dialog"), deleteSpy.mock.calls.length, !!x(), onClose.mock.calls.length]).toEqual([null, 0, true, 0]);
+    // Esc puts the question away first, and the popover only on the next press.
+    await act(async () => { x().click(); });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect([host.querySelector("dialog"), deleteSpy.mock.calls.length, !!x(), onClose.mock.calls.length]).toEqual([null, 0, true, 0]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before it deletes a transition pack", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [pack] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const deleteSpy = vi.spyOn(api, "deleteTransitionPack").mockResolvedValue({});
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!.click(); });
+    const dialog = host.querySelector("dialog")!;
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect([dialog.open, dialog.querySelector("h2")?.textContent, dialog.querySelector(".text-muted")?.textContent,
+      [...dialog.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])])
+      .toEqual([true, "Remove “Ink sweep”?", "Scarlet deletes its copy of this transition pack. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
   });
 
   it("lists each imported pack as it lands, and says why the one that failed didn't", async () => {

@@ -115,18 +115,23 @@ export function timelineRoutes(ctx: Ctx) {
   }
 
   /**
-   * What a version can't be deleted under: a request still waiting its turn or for the editor's answer, and an edit
-   * still waiting on the editor, such as a pass with calls open. Each goes into the version it was made for, so with
-   * that gone it could never go in. A rename carries them along, so only a delete asks.
+   * What a version can't be deleted under, in the editor's words: a request still waiting its turn or for the editor's
+   * answer, and an edit still waiting on the editor, such as a pass with calls open. Each goes into the version it was
+   * made for, so with that gone it could never go in. A rename carries them along, so only a delete asks. Nothing is
+   * running in any of them, so each says what holds the version and what frees it.
    */
-  function waitingWorkOnBranch(projectId: string, branchName: string): boolean {
-    return Boolean(ctx.db.prepare(
-      `SELECT 1 FROM tasks t WHERE t.project_id = ?
-       AND (json_extract(t.json, '$.context.branch') = ? OR (? = 'main' AND json_extract(t.json, '$.context.branch') IS NULL))
-       AND ((t.state IN ('queued', 'waiting_for_user') AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS})
-         OR EXISTS (SELECT 1 FROM changes c WHERE c.project_id = t.project_id AND c.state = 'ready' AND json_extract(c.json, '$.taskId') = t.id))
-       LIMIT 1`,
-    ).get(projectId, branchName, branchName));
+  function waitingWorkOnBranch(projectId: string, branchName: string): string | undefined {
+    const onBranch = `t.project_id = ?
+       AND (json_extract(t.json, '$.context.branch') = ? OR (? = 'main' AND json_extract(t.json, '$.context.branch') IS NULL))`;
+    const waits = (what: string) => Boolean(ctx.db.prepare(`SELECT 1 FROM tasks t WHERE ${onBranch} AND ${what} LIMIT 1`)
+      .get(projectId, branchName, branchName));
+    const request = (state: string) => `t.state = '${state}' AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS}`;
+    if (waits(request("queued"))) return "This version has a request waiting its turn. Take it out of the queue first.";
+    if (waits(request("waiting_for_user"))) return "Scarlet is waiting on your answer for this version. Answer or stop that edit first.";
+    if (waits("EXISTS (SELECT 1 FROM changes c WHERE c.project_id = t.project_id AND c.state = 'ready' AND json_extract(c.json, '$.taskId') = t.id)")) {
+      return "This version has edits waiting on you. Keep or reject them first.";
+    }
+    return undefined;
   }
 
   r.patch("/projects/:id/branches/:name", async c => {
@@ -170,9 +175,11 @@ export function timelineRoutes(ctx: Ctx) {
       if (!rows.some(row => row.name === name)) throw notFound("branch");
       const remaining = rows.filter(row => row.name !== name);
       if (!remaining.length) throw badRequest("last_branch", "A project needs at least one version.");
-      if (activeTaskOnBranch(project.id, name) || waitingWorkOnBranch(project.id, name)) {
+      if (activeTaskOnBranch(project.id, name)) {
         throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
       }
+      const held = waitingWorkOnBranch(project.id, name);
+      if (held) throw conflict("branch_busy", held);
       ctx.db.prepare("DELETE FROM cut_branches WHERE project_id = ? AND name = ?").run(project.id, name);
       if (project.branch === name) {
         const fallback = remaining.find(row => row.name === "main") ?? remaining[0]!;

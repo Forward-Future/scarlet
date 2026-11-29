@@ -251,6 +251,13 @@ export const stepsOver = (listen: Audition | undefined) => listen?.beyond?.lengt
 /** The player fills the screen, by the window's own full screen or the page's stand-in for it. Esc leaves that first. */
 export const inFullScreen = () => !!document.fullscreenElement || !!document.querySelector(".cut-preview[data-expanded]");
 
+/**
+ * `[` and `]` are a grouped card's while its stepper is shown: they step through its edits, and nothing else they are
+ * bound to (the J/K/L keys put playback speed there) answers them, whichever listener hears the key first.
+ */
+export const stepsGroupedCard = (e: KeyboardEvent) => (e.key === "[" || e.key === "]") && !e.metaKey && !e.ctrlKey && !e.altKey
+  && !inFullScreen() && !!document.querySelector("[data-step-keys]");
+
 /** The box is aimed at a cut or an edit, not at a moment or the whole video. */
 export function aimedAtChange(aim: AgentContext | "whole" | null) {
   return !!aim && aim !== "whole" && !!aim.changeId;

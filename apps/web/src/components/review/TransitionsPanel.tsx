@@ -6,7 +6,7 @@ import { isComposing } from "../../lib/hotkeys";
 import { useProjectStore } from "../../stores/project";
 import { insertInDraft, useUiStore } from "../../stores/ui";
 import { interactiveFrameUrl } from "./thumbs";
-import { Icon } from "../ui/primitives";
+import { ConfirmDialog, Icon } from "../ui/primitives";
 
 type Filter = "all" | TransitionCategory | "packs";
 
@@ -35,6 +35,11 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const panel = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
+  // A pack's file is deleted with it, so its × asks first.
+  const [removal, setRemoval] = useState<TransitionPack | null>(null);
+  const asking = useRef(false);
+  asking.current = !!removal;
+
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -59,7 +64,9 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       if (e.key !== "Escape" || isComposing(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      close.current();
+      // Esc puts the question about a pack away first, and the popover on the next press.
+      if (asking.current) setRemoval(null);
+      else close.current();
     };
     document.addEventListener("pointerdown", press);
     window.addEventListener("keydown", key, true);
@@ -261,7 +268,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
                   key={pack.id}
                   pack={pack}
                   onPick={() => pickTransition(pack.name, true)}
-                  onDelete={() => void removePack(pack)}
+                  onDelete={() => setRemoval(pack)}
                 />
               ))}
             </div>
@@ -301,6 +308,9 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       </div>
 
       <p className="tx-foot">Hover to preview · Click to use in chat</p>
+      {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"
+        body="Scarlet deletes its copy of this transition pack. This cannot be undone."
+        onConfirm={() => removePack(removal)} />}
     </div>
   );
 }

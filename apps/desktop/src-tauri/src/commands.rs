@@ -206,6 +206,12 @@ pub async fn finish_folder_export(app: AppHandle, state: State<'_, AppState>, de
     crate::export::finish_folder_export(&app, &state, &destinations, ticket, files).await
 }
 
+/// Save a file whose text the window made (a style guide's file) where the editor chose, then forget the destination.
+#[tauri::command]
+pub async fn finish_text_export(destinations: State<'_, ExportDestinations>, ticket: u64, text: String) -> Result<String, String> {
+    crate::export::finish_text_export(&destinations, ticket, text).await
+}
+
 /// Show a saved file in Finder / Explorer.
 #[tauri::command]
 pub async fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {

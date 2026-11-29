@@ -178,6 +178,7 @@ pub fn run() {
             commands::discard_video_export,
             commands::finish_video_export,
             commands::finish_folder_export,
+            commands::finish_text_export,
             commands::reveal_path,
             commands::pick_files,
             commands::desktop_log,

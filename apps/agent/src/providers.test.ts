@@ -83,6 +83,28 @@ describe("detecting the providers", () => {
     expect(await detectOllama(OLLAMA, fakeFetch({}))).toEqual({ id: "ollama", installed: false });
   });
 
+  it("leaves out an Ollama model whose probe got no answer, until one answers, and then stands by the last answer", async () => {
+    // An address of this test's own: what a model last answered is kept for as long as the process runs.
+    const url = "http://127.0.0.1:11999";
+    const at = (model: string) => `POST ${url}/api/show ${JSON.stringify({ model })}`;
+    const tags = { [`${url}/api/tags`]: { models: [{ name: "qwen3:8b" }, { name: "gemma3:4b" }, { name: "llama3.1:8b" }, { name: "busy:70b" }] } };
+    const models = async (shows: Record<string, unknown>) => (await detectOllama(url, fakeFetch({ ...tags, ...shows }))).models;
+
+    // No probe answered (the server was busy loading a model): none is known to call tools, so none is offered.
+    expect(await models({})).toEqual([]);
+    // Each answer decides: tools, no tools, an older Ollama with no list (and its refusal of the question), and still nothing for one.
+    expect(await models({ [at("qwen3:8b")]: { capabilities: ["completion", "tools"] }, [at("gemma3:4b")]: { capabilities: ["completion"] }, [at("llama3.1:8b")]: 400 }))
+      .toEqual(["qwen3:8b", "llama3.1:8b"]);
+    // Nothing answers again: what each last said stands, and the one never heard from stays out.
+    expect(await models({})).toEqual(["qwen3:8b", "llama3.1:8b"]);
+    // A later answer replaces the earlier one.
+    expect(await models({ [at("qwen3:8b")]: { capabilities: ["completion"] }, [at("busy:70b")]: { capabilities: ["tools"] } })).toEqual(["llama3.1:8b", "busy:70b"]);
+    expect(await models({})).toEqual(["llama3.1:8b", "busy:70b"]);
+    // The same names at another address were never asked there.
+    const other = "http://gpu-box:11434";
+    expect((await detectOllama(other, fakeFetch({ [`${other}/api/tags`]: tags[`${url}/api/tags`] }))).models).toEqual([]);
+  });
+
   it("reads LM Studio's own list, else the OpenAI-style one", async () => {
     const own = fakeFetch({ [`${LMSTUDIO}/api/v0/models`]: { data: [{ id: "qwen/qwen3-8b", type: "llm" }, { id: "gemma-3", type: "vlm" }, { id: "text-embedding-nomic", type: "embeddings" }] } });
     expect((await detectLmStudio(LMSTUDIO, own)).models).toEqual(["qwen/qwen3-8b", "gemma-3"]);

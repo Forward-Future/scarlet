@@ -4,6 +4,7 @@ import { canStartCutReview, cutSummary, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
 import { errorMessage } from "../../lib/client";
+import { pastedWordsWithPicture } from "../../lib/dropTargets";
 import { aimKind, failure, requestLog } from "../../lib/requestLog";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
 import { useFileDropTarget } from "../../lib/uiHooks";
@@ -673,10 +674,11 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
           if (!e.repeat) arrivedByKey.current = false;
           else if (arrivedByKey.current) e.preventDefault();
         }}
-        // A file pasted into the box is attached, as one dropped on it is. Pasted words are typed as usual.
+        // A file pasted into the box is attached, as one dropped on it is. Pasted words are typed as usual, also when a
+        // picture of them came along: cells copied in Excel and text from Keynote or Pages put one beside the text.
         onPaste={e => {
           const files = Array.from(e.clipboardData?.files ?? []);
-          if (!files.length || rewording) return;
+          if (!files.length || rewording || pastedWordsWithPicture(e.clipboardData)) return;
           e.preventDefault();
           attach(project.id, files);
         }}>

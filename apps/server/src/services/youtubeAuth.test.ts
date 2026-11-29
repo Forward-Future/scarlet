@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { connect as connectSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WsEvent, YouTubeConnectionStatus } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -15,6 +15,24 @@ import {
   getYouTubeStatus,
   markYouTubeNeedsReconnect,
 } from "./youtubeAuth.js";
+
+// Windows makes a file owner-only by launching PowerShell (`restrictWindowsAccess`). No test launches it: this stands in
+// for it and is reached only while a test says the platform is Windows (`onWindows`).
+const windowsAccess = vi.hoisted(() => ({ restricted: [] as string[], fail: undefined as Error | undefined }));
+vi.mock("../privateStorage.js", () => ({
+  restrictWindowsAccess: (path: string) => {
+    windowsAccess.restricted.push(path);
+    if (windowsAccess.fail) throw windowsAccess.fail;
+  },
+}));
+const realPlatform = process.platform;
+/** Has the engine take this computer for Windows until the test ends. Gives the files it made owner-only, in order. */
+function onWindows(fail?: Error): string[] {
+  windowsAccess.restricted.length = 0;
+  windowsAccess.fail = fail;
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  return windowsAccess.restricted;
+}
 
 // Google is a fake fetch: every test says how it answers, and nothing leaves the machine. The loopback sign-in
 // listener is real and is reached with the real fetch on 127.0.0.1, as the browser would.
@@ -130,6 +148,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+  windowsAccess.fail = undefined;
   while (opened.length) await opened.pop()!.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -586,6 +606,70 @@ it("keeps the engine running when the sign-in times out and its status can't be 
   } finally {
     watch.stop();
   }
+  await expect(fetch(redirectUri)).rejects.toThrow();
+});
+
+it("on Windows, makes each sign-in file owner-only when it is written and once when read, not on every read", async () => {
+  const app = makeApp();
+  const other = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.stale", refreshToken: "1//r", expiresAt: Date.now() - 1000 });
+  const { youtubeAuth, youtubeKey } = app.ctx.paths;
+  const restricted = onWindows();
+  // A new file is written beside the saved one and moved over it, so what is restricted is the new file.
+  const files = () => restricted.map(path => path.replace(/\.[0-9a-f-]{36}$/, " (new)"));
+
+  // The status is read whenever the editor opens Settings or Export: the file is checked the first time only.
+  for (let i = 0; i < 5; i++) expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+  expect(files()).toEqual([youtubeAuth]);
+
+  // A token refresh reads the saved sign-in several times and writes it once, with its key the first time.
+  restricted.length = 0;
+  expect(await getValidYouTubeAccessToken(app.ctx)).toBe("ya29.refreshed");
+  expect(files()).toEqual([`${youtubeKey} (new)`, `${youtubeAuth} (new)`]);
+
+  // What Scarlet wrote was restricted as it was written: reading it launches nothing.
+  restricted.length = 0;
+  for (let i = 0; i < 5; i++) expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+  expect(await getValidYouTubeAccessToken(app.ctx)).toBe("ya29.refreshed");
+  expect(files()).toEqual([]);
+
+  // Another library's files are their own.
+  seedLegacyTokens(other, { accessToken: "ya29.other", expiresAt: Date.now() + 3600_000 });
+  getYouTubeStatus(other.ctx);
+  getYouTubeStatus(other.ctx);
+  expect(files()).toEqual([other.ctx.paths.youtubeAuth]);
+});
+
+it("on Windows, checks a sign-in file again on the next read when it couldn't be made owner-only", async () => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.kept", expiresAt: Date.now() + 3600_000 });
+  const restricted = onWindows(new Error("powershell.exe could not be started"));
+  expect(() => getYouTubeStatus(app.ctx)).toThrow("powershell.exe could not be started");
+  expect(() => getYouTubeStatus(app.ctx)).toThrow("powershell.exe could not be started");
+  expect(restricted).toEqual([app.ctx.paths.youtubeAuth, app.ctx.paths.youtubeAuth]);
+  windowsAccess.fail = undefined;
+  expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+  expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+  expect(restricted).toHaveLength(3);
+});
+
+it("on Windows, keeps the engine running when the sign-in times out and its file can't be made owner-only", async () => {
+  const app = makeApp();
+  app.ctx.options.youtube!.oauthTimeoutMs = 40;
+  seedLegacyTokens(app, { accessToken: "ya29.kept", expiresAt: Date.now() + 3600_000 });
+  const { redirectUri } = await startSignIn(app);
+  const restricted = onWindows(new Error("powershell.exe could not be started"));
+  const watch = watchForCrashes();
+  try {
+    await until(() => logs.includes("[youtube] oauth timed out"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(watch.crashes).toEqual([]);
+  } finally {
+    watch.stop();
+  }
+  // The timer did read the status, and the failure went to the log instead of ending the engine.
+  expect(restricted).toEqual([app.ctx.paths.youtubeAuth]);
+  expect(logs.some(line => line.startsWith("[youtube] oauth timeout couldn’t publish its status"))).toBe(true);
   await expect(fetch(redirectUri)).rejects.toThrow();
 });
 

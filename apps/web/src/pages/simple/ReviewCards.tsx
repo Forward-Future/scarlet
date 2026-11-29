@@ -243,7 +243,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
       {/* A grouped batch leads with a compact stepper so the editor can inspect each edit on the timeline. */}
-      {inBatch && <span className="edit-card-stepper" role="group" aria-label="Edits in this group">
+      {inBatch && <span className="edit-card-stepper" role="group" aria-label="Edits in this group" data-step-keys={workspaceActive ? "" : undefined}>
         <button type="button" className="edit-card-step" aria-label="Previous edit in group" title="Previous edit ([)"
           disabled={batch.index <= 0} onClick={letGo(batch.onPrev)}>‹</button>
         <span className="edit-card-step-count">{batch.index + 1} of {batch.count}</span>

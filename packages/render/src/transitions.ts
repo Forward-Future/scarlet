@@ -68,11 +68,18 @@ function activeWindow(m: TransitionMotion): string {
   return `enable='between(t,${fnum(m.start)},${fnum(m.end)})'`;
 }
 
-/** Safe fade wrapper that works even when a transition started before the current section (`m.start < 0`). */
+/**
+ * Safe fade wrapper that works even when a transition started before the current section (`m.start < 0`): the fade
+ * can't start before time 0, so it runs on a clock moved on by as long as the transition has already played.
+ * The clock is moved by whole ticks and back by the same, as `SIZE_CLOCK` is: setpts drops a fraction of a tick, and
+ * a time written to six places is rarely a whole number of them, so moved by the bare seconds every frame came back
+ * a tick early. On a clock that counts frames that is a frame, for the rest of the section.
+ */
 function shiftedFade(m: TransitionMotion, options: string): string[] {
   const early = Math.max(0, -m.start);
   const f = `fade=${options}:st=${fnum(m.start + early)}:d=${fnum(Math.max(1e-6, m.end - m.start))}`;
-  return early ? [`setpts=PTS+${fnum(early)}/TB`, f, `setpts=PTS-${fnum(early)}/TB`] : [f];
+  const ticks = `round(${fnum(early)}/TB)`;
+  return early ? [`setpts=PTS+${ticks}`, f, `setpts=PTS-${ticks}`] : [f];
 }
 
 /**
@@ -284,10 +291,18 @@ export function applyLayerMotions(
       if (m.role === "in") {
         const lumaMask = m.packMode === "luma" ? lumaMaskFor?.(m) : undefined;
         if (lumaMask) {
+          // The matte scales the layer's own alpha and doesn't take its place, as `animateAlpha` does: alphamerge
+          // alone made a see-through picture, rounded corners or a mask solid inside the matte until the pack ended.
+          // For a picture with no transparency the product is the matte itself, so it is drawn as it was.
           const base = nextLabel("tpl");
+          const own = nextLabel("tpw");
+          const ownAlpha = nextLabel("tpx");
+          const matte = nextLabel("tpm");
           const out = nextLabel("tpa");
-          lines.push(`${cur}format=yuva444p${base}`);
-          lines.push(`${base}${lumaMask}alphamerge=${activeWindow(m)}${out}`);
+          lines.push(`${cur}format=yuva444p,split=2${base}${own}`);
+          lines.push(`${own}alphaextract${ownAlpha}`);
+          lines.push(`${ownAlpha}${lumaMask}blend=all_mode=multiply:${activeWindow(m)}${matte}`);
+          lines.push(`${base}${matte}alphamerge=${activeWindow(m)}${out}`);
           cur = out;
         } else if (m.packMode === "alpha") {
           // Cut hidden cleanly behind opaque midpoint of transparent swipe.
