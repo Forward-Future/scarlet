@@ -320,4 +320,41 @@ describe("switchCameraOps", () => {
       expect(v1[1], JSON.stringify(patch)).toEqual(after);
     }
   });
+
+  it("detaches speed-ramped, reversed, and freeze-frame Program clips onto dialogue audio with matching timing", () => {
+    const ramped = makeMediaClip("cam_wide", 0, 5, 0, {
+      id: "ramped",
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 2, speed: 4, ease: "linear" },
+      ],
+    });
+    const rev = makeMediaClip("cam_wide", 5, 9, 2, { id: "rev", reverse: true });
+    const frozen = makeMediaClip("cam_wide", 9, 11, 6, { id: "frozen", freezeFrame: true });
+    const plain = makeMediaClip("cam_wide", 11, 23, 8, { id: "plain" });
+    const tl = emptyTimeline("prj_1");
+    tl.tracks = [
+      { ...makeTrack("video", "Program", "v1"), clips: [ramped, rev, frozen, plain] },
+      { ...makeTrack("video", "Angle: cam_wide", "mc_1"), hidden: true, muted: true, clips: [makeMediaClip("cam_wide", 0, 30, 0, { id: "mc1_c", volume: 0 })] },
+      { ...makeTrack("video", "Angle: cam_host", "mc_2"), hidden: true, muted: true, clips: [makeMediaClip("cam_host", 0, 30, 0, { id: "mc2_c", volume: 0 })] },
+    ];
+
+    const { ops } = switchCameraOps(tl, media, 30, [{ from: 10, to: 14, mediaId: "cam_host" }]);
+    const after = applyOps(tl, ops);
+    const dialogue = after.tracks.find(t => t.id === "v1_dialogue")!.clips as MediaClip[];
+    const byId = (id: string) => dialogue.find(c => c.id === id)!;
+
+    const rampedAudio = byId("ramped_audio");
+    expect(rampedAudio.speedKeyframes).toEqual(ramped.speedKeyframes);
+    expect(clipEnd(rampedAudio)).toBeCloseTo(clipEnd(ramped), 6);
+    expect(sourceAt(rampedAudio, 1)).toBeCloseTo(sourceAt(ramped, 1), 6);
+
+    const revAudio = byId("rev_audio");
+    expect(revAudio.reverse).toBe(true);
+    expect(sourceAt(revAudio, 3)).toBeCloseTo(sourceAt(rev, 3), 6);
+
+    const frozenAudio = byId("frozen_audio");
+    expect(frozenAudio.freezeFrame).toBe(true);
+    expect(clipEnd(frozenAudio)).toBeCloseTo(clipEnd(frozen), 6);
+  });
 });

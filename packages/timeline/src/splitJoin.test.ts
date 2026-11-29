@@ -8,7 +8,7 @@ import type { HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 import { expandSplitJoins, putBackSplit, splitEditWords, splitJoinOps } from "./splitJoin.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 
 const FPS = 25;
 const media: MediaAsset[] = [
@@ -254,5 +254,151 @@ describe("split edit sound keeps its levels and stream", () => {
     const kept = sounds(back).find(c => c.mediaId === "guest")!;
     close(kept.timelineIn, 4);
     close(kept.timelineIn + kept.volumeKeyframes![0]!.time, 5);
+  });
+
+  const rampedConversation = () => {
+    const before = conversation();
+    const answer = before.tracks[0]!.clips[1] as MediaClip;
+    answer.sourceOut = 16;
+    answer.speedKeyframes = [
+      { time: 0, speed: 1, ease: "linear" },
+      { time: 4, speed: 2, ease: "linear" },
+    ];
+    return { before, answer };
+  };
+
+  it("keeps and re-times speedKeyframes across J/L splits and restores them on putBackSplit", () => {
+    const { before, answer } = rampedConversation();
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.24 }, { at: 8, shift: 0.4 }]);
+    const after = applyOps(before, ops);
+    const guest = sounds(after).find(c => c.mediaId === "guest")!;
+    close(guest.timelineIn, 3.76);
+    expect(guest.speedKeyframes).toHaveLength(2);
+    close(guest.timelineIn + guest.speedKeyframes![0]!.time, 4);
+    close(guest.timelineIn + guest.speedKeyframes![1]!.time, 8);
+    expect(guest.speedKeyframes!.map(k => [k.speed, k.ease])).toEqual([[1, "linear"], [2, "linear"]]);
+    close(sourceAt(guest, 6), sourceAt(answer, 6));
+    close(clipEnd(guest), 8.4);
+
+    const back = putBackSplit(after, before, after, ops as never, { start: 3.76, end: 4 })!;
+    const kept = sounds(back).find(c => c.mediaId === "guest")!;
+    close(kept.timelineIn, 4);
+    expect(kept.speedKeyframes).toEqual(answer.speedKeyframes);
+    close(sourceAt(kept, 6), sourceAt(answer, 6));
+    close(clipEnd(kept), 8.4);
+  });
+
+  it("re-times speedKeyframes when revising a J cut on a detached audio clip and restores it on putBackSplit", () => {
+    const { before, answer } = rampedConversation();
+    const step1 = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.24 }]);
+    const tl1 = applyOps(before, step1.ops);
+
+    const step2 = splitJoinOps(tl1, media, FPS, [{ at: 4, shift: -0.5 }]);
+    const tl2 = applyOps(tl1, step2.ops);
+    const guest2 = sounds(tl2).find(c => c.mediaId === "guest")!;
+    close(guest2.timelineIn, 3.5);
+    close(guest2.timelineIn + guest2.speedKeyframes![0]!.time, 4);
+    close(guest2.timelineIn + guest2.speedKeyframes![1]!.time, 8);
+    close(sourceAt(guest2, 6), sourceAt(answer, 6));
+    close(clipEnd(guest2), clipEnd(answer));
+
+    const backTo1 = putBackSplit(tl2, tl1, tl2, step2.ops as never, { start: 3.5, end: 4 });
+    expect(backTo1).toBeDefined();
+    const guestBack = sounds(backTo1!).find(c => c.mediaId === "guest")!;
+    close(guestBack.timelineIn, 3.76);
+    close(guestBack.timelineIn + guestBack.speedKeyframes![0]!.time, 4);
+    close(guestBack.timelineIn + guestBack.speedKeyframes![1]!.time, 8);
+    close(sourceAt(guestBack, 6), sourceAt(answer, 6));
+    close(clipEnd(guestBack), clipEnd(answer));
+
+    const step3 = splitJoinOps(tl2, media, FPS, [{ at: 4, shift: 0 }]);
+    const tl3 = applyOps(tl2, step3.ops);
+    const guest3 = sounds(tl3).find(c => c.mediaId === "guest")!;
+    close(guest3.timelineIn, 4);
+    expect(guest3.speedKeyframes).toHaveLength(2);
+    close(guest3.speedKeyframes![0]!.time, 0);
+    close(guest3.speedKeyframes![1]!.time, 4);
+    close(sourceAt(guest3, 6), sourceAt(answer, 6));
+    close(clipEnd(guest3), clipEnd(answer));
+  });
+
+  it("refuses putBackSplit when a later edit changes speedKeyframes on detached audio or picture", () => {
+    const { before } = rampedConversation();
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.24 }, { at: 8, shift: 0.4 }]);
+    const after = applyOps(before, ops);
+    const guest = sounds(after).find(c => c.mediaId === "guest")!;
+    const editedAudio = applyOps(after, [{
+      op: "updateClip",
+      clipId: guest.id,
+      patch: {
+        speedKeyframes: [
+          { time: guest.speedKeyframes![0]!.time, speed: 1, ease: "linear" },
+          { time: guest.speedKeyframes![1]!.time, speed: 3, ease: "linear" },
+        ],
+      },
+    }]);
+    expect(putBackSplit(editedAudio, before, after, ops as never, { start: 3.76, end: 4 })).toBeUndefined();
+
+    const single = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.24 }]);
+    const singleAfter = applyOps(before, single.ops);
+    const editedPicture = applyOps(singleAfter, [{
+      op: "updateClip",
+      clipId: "answer",
+      patch: {
+        speedKeyframes: [
+          { time: 0, speed: 1, ease: "linear" },
+          { time: 4, speed: 3, ease: "linear" },
+        ],
+      },
+    }]);
+    expect(putBackSplit(editedPicture, before, singleAfter, single.ops as never, { start: 3.76, end: 4 })).toBeUndefined();
+  });
+
+  it("removes a legacy trailing-only detached copy lacking speedKeyframes on putBackSplit unless timing changed", () => {
+    const before = conversation();
+    const ask = before.tracks[0]!.clips[0] as MediaClip;
+    ask.sourceOut = 10;
+    ask.speedKeyframes = [
+      { time: 0, speed: 1, ease: "linear" },
+      { time: 4, speed: 3, ease: "linear" },
+    ];
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: 0.4 }]);
+    const legacyOps = ops.map(op => {
+      if (op.op === "addClip" && op.clip.kind === "media" && op.clip.id === "ask_audio") {
+        const { speedKeyframes: _, ...legacyClip } = op.clip;
+        return { ...op, clip: legacyClip };
+      }
+      return op;
+    });
+    const after = applyOps(before, legacyOps);
+    expect(clip(after, "ask").volume).toBe(0);
+    expect(clip(after, "ask_audio").speedKeyframes).toBeUndefined();
+    close(clip(after, "ask_audio").sourceOut, 11.2);
+    close(clipEnd(clip(after, "ask_audio")), 9.2);
+
+    const back = putBackSplit(after, before, after, legacyOps as never, { start: 4, end: 4.4 });
+    expect(back).toBeDefined();
+    expect(back!.tracks.find(t => t.id === "v1_dialogue")).toBeUndefined();
+    expect(clip(back!, "ask").volume).toBe(1);
+    expect(clip(back!, "ask").speedKeyframes).toEqual(ask.speedKeyframes);
+
+    const editedAudioSpeed = applyOps(after, [{
+      op: "updateClip",
+      clipId: "ask_audio",
+      patch: { speed: 2 },
+    }]);
+    expect(putBackSplit(editedAudioSpeed, before, after, legacyOps as never, { start: 4, end: 4.4 })).toBeUndefined();
+
+    const editedPicture = applyOps(after, [{
+      op: "updateClip",
+      clipId: "ask",
+      patch: {
+        speedKeyframes: [
+          { time: 0, speed: 1, ease: "linear" },
+          { time: 4, speed: 2, ease: "linear" },
+        ],
+      },
+    }]);
+    expect(putBackSplit(editedPicture, before, after, legacyOps as never, { start: 4, end: 4.4 })).toBeUndefined();
   });
 });

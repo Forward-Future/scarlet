@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyOps } from "./ops.js";
 import { emptyTimeline, makeMediaClip } from "./builders.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
 import { audioCrossfadeOps, crossfadeJoins, replayJoinFades, rippleJoins } from "./joinCrossfade.js";
@@ -289,5 +289,34 @@ describe("crossfaded sound keeps its levels and stream", () => {
     const sound = result.tracks.at(-1)!.clips[1]!;
     expect(sound).toMatchObject({ timelineIn: 0.96, audioTrack: 1 });
     expect(sound.kind === "media" && sound.volumeKeyframes?.[0]?.time).toBeCloseTo(0.54, 9);
+  });
+
+  it("preserves and re-times speedKeyframes via detachedAudioClip on the crossfaded detached copy", () => {
+    // Verifies detachedAudioClip preserves and shifts speedKeyframes on the detached audio copy;
+    // crossfade handle math itself stays flat-speed and forward.
+    const timeline = emptyTimeline("project");
+    const a = makeMediaClip("m", 0, 1, 0, { id: "a" });
+    const b = makeMediaClip("m", 4, 6, 1, {
+      id: "b",
+      speed: 1,
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 1, speed: 3, ease: "linear" },
+      ],
+    });
+    timeline.tracks[0]!.clips = [a, b];
+
+    const result = applyOps(timeline, audioCrossfadeOps(timeline, media, [{ leftClipId: "a", rightClipId: "b" }], 0.08));
+    const sound = result.tracks.at(-1)!.clips[1]!;
+    expect(sound.kind).toBe("media");
+    if (sound.kind === "media") {
+      expect(sound.timelineIn).toBeCloseTo(0.96, 9);
+      expect(sound.speedKeyframes).toHaveLength(2);
+      expect(sound.speedKeyframes![0]!.time).toBeCloseTo(0.04, 9);
+      expect(sound.speedKeyframes![1]!.time).toBeCloseTo(1.04, 9);
+      expect(sound.speedKeyframes!.map(k => [k.speed, k.ease])).toEqual([[1, "linear"], [3, "linear"]]);
+      expect(clipEnd(sound)).toBeCloseTo(clipEnd(b), 6);
+      expect(sourceAt(sound, 1.5)).toBeCloseTo(sourceAt(b, 1.5), 6);
+    }
   });
 });

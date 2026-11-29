@@ -198,9 +198,12 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
       if (sound.track.kind === "audio") {
         if (!free(sound.track.id, span)) throw new Error(`Other sound on ${sound.track.id} is where ${sound.clip.id} would play at ${clock(at)}.`);
         take(sound.track.id, span);
+        const delta = cut - sound.clip.timelineIn;
         const keyframes = side === "right" && sound.clip.keyframes?.length
-          ? { keyframes: sound.clip.keyframes.map(k => ({ ...k, time: k.time - (cut - sound.clip.timelineIn) })) } : {};
-        step.push({ op: "updateClip", clipId: sound.clip.id, patch: { ...edge, ...keyframes, splitEdit } });
+          ? { keyframes: sound.clip.keyframes.map(k => ({ ...k, time: k.time - delta })) } : {};
+        const speedKeyframes = side === "right" && sound.clip.speedKeyframes?.length
+          ? { speedKeyframes: sound.clip.speedKeyframes.map(k => ({ ...k, time: k.time - delta })) } : {};
+        step.push({ op: "updateClip", clipId: sound.clip.id, patch: { ...edge, ...keyframes, ...speedKeyframes, splitEdit } });
         return { clipId: sound.clip.id, mediaId: sound.clip.mediaId, trackId: sound.track.id };
       }
       // A picture that plays its own sound hands a copy of it to a dialogue track and goes silent.
@@ -267,9 +270,26 @@ export function splitEditWords(split: MediaClip["splitEdit"], fps?: number): str
   return words;
 }
 
-const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes"]);
+const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes", "speedKeyframes"]);
 const SPLIT_KEYS = new Set([...TIMING, "volume", "splitEdit"]);
-const sameTiming = (a: MediaClip, b: MediaClip) => Math.abs(a.timelineIn - b.timelineIn) < EPS && Math.abs(a.sourceIn - b.sourceIn) < EPS && Math.abs(a.sourceOut - b.sourceOut) < EPS;
+const sameSpeedKeyframes = (a: MediaClip["speedKeyframes"], b: MediaClip["speedKeyframes"]) => {
+  const ka = a ?? [], kb = b ?? [];
+  return ka.length === kb.length && ka.every((k, i) =>
+    Math.abs(k.time - kb[i]!.time) < EPS &&
+    Math.abs(k.speed - kb[i]!.speed) < EPS &&
+    (k.ease ?? "linear") === (kb[i]!.ease ?? "linear"),
+  );
+};
+const sameBounds = (a: MediaClip, b: MediaClip) =>
+  Math.abs(a.timelineIn - b.timelineIn) < EPS &&
+  Math.abs(a.sourceIn - b.sourceIn) < EPS &&
+  Math.abs(a.sourceOut - b.sourceOut) < EPS;
+const sameTiming = (a: MediaClip, b: MediaClip) =>
+  sameBounds(a, b) &&
+  Math.abs(a.speed - b.speed) < EPS &&
+  sameSpeedKeyframes(a.speedKeyframes, b.speedKeyframes) &&
+  Boolean(a.reverse) === Boolean(b.reverse) &&
+  Boolean(a.freezeFrame) === Boolean(b.freezeFrame);
 
 /**
  * The timeline with one split edit put back, with no model: the sound at each join in `range` cuts with its picture
@@ -316,8 +336,9 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
       .find((c): c is MediaClip => c?.kind === "media" && c.mediaId === after.mediaId && c.speed === after.speed &&
         Math.abs(syncOf(c) - syncOf(after)) < MEET * c.speed && c.timelineIn < clipEnd(after) && clipEnd(c) > after.timelineIn);
     if (origin?.kind !== "media") return;
-    const moved = { in: Math.abs(after.timelineIn - origin.timelineIn) > EPS, out: Math.abs(clipEnd(after) - clipEnd(origin)) > EPS };
-    const back = { in: moved.in && inRange(after.timelineIn), out: moved.out && inRange(clipEnd(after)) };
+    const outAt = added.has(id) && after.splitEdit?.trails !== undefined ? clipEnd(origin) + after.splitEdit.trails : clipEnd(after);
+    const moved = { in: Math.abs(after.timelineIn - origin.timelineIn) > EPS, out: Math.abs(after.sourceOut - origin.sourceOut) > EPS || Math.abs(outAt - clipEnd(origin)) > EPS };
+    const back = { in: moved.in && inRange(after.timelineIn), out: moved.out && inRange(outAt) };
     if (!back.in && !back.out) continue;
     // A later edit changed this sound since: what it did isn't the split's to take back.
     if (!sameTiming(current.clip, after)) return;
@@ -327,6 +348,7 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
       Object.assign(clip, { timelineIn: origin.timelineIn, sourceIn: origin.sourceIn });
       if (origin.keyframes) clip.keyframes = structuredClone(origin.keyframes); else delete clip.keyframes;
       if (origin.volumeKeyframes) clip.volumeKeyframes = structuredClone(origin.volumeKeyframes); else delete clip.volumeKeyframes;
+      if (origin.speedKeyframes) clip.speedKeyframes = structuredClone(origin.speedKeyframes); else delete clip.speedKeyframes;
       if (origin.splitEdit?.leads !== undefined && !added.has(id)) record.leads = origin.splitEdit.leads; else delete record.leads;
     }
     if (back.out) {
@@ -336,7 +358,7 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
     if (Object.keys(record).length) clip.splitEdit = record; else delete clip.splitEdit;
     undone++;
     // A copy back at both of its picture's ends is the picture's own sound again: it goes, and the picture plays it.
-    if (added.has(id) && sameTiming(clip, origin)) {
+    if (added.has(id) && sameBounds(clip, origin)) {
       const picture = now.get(origin.id);
       if (picture?.clip.kind !== "media" || picture.clip.volume !== 0 || !sameTiming(picture.clip, origin)) return;
       picture.clip.volume = origin.volume;

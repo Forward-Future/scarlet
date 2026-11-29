@@ -4,6 +4,7 @@ import { emptyTimeline, makeMediaClip } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
 import { bySound, pictureOffsets, pictureSyncOnly, pictureSyncOps, unevenPictures } from "./pictureSync.js";
+import { clipEnd, sourceAt } from "./time.js";
 
 const media: MediaAsset[] = [
   { id: "cam", kind: "video", name: "Camera", path: "cam", duration: 100, hasAudio: true },
@@ -144,6 +145,29 @@ describe("pictureSyncOps sound copy", () => {
     const { timeline } = sync(tl, 0.65);
     expect(clip(timeline, "c1").volume).toBe(0);
     expect(clip(timeline, "c1_audio")).toMatchObject({ audioTrack: 1, volumeKeyframes: c1.volumeKeyframes });
+  });
+
+  it("keeps speedKeyframes, reverse, and freezeFrame on the sound it hands to the dialogue track", () => {
+    const tl = edit();
+    const c1 = tl.tracks[0]!.clips[0] as MediaClip;
+    c1.speedKeyframes = [{ time: 0, speed: 1, ease: "linear" }, { time: 4, speed: 4, ease: "linear" }];
+    const c2 = tl.tracks[0]!.clips[1] as MediaClip;
+    c2.reverse = true;
+    const c3 = makeMediaClip("cam", 45, 48, 25, { id: "c3", freezeFrame: true });
+    tl.tracks[0]!.clips.push(c3);
+
+    const { timeline } = sync(tl, 0.5);
+    const a1 = clip(timeline, "c1_audio");
+    expect(a1.speedKeyframes).toEqual(c1.speedKeyframes);
+    expect(clipEnd(a1)).toBeCloseTo(clipEnd(c1), 6);
+    expect(sourceAt(a1, 2)).toBeCloseTo(sourceAt(c1, 2), 6);
+
+    const a2 = clip(timeline, "c2_audio");
+    expect(a2.reverse).toBe(true);
+    expect(sourceAt(a2, 12)).toBeCloseTo(sourceAt(c2, 12), 6);
+
+    const a3 = clip(timeline, "c3_audio");
+    expect(a3.freezeFrame).toBe(true);
   });
 });
 

@@ -4,10 +4,12 @@ import {
   changedSpots,
   clipDuration,
   createProject,
+  detachedAudioClip,
   emptyTimeline,
   handoffLosses,
   makeMediaClip,
   makeTrack,
+  mediaClipDuration,
   mediaSourceWindow,
   sourceAt,
   sourceOffsetAt,
@@ -235,5 +237,69 @@ describe("timeline ops with speedKeyframes, reverse, freezeFrame, track effects,
     expect(joined).toContain("Speed ramp");
     expect(joined).toContain("De-esser on track");
     expect(joined).toContain("Master Limiter");
+  });
+});
+
+describe("detachedAudioClip preserves speedKeyframes, reverse, and freezeFrame", () => {
+  it("preserves and re-times speedKeyframes without mutating the source clip, keeping duration and sourceAt aligned", () => {
+    const ramped = makeMediaClip("m1", 10, 15, 2, {
+      id: "r1",
+      speed: 1,
+      speedKeyframes: [
+        { time: 0, speed: 1, ease: "linear" },
+        { time: 2, speed: 4, ease: "linear" },
+      ],
+      volumeKeyframes: [{ time: 0.5, db: -6, ease: "linear" }],
+    });
+
+    const copy = detachedAudioClip(ramped, "r1_audio");
+    expect(copy.speedKeyframes).toEqual(ramped.speedKeyframes);
+    expect(copy.speedKeyframes).not.toBe(ramped.speedKeyframes);
+    expect(copy.speedKeyframes![0]).not.toBe(ramped.speedKeyframes![0]);
+    expect(mediaClipDuration(copy)).toBeCloseTo(mediaClipDuration(ramped), 6);
+    expect(sourceAt(copy, 3)).toBeCloseTo(sourceAt(ramped, 3), 6);
+
+    const earlier = detachedAudioClip(ramped, "r1_early", { timelineIn: 1.5, sourceIn: 9.5 });
+    expect(earlier.speedKeyframes).toEqual([
+      { time: 0.5, speed: 1, ease: "linear" },
+      { time: 2.5, speed: 4, ease: "linear" },
+    ]);
+    expect(earlier.volumeKeyframes).toEqual([{ time: 1, db: -6, ease: "linear" }]);
+    expect(sourceAt(earlier, 3)).toBeCloseTo(sourceAt(ramped, 3), 6);
+
+    const later = detachedAudioClip(ramped, "r1_late", { timelineIn: 3, sourceIn: 11.75 });
+    expect(later.speedKeyframes).toEqual([
+      { time: -1, speed: 1, ease: "linear" },
+      { time: 1, speed: 4, ease: "linear" },
+    ]);
+    expect(mediaClipDuration(later)).toBeCloseTo(1, 5);
+    expect(sourceAt(later, 3.5)).toBeCloseTo(sourceAt(ramped, 3.5), 5);
+
+    expect(ramped.speedKeyframes).toEqual([
+      { time: 0, speed: 1, ease: "linear" },
+      { time: 2, speed: 4, ease: "linear" },
+    ]);
+  });
+
+  it("preserves reverse and freezeFrame and leaves unset optional fields absent", () => {
+    const rev = makeMediaClip("m1", 10, 16, 5, { id: "rev1", reverse: true, speed: 2 });
+    const revCopy = detachedAudioClip(rev, "rev1_audio");
+    expect(revCopy.reverse).toBe(true);
+    expect("freezeFrame" in revCopy).toBe(false);
+    expect("speedKeyframes" in revCopy).toBe(false);
+    expect(sourceAt(revCopy, 6)).toBeCloseTo(sourceAt(rev, 6), 6);
+
+    const frozen = makeMediaClip("m1", 4.5, 7.5, 1, { id: "fr1", freezeFrame: true });
+    const frozenCopy = detachedAudioClip(frozen, "fr1_audio");
+    expect(frozenCopy.freezeFrame).toBe(true);
+    expect("reverse" in frozenCopy).toBe(false);
+    expect("speedKeyframes" in frozenCopy).toBe(false);
+    expect(mediaClipDuration(frozenCopy)).toBeCloseTo(mediaClipDuration(frozen), 6);
+
+    const plain = makeMediaClip("m1", 0, 5, 0, { id: "p1", speedKeyframes: [] });
+    const plainCopy = detachedAudioClip(plain, "p1_audio");
+    expect("speedKeyframes" in plainCopy).toBe(false);
+    expect("reverse" in plainCopy).toBe(false);
+    expect("freezeFrame" in plainCopy).toBe(false);
   });
 });

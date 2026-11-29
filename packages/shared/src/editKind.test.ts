@@ -165,6 +165,41 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(change(straight), [{ start: 10, end: 10 }], { before: made, after: applyOps(made, straight) })).toEqual(["split"]);
   });
 
+  it("keeps speed-ramped J/L splits classified as split across initial split, revision, and straightening", () => {
+    const talk = emptyTimeline("project");
+    talk.tracks[0]!.clips = [
+      makeMediaClip("host", 0, 10, 0, { id: "ask" }),
+      makeMediaClip("guest", 5, 20, 10, {
+        id: "answer",
+        speedKeyframes: [
+          { time: 0, speed: 1, ease: "linear" },
+          { time: 10, speed: 2, ease: "linear" },
+        ],
+      }),
+      makeMediaClip("host", 30, 40, 20, { id: "react" }),
+    ];
+    const files = [{ id: "host", kind: "video" as const, hasAudio: true, duration: 60 }, { id: "guest", kind: "video" as const, hasAudio: true, duration: 60 }];
+    const initial = splitJoinOps(talk, files, 25, [{ at: 10, shift: -0.24 }]).ops;
+    const made = applyOps(talk, initial);
+    expect(editKinds(change(initial), [{ start: 9.76, end: 10 }], { before: talk, after: made })).toEqual(["split"]);
+
+    const revised = splitJoinOps(made, files, 25, [{ at: 10, shift: -0.5 }]).ops;
+    const afterRevise = applyOps(made, revised);
+    expect(editKinds(change(revised), [{ start: 9.5, end: 10 }], { before: made, after: afterRevise })).toEqual(["split"]);
+
+    const straight = splitJoinOps(afterRevise, files, 25, [{ at: 10, shift: 0 }]).ops;
+    expect(editKinds(change(straight), [{ start: 10, end: 10 }], { before: afterRevise, after: applyOps(afterRevise, straight) })).toEqual(["split"]);
+
+    const both = splitJoinOps(talk, files, 25, [{ at: 10, shift: -0.24 }, { at: 20, shift: 0.5 }]).ops;
+    const afterBoth = applyOps(talk, both);
+    expect(editKinds(change(both), [{ start: 9.76, end: 10 }, { start: 20, end: 20.5 }], { before: talk, after: afterBoth })).toEqual(["split", "split"]);
+
+    const trailOnly = splitJoinOps(talk, files, 25, [{ at: 20, shift: 0.5 }]).ops;
+    const afterTrail = applyOps(talk, trailOnly);
+    const straightTrail = splitJoinOps(afterTrail, files, 25, [{ at: 20, shift: 0 }]).ops;
+    expect(editKinds(change(straightTrail), [{ start: 20, end: 20 }], { before: afterTrail, after: applyOps(afterTrail, straightTrail) })).toEqual(["split"]);
+  });
+
   it("calls footage placed on the main picture track an assembly, and a removed clip that shortens the cut a cut", () => {
     expect(editKinds(change([{ op: "addClip", trackId: picture.id, clip: makeMediaClip("cam", 0, 60, 0) },
       { op: "addClip", trackId: "v2", clip: makeMediaClip("screen", 0, 60, 0) }]), [one],

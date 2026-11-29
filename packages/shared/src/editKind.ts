@@ -154,7 +154,7 @@ type SplitRecord = { leads?: number; trails?: number } | null | undefined;
  * record taken off (null) is at the edge the step moved.
  */
 function splitAt(clip: Extract<Clip, { kind: "media" }>, split: SplitRecord, patch?: Record<string, unknown>): TimeRange[] {
-  const end = clip.timelineIn + (clip.sourceOut - clip.sourceIn) / (clip.speed || 1);
+  const end = clip.speedKeyframes?.length ? clipRange(clip).end : clip.timelineIn + (clip.sourceOut - clip.sourceIn) / (clip.speed || 1);
   const ranges: TimeRange[] = [];
   if (split?.leads) ranges.push({ start: clip.timelineIn, end: clip.timelineIn + split.leads });
   if (split?.trails) ranges.push({ start: end - split.trails, end });
@@ -274,7 +274,8 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const isGraphicOverlay = overKind === "graphic";
         const isBrollOverlay = overKind === "broll";
         const isBrollStill = isBrollOverlay && found?.clip.kind === "media" && mediaById.get(found.clip.mediaId)?.kind === "image";
-        const keys = Object.keys(patch).filter(k => !NEUTRAL_KEYS.has(k));
+        const splitRealign = "splitEdit" in patch;
+        const keys = Object.keys(patch).filter(k => !NEUTRAL_KEYS.has(k) && !(splitRealign && (k === "keyframes" || k === "speedKeyframes")));
         if (!keys.length) {
           const retimed = Object.keys(patch).some(k => k === "sourceIn" || k === "sourceOut" || k === "timelineIn" || k === "timelineOut");
           return [{ facet: retimed ? (isGraphicOverlay ? "graphic" as const : isBrollOverlay ? "broll" as const : "neutral") : "neutral", range: at, ...(clipId && { clipId }) }];
