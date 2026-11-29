@@ -125,6 +125,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return json({
         id: detail.project.id,
         name: detail.project.name,
+        branch: detail.project.branch ?? "main",
         settings: detail.project.settings,
         head: detail.project.head,
         editContext: task && { ...task.context, dialogueRange: session.localRange },

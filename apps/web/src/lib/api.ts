@@ -40,6 +40,8 @@ export type ScarletApi = Pick<
   | "frameUrl"
   | "timeline"
   | "versions"
+  | "branches"
+  | "switchBranch"
   | "historyEdit"
   | "rejectEdits"
   | "adjustCut"

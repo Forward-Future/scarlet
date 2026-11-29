@@ -405,6 +405,20 @@ function ensureProjectFormat(db: Db): void {
       WHERE project_id = projects.id AND type = 'project.updated' AND json_type(json, '$.data.settings') = 'object');`);
 }
 
+/** Per-branch format settings (aspect, width, height, fps) stored on cut_branches, installed by name so checkouts and releases sharing a library don't collide on migration numbers. */
+export function ensureBranchSettings(db: Db): void {
+  ensureColumn(db, "cut_branches", "settings", `ALTER TABLE cut_branches ADD COLUMN settings TEXT;
+    UPDATE cut_branches SET settings = (SELECT settings FROM projects WHERE id = cut_branches.project_id) WHERE settings IS NULL;
+    DROP TRIGGER IF EXISTS create_main_branch;
+    CREATE TRIGGER create_main_branch AFTER INSERT ON projects BEGIN
+      INSERT INTO cut_branches (project_id, name, head, settings) VALUES (NEW.id, NEW.branch, NEW.head, NEW.settings);
+    END;
+    CREATE TRIGGER IF NOT EXISTS sync_cut_branch_settings AFTER UPDATE OF settings ON projects
+    WHEN NEW.branch = OLD.branch BEGIN
+      UPDATE cut_branches SET settings = NEW.settings WHERE project_id = NEW.id AND name = NEW.branch;
+    END;`);
+}
+
 // Order snapshots independently of Last edited. The trigger also sees writes by older engines sharing the library.
 // Libraries from builds that had Make shorts keep their `source` and `source_notice` columns (and existing trigger),
 // which nothing reads or writes now.

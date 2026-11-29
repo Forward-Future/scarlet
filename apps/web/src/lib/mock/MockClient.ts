@@ -60,6 +60,16 @@ export class MockClient implements ScarletApi {
   readonly events: Emitter;
   private readonly store: MockStore;
   private readonly trashBin = new Trash();
+  private readonly branchMap = new Map<string, Array<{ name: string; head: string | null; settings: Project["settings"] }>>();
+
+  private projectBranches(project: Project) {
+    let list = this.branchMap.get(project.id);
+    if (!list) {
+      list = [{ name: project.branch ?? "main", head: project.head, settings: { ...project.settings } }];
+      this.branchMap.set(project.id, list);
+    }
+    return list;
+  }
 
   constructor(tokenSource: () => string | undefined, chatLayouts = false) {
     this.store = new MockStore(tokenSource, chatLayouts);
@@ -226,6 +236,8 @@ export class MockClient implements ScarletApi {
       const preset = settings.aspect && !settings.width && !settings.height ? aspectSize(settings.aspect, project.settings) : undefined;
       project.settings = { ...project.settings, ...settings, ...preset };
       s.settings = project.settings;
+      const active = this.projectBranches(project).find(b => b.name === (project.branch ?? "main"));
+      if (active) active.settings = { ...project.settings };
       // As in the engine: "Last edited" moves when the video's settings change, not for a new name or an archive.
       project.updatedAt = now();
       s.updatedAt = project.updatedAt;
@@ -492,6 +504,53 @@ export class MockClient implements ScarletApi {
     this.store.emitChange(change);
     this.store.emitProject(projectId);
     return { project: { ...project }, change };
+  }
+  async branches(projectId: string): Promise<{ branches: { name: string; head: string | null; settings?: Project["settings"] }[] }> {
+    this.requireAuth();
+    const project = this.store.projectById(projectId);
+    return { branches: this.projectBranches(project).map(b => ({ name: b.name, head: b.head, settings: { ...b.settings } })) };
+  }
+  async switchBranch(
+    projectId: string,
+    name: string,
+    expectedHead: string,
+    expectedBranch: string,
+    from?: string,
+    settings?: Partial<Project["settings"]>,
+  ): Promise<{ project: Project }> {
+    this.requireAuth();
+    const project = this.store.projectById(projectId);
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Branch name is required.");
+    if (project.head !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Check history and try again.");
+    const list = this.projectBranches(project);
+    const resolveSettings = (base: Project["settings"], patch?: Partial<Project["settings"]>) => {
+      if (!patch) return { ...base };
+      const inferred = patch.aspect && patch.width === undefined && patch.height === undefined ? aspectSize(patch.aspect, base) : undefined;
+      return { ...base, ...patch, ...inferred };
+    };
+    const currentEntry = list.find(b => b.name === (project.branch ?? "main"));
+    if (currentEntry) {
+      currentEntry.head = project.head;
+      currentEntry.settings = { ...project.settings };
+    }
+    if (from) {
+      if (list.some(b => b.name === trimmed)) throw new Error("A branch with this name already exists.");
+      list.push({ name: trimmed, head: from, settings: resolveSettings(project.settings, settings) });
+    }
+    const target = list.find(b => b.name === trimmed);
+    if (!target) throw notFound("Branch");
+    if (!from && settings) target.settings = resolveSettings(target.settings, settings);
+    project.branch = target.name;
+    project.head = target.head;
+    project.settings = { ...target.settings };
+    project.updatedAt = now();
+    const s = this.store.summary(projectId);
+    s.head = project.head;
+    s.settings = project.settings;
+    s.updatedAt = project.updatedAt;
+    this.store.emitProject(projectId);
+    return this.latency({ project: { ...project } }, 100);
   }
   async historyEdit(projectId: string, target: string, action: "revert" | "restore", expectedHead: string, branch: string) {
     this.requireAuth();

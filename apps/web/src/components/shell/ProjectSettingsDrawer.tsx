@@ -24,7 +24,10 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const open = useUiStore((s) => s.projectSettingsOpen);
   const setOpen = useUiStore((s) => s.setProjectSettingsOpen);
   const project = useProjectStore(s => open ? s.current?.project : undefined);
+  const branches = useProjectStore(s => open ? s.current?.branches : undefined);
   const updateProject = useProjectStore((s) => s.updateProject);
+  const loadBranches = useProjectStore((s) => s.loadBranches);
+  const switchBranch = useProjectStore((s) => s.switchBranch);
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const styleGuides = useStyleGuidesStore((s) => s.styleGuides);
   const [name, setName] = useState("");
@@ -33,21 +36,28 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const [pickedFps, setFps] = useState<number>();
   const [pickedAspect, setAspect] = useState<ProjectSettings["aspect"]>();
   const [pickedShortSide, setShortSide] = useState<number>();
+  const [newBranchOpen, setNewBranchOpen] = useState(false);
+  const [newBranchName, setNewBranchName] = useState("");
+  const [newBranchAspect, setNewBranchAspect] = useState<Exclude<ProjectSettings["aspect"], "custom">>("9:16");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
 
-  // The form starts from the project when the drawer opens. A save that fails puts the project's name back in the
-  // store, which must not take what was typed, or the reason it failed, with it.
+  // The form starts from the project when the drawer opens or switches branches. A save that fails puts the project's
+  // name back in the store, which must not take what was typed, or the reason it failed, with it.
   useEffect(() => {
     if (project) {
       setName(project.name);
       setFps(undefined);
       setAspect(undefined);
       setShortSide(undefined);
+      setNewBranchOpen(false);
+      setNewBranchName("");
+      setNewBranchAspect(project.settings.aspect === "9:16" ? "16:9" : "9:16");
       setErr(null);
+      void loadBranches().catch(() => {});
     }
-  }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project?.id, project?.branch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!project) return null;
   const settings = project.settings;
@@ -117,6 +127,91 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         <Field label="Name" htmlFor="ps-name">
           <input id="ps-name" className="field" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
+        {project.head && (
+          <Field label="Branch" htmlFor="ps-branch">
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <PreferenceSelect
+                  id="ps-branch"
+                  value={project.branch ?? "main"}
+                  disabled={busy}
+                  onChange={async (targetBranch) => {
+                    if (targetBranch === (project.branch ?? "main")) return;
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      await switchBranch(targetBranch);
+                    } catch (e2) {
+                      setErr(errorMessage(e2));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  options={(branches?.length ? branches : [{ name: project.branch ?? "main", head: project.head, settings }]).map(b => {
+                    const fmt = b.settings ? `${b.settings.aspect} · ${b.settings.width}×${b.settings.height}` : undefined;
+                    return { value: b.name, label: fmt ? `${b.name} (${fmt})` : b.name };
+                  })}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn-ghost shrink-0"
+                disabled={busy}
+                onClick={() => { setNewBranchOpen(v => !v); setErr(null); }}
+              >
+                {newBranchOpen ? "Cancel" : "New"}
+              </button>
+            </div>
+            {newBranchOpen && (
+              <div className="mt-2 p-2.5 rounded-md border border-line bg-surface/50 space-y-2">
+                <input
+                  id="ps-new-branch-name"
+                  className="field"
+                  placeholder="Branch name (e.g. Shorts)"
+                  value={newBranchName}
+                  disabled={busy}
+                  onChange={(e) => setNewBranchName(e.target.value)}
+                />
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <PreferenceSelect
+                      id="ps-new-branch-aspect"
+                      value={newBranchAspect}
+                      disabled={busy}
+                      onChange={setNewBranchAspect}
+                      options={ASPECTS.map(a => {
+                        const sz = sizeForShortSide(a.value, projectShortSide) ?? settings;
+                        return { value: a.value, label: `${a.label} · ${sz.width}×${sz.height}` };
+                      })}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary shrink-0"
+                    disabled={busy || !newBranchName.trim()}
+                    onClick={async () => {
+                      const trimmed = newBranchName.trim();
+                      if (!trimmed || !project.head) return;
+                      setBusy(true);
+                      setErr(null);
+                      try {
+                        await switchBranch(trimmed, { from: project.head, settings: { aspect: newBranchAspect } });
+                        setNewBranchOpen(false);
+                        setNewBranchName("");
+                      } catch (e2) {
+                        setErr(errorMessage(e2));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    {busy && <Spinner className="size-3" />}Create
+                  </button>
+                </div>
+              </div>
+            )}
+          </Field>
+        )}
         <Field label="Frame rate" htmlFor="ps-fps">
           {/* A project matched to footage keeps the footage's exact rate (30000/1001 for 29.97), which stands in for the
               preset that reads the same: two "29.97 fps" rows would move the project off its footage's rate. */}

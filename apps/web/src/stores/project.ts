@@ -55,6 +55,7 @@ export interface ProjectData {
   speakerProgress?: Record<string, SpeakerProgress & { updatedAt?: number }>;
   taskEventScopes?: Record<string, "all" | "conversation">;
   versions?: VersionSummary[];
+  branches?: Array<{ name: string; head: string | null; settings?: Project["settings"] }>;
   historyRevision?: number;
   /** Identity of the last full project read, including the one following an engine reconnect. */
   loadRevision?: number;
@@ -90,6 +91,8 @@ interface ProjectState {
   load(id: string, tries?: number): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
+  loadBranches(): Promise<void>;
+  switchBranch(name: string, opts?: { from?: string; settings?: Partial<Project["settings"]> }): Promise<Project>;
   applyEvent(ev: WsEvent): void;
   mergeBatchSummaries(projectId: string, summaries: Record<string, string>): void;
 
@@ -533,8 +536,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           const project = takeProject(cur, ev.project);
           if (!project) break;
           const headChanged = project.head !== cur.project.head;
+          const settingsChanged = JSON.stringify(project.settings) !== JSON.stringify(cur.project.settings);
           patch(cur.id, () => ({ project }));
           if (headChanged) void get().refreshHead(cur.id).catch(headUnread(cur.id, ev.project.head));
+          else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
         case "media.updated":
@@ -701,6 +706,29 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const head = get().current?.project.head;
       await get().refreshHead(cur.id).catch(headUnread(cur.id, head));
       return res;
+    },
+    async loadBranches() {
+      const cur = get().current;
+      if (!cur) return;
+      const { branches } = await api.branches(cur.id);
+      patch(cur.id, () => ({ branches }));
+    },
+    async switchBranch(name, opts) {
+      const cur = get().current;
+      if (!cur?.project.head) throw new Error("No timeline version to branch from.");
+      const prevHead = cur.project.head;
+      const prevSettings = JSON.stringify(cur.project.settings);
+      const { project } = await api.switchBranch(cur.id, name, cur.project.head, cur.project.branch ?? "main", opts?.from, opts?.settings);
+      showRewritten(cur.id, project);
+      const list = get().list, was = list.find(p => p.id === cur.id);
+      if (was) {
+        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+        set({ list: list.map(p => p === was ? saved : p) });
+      }
+      void get().loadBranches().catch(() => {});
+      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+      return project;
     },
     async historyEdit(version, action) {
       const cur = get().current;

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { taskDialogueOperation, type StagedCutRevision, type User } from "@scarlet/shared";
-import { frameAligned, isPublishedCall, type Change, type CutAssessment } from "@scarlet/timeline";
+import { frameAligned, isPublishedCall, ProjectSettings, type Change, type CutAssessment } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../../errors.js";
@@ -28,10 +28,11 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     const task = taskId ? ctx.repos.tasks.get(taskId) : null;
     if (taskId && task?.projectId !== named.projectId) throw badRequest("invalid_task", "Task must belong to this project.");
     if (task?.context.branch && task.context.branch !== project.branch) {
-      const branch = ctx.db.prepare("SELECT head FROM cut_branches WHERE project_id = ? AND name = ?")
-        .get(project.id, task.context.branch) as { head: string | null } | undefined;
+      const branch = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
+        .get(project.id, task.context.branch) as { head: string | null; settings: string | null } | undefined;
       if (!branch?.head) throw conflict("cut_review_stale", "The branch containing this cut is no longer available.");
-      project = { ...project, branch: task.context.branch, head: branch.head };
+      const settings = branch.settings ? ProjectSettings.parse(JSON.parse(branch.settings)) : project.settings;
+      project = { ...project, branch: task.context.branch, head: branch.head, settings };
     }
     const selected = selectedStagedCut(ctx, task);
     const local = task && taskDialogueOperation(task) === "local-pauses";

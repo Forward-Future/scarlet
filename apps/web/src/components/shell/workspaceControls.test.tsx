@@ -277,7 +277,7 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
   // The project's own settings and nothing else: the model is the same for every project, and is picked in the menu.
-  expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect", "Resolution"]);
+  expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Branch", "Frame rate", "Aspect", "Resolution"]);
   const name = el.querySelector<HTMLInputElement>("#ps-name")!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed cut");
@@ -526,4 +526,65 @@ it("opens Trash with the keyboard on the dialog, not on the first project's Rest
   const dialog = el.querySelector("dialog")!;
   expect(document.activeElement).toBe(dialog);
   expect(dialog.tabIndex).toBe(-1);
+});
+
+it("creates a 9:16 branch from Project settings and switches back to 16:9 main with each branch keeping its format", async () => {
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const mainSettings: typeof project.settings = { ...project.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const shortsSettings: typeof project.settings = { ...mainSettings, aspect: "9:16", width: 1080, height: 1920 };
+  const branchesState: Array<{ name: string; head: string | null; settings: typeof project.settings }> = [
+    { name: "main", head: project.head, settings: mainSettings },
+  ];
+
+  vi.spyOn(api, "branches").mockImplementation(async () => ({ branches: branchesState.map(b => ({ ...b })) }));
+  vi.spyOn(api, "switchBranch").mockImplementation(async (_id, name, _eh, _eb, from, settings) => {
+    if (from) {
+      const nextSettings = settings?.aspect === "9:16" ? shortsSettings : mainSettings;
+      branchesState.push({ name, head: from, settings: nextSettings });
+    }
+    const target = branchesState.find(b => b.name === name)!;
+    return { project: { ...project, branch: target.name, head: target.head, settings: target.settings } };
+  });
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+
+  useProjectStore.setState({
+    current: {
+      id: PRJ,
+      project: { ...project, branch: "main", settings: mainSettings },
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks,
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+    },
+  });
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+
+  // Open inline New branch form, name it "Shorts" (defaults to 9:16 when main is 16:9), and create it.
+  const newBtn = [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "New")!;
+  await click(newBtn);
+  const nameInput = el.querySelector<HTMLInputElement>("#ps-new-branch-name")!;
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nameInput, "Shorts");
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const createBtn = [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Create")!;
+  await click(createBtn);
+
+  expect(useProjectStore.getState().current?.project).toMatchObject({
+    branch: "Shorts",
+    settings: { aspect: "9:16", width: 1080, height: 1920 },
+  });
+
+  // Switch back to main -> restores 16:9 landscape.
+  await selectOption(el.querySelector("#ps-branch")!, "main (16:9 · 1920×1080)");
+  expect(useProjectStore.getState().current?.project).toMatchObject({
+    branch: "main",
+    settings: { aspect: "16:9", width: 1920, height: 1080 },
+  });
 });

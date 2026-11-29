@@ -66,7 +66,7 @@ it("lists the versions with the one in use marked, and the cut's branches", asyn
   const { json } = await api("GET", path("/versions"));
   expect(json.versions.map((v: { version: string }) => v.version)).toEqual(expect.arrayContaining([first.version, cut.version]));
   expect(json.versions.find((v: { isHead?: boolean }) => v.isHead)).toMatchObject({ version: cut.version, parent: first.version });
-  expect((await api("GET", path("/branches"))).json).toEqual({ branches: [{ name: "main", head: cut.version }] });
+  expect((await api("GET", path("/branches"))).json).toEqual({ branches: [{ name: "main", head: cut.version, settings: project.settings }] });
   expect(await api("GET", "/projects/prj_missing/versions")).toMatchObject({ status: 404 });
   expect(await api("GET", "/projects/prj_missing/branches")).toMatchObject({ status: 404 });
 });
@@ -78,12 +78,71 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(made.json.project).toMatchObject({ branch: "Short cut", head: first.version });
   expect(activity("version.branch")[0]).toMatchObject({ summary: "Created branch “Short cut”",
     data: { branch: "Short cut", version: first.version, fromBranch: "main", fromVersion: cut.version, createdFrom: first.version } });
-  expect((await api("GET", path("/branches"))).json.branches).toEqual(expect.arrayContaining([{ name: "Short cut", head: first.version }]));
+  expect((await api("GET", path("/branches"))).json.branches).toEqual(expect.arrayContaining([{ name: "Short cut", head: first.version, settings: project.settings }]));
 
   const back = await api("POST", path("/branches"), { name: "main", expectedHead: first.version, expectedBranch: "Short cut" });
   expect(back.status).toBe(200);
   expect(back.json.project).toMatchObject({ branch: "main", head: cut.version });
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
+});
+
+it("stores independent aspect ratios and resolutions per branch and preserves short-side resolution", async () => {
+  const { first, cut } = twoVersions();
+  // Set main branch to 4K 16:9 first.
+  const uhd = await api("PATCH", path(), { settings: { aspect: "16:9", width: 3840, height: 2160 } });
+  expect(uhd.status).toBe(200);
+  expect(uhd.json.project.settings).toMatchObject({ aspect: "16:9", width: 3840, height: 2160 });
+
+  // Create a 9:16 branch from main — short-side 2160 should be preserved (2160x3840).
+  const shorts = await api("POST", path("/branches"), {
+    name: "Shorts",
+    from: cut.version,
+    expectedHead: cut.version,
+    expectedBranch: "main",
+    settings: { aspect: "9:16" },
+  });
+  expect(shorts.status).toBe(200);
+  expect(shorts.json.project).toMatchObject({
+    branch: "Shorts",
+    head: cut.version,
+    settings: { aspect: "9:16", width: 2160, height: 3840 },
+  });
+
+  // Update Shorts resolution to 1080x1920 via PATCH; main must stay 4K 16:9.
+  const shortsHd = await api("PATCH", path(), { settings: { aspect: "9:16", width: 1080, height: 1920 } });
+  expect(shortsHd.status).toBe(200);
+
+  // Switch back to main -> restores 4K 16:9.
+  const backMain = await api("POST", path("/branches"), { name: "main", expectedHead: cut.version, expectedBranch: "Shorts" });
+  expect(backMain.status).toBe(200);
+  expect(backMain.json.project).toMatchObject({
+    branch: "main",
+    head: cut.version,
+    settings: { aspect: "16:9", width: 3840, height: 2160 },
+  });
+
+  // Listing branches shows each branch's own format.
+  const listed = (await api("GET", path("/branches"))).json.branches;
+  expect(listed).toEqual([
+    expect.objectContaining({ name: "Shorts", head: cut.version, settings: expect.objectContaining({ aspect: "9:16", width: 1080, height: 1920 }) }),
+    expect.objectContaining({ name: "main", head: cut.version, settings: expect.objectContaining({ aspect: "16:9", width: 3840, height: 2160 }) }),
+  ]);
+
+  // Legacy row with NULL settings falls back cleanly when switched to.
+  workspace.ctx.db.prepare("UPDATE cut_branches SET settings = NULL WHERE project_id = ? AND name = 'Shorts'").run(project.id);
+  const legacySwitch = await api("POST", path("/branches"), { name: "Shorts", expectedHead: cut.version, expectedBranch: "main", settings: { aspect: "1:1" } });
+  expect(legacySwitch.status).toBe(200);
+  expect(legacySwitch.json.project.settings).toMatchObject({ aspect: "1:1", width: 2160, height: 2160 });
+
+  // Switching back to main still remembers 16:9 (3840x2160) and head stays independent.
+  workspace.ctx.repos.projects.update(project.id, { head: first.version });
+  const returnMain = await api("POST", path("/branches"), { name: "main", expectedHead: first.version, expectedBranch: "Shorts" });
+  expect(returnMain.status).toBe(200);
+  expect(returnMain.json.project).toMatchObject({
+    branch: "main",
+    head: cut.version,
+    settings: { aspect: "16:9", width: 3840, height: 2160 },
+  });
 });
 
 it("refuses a branch with no name, from a cut that moved on, from a version it doesn't have, or one taken or unknown", async () => {
