@@ -3,6 +3,7 @@ import type { MediaAsset, Note } from "@scarlet/timeline";
 import { clock, plural } from "../../lib/format";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { Icon } from "../../components/ui/primitives";
+import { usePlayerStore } from "../../stores/player";
 
 /** The edited video's place in the picker: the one choice that isn't a raw file. */
 export const THE_VIDEO = "";
@@ -64,6 +65,39 @@ export function NotesModeHeader({ picker, onBack }: { picker: React.ReactNode; o
       <span className="rotate-180 inline-flex"><Icon name="chevron" size={12} /></span>Back to the video<kbd>Esc</kbd>
     </button>
   </header>;
+}
+
+/**
+ * Notes mode's left column, in place of the chat: the notes on the file that's open, in time order. A press on one goes
+ * to its moment; its × takes it off. The chat and the edits column come back with the video.
+ */
+export function NotesList({ name, notes, onSeek, onRemove }: {
+  name: string;
+  notes: readonly Note[];
+  onSeek(time: number): void;
+  onRemove(note: Note): void;
+}) {
+  // The note the playhead last passed is lit, as the transcript lights its sentence.
+  const hereId = usePlayerStore(s => notes.findLast(n => n.time <= s.time + 0.05)?.id);
+  return <section className="notes-list" aria-label={`Notes on ${name}`}>
+    <header className="notes-list-head">
+      <Icon name="note" size={14} />
+      <h2><span>Notes on</span> <b title={name}>{name}</b></h2>
+      {notes.length > 0 && <span className="notes-list-count">{notes.length}</span>}
+    </header>
+    <p className="notes-list-about">Say or type what you notice as you watch. Nothing gets edited now: Scarlet reads these notes when you ask for an edit.</p>
+    {notes.length ? <ol className="notes-list-rows">
+      {notes.map(note => <li key={note.id} className={note.id === hereId ? "is-here" : undefined}>
+        <button type="button" className="notes-list-row" title={`Go to ${clock(note.time)}`} onClick={() => onSeek(note.time)}>
+          <span className="notes-list-time">{clock(note.time)}{note.end !== undefined && note.end > note.time ? `–${clock(note.end)}` : ""}</span>
+          <span className="notes-list-text">{note.text}</span>
+        </button>
+        <button type="button" className="notes-list-remove" aria-label={`Remove the note at ${clock(note.time)}`} title="Remove" onClick={() => onRemove(note)}>
+          <Icon name="x" size={11} />
+        </button>
+      </li>)}
+    </ol> : <p className="notes-list-empty">No notes on this file yet.</p>}
+  </section>;
 }
 
 /** How long the word that a note was saved stays over the picture. */

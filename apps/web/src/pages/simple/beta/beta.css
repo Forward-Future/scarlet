@@ -419,3 +419,31 @@
   text-underline-offset: 3px; text-decoration-color: rgb(255 255 255 / 35%); cursor: pointer; }
 @container (max-width: 640px) { .watch-monitor .note-saved-notice { bottom: 50px; } }
 @media (prefers-reduced-motion: reduce) { .note-saved-notice { transition: none; } }
+
+/* Notes mode is a mode of its own (the editor asked for it on 2026-11-29): the edits column steps aside, and the chat's
+   column holds the open file's notes instead of the conversation, which waits as it was for the way back. */
+[data-new-layout] :is(.review-rail, .simple-chat, .simple-pin)[hidden] { display: none !important; }
+[data-new-layout] .notes-list { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 14px 12px 12px; }
+[data-new-layout] .notes-list-head { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 6px; color: var(--color-fg); }
+[data-new-layout] .notes-list-head > svg { flex: none; }
+[data-new-layout] .notes-list-head h2 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+[data-new-layout] .notes-list-head h2 > span { color: var(--color-muted); font-weight: 500; }
+[data-new-layout] .notes-list-count { flex: none; margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 999px; background: rgb(255 255 255 / 8%);
+  font: 500 11px/17px var(--font-time); font-variant-numeric: tabular-nums; text-align: center; color: var(--color-muted); }
+[data-new-layout] .notes-list-about { flex: none; margin: 8px 6px 14px; font-size: 12.5px; line-height: 1.5; color: var(--color-dim); }
+[data-new-layout] .notes-list-rows { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+[data-new-layout] .notes-list-rows > li { position: relative; display: flex; align-items: flex-start; border-radius: 8px; }
+[data-new-layout] .notes-list-rows > li:is(:hover, :focus-within) { background: rgb(255 255 255 / 5%); }
+[data-new-layout] .notes-list-rows > li.is-here { background: rgb(255 255 255 / 8%); }
+[data-new-layout] .notes-list-row { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; padding: 8px 30px 8px 8px; border: 0; background: none;
+  color: var(--color-fg); font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+[data-new-layout] .notes-list-row:focus-visible { outline: 2px solid var(--color-muted); outline-offset: -2px; }
+[data-new-layout] .notes-list-time { flex: none; padding: 1px 6px; border-radius: 5px; background: rgb(255 255 255 / 7%); font: 500 11px/16px var(--font-time);
+  font-variant-numeric: tabular-nums; color: var(--color-muted); }
+[data-new-layout] .notes-list-text { min-width: 0; font-size: 13px; line-height: 1.5; color: #c8c8c8; overflow-wrap: anywhere; }
+[data-new-layout] .notes-list-rows > li.is-here .notes-list-text { color: var(--color-fg); }
+[data-new-layout] .notes-list-remove { position: absolute; top: 7px; right: 6px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0;
+  border-radius: 5px; background: none; color: var(--color-dim); opacity: 0; cursor: pointer; }
+[data-new-layout] .notes-list-rows > li:is(:hover, :focus-within) .notes-list-remove { opacity: 1; }
+[data-new-layout] .notes-list-remove:is(:hover, :focus-visible) { color: var(--color-fg); background: rgb(255 255 255 / 8%); }
+[data-new-layout] .notes-list-empty { margin: 4px 6px; font-size: 12.5px; color: var(--color-dim); }
