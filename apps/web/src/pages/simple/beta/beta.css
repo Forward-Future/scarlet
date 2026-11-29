@@ -351,7 +351,12 @@
 [data-new-layout] .review-sec.is-none,
 [data-new-layout] .review-sec.is-none b { color: var(--color-dim); }
 [data-new-layout] .review-sec:disabled { cursor: default; }
-[data-new-layout] .review-sec b { margin-left: auto; font-weight: 500; font-variant-numeric: tabular-nums; }
+[data-new-layout] .review-sec b {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 20px; margin-left: auto; margin-right: -5px; padding: 0 5px;
+  border-radius: 999px; overflow: hidden; font-weight: 500; line-height: 20px; font-variant-numeric: tabular-nums;
+}
+[data-new-layout] .review-sec-num { display: inline-block; }
 [data-new-layout] .review-sec svg { color: var(--color-dim); transition: transform .14s ease; }
 [data-new-layout] .review-sec[aria-expanded="true"] svg { transform: rotate(90deg); }
 [data-new-layout] .review-sec-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px 6px; }
@@ -360,6 +365,24 @@
 [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: background-color .3s ease; }
 /* When both Working and Done are open, cap Working's share so a long Done list can't shrink Working away and a long Working list can't crowd Done out. */
 [data-new-layout] .review-rail-foot > .review-sec-body:not([hidden]):has(~ .review-sec-body:not([hidden])) { flex: 0 0 auto; max-height: max(0px, calc(27.5vh - 44px)); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-new-layout] .review-sec-count.is-bumped { animation: review-count-pulse 720ms cubic-bezier(.22, 1, .36, 1) both; }
+  [data-new-layout] .review-sec-count.is-bumped::before {
+    content: attr(data-prev); position: absolute; inset: 0; display: grid; place-items: center;
+    color: var(--color-muted); pointer-events: none;
+    animation: review-count-out 360ms cubic-bezier(.22, 1, .36, 1) forwards;
+  }
+  [data-new-layout] .review-sec-count.is-bumped .review-sec-num {
+    animation: review-count-in 420ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+}
+@keyframes review-count-out { from { opacity: .85; transform: translateY(0); } to { opacity: 0; transform: translateY(-75%); } }
+@keyframes review-count-in { from { opacity: 0; transform: translateY(75%); } to { opacity: 1; transform: translateY(0); } }
+@keyframes review-count-pulse {
+  0% { color: var(--color-fg); background: rgb(255 255 255 / 0%); }
+  22% { color: var(--color-fg); background: rgb(255 255 255 / 14%); }
+  100% { background: rgb(255 255 255 / 0%); }
+}
 @media (prefers-reduced-motion: reduce) {
   [data-new-layout] .review-sec svg { transition: none; }
   [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: none; }
