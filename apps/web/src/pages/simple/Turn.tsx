@@ -646,11 +646,15 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         <TipButton className="unit-stop-edit" tip="Stop this edit" aria-label={request ? `Stop this edit: ${request.text}` : "Stop this edit"}
           aria-description="What it already changed stays, and the next request can start." onClick={stop}><Icon name="stop" size={13} /></TipButton></div>
       : pause ? <div className="unit-actions">{pause}</div> : undefined;
-    const requestControl = editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
+    // In the new layout a revision bubble at work keeps its Stop on the "Working on your edit" line under it, beside
+    // what it stops, with each request's own Stop when several run at once. There it is the word Stop (2026-11-29).
+    const stopOnRow = !!beta && !!revTarget && !!editActions && isWorking(task.state);
+    const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
     // stopped, waiting on the editor or its turn) and one under a row show them when the pointer rests on the heading (on
-    // the bubble in the new layout): under a row, the row and the line of what Scarlet is on say enough.
-    const quietMetrics = inside || !isWorking(task.state);
+    // the bubble in the new layout): under a row, the row and the line of what Scarlet is on say enough. So does a
+    // revision bubble in the new layout: "Scarlet is editing" under the timeline already says it works.
+    const quietMetrics = inside || (!!beta && !!revTarget) || !isWorking(task.state);
     const metrics = <RequestMetrics attempts={run.attempts} events={events} quiet={quietMetrics} />;
     const headingEnd = <>{metrics}{requestControl}</>;
     // The sentence Scarlet opened the request with is written once and stays: picked up after a pause or a restart,
@@ -669,7 +673,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         summary={target?.note ?? (isRevision && !ended && final?.state === "approved" && !told && !hasClosingReply ? (revisionVersion ? `Updated to v${revisionVersion}` : "Updated") : undefined)}
         listedAbove={(inside && !!nested.get(run.root)?.startsWith("call/")) || (isRevision && (told || hasClosingReply))} showing={showingIt} onOpen={proposing ? undefined : open}
         // Scarlet's other requests have no heading. Their menu stays with the active run's row.
-        actions={headed ? undefined : editActions} onStop={headed || editsProject ? undefined : stop} paused={paused}
+        actions={headed ? undefined : editActions} onStop={stopOnRow ? stop : headed || editsProject ? undefined : stop} paused={paused}
         held={task.state === "queued" ? actions.waitsOn?.(task) : undefined}
         // Only the thread's last run can be finished, and not while another request in it is under way. One about a
         // single cut or edit isn't held to being the last, as with Resume: a pass's thread takes a request for every

@@ -1,5 +1,4 @@
 import { isAddRequest, isRejectRequest, type Task, type ThreadEdit } from "@scarlet/shared";
-import { Icon } from "../../../components/ui/primitives";
 import { editKindWord } from "../../../lib/editKind";
 import { clock as clockLabel } from "../../../lib/format";
 import { letGo } from "../types";
@@ -58,19 +57,16 @@ export function fallbackRevisionTitle(
 
 /**
  * Compact single-line reply reference perched directly above a single-edit revision bubble (and queued
- * revision bubble) in the beta layout. Keeps every user message bubble visually identical while clearly
- * naming which edit is being revised and letting a click jump straight to it on the timeline.
+ * revision bubble) in the beta layout: just the edit's time and name. The whole line opens the edit, so it needs no
+ * reply arrow or chevron, and the version (v2, v3…) is in its tooltip and accessible name only (2026-11-29).
  */
 export function RevisionTargetHeader({ target }: { target: RevisionTargetInfo }) {
   const genericTitle = target.title === "This edit" || target.title === "Cut";
   const showAction = target.action === "Adding to do" || target.action === "Rejecting edit" || genericTitle;
   const content = <>
-    <Icon name="reply" size={11} />
     <span className={showAction ? "rev-target-action" : "rev-target-action sr-only"}>{target.action}</span>
     {target.time && <span className={target.needsReview ? "rev-target-time is-need" : "rev-target-time"}>{target.time}</span>}
     {!genericTitle && <span className="rev-target-title">{target.title}</span>}
-    {target.version && target.version > 1 ? <span className="rev-target-ver">v{target.version}</span> : null}
-    {target.onOpen && <span className="rev-target-go" aria-hidden="true"><Icon name="chevron" size={10} /></span>}
   </>;
   const fullLabel = `${target.action}${target.time ? ` at ${target.time}` : ""}: ${target.title}${target.version && target.version > 1 ? ` (v${target.version})` : ""}`;
   if (target.onOpen) {

@@ -1881,14 +1881,20 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(doneTarget.querySelector(".rev-target-action")?.textContent).toBe("Revising graphic");
     expect(doneTarget.querySelector(".rev-target-time")?.textContent).toBe("6:21");
     expect(doneTarget.querySelector(".rev-target-title")?.textContent).toBe("From separate tools to a long chain");
-    expect(doneTarget.querySelector(".rev-target-ver")?.textContent).toBe("v2");
+    // Just its time and name: the version is in its tooltip, and there is no reply arrow or chevron.
+    expect(doneTarget.querySelector(".rev-target-ver")).toBeNull();
+    expect(doneTarget.getAttribute("title")).toContain("(v2)");
+    expect(doneTarget.querySelector("svg")).toBeNull();
     expect(doneBubble.querySelector(":scope > p")?.textContent).toContain("Slow down the chain animation so each step lands with my words");
     expect(doneUnit.textContent).toContain("Slowed the graphic so each step enters on your spoken cue.");
 
     // Working revision shows v3 above the same user bubble right in the chat, while the middle rail still lists it under Working.
     const workingUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_working"]')!;
     expect(workingUnit.querySelector(".unit-msg > .rev-target .rev-target-action")?.textContent).toBe("Revising graphic");
-    expect(workingUnit.querySelector(".unit-msg > .rev-target .rev-target-ver")?.textContent).toBe("v3");
+    expect(workingUnit.querySelector(".unit-msg > .rev-target")?.getAttribute("title")).toContain("(v3)");
+    // Its Stop is the word Stop on the working line under it, not an icon under the bubble.
+    expect(workingUnit.querySelector(".unit-msg .unit-stop-edit")).toBeNull();
+    expect(workingUnit.querySelector(".req-now .run-stop")?.textContent).toBe("Stop");
     expect(workingUnit.querySelector(".unit-msg > .unit-bubble > p")?.textContent).toContain("Hold the final frame half a second longer");
     const workingRowTexts = [...container.querySelectorAll('.review-sec-body[aria-label="Working"] button.simple-edit')].map(el => el.textContent ?? "");
     expect(workingRowTexts.some(t => t.includes("From separate tools to a long chain"))).toBe(true);
