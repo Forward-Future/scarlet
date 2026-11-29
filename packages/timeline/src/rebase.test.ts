@@ -272,6 +272,39 @@ describe("changedSpots", () => {
     expect(changedSpots(before, { ...before, tracks: [{ ...track, clips: [overlay, base] }] })).toEqual([]);
   });
 
+  it("reports adding, changing, and removing a mask on a colour clip", () => {
+    const before = applyOps(take(), [
+      { op: "addTrack", track: { id: "v-card", name: "Card", kind: "video", clips: [] } },
+      {
+        op: "addClip",
+        trackId: "v-card",
+        clip: { id: "card", enabled: true, kind: "color", color: "#112233", opacity: 1, timelineIn: 2, timelineOut: 5 },
+      },
+    ]);
+    const maskA = { shape: "circle" as const, centerX: 0.5, centerY: 0.5, radius: 0.4, feather: 0, invert: false };
+    const maskB = { ...maskA, radius: 0.7, invert: true };
+
+    const added = applyOps(before, [{ op: "updateClip", clipId: "card", patch: { mask: maskA } }]);
+    const same = applyOps(added, [{ op: "updateClip", clipId: "card", patch: { mask: { ...maskA } } }]);
+    const changed = applyOps(added, [{ op: "updateClip", clipId: "card", patch: { mask: maskB } }]);
+    const removed = applyOps(changed, [{ op: "updateClip", clipId: "card", patch: { mask: null } }]);
+
+    const range = { start: 2, end: 5 };
+    for (const [a, b] of [[before, added], [added, changed], [changed, removed]] as const) {
+      const spots = changedSpots(a, b);
+      expect(spots).toHaveLength(1);
+      expect(spots[0]!.before).toEqual(range);
+      expect(spots[0]!.after).toEqual(range);
+      const diff = diffTimelines(a, b);
+      expect(diff.ranges).toEqual([range]);
+      expect(diff.beforeRanges).toEqual([range]);
+    }
+    expect(changedSpots(added, same)).toEqual([]);
+    const sameDiff = diffTimelines(added, same);
+    expect(sameDiff.ranges).toEqual([]);
+    expect(sameDiff.beforeRanges).toEqual([]);
+  });
+
   it("reports nothing for identical content", () => {
     expect(changedSpots(take(), take())).toHaveLength(0);
   });
