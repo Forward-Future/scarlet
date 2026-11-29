@@ -31,6 +31,8 @@ const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 200;
 const MAX_CHUNK_RETRIES = 3;
+// How long a stopped upload waits for YouTube to say whether its last chunk made the video.
+const FINAL_CHECK_MS = 5000;
 
 interface ActiveUpload {
   job: YouTubeUploadJob;
@@ -347,7 +349,8 @@ async function runPublishPipeline(
   signal: AbortSignal,
 ): Promise<void> {
   const update = (patch: Partial<YouTubeUploadJob>) => {
-    if (entry.job.phase === "cancelled") return;
+    // A video YouTube has made is on the channel, however the upload was stopped: it ends done, with its link.
+    if (entry.job.phase === "done" || (entry.job.phase === "cancelled" && patch.phase !== "done")) return;
     entry.job = { ...entry.job, ...patch };
     emitUpload(ctx, entry.job);
   };
@@ -375,13 +378,45 @@ async function runPublishPipeline(
     const uploadStarted = Date.now();
     update({ phase: "uploading", progress: 0, bytesUploaded: 0, bytesTotal: info.size });
 
-    const { videoId } = await uploadVideoResumable(ctx, {
+    // Marked done the moment YouTube names the video, before anything else can stop the upload.
+    const finish = (videoId: string) => {
+      const studioUrl = `https://studio.youtube.com/video/${encodeURIComponent(videoId)}/edit`;
+      const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      update({
+        phase: "done",
+        progress: 1,
+        bytesUploaded: info.size,
+        bytesTotal: info.size,
+        videoId,
+        studioUrl,
+        watchUrl,
+        finishedAt: now(),
+      });
+      ctx.log(`[youtube] upload complete id=${entry.job.id} visibility=${req.visibility}${entry.job.reusedRender ? " reusedRender=true" : ""} size_mb=${Math.round(info.size / 1024 / 1024)} upload=${humanDuration(Date.now() - uploadStarted)} total=${humanDuration(Date.now() - started)}${retries ? ` retries=${retries}` : ""}`);
+      recordYouTubeUploadFinished(ctx, { state: "done", visibility: req.visibility, reusedRender: !!entry.job.reusedRender });
+      logActivity(ctx, {
+        projectId: entry.job.projectId,
+        actor: actorFor(user),
+        type: "youtube.published",
+        summary: `Uploaded to YouTube (${req.visibility})`,
+        data: {
+          version: entry.job.version,
+          videoId,
+          visibility: req.visibility,
+          studioUrl,
+          ...(entry.job.reusedRender && { reusedRender: true }),
+        },
+      });
+    };
+
+    await uploadVideoResumable(ctx, {
       filePath: videoFile,
       fileSize: info.size,
       title: req.title,
       description: req.description,
       visibility: req.visibility,
       signal,
+      onVideo: finish,
       onRetry: () => { retries++; },
       onProgress: (uploaded, total) => {
         const t = Date.now();
@@ -395,36 +430,8 @@ async function runPublishPipeline(
         });
       },
     });
-    signal.throwIfAborted();
-
-    const studioUrl = `https://studio.youtube.com/video/${encodeURIComponent(videoId)}/edit`;
-    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
-    update({
-      phase: "done",
-      progress: 1,
-      bytesUploaded: info.size,
-      bytesTotal: info.size,
-      videoId,
-      studioUrl,
-      watchUrl,
-      finishedAt: now(),
-    });
-    ctx.log(`[youtube] upload complete id=${entry.job.id} visibility=${req.visibility}${entry.job.reusedRender ? " reusedRender=true" : ""} size_mb=${Math.round(info.size / 1024 / 1024)} upload=${humanDuration(Date.now() - uploadStarted)} total=${humanDuration(Date.now() - started)}${retries ? ` retries=${retries}` : ""}`);
-    recordYouTubeUploadFinished(ctx, { state: "done", visibility: req.visibility, reusedRender: !!entry.job.reusedRender });
-    logActivity(ctx, {
-      projectId: entry.job.projectId,
-      actor: actorFor(user),
-      type: "youtube.published",
-      summary: `Uploaded to YouTube (${req.visibility})`,
-      data: {
-        version: entry.job.version,
-        videoId,
-        visibility: req.visibility,
-        studioUrl,
-        ...(entry.job.reusedRender && { reusedRender: true }),
-      },
-    });
   } catch (err) {
+    if (entry.job.phase === "done") return;
     if (signal.aborted || entry.job.phase === "cancelled" || (err instanceof Error && err.name === "AbortError")) {
       if (entry.job.phase !== "cancelled") {
         // The editor's own cancel logs itself; this is the project closing or Scarlet quitting.
@@ -469,10 +476,17 @@ async function uploadVideoResumable(
     visibility: YouTubePublishRequest["visibility"];
     signal: AbortSignal;
     onProgress: (uploaded: number, total: number) => void;
+    /** YouTube has made the video. Called before the file closes, so nothing in between can stop the upload. */
+    onVideo: (videoId: string) => void;
     /** A chunk that is sent again after a dropped connection or a server error. */
     onRetry?: () => void;
   },
 ): Promise<{ videoId: string }> {
+  const made = (videoId: string) => {
+    opts.onProgress(opts.fileSize, opts.fileSize);
+    opts.onVideo(videoId);
+    return { videoId };
+  };
   const uploadBase = (ctx.options.youtube?.uploadBaseUrl ?? DEFAULT_UPLOAD_BASE).replace(/\/+$/, "");
   const initUrl = `${uploadBase}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`;
   const metadata = JSON.stringify({
@@ -533,6 +547,10 @@ async function uploadVideoResumable(
   const fh = await open(opts.filePath, "r");
   const buffer = Buffer.allocUnsafe(Math.min(chunkBytes, opts.fileSize));
   let offset = 0;
+  // Replies in a row that took none of the chunk sent.
+  let stalls = 0;
+  // The last chunk has gone out, whole or in part: YouTube may make the video however the upload is stopped now.
+  let finalSent = false;
 
   try {
     while (offset < opts.fileSize) {
@@ -547,6 +565,7 @@ async function uploadVideoResumable(
       let putRes: Response | undefined;
       for (let retry = 0; retry <= MAX_CHUNK_RETRIES; retry++) {
         opts.signal.throwIfAborted();
+        if (endByte === opts.fileSize - 1) finalSent = true;
         try {
           putRes = await fetchImpl(ctx)(sessionUri, {
             method: "PUT",
@@ -564,10 +583,7 @@ async function uploadVideoResumable(
             opts.onRetry?.();
             await sleepWithSignal(400 * (retry + 1), opts.signal);
             const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
-            if (typeof resumed === "object" && resumed) {
-              opts.onProgress(opts.fileSize, opts.fileSize);
-              return resumed;
-            }
+            if (typeof resumed === "object" && resumed) return made(resumed.videoId);
             if (resumed !== null && resumed > offset) {
               offset = resumed;
               putRes = undefined;
@@ -582,10 +598,7 @@ async function uploadVideoResumable(
           opts.onRetry?.();
           await sleepWithSignal(400 * (retry + 1), opts.signal);
           const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
-          if (typeof resumed === "object" && resumed) {
-            opts.onProgress(opts.fileSize, opts.fileSize);
-            return resumed;
-          }
+          if (typeof resumed === "object" && resumed) return made(resumed.videoId);
           if (resumed !== null && resumed > offset) {
             offset = resumed;
             putRes = undefined;
@@ -603,8 +616,14 @@ async function uploadVideoResumable(
       }
 
       if (putRes.status === 308) {
-        const committed = parseCommittedOffset(putRes.headers.get("range"));
-        offset = committed !== null ? Math.min(opts.fileSize, committed) : offset + bytesRead;
+        // No Range means YouTube holds none of the file yet, so it starts again from the first byte.
+        const committed = Math.min(opts.fileSize, parseCommittedOffset(putRes.headers.get("range")) ?? 0);
+        stalls = committed > offset ? 0 : stalls + 1;
+        if (stalls > MAX_CHUNK_RETRIES) {
+          throw new HttpError(502, "youtube_upload_failed", "YouTube couldn’t complete the upload. Try again.");
+        }
+        if (stalls) opts.onRetry?.();
+        offset = committed;
         opts.onProgress(offset, opts.fileSize);
         continue;
       }
@@ -614,8 +633,7 @@ async function uploadVideoResumable(
         if (!json.id) {
           throw new HttpError(502, "youtube_missing_video_id", "YouTube finished the upload, but didn’t return a video ID.");
         }
-        opts.onProgress(opts.fileSize, opts.fileSize);
-        return { videoId: json.id };
+        return made(json.id);
       }
 
       const parsed = await parseGoogleError(putRes);
@@ -623,6 +641,13 @@ async function uploadVideoResumable(
       const mapped = mapYouTubeApiError(putRes.status, parsed);
       throw new HttpError(putRes.status >= 400 && putRes.status < 600 ? putRes.status : 502, mapped.code, mapped.message);
     }
+  } catch (err) {
+    // Stopped once the last chunk went out: the session says whether YouTube made the video, on a signal of its own.
+    if (opts.signal.aborted && finalSent) {
+      const found = await queryUploadOffset(ctx, sessionUri, opts.fileSize, AbortSignal.timeout(FINAL_CHECK_MS));
+      if (found && typeof found === "object") return made(found.videoId);
+    }
+    throw err;
   } finally {
     await fh.close();
   }

@@ -162,6 +162,15 @@ it("says on the picture that it is taking a step back from the press, then that 
   expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "keep all", name: "2 edits" });
 });
 
+it("names Keep all by the count its button showed, when a row holds several edits", async () => {
+  // One stretch of B-roll in three shots is one safe edit: the button said "Keep 1 safe edit", so ⌘Z says 1 edit.
+  recordUndo({ kind: "keepAll", word: "Keep all", projectId: "prj", count: 1,
+    parts: [{ threadId: "thr", refs: [{ changeId: "chg", spot: 0 }, { changeId: "chg", spot: 1 }, { changeId: "chg", spot: 2 }] }] });
+  await undoLast("prj", { changes: [], tasks: [] }, vi.fn(async () => {}));
+  expect(useUndoStore.getState().notice).toMatchObject({ word: "keep all", name: "1 edit" });
+  expect(api.unkeepEdits).toHaveBeenCalledOnce();
+});
+
 it("takes back a Reject still on its way when ⌘Z is pressed before it is in, never the step before it", async () => {
   recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
   const revert = vi.fn(async () => {});

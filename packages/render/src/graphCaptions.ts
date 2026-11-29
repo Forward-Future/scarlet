@@ -106,7 +106,8 @@ export async function buildCaptionDrawtexts(opts: CaptionDrawOptions): Promise<s
         const weightStyle = style.fontWeight && style.fontWeight !== "normal"
           ? `:style=${style.fontWeight === "semibold" ? "SemiBold" : style.fontWeight.charAt(0).toUpperCase() + style.fontWeight.slice(1)}`
           : "";
-        o.push(`font='${family}${weightStyle}'`);
+        // Escaped for drawtext's own parser too: a weight is named after a `:`.
+        o.push(`font=${escapeFilterPath(family + weightStyle)}`);
         warn(`no font file found for "${style.fontFamily}"; relying on fontconfig`);
       }
       o.push(`textfile=${escapeFilterPath(textFile)}`, "expansion=none");

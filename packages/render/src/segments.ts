@@ -14,7 +14,8 @@ import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
-import { renderProgramAudio } from "./programAudio.js";
+import { masterSoundEffects } from "./masterSound.js";
+import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import {
   CAPTION_RENDER_REVISION,
@@ -24,6 +25,7 @@ import {
   RENDER_REVISION,
   SMOOTH_TRANSFORM_REVISION,
   TRANSITION_RENDER_REVISION,
+  captionFonts,
   deliveryPicture,
   lutFileStamps,
   segmentInfo,
@@ -118,16 +120,28 @@ export interface CachedRenderResult {
   warnings: string[];
 }
 
-async function writeSegment(project: Project, timeline: Timeline, segment: SegmentInfo, opts: RenderOptions): Promise<string[]> {
+interface SegmentWrite {
+  warnings: string[];
+  /** FFmpeg's text drew the captions Chrome was to draw, and the section was kept in its drawtext place. */
+  drawtext?: true;
+}
+
+/** Captions FFmpeg's text drew when Chrome couldn't are kept as a drawtext render, so Chrome draws them next time. */
+function keepAsDrawtext(segment: SegmentInfo): void {
+  if (segment.drawtext) Object.assign(segment, segment.drawtext);
+}
+
+async function writeSegment(project: Project, timeline: Timeline, segment: SegmentInfo, opts: RenderOptions): Promise<SegmentWrite> {
   // A long export plans all its segments up front. Playback may have filled this one since then.
   if (await fileHasContent(segment.file)) {
     segment.cached = true;
-    return [];
+    return { warnings: [] };
   }
   return withStagedFile(segment.file, "part.mp4", async temp => {
     const result = await renderRange(project, timeline, segment.range, temp, { ...opts, cacheIntermediate: true });
-    await publishSegment(temp, segment.file);
-    return result.warnings;
+    const drawtext = result.captionFallback ? segment.drawtext : undefined;
+    await publishSegment(temp, drawtext?.file ?? segment.file);
+    return { warnings: result.warnings, ...(drawtext && { drawtext: true as const }) };
   });
 }
 
@@ -174,7 +188,10 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
     const result = await renderRange(project, part!, range, temps[0]!, {
       ...opts, cacheIntermediate: true, onProgress: undefined, splits: segments.map((segment, k) => ({ range: segment.range, output: temps[k]! })),
     });
-    for (const [k, segment] of segments.entries()) await publishSegment(temps[k]!, segment.file);
+    for (const [k, segment] of segments.entries()) {
+      if (result.captionFallback) keepAsDrawtext(segment);
+      await publishSegment(temps[k]!, segment.file);
+    }
     return result.warnings;
   } finally {
     await Promise.all(temps.map(temp => fs.rm(temp, { force: true })));
@@ -184,7 +201,7 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
 interface SegmentJob {
   controller: AbortController;
   progress: Set<(fraction: number) => void>;
-  result: Promise<string[]>;
+  result: Promise<SegmentWrite>;
 }
 
 const writingSegments = new Map<string, SegmentJob>();
@@ -212,12 +229,13 @@ async function fillSegment(project: Project, timeline: Timeline, segment: Segmen
   job.progress.add(report);
   let abort: (() => void) | undefined;
   try {
-    if (!signal) return await job.result;
-    const cancelled = new Promise<never>((_, reject) => {
+    const cancelled = signal && new Promise<never>((_, reject) => {
       abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
     });
-    return await Promise.race([job.result, cancelled]);
+    const written = await (cancelled ? Promise.race([job.result, cancelled]) : job.result);
+    if (written.drawtext) keepAsDrawtext(segment);
+    return written.warnings;
   } finally {
     if (abort) signal?.removeEventListener("abort", abort);
     job.progress.delete(report);
@@ -254,16 +272,22 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const transitions = planTransitions(timeline, media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [range]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots);
+  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
-  warnings.push(...await fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }));
+  // With sound effects on the whole mix, the section's sound is mixed as the whole video has it there (`renderSectionSound`).
+  const [written, sound] = await Promise.all([
+    fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }),
+    renderSectionSound(project, timeline, range, cacheDir, opts),
+  ]);
+  warnings.push(...written);
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
-  const remux = playbackRemuxFile(seg.file, samples);
+  // `seg.file` is where the section was kept: its drawtext place when FFmpeg's text drew captions Chrome was to draw.
+  const remux = playbackRemuxFile(seg.file, samples, sound);
   // The same section of footage at a new place on the timeline (every one after a cut) is the same bytes: they
   // are made once beside the section and handed out from there.
   if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return { warnings };
   await withStagedFile(remux, "part.mp4", async staged => {
-    await remuxForPlayback(seg.file, samples, staged, opts);
+    await remuxForPlayback(seg.file, samples, staged, opts, sound);
     // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.
     const kept = await publishSegment(staged, remux).then(() => true, (error: Error) => {
       logRender(`[render] playback copy of ${path.basename(seg.file)} not kept: ${error.message.split("\n")[0]}`);
@@ -273,27 +297,31 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
     // Cleared the moment it was kept: made again for this render alone.
     await placeFile(remux, output).catch(async () => {
       await fs.rm(output, { force: true });
-      await remuxForPlayback(seg.file, samples, output, opts);
+      await remuxForPlayback(seg.file, samples, output, opts, sound);
     });
   });
   return { warnings };
 }
 
 /**
- * Where a cached section's playback copy is kept: beside the section, named by the section and the samples it is cut
- * to, which is all its bytes depend on. Change the name if `remuxForPlayback`'s arguments change.
+ * Where a cached section's playback copy is kept: beside the section, named by the section, the samples it is cut
+ * to and the section's own sound when it has one (`renderSectionSound`, named by what it is mixed from), which is
+ * all its bytes depend on. Change the name if `remuxForPlayback`'s arguments change.
  */
-export function playbackRemuxFile(sectionFile: string, samples: number): string {
-  return `${sectionFile}.flac-${samples}.mp4`;
+export function playbackRemuxFile(sectionFile: string, samples: number, sound?: string): string {
+  return sound ? `${sectionFile}.flac-${samples}.${path.basename(sound, path.extname(sound))}.mp4` : `${sectionFile}.flac-${samples}.mp4`;
 }
 
 /**
- * Copy the section's picture and package its sound as FLAC, cut to `samples`, in fragmented MP4.
+ * Copy the section's picture and package its sound as FLAC, cut to `samples`, in fragmented MP4: the section's own
+ * sound, or `sound` in its place when the whole mix has effects that hear past the section.
  * Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
  * appending the next fragment neither drops nor repeats audio at the join.
  */
-async function remuxForPlayback(sectionFile: string, samples: number, output: string, opts: Pick<RenderOptions, "ffmpegPath" | "signal">): Promise<void> {
-  await runFfmpeg(["-y", "-i", sectionFile, "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
+async function remuxForPlayback(sectionFile: string, samples: number, output: string, opts: Pick<RenderOptions, "ffmpegPath" | "signal">,
+  sound?: string): Promise<void> {
+  await runFfmpeg(["-y", "-i", sectionFile, ...(sound ? ["-i", sound, "-map", "0:v:0", "-map", "1:a:0"] : []),
+    "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
     "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
     "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", output],
     { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
@@ -375,7 +403,8 @@ export async function renderFullCached(
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);
-  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots));
+  const fonts = captionFonts(opts);
+  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots, fonts));
   for (let i = 0; i < segments.length; i += 32) {
     await Promise.all(segments.slice(i, i + 32).map(async seg => { seg.cached = await fileHasContent(seg.file); }));
   }
@@ -435,7 +464,8 @@ export async function renderFullCached(
     }
   });
   let sound: string | undefined;
-  const mixProgramAudio = pictureOnly || segments.length > 1;
+  // So is a preview with sound effects on the whole mix: its loudness is the whole video's (`resolveLoudness`).
+  const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0;
   // FFmpeg normally runs its video and audio encoders together. Keep one independent
   // sound worker alongside picture, draining both before a cancellation returns.
   // Multi-segment previews also mix one continuous AAC program so per-section AAC

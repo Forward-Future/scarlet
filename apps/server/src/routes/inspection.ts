@@ -116,7 +116,8 @@ export function inspectionRoutes(ctx: Ctx) {
         return { plan, file, origin: 0, local: plan.range, sourceWidth: media.width, fps: media.fps || project.settings.fps, media };
       }
       const range = snapRange(plan.range, project.settings.fps);
-      const render = ctx.renders.request({ projectId: project.id, version: plan.id, range, kind: "segment", quality: "preview" });
+      const render = await ctx.renders.withSources(project.id, plan.id, () =>
+        ctx.renders.request({ projectId: project.id, version: plan.id, range, kind: "segment", quality: "preview" }));
       if (render.state !== "done" || !render.path) {
         renderIds.push(render.id);
         return;

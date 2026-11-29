@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  captionFaces,
+  captionFontStamps,
+  captionFonts,
+  captionRendererKind,
   DELIVERY_AUDIO_REVISION,
+  hasVisibleCaptions,
   lutFileStamps,
+  masterSoundEffects,
   mediaFilePath,
   MissingFilterError,
   missingTextFilterMessage,
@@ -13,6 +20,7 @@ import {
   segmentKey,
   snapRange,
   usesRevisedProxyClock,
+  type CaptionFace,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
@@ -254,6 +262,57 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, proj
   return rememberLast(entry.windows, key, { timeline: { ...entry.timeline, tracks }, sourceIds }, 4);
 }
 
+/**
+ * Source files looked up off the event loop just before the keys that name renders by them (`statSourceFiles`). A file
+ * a key needs that isn't here is looked up on the spot.
+ */
+export type SourceStats = ReadonlyMap<string, Stats | undefined>;
+
+/** Undefined: missing or unreadable. */
+function statNow(file: string): Stats | undefined {
+  try { return statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
+}
+
+/** A linked file on a drive that's asleep, or on a share that has gone, takes seconds to answer: this doesn't hold the engine meanwhile. */
+export async function statSourceFiles(files: Iterable<string>): Promise<Map<string, Stats | undefined>> {
+  return new Map(await Promise.all([...new Set(files)].map(async file => [file, await stat(file).catch(() => undefined)] as const)));
+}
+
+const captionFacesSeen = new WeakMap<Timeline, Map<string, CaptionFace[]>>();
+
+/** The faces a timeline's visible captions ask for in `range` (`captionFaces`), worked out once per immutable timeline. */
+function captionFacesOf(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
+  const key = JSON.stringify([range, settings.fps, settings.sampleRate]);
+  let seen = captionFacesSeen.get(timeline);
+  const known = seen?.get(key);
+  if (known) return known;
+  const faces = captionFaces(timeline, range, settings);
+  if (!seen) captionFacesSeen.set(timeline, seen = new Map());
+  rememberLast(seen, key, faces, 4);
+  return faces;
+}
+
+/**
+ * Who draws the captions in `range` and the font files they're drawn in, found as the render finds them
+ * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached. Undefined without
+ * visible captions, so the keys of every other video stay as they were.
+ */
+function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
+  const { fps, sampleRate } = project.settings;
+  if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
+  const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
+  const fonts = captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
+  return { renderer, fonts: captionFontStamps(captionFacesOf(timeline, range, project.settings), renderer, fonts) };
+}
+
+/**
+ * Whether the whole mix has sound effects: a playback section's sound is then mixed from the sound before and after
+ * it, and a loudness from the whole video's (`renderSectionSound`), so it is rendered and keyed from the whole timeline.
+ */
+export function hearsWholeTimeline(entry: Pick<RenderVersion, "timeline">): boolean {
+  return masterSoundEffects(entry.timeline).length > 0;
+}
+
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
@@ -262,10 +321,11 @@ export function computeRenderContentKey(
   output: Pick<Render, "height" | "hwaccel"> = renderOutputFormat(ctx, project, input),
   mode?: "local" | "export",
   legacyTransitions = false,
+  sources?: SourceStats,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions);
+      output, "export", legacyTransitions, sources);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + assemblyRevision(input);
   }
   const full = input.kind === "full" && input.range === null;
@@ -276,14 +336,21 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings.height, input),
     encoder: output?.hwaccel ?? settings.hwaccel };
-  const { timeline, sourceIds } = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
+  const window = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
+  // A range whose sound is mixed from the whole timeline (`hearsWholeTimeline`) is keyed by all of it: an edit
+  // elsewhere can change the sound before it or the loudness of the whole video.
+  const { timeline, sourceIds } = full || !hearsWholeTimeline(entry) ? window : entry;
+  const captions = captionInputs(ctx, project, window.timeline, range);
+  // The section content as that renderer draws it.
+  const drawn = captions ? { ...format, captionRenderer: captions.renderer } : format;
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const luts = entry.hasLut ? lutFileStamps(timeline, root, ctx.paths.lutRoots) : [];
+  const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
-    let file;
-    try { file = statSync(mediaFilePath(root, asset), { throwIfNoEntry: false }); } catch { /* Record unavailable inputs. */ }
+    // Unavailable inputs are recorded.
+    const path = mediaFilePath(root, asset);
+    const file = sources?.has(path) ? sources.get(path) : statNow(path);
     const stamp = asset.fingerprintStamp;
     if (!asset.hash || !file?.isFile() || (stamp && !sameStamp(file, stamp))) local = true;
     return [asset.id, asset.hash ?? null, asset.path, file?.size, file?.mtimeMs, file?.ctimeMs];
@@ -296,13 +363,17 @@ export function computeRenderContentKey(
   if (full) {
     // The source files and their mutable catalog rows need checking on every use. The
     // immutable version's track serialization and digest can be reused after that check.
-    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions])).digest("hex");
+    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, captions ?? null])).digest("hex");
     const previous = entry.fullKeys.get(signature);
     if (previous) return previous;
-    const content = segmentKey(local ? originals : project, timeline, range, format, undefined, legacyTransitions);
+    const content = segmentKey(local ? originals : project, timeline, range, drawn, undefined, legacyTransitions);
     const material: unknown[] = ["full-program-v1", project.id, input.quality, content, local ? stamps : files, timeline.tracks];
     material.push(pictureInputs);
     if (local) material.push(input.version, luts);
+    if (captions) material.push(captions);
+    // A loudness on the whole mix became one gain measured over the whole video: the program mixed with it as it was,
+    // changing over the video, isn't reused (`resolveLoudness`).
+    if (masterSoundEffects(timeline).some(effect => effect.type === "loudnorm")) material.push({ programAudio: 2 });
     const prefix = local ? "local-v1-" : "full-v1-";
     const assembly = mode === "export" ? "" : assemblyRevision(input);
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();
@@ -310,6 +381,7 @@ export function computeRenderContentKey(
   }
   // Playback of a newly imported recording can overlap its background hash. The source
   // path and physical stamp identify its bytes both before and after that hash arrives.
-  const content = segmentKey(originals, timeline, range, format, undefined, legacyTransitions);
-  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs])) + assemblyRevision(input) + clockSuffix();
+  const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
+  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : [])])) +
+    assemblyRevision(input) + clockSuffix();
 }

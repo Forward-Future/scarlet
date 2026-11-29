@@ -102,6 +102,8 @@ export interface RenderResult {
   /** Full ffmpeg argv (after the binary) for logging. */
   args: string[];
   elapsedMs: number;
+  /** Chrome was to draw the captions and couldn't, so FFmpeg's text drew them. */
+  captionFallback?: true;
 }
 
 /** Canvas size for a quality level: previews keep aspect and cap the height. */
@@ -272,5 +274,6 @@ export async function renderRange(
     warnings: [...graph.warnings, ...notes],
     args,
     elapsedMs: Date.now() - started,
+    ...(graph.captionFallback && { captionFallback: true as const }),
   };
 }

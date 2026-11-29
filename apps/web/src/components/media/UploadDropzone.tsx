@@ -39,8 +39,11 @@ export function UploadList({ items, onDismiss }: { items: UploadItem[]; onDismis
 }
 
 /** Highlight the drop target and add files dropped anywhere inside it. */
-export function Dropzone({ onFiles, onPaths, children, className = "", label = "Drop media here", notice, hint }: { onFiles: (files: FileList) => void; onPaths: (paths: string[]) => void; children: ReactNode; className?: string; label?: string; notice?: string; hint?: string }) {
-  const { over, dropProps } = useFileDropTarget(onPaths, onFiles, { ignoreChildLeave: true });
+export function Dropzone({ onFiles, onPaths, children, className = "", label = "Drop media here", notice, hint, lit }: { onFiles: (files: FileList) => void; onPaths: (paths: string[]) => void; children: ReactNode; className?: string; label?: string; notice?: string; hint?: string;
+  /** Files held over a place that hands its drops to this zone light it as if they were over it. */
+  lit?: boolean }) {
+  const { over: overHere, dropProps } = useFileDropTarget(onPaths, onFiles, { ignoreChildLeave: true });
+  const over = overHere || !!lit;
   const dragActive = useFileDragActive();
   const showHint = !!hint && dragActive && !over && !document.querySelector("dialog[open]");
   return (

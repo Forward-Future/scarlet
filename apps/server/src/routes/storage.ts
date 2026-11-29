@@ -3,7 +3,7 @@ import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { clearSegments, segmentFiles, storageProjects, validateSelection } from "../services/storage.js";
+import { clearSegments, missingSource, segmentFiles, storageProjects, validateSelection } from "../services/storage.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
 import { jsonBody } from "./util.js";
 
@@ -25,8 +25,10 @@ export function storageRoutes(ctx: Ctx) {
     if (kind === "trash") await removeTrashed(ctx, projects);
     else {
       // What to delete is decided with the selection checked; the files go after, so the engine isn't held up meanwhile.
+      // Whether the recordings are all there is asked first, for the same reason.
+      const missing = await Promise.all(projects.map(p => missingSource(ctx, p.id)));
       const files = ctx.db.transaction(() => {
-        for (const p of projects) validateSelection(ctx, p);
+        projects.forEach((p, i) => validateSelection(ctx, p, missing[i]));
         return projects.map(p => segmentFiles(ctx, p.id));
       }, "immediate")();
       await Promise.all(projects.map((p, i) => clearSegments(ctx, p.id, files[i])));

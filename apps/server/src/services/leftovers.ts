@@ -75,7 +75,8 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     } catch { /* The project has no caches. */ }
     // An export or a full preview cut off while its parts were joined: a whole video under a name nothing uses again.
     sweep(ctx.paths.renders(id), name => name.endsWith(".assembly.mp4"));
-    sweep(ctx.paths.segments(id), name => /\.part\.(mp4|m4a)$/.test(name));
+    // A section, a mix, or a loudness measurement (`.part.json`) cut off while it was written.
+    sweep(ctx.paths.segments(id), name => /\.part\.(mp4|m4a|json)$/.test(name));
     sweep(ctx.paths.waveforms(id), name => name.endsWith(".part") || /^speakers-.*\.tmp$/.test(name) || /\.(?:screen-text|faces)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
   }
   if (removed) ctx.log(`[storage] removed ${removed} leftover working ${removed === 1 ? "file" : "files"} from an earlier session`);

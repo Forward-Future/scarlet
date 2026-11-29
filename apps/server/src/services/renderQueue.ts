@@ -16,6 +16,7 @@ import { quietProgress } from "./progressSave.js";
 import {
   assemblyRevision,
   computeRenderContentKey,
+  hearsWholeTimeline,
   isVideoExport,
   playbackCoverage,
   renderFailure,
@@ -24,12 +25,14 @@ import {
   renderVersionSections,
   resolveRenderVersion,
   sameQueuedSource,
+  statSourceFiles,
   windowRenderVersion,
   workerAlive,
   workerPid,
   type RenderFormat,
   type RenderInput,
   type RenderVersion,
+  type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
 
@@ -47,6 +50,8 @@ export class RenderQueue {
   private readonly owners = new Map<string, Map<string, "viewer" | "preparation">>();
   private readonly backgroundCaches = new Set<string>();
   private readonly versions = new Map<string, RenderVersion>();
+  /** The source files looked up for the keys being worked out now (`withSources`). */
+  private sources?: SourceStats;
 
   constructor(private readonly ctx: Ctx) {
     ctx.shutdown.addEventListener("abort", () => {
@@ -172,12 +177,49 @@ export class RenderQueue {
     if (!header) return null;
     const entry = this.version(header, input.version);
     if (entry.hasTransitions) return this.ctx.repos.projects.get(input.projectId);
-    const { sourceIds } = windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
+    // A section's sound mixed from the whole timeline reads all of the timeline's sources (`hearsWholeTimeline`).
+    const { sourceIds } = hearsWholeTimeline(entry) ? entry
+      : windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
     return { ...header, media: this.ctx.repos.projects.assets(header.id, sourceIds) };
   }
 
   private renderContentKey(project: Project, input: RenderInput, output?: Pick<Render, "height" | "hwaccel">, mode?: "local" | "export", legacyTransitions = false): string | undefined {
-    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions);
+    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources);
+  }
+
+  /**
+   * The files a version's renders read when one of them is linked in place: on a drive that's asleep, or a share that
+   * has gone, it takes seconds to answer, so they're looked up off the event loop (`statSourceFiles`). Undefined when
+   * they're all in the project's own folder, which the engine reads on the spot as it does its database.
+   */
+  private linkedSourceFiles(projectId: string, version: string): string[] | undefined {
+    try {
+      const header = this.ctx.repos.projects.header(projectId);
+      if (!header) return undefined;
+      const assets = this.ctx.repos.projects.assets(projectId, this.version(header, version).sourceIds);
+      if (!assets.some(isLinkedMedia)) return undefined;
+      const root = this.ctx.paths.media(projectId);
+      return assets.map(asset => mediaFilePath(root, asset));
+    } catch {
+      // An unknown version fails where it's asked for.
+      return undefined;
+    }
+  }
+
+  private withStats<T>(stats: SourceStats | undefined, fn: () => T): T {
+    const outer = this.sources;
+    if (stats) this.sources = outer ? new Map([...outer, ...stats]) : stats;
+    try { return fn(); } finally { this.sources = outer; }
+  }
+
+  /**
+   * Runs `fn` (synchronous) with the version's linked source files looked up just before, off the event loop: looked
+   * up while a key is worked out, one on a sleeping drive would hold the whole engine. `fn` runs straight after the
+   * lookup, so no key is named by an older one.
+   */
+  async withSources<T>(projectId: string, version: string, fn: () => T): Promise<T> {
+    const files = this.linkedSourceFiles(projectId, version);
+    return this.withStats(files && await statSourceFiles(files), fn);
   }
 
   inspectionKey(project: Project, version: string) {
@@ -490,39 +532,53 @@ export class RenderQueue {
     let project: Project | undefined;
     let encoding: RenderEncoding | void = undefined;
     try {
-      const current = this.projectFor(render);
-      if (!current) throw new Error("project not found");
-      project = { ...current, settings: render.projectSettings ?? current.settings };
-      // Queued jobs from older engines had no source stamps for range renders. Build
-      // those bytes against the current inputs before publishing anything reusable.
-      const oldRange = render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
-        !render.previewContentKey?.startsWith("range-v2-");
-      const oldFull = render.kind === "full" && !render.previewContentKey;
-      const previousKey = render.previewContentKey;
-      if (oldRange || oldFull || previousKey) {
-        const assembly = assemblyRevision(render);
-        const currentKey = this.contentKeyOf(render, project);
-        if (previousKey && !(oldRange && currentKey)) {
-          this.assertQueuedSourceUnchanged(render, project, currentKey, assembly);
+      // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
+      const linked = this.linkedSourceFiles(render.projectId, render.version);
+      const sources = linked && await statSourceFiles(linked);
+      if (signal.aborted) return;
+      let queuedKey: string | undefined;
+      const outer = this.sources;
+      if (sources) this.sources = outer ? new Map([...outer, ...sources]) : sources;
+      try {
+        const current = this.projectFor(render);
+        if (!current) throw new Error("project not found");
+        project = { ...current, settings: render.projectSettings ?? current.settings };
+        // Queued jobs from older engines had no source stamps for range renders. Build
+        // those bytes against the current inputs before publishing anything reusable.
+        const oldRange = render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
+          !render.previewContentKey?.startsWith("range-v2-");
+        const oldFull = render.kind === "full" && !render.previewContentKey;
+        const previousKey = render.previewContentKey;
+        if (oldRange || oldFull || previousKey) {
+          const assembly = assemblyRevision(render);
+          const currentKey = this.contentKeyOf(render, project);
+          if (previousKey && !(oldRange && currentKey)) {
+            this.assertQueuedSourceUnchanged(render, project, currentKey, assembly);
+          }
+          const upgradeAssembly = assembly && !render.key.endsWith(assembly);
+          if (upgradeAssembly || currentKey !== previousKey) {
+            const rekeyed = this.update(id, r => ({ key: upgradeAssembly ? r.key.replace(/(?:-mix3|-pts1)$/, "") + assembly : r.key, previewContentKey: currentKey }));
+            if (!rekeyed) return;
+            render = rekeyed;
+          }
         }
-        const upgradeAssembly = assembly && !render.key.endsWith(assembly);
-        if (upgradeAssembly || currentKey !== previousKey) {
-          const rekeyed = this.update(id, r => ({ key: upgradeAssembly ? r.key.replace(/(?:-mix3|-pts1)$/, "") + assembly : r.key, previewContentKey: currentKey }));
-          if (!rekeyed) return;
-          render = rekeyed;
+        queuedKey = render.previewContentKey;
+        if (render.previewContentKey) {
+          const cached = this.cachedPreview(render.previewContentKey);
+          if (cached) {
+            this.finish(id, { state: "done", path: cached.path, durationSeconds: cached.durationSeconds ?? render.durationSeconds, progress: 1, finishedAt: now() });
+            return;
+          }
         }
-      }
-      const queuedKey = render.previewContentKey;
-      if (render.previewContentKey) {
-        const cached = this.cachedPreview(render.previewContentKey);
-        if (cached) {
-          this.finish(id, { state: "done", path: cached.path, durationSeconds: cached.durationSeconds ?? render.durationSeconds, progress: 1, finishedAt: now() });
-          return;
-        }
+      } finally {
+        this.sources = outer;
       }
       const entry = this.version(project, render.version);
-      // The window holds what is rendered, the section as asked, and the frame-snapped range its cache key names.
-      const scope = render.kind === "playback" && render.range ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project) : entry;
+      // The window holds what is rendered, the section as asked, and the frame-snapped range its cache key names. With
+      // sound effects on the whole mix the section's sound is mixed from the sound before and after it, and a loudness
+      // measured over the whole video (`hearsWholeTimeline`): it is rendered from the whole timeline.
+      const scope = render.kind === "playback" && render.range && !hearsWholeTimeline(entry)
+        ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project) : entry;
       const { timeline } = scope;
       read = scope.sourceIds;
       // Later preview sections of this cut read small proxies instead of the originals.
@@ -580,8 +636,15 @@ export class RenderQueue {
       }
       if (signal.aborted) return;
       if (queuedKey) {
-        const latest = this.projectFor(render);
-        if (!latest || !this.isCurrent(render, latest)) throw conflict("render_source_changed", "A source changed during the render. Request a new render.");
+        const done = render;
+        const linkedNow = this.linkedSourceFiles(done.projectId, done.version);
+        const sourcesNow = linkedNow && await statSourceFiles(linkedNow);
+        if (signal.aborted) return;
+        const current = this.withStats(sourcesNow, () => {
+          const latest = this.projectFor(done);
+          return !!latest && this.isCurrent(done, latest);
+        });
+        if (!current) throw conflict("render_source_changed", "A source changed during the render. Request a new render.");
       }
       const size = statSync(output).size;
       if (size === 0) throw new Error("render produced an empty file");

@@ -6,6 +6,28 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Sound effects on the whole video, such as a compressor, a limiter or reverb, now sound the same in the player as in the exported video, with no jumps in level where playback sections meet.
+- Loudness set on the whole video is now worked out once for the whole video, so the player and the export play at the same level.
+- A long video with loudness set on the whole mix no longer exports with sound for only its first quarter.
+- Captions in a saved preview or export now update when a style guide's font arrives or changes, or when Scarlet changes how it draws captions.
+- A recording linked from an external drive or network share no longer freezes Scarlet while the drive wakes up, when a preview or export is prepared.
+- Cancelling a YouTube upload, or closing the project, just as the last part goes up now keeps the video's link if YouTube finished it.
+- An edit you revise from Done or Working now stays open while Scarlet works on it, so its card comes back on the new version. Its row in Working just stops standing out after a moment.
+- Pressing ⌘Z right after Add on a to-do now takes back that Add, not the Keep before it.
+- Rejecting a safe edit that Scarlet has to put back itself now goes on to the next safe edit, as Keep does, instead of jumping up to Needs review.
+- Keep all safe edits and its ⌘Z message now give the same count when one row holds several edits.
+- Footage dropped on the edits column, the Transcript or the chat's top bar is added to Media again, as on the player. Only the chat itself attaches files to your message.
+- A blank project now says "Drop footage here" on the player, since files dropped in the chat attach to your message instead.
+- Rejecting a B-roll section made by two requests now takes it out at once, without asking Scarlet.
+- A YouTube upload that finishes just as you press Cancel or close the project now shows its link instead of saying it was cancelled.
+- YouTube uploads no longer fail near the end after a brief connection hiccup.
+- If you take the "runs:" line out of your dialogue skill, Scarlet no longer puts it back every time it starts.
+- Scarlet no longer freezes while a sleeping external drive or a dropped network share wakes up, when drawing waveforms or checking storage.
+- Captions that had to be drawn without Chrome are drawn properly again once Chrome works, instead of staying that way.
+- A caption font from a style guide or attachment that's added later now shows in every part of the video, not just the parts never played before.
+- Bold captions no longer make a preview or export fail on a computer missing that font.
+- Stopping a preview right as captions start no longer leaves a hidden Chrome running.
+- Problem reports from Windows no longer keep part of a user name that has a space in it.
 - Checking with you now picks which kinds of cut Scarlet asks you about instead of a share of them, and Scarlet listens to a cut it’s unsure how it sounds before asking, so Needs review holds fewer cuts that were fine all along.
 - Hovering a cut in the edits column now shows the timestamp range being cut (like “5:13 – 6:17”) beside its length.
 - Edits on the timeline now show as thin vertical ticks along the ruler instead of round dots — amber when they need you, grey while unreviewed, white once kept, and slim double-bars when crowded edits group together, with a subtle drop line on hover.

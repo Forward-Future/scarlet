@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -103,8 +104,8 @@ it("checks prepare positions before warming and skips paused projects and comple
   expect(encode).not.toHaveBeenCalled();
 });
 
-function cutPlayback(start: number, end: number) {
-  return workspace.app.request(`/api/projects/${project.id}/versions/${version}/cut-playback-file`, {
+function cutPlayback(start: number, end: number, savedVersion = version) {
+  return workspace.app.request(`/api/projects/${project.id}/versions/${savedVersion}/cut-playback-file`, {
     method: "POST", headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" },
     body: JSON.stringify({ start, end }),
   });
@@ -164,6 +165,52 @@ it("queues every fragment of a preparation at once, and stops them all when its 
   expect((await request).status).toBe(499);
   await settle();
   expect(ctx.repos.renders.select().map(r => r.state)).toEqual(["cancelled", "cancelled"]);
+});
+
+it("names the renders of a linked recording without holding up the engine while its drive answers", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-linked-drive-"));
+  const drive = [external, realpathSync(external)];
+  // A drive that is asleep or a share that has gone takes seconds to answer: a sync call there holds every request.
+  const touched: string[] = [];
+  for (const name of ["statSync", "lstatSync", "existsSync"] as const) {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    vi.spyOn(fs, name).mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+      if (drive.some(dir => String(path).startsWith(dir))) touched.push(`${name} ${String(path)}`);
+      return real(path, ...rest);
+    }) as never);
+  }
+  syncBuiltinESMExports();
+  try {
+    const file = join(realpathSync(external), "talk.mp4");
+    writeFileSync(file, "picture");
+    ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path: file, storage: "linked", kind: "video", duration: 30, hasAudio: true }, "ready");
+    const linked = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 30 }]), { parent: version }).version;
+    vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => { writeFileSync(out, "assembled"); });
+    vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, out) => { writeFileSync(out, "fragment"); });
+    const post = (body: unknown) => workspace.app.request(`/api/projects/${project.id}/renders`, {
+      method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const whole = async () => (await (await post({ version: linked, kind: "full", quality: "preview" })).json() as { render: Render }).render;
+
+    expect((await prepare([0], undefined, linked)).status).toBe(204);
+    expect((await cutPlayback(5, 9, linked)).status).toBe(200);
+    const first = await whole();
+    await settle();
+    expect(ctx.repos.renders.get(first.id)?.state).toBe("done");
+    const listed = await workspace.app.request(`/api/projects/${project.id}/renders?version=${linked}&kind=full`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+    expect((await listed.json() as { renders: Render[] }).renders.map(r => r.id)).toContain(first.id);
+    expect(touched).toEqual([]);
+
+    // The file changed on its drive: it names a new render.
+    writeFileSync(file, "picture, recorded again");
+    expect((await whole()).previewContentKey).not.toBe(first.previewContentKey);
+    expect(touched).toEqual([]);
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    rmSync(external, { recursive: true, force: true });
+  }
 });
 
 it("returns a playback limit for an oversized historical version before requesting an encode", async () => {

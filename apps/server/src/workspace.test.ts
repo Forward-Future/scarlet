@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -1150,10 +1150,11 @@ it("validates successive playback windows from one plan and replans after a fram
   expect((await request(4, 8)).status).toBe(201);
   expect((await request(10, 20)).status).toBe(201);
   expect((await request(4, 9)).status).toBe(400);
-  expect(read).toHaveBeenCalledTimes(1);
+  // Once for the plan, and once for the render queue's own copy of the version, which looks up its linked files.
+  expect(read).toHaveBeenCalledTimes(2);
   ctx.repos.projects.update(project.id, { settings: { fps: 29.97 } });
   expect((await request(0, 4)).status).toBe(400);
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
 });
 
 it("serves a waiting playback file on completion and releases abandoned readers", async () => {
@@ -4090,18 +4091,18 @@ it("hands a request held by a dialogue pass to a waiting host as soon as the edi
   expect((answer as { task: Task | null }).task?.id).toBe(zoom.id);
 });
 
-it("tells a dialogue pass how many of its cuts the editor's setting asks them to check", async () => {
+it("tells a dialogue pass which kinds of its cuts the editor's setting asks them to check", async () => {
   const { ctx } = workspace;
   const pass = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction: "/dialogue-pass" })).json()).task as Task;
   const asked = async () => ((await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).systemPrompt as string)
-    .match(/The editor asked to check (.*) of them: flag that many from the top of your order/)?.[1];
-  // Balanced until the editor says otherwise in Settings. The setting is the same for every project.
+    .match(/the kinds of cut the editor asked to check, and no others: (.*?)\. They asked for kinds of cut, not a number of them/)?.[1];
+  // Balanced until the editor says otherwise in Settings. The setting is the same for every project (#903: kinds, not a share).
   expect(ctx.settings().checkIn).toBe("balanced");
-  expect(await asked()).toBe("about one in four");
+  expect(await asked()).toBe(CHECK_IN_REASONS.balanced);
   expect((await api("PATCH", "/settings", { checkIn: "more" })).status).toBe(200);
-  expect(await asked()).toBe("about half");
+  expect(await asked()).toBe(CHECK_IN_REASONS.more);
   expect((await api("PATCH", "/settings", { checkIn: "less" })).status).toBe(200);
-  expect(await asked()).toBe("about one in ten");
+  expect(await asked()).toBe(CHECK_IN_REASONS.less);
   ctx.repos.settings.update({ checkIn: "balanced" });
 });
 
@@ -6127,6 +6128,9 @@ it("removes day-old working files a killed engine left behind, and nothing newer
     proxyPart: join(ctx.paths.proxies(project.id), "med_kept.part.mp4"),
     proxy: join(ctx.paths.proxies(project.id), "med_kept.mp4"),
     segmentPart: join(ctx.paths.segments(project.id), "abc.part.m4a"),
+    // A loudness measurement cut off while it was written, and one that was kept.
+    loudnessPart: join(ctx.paths.segments(project.id), `loudness-${"e".repeat(64)}.json.0b5c3c1e-1111-4222-8333-444455556666.part.json`),
+    loudness: join(ctx.paths.segments(project.id), `loudness-${"e".repeat(64)}.json`),
   };
   for (const file of Object.values(files)) writeFileSync(file, "x");
   for (const [name, file] of Object.entries(files)) if (name !== "freshTmp") utimesSync(file, old, old);
@@ -6135,7 +6139,8 @@ it("removes day-old working files a killed engine left behind, and nothing newer
   // The orphan copy landed just now, though it carries old times as an imported copy does: its import may still be
   // under way in another engine, so it stays until a day after it landed.
   expect(Object.fromEntries(Object.entries(files).map(([name, file]) => [name, existsSync(file)]))).toEqual({
-    tmp: false, freshTmp: true, part: false, orphan: true, original: true, proxyPart: false, proxy: true, segmentPart: false });
+    tmp: false, freshTmp: true, part: false, orphan: true, original: true, proxyPart: false, proxy: true, segmentPart: false,
+    loudnessPart: false, loudness: true });
 });
 
 it("carries a run's CLI session to the attempt that resumes it after a quit, and starts cold when the host no longer has it", async () => {

@@ -168,6 +168,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     files => attachFiles(current.id, Array.from(files)),
     { ignoreChildLeave: true },
   );
+  const addPathsToMedia = (paths: string[]) => { void uploads.startPaths(paths); setPanel("media"); };
+  const addFilesToMedia = (files: FileList) => { uploads.start(files); setPanel("media"); };
+  // Files let go anywhere else in the workspace (the edits column, the Transcript, the chat's heading) are footage for
+  // Media, as on the player: only the chat itself attaches them to the next message.
+  const { over: workspaceDropping, dropProps: workspaceDropProps } = useFileDropTarget(
+    paths => addPathsToMedia(paths), files => addFilesToMedia(files), { ignoreChildLeave: true });
   const importing = useImportCount(current.id);
   const importFailed = uploads.items.some(item => item.state === "error");
   // What the menu is marked for from Learnings; Media and Export bubble their own marks onto ⋯ inside SimpleHeader.
@@ -2207,14 +2213,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // told, each is Done's, and one ⌘Z takes them all back (the editor's choice, 2026-11-24). A low-risk edit open on the
   // card goes on as Keep would from it, to what still waits, else the card closes.
   function keepLowRisk() {
-    const parts = rail.view().lowRiskParts().flatMap(({ threadId, edits }) => {
+    const view = rail.view();
+    const parts = view.lowRiskParts().flatMap(({ threadId, edits }) => {
       const fresh = notYetKept(current.id, threadId, edits);
       return fresh.length ? [{ threadId, refs: fresh }] : [];
     });
     if (!parts.length) return;
     const wasOpen = !!reviewingEdit && onLowRisk;
     for (const part of parts) if (keepEdits(current.id, part.threadId, part.refs, head ?? undefined)) recordEditReviews(current.id, part.refs, "keep");
-    recordUndo({ kind: "keepAll", word: "Keep all", projectId: current.id, parts });
+    // ⌘Z names it as the button counted it: a moment or a stretch of B-roll is one row of several edits.
+    recordUndo({ kind: "keepAll", word: "Keep all", projectId: current.id, parts, count: view.optional });
     appLog("action", "keep-low-risk", { count: parts.reduce((n, part) => n + part.refs.length, 0), requests: parts.length });
     if (wasOpen && !openWaiting()) closeEdit();
   }
@@ -2575,7 +2583,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     return undefined;
   };
-  const beginEngineReject = () => {
+  // Where Reject edit goes on to, noted at the press while the edit is still in its list: by the time a rejection Scarlet
+  // is asked for is in, its row is Working's, and going on from there went up to Needs review instead of on down Safe edits.
+  const planAfterReject = () => {
     if (openEditKey && reviewingEdit) {
       if (beta) {
         if (openBatchItems && openBatchIndex >= 0) {
@@ -2592,10 +2602,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         plannedAfterReject.current = undefined;
       }
     }
+  };
+  const beginEngineReject = () => {
+    planAfterReject();
     threadTimeline.leave();
   };
+  // The engine didn't put it back after all: Scarlet is asked next, and the card still goes on from the same place.
   const cancelEngineReject = () => {
-    plannedAfterReject.current = undefined;
     threadTimeline.stay();
   };
   // Rejecting an edit — whether the engine puts it back at once or asks Scarlet to — moves straight to the next edit
@@ -2616,7 +2629,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (beta && openMoment && reviewingEdit && nextEditAfterKeep && openMoment.edits.includes(nextEditAfterKeep)) {
       return latestActions.current.playEdit(nextEditAfterKeep, true);
     }
-    if (version && planned) {
+    if (planned && (version || beta)) {
       if (beta) {
         if (planned.railKey) {
           const live = findRailRowByKey(rail.view(), planned.railKey);
@@ -2685,6 +2698,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         onFailedAdd={() => latestActions.current.openEdit(focusThread, reviewingEdit)}
         appliedTarget={appliedTarget} rejectTarget={rejectTarget} openEditKey={openEditKey} rejectedEdits={rejectedEdits}
         // From the press, hold the card steady while the engine puts the edit back and remember the next edit in line.
+        onPressReject={planAfterReject}
         onEngineReject={asked => asked ? beginEngineReject() : cancelEngineReject()}
         onSentReject={sent => {
           follow.current = true;
@@ -3074,30 +3088,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
   }, [beta, openItemRootKey, openItemInWorking]);
   const openWorkingRendered = beta && !!openItemRootKey && openItemInWorking && (compact || openDisplaySection === "working");
-  const resumeAfterAutoClear = useRef(false);
-  const clearWorkingSelection = useRef<() => void>(noop);
-  clearWorkingSelection.current = () => {
-    const box = useUiStore.getState();
-    if (box.agentDraft.trim() || box.speaking) return;
-    setAutoClearWorking(undefined);
-    const wasPlaying = usePlayerStore.getState().playing;
-    if (reviewingEdit && editSentBack && !answeringEdit) {
-      resumeAfterAutoClear.current = wasPlaying;
-      threadTimeline.clear();
-      setFocus(undefined);
-    } else if (openCall && openCallBack && !answeringCut) {
-      resumeAfterAutoClear.current = wasPlaying;
-      setListening(undefined);
-    }
-  };
-  useEffect(() => {
-    if (!resumeAfterAutoClear.current || openItemRootKey) return;
-    resumeAfterAutoClear.current = false;
-    player.play();
-  }, [openItemRootKey]);
+  // Only the row's light goes after a moment: the edit stays open, with the message box on it, and its card comes back
+  // on the new version (AGENTS.md; the edit had stayed closed when its revision landed, so a safe edit's came back unseen).
+  const [quietWorkingKey, setQuietWorkingKey] = useState<string>();
+  const quietWorking = beta && !!openItemRootKey && openItemInWorking && quietWorkingKey === openItemRootKey;
   useEffect(() => {
     if (!beta || !autoClearWorking || autoClearWorking.key !== openItemRootKey || !openWorkingRendered || written || speaking) return;
-    const timer = window.setTimeout(() => clearWorkingSelection.current(), WORKING_HIGHLIGHT_MS);
+    const key = openItemRootKey;
+    const timer = window.setTimeout(() => setQuietWorkingKey(key), WORKING_HIGHLIGHT_MS);
     return () => window.clearTimeout(timer);
   }, [beta, autoClearWorking, openItemRootKey, openWorkingRendered, written, speaking]);
   // In the new layout on a narrow window, what stays put above the message box: the request Scarlet is on now, else the
@@ -3515,7 +3513,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const chatDropHint = dragActive && !chatDropping && !panel && !document.querySelector("dialog[open]");
   const page = <>
     <main className="min-h-0 flex flex-1 flex-col" data-new-layout={beta ? "" : undefined}>
-      <div className="edit-workspace simple-workspace">
+      <div {...workspaceDropProps} className="edit-workspace simple-workspace">
         <ChatRail compact={compact} id="simple-chat" className="simple-rail" label="Chat" storageKey="scarlet.simpleChatWidth" initialWidth={beta ? sideRailWidth : simpleRailWidth} minWidth={SIMPLE_RAIL_MIN}
           // With the Transcript open the chat leaves it its narrowest, so the two never take the player's room between them.
           // The new layout also leaves room for its column of edits at its narrowest.
@@ -3595,11 +3593,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         </ChatRail>
         {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}
           open={railOpen} onOpen={(section, open) => setRailOpen(was => ({ ...was, [section]: open }))}
-          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined}
+          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined} quietWorking={quietWorking}
           onDoneLow={keepLowRisk} onHover={lightMark} />}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
-          onPaths={paths => { void uploads.startPaths(paths); setPanel("media"); }}
-          onFiles={files => { uploads.start(files); setPanel("media"); }}>
+          lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
           {notesMode && <NotesModeHeader picker={showingPicker} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}

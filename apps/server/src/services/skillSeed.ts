@@ -272,6 +272,8 @@ export function addCommandHeaders(ctx: Ctx) {
       (json_extract(json, '$.bundledName') IS NULL AND coalesce(json_extract(json, '$.source'), '') IN ('bundled', 'seed') AND name IN (${marks(names)}))`, [...names, ...names]);
     for (const copy of copies) {
       if (skillRuns(copy).length) continue;
+      // An upgrade adds the line once. A copy that had it before had it taken out by the editor, and that stays.
+      if (ctx.repos.skillVersions.list(copy.id).some(version => skillRuns(version).length)) continue;
       const line = `runs: ${runs.join(", ")}`;
       const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(copy.content);
       const updated = header

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import type { CaptionClip, Timeline } from "@scarlet/timeline";
 import {
@@ -18,10 +18,12 @@ import {
   planCaptionCueStates,
   renderChromeCaptions,
   renderFullCached,
+  renderPlaybackSegment,
   renderRange,
   renderTimelineFrame,
   resolveCaptionRenderer,
   resolveFfmpeg,
+  resolveFontFile,
   resolveWebFontFile,
   runCapture,
   segmentKey,
@@ -212,14 +214,15 @@ describe("Chrome caption helpers", () => {
 
 /**
  * A stand-in for Chrome that speaks just enough of its protocol to open the caption page, and then, asked to draw
- * a caption, exits ("dies") or never answers ("stalls"). "broken" exits before it answers anything. Each start
- * adds a line to the file beside it.
+ * a caption, exits ("dies") or never answers ("stalls"). "broken" exits before it answers anything, and "slow"
+ * says it has started only once `go` is called. Each start adds its process id to the file beside it, and each
+ * request to draw a line to another.
  */
-async function standInChrome(dir: string, mode: "broken" | "dies" | "stalls"): Promise<{ chrome: string; starts: () => Promise<number> }> {
+async function standInChrome(dir: string, mode: "broken" | "dies" | "stalls" | "slow") {
   const script = path.join(dir, `chrome-${mode}.cjs`);
   await fs.writeFile(script, `
 const fs = require("node:fs");
-fs.appendFileSync(${JSON.stringify(script + ".starts")}, "started\\n");
+fs.appendFileSync(${JSON.stringify(script + ".starts")}, process.pid + "\\n");
 if (${JSON.stringify(mode)} === "broken") process.exit(1);
 const reply = message => fs.writeSync(4, JSON.stringify(message) + "\\0");
 let waiting = Buffer.alloc(0);
@@ -231,18 +234,40 @@ asked.on("data", chunk => {
     const m = JSON.parse(waiting.subarray(0, end).toString("utf8"));
     waiting = waiting.subarray(end + 1);
     const done = (result = {}) => reply({ id: m.id, result });
-    if (m.method === "Target.createTarget") done({ targetId: "target" });
+    if (m.method === "Browser.getVersion" && ${JSON.stringify(mode)} === "slow") {
+      const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(script + ".go")})) { clearInterval(wait); done(); } }, 20);
+    } else if (m.method === "Target.createTarget") done({ targetId: "target" });
     else if (m.method === "Target.attachToTarget") done({ sessionId: "session" });
     else if (m.method === "Page.navigate") { done({ loaderId: "loader" }); reply({ method: "Page.lifecycleEvent", params: { name: "load", loaderId: "loader" }, sessionId: "session" }); }
-    else if (m.method === "Runtime.evaluate") { if (${JSON.stringify(mode)} === "dies") process.exit(1); }
+    else if (m.method === "Runtime.evaluate") {
+      fs.appendFileSync(${JSON.stringify(script + ".draws")}, "asked\\n");
+      if (${JSON.stringify(mode)} === "dies") process.exit(1);
+    }
     else done();
   }
 });
 `);
   const chrome = path.join(dir, `chrome-${mode}`);
   await fs.writeFile(chrome, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-  return { chrome, starts: () => fs.readFile(script + ".starts", "utf8").then(text => text.split("\n").filter(Boolean).length, () => 0) };
+  const lines = (file: string) => fs.readFile(file, "utf8").then(text => text.split("\n").filter(Boolean), () => []);
+  return {
+    chrome,
+    starts: () => lines(script + ".starts").then(started => started.length),
+    pids: () => lines(script + ".starts").then(started => started.map(Number)),
+    draws: () => lines(script + ".draws").then(asked => asked.length),
+    go: () => fs.writeFile(script + ".go", ""),
+  };
 }
+
+/** Wait until `check` holds, for up to `ms`. */
+async function until(check: () => boolean | Promise<boolean>, ms = 8_000): Promise<void> {
+  for (const end = Date.now() + ms; !(await check());) {
+    if (Date.now() > end) throw new Error(`still not so after ${ms} ms`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 describe.skipIf(process.platform === "win32")("captions when Chrome is there but fails", () => {
   const project = createProject("Fallback", { width: 320, height: 180, fps: 30, aspect: "16:9" });
@@ -277,17 +302,48 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     }
   }, 30_000);
 
+  it("keeps a section whose captions FFmpeg's text drew apart from Chrome's, so Chrome draws them on the next render", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-fallback-cache-");
+    const { chrome } = await standInChrome(dir, "broken");
+    const cache = path.join(dir, "cache");
+    const render = (captionRenderer: "auto" | "drawtext") => renderFullCached(project, captioned, cache, path.join(dir, `${captionRenderer}.mp4`), {
+      mediaRoot: dir, quality: "delivery", hwaccel: "none", captionRenderer, chromePath: chrome,
+    });
+    const first = await render("auto");
+    expect(first.warnings.some(warning => warning.startsWith("Chrome could not draw the captions"))).toBe(true);
+    expect([first.rendered, first.reused]).toEqual([1, 0]);
+    // The section the editor waited for still plays, with the captions on it.
+    expect((await fs.stat(path.join(dir, "auto.mp4"))).size).toBeGreaterThan(0);
+    // Not reused as Chrome's: the next render with Chrome draws it again.
+    const again = await render("auto");
+    expect([again.rendered, again.reused]).toEqual([1, 0]);
+    // It is FFmpeg's text, and is reused as that.
+    const drawtext = await render("drawtext");
+    expect([drawtext.rendered, drawtext.reused]).toEqual([0, 1]);
+    // The same for the player's section: it plays now, and is drawn again the next time it is asked for.
+    const play = () => renderPlaybackSegment(project, captioned, range, path.join(dir, "playback"), path.join(dir, "playback.mp4"), {
+      mediaRoot: dir, hwaccel: "none", captionRenderer: "auto", chromePath: chrome,
+    });
+    for (let k = 0; k < 2; k++) {
+      expect((await play())?.warnings.some(warning => warning.startsWith("Chrome could not draw the captions")), `play ${k}`).toBe(true);
+      expect((await fs.stat(path.join(dir, "playback.mp4"))).size).toBeGreaterThan(0);
+    }
+  }, 60_000);
+
   it("stops waiting on a Chrome that has stalled when the render is stopped, and when it has not answered in time", async () => {
     const dir = makeTempDir("scarlet-chrome-cap-stalls-");
-    const { chrome, starts } = await standInChrome(dir, "stalls");
+    const { chrome, starts, draws } = await standInChrome(dir, "stalls");
     const tmp = makeTempDir("scarlet-chrome-cap-stalls-out-");
     const draw = (extra: { signal?: AbortSignal; callTimeoutMs?: number }) => renderChromeCaptions({
       timeline: captioned, range, settings: project.settings, width: 320, height: 180, fps: 30, sampleRate: 48000, tmp, fontOpts: {}, chromePath: chrome, warn: () => {}, ...extra,
     });
-    // Stopped: the wait ends at once, as a stop and not as a failure.
+    // Stopped once Chrome has stalled on drawing the caption: the wait ends at once, as a stop and not as a failure.
     const stop = new AbortController();
-    setTimeout(() => stop.abort(), 400);
-    await expect(settled(draw({ signal: stop.signal }), 8_000)).rejects.toMatchObject({ name: "AbortError" });
+    const stopped = draw({ signal: stop.signal });
+    stopped.catch(() => undefined);
+    await until(async () => await draws() > 0, 20_000);
+    stop.abort();
+    await expect(settled(stopped, 8_000)).rejects.toMatchObject({ name: "AbortError" });
     // A stop leaves the shared Chrome running for the renders beside this one.
     expect(await starts()).toBe(1);
     // Not answered in time: a failure that says so, and that Chrome is closed, so the next render starts another.
@@ -295,7 +351,65 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     expect(await starts()).toBe(1);
     await expect(settled(draw({ callTimeoutMs: 300 }), 8_000)).rejects.toThrow(/Chrome didn't answer/);
     expect(await starts()).toBe(2);
+  }, 60_000);
+
+  it("closes a Chrome that finished starting after the render waiting on it was stopped, once it has been idle", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-slow-");
+    const { chrome, starts, pids, go } = await standInChrome(dir, "slow");
+    const tmp = makeTempDir("scarlet-chrome-cap-slow-out-");
+    // The 20 s idle wait, made short.
+    const wait = globalThis.setTimeout;
+    const idle = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => wait(run, ms === 20_000 ? 100 : ms, ...args)) as typeof setTimeout);
+    try {
+      const stop = new AbortController();
+      const stopped = renderChromeCaptions({
+        timeline: captioned, range, settings: project.settings, width: 320, height: 180, fps: 30, sampleRate: 48000, tmp, fontOpts: {}, chromePath: chrome, warn: () => {}, signal: stop.signal,
+      });
+      stopped.catch(() => undefined);
+      await until(async () => await starts() === 1, 20_000);
+      stop.abort();
+      await expect(settled(stopped, 8_000)).rejects.toMatchObject({ name: "AbortError" });
+      // It says it has started only now, with no render left to use it, and doesn't stay running.
+      await go();
+      const [pid] = await pids();
+      await until(() => !running(pid!), 10_000);
+    } finally {
+      idle.mockRestore();
+    }
   }, 40_000);
+});
+
+/** A font on this computer, to copy as a family that isn't installed. */
+const systemFont = resolveFontFile("Arial");
+
+describe.skipIf(!systemFont)("a caption font that arrives after its section was cached", () => {
+  const project = createProject("Fonts", { width: 320, height: 180, fps: 30, aspect: "16:9" });
+  /** Two sections: the first has a caption in the brand's font, the second none. */
+  const timeline: Timeline = {
+    ...emptyTimeline(project.id),
+    tracks: [
+      { id: "v", kind: "video", name: "Color", muted: false, hidden: false,
+        clips: [{ id: "col", kind: "color", timelineIn: 0, timelineOut: 2, color: "#203040", opacity: 1, enabled: true }] },
+      { id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false, captionStyle: { fontFamily: "BrandSans" },
+        clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 1, text: "Brand new", enabled: true }] },
+    ],
+  };
+
+  it.each(["drawtext", ...(hasChrome() ? ["chrome" as const] : [])] as const)("draws the section with its captions again in it, and only that one (%s)", async captionRenderer => {
+    const dir = makeTempDir("scarlet-cap-font-later-");
+    const fonts = path.join(dir, "style-guide");
+    mkdirSync(fonts);
+    const render = () => renderFullCached(project, timeline, path.join(dir, "cache"), path.join(dir, "out.mp4"), {
+      mediaRoot: dir, quality: "delivery", hwaccel: "none", segmentSeconds: 1, captionRenderer, fontDirs: [fonts],
+    });
+    expect((await render()).rendered).toBe(2);
+    expect((await render()).reused).toBe(2);
+    await fs.copyFile(systemFont!.file, path.join(fonts, "BrandSans-Regular" + path.extname(systemFont!.file)));
+    const after = await render();
+    expect([after.rendered, after.reused]).toEqual([1, 1]);
+    expect(after.segments.map(segment => segment.cached)).toEqual([false, true]);
+    expect((await render()).reused).toBe(2);
+  }, 60_000);
 });
 
 describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
