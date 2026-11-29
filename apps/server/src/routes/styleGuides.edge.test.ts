@@ -220,6 +220,16 @@ describe("a style_guide_edit task saving its guide", () => {
     expect(workspace.ctx.repos.styleGuides.get(guide.id)!.sounds).toHaveLength(1);
   });
 
+  it("saves captionStyle alone", async () => {
+    const { save, guide, task } = await runningEdit("caption-style-save");
+    const captionStyle = { fontSize: 0.06, uppercase: true };
+    const res = await save({ captionStyle });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { styleGuide: StyleGuideRecord }).styleGuide.captionStyle).toEqual(captionStyle);
+    expect(workspace.ctx.repos.styleGuides.get(guide.id)!.captionStyle).toEqual(captionStyle);
+    expect(workspace.ctx.repos.tasks.get(task.id)?.resultStyleGuideId).toBe(guide.id);
+  });
+
   it("refuses a task that isn't there, belongs to another project, or isn't editing a style guide", async () => {
     const { save, task } = await runningEdit("refused-save");
     expect((await save({ description: "x" }, "tsk_missing")).status).toBe(404);
