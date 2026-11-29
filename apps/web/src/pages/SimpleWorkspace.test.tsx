@@ -5955,8 +5955,11 @@ it("finds the footage a waiting request named where it sits after a part applied
   await passEnds("chg_ready_part2", cuts, "task_note1");
   await click(passCard().querySelector(".simple-pass-need")!);
   const marked = (reason: string) => { const row = passRows().find(r => r.textContent?.includes(reason))!; return [row.querySelector(".simple-pass-value")?.textContent ?? null, row.disabled]; };
-  expect(marked("Only the breath itself.")).toEqual(["Revising…", true]);
   expect(marked("A line that came in late.")).toEqual(["Cut", false]);
+  // The breath being revised lingers in Needs review with its new word for a moment (LINGER_MS), then moves to Working.
+  // On a slow runner the moment had passed by here, and the row was looked for where it no longer was (2026-11-29).
+  if (!passRows().some(r => r.textContent?.includes("Only the breath itself."))) await click(tabNamed(passCard(), "Working"));
+  expect(marked("Only the breath itself.")).toEqual(["Revising…", true]);
 });
 
 it("marks no call for a request about footage the pass no longer stages, though a staged cut starts right where it ended", async () => {
