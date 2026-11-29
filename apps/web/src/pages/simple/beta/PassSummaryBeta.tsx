@@ -15,7 +15,7 @@ import { useKeepSelectedInView } from "../../../lib/uiHooks";
 import { useProjectStore } from "../../../stores/project";
 import { useWorkingModel } from "../../../lib/workingModel";
 import { useShownCut } from "../../../stores/shownCut";
-import { EditResultLink, entryKeys, Made, namedEdit, nestsUnder, passEntries, passMade, selectedRowKey, useListOpen, usePassFacts, useReveal, useThreadFacts, threadRowPlaces, type Entry } from "../passRows";
+import { EditResultLink, entryKeys, namedEdit, nestsUnder, passEntries, passMade, selectedRowKey, useListOpen, usePassFacts, useReveal, useThreadFacts, threadRowPlaces, type Entry } from "../passRows";
 import { useReviewRail, type RailEditMember, type RailRow, type RailSubRow } from "../railStore";
 import { isWorking, noNests, noRejected, noSpent, type ChatActions, type Nest, type PassList, type Spent } from "../types";
 
@@ -323,12 +323,13 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const seeProps = { thread, actions, single, rows: totalRows + rejected.length, count: totalRows, soFar, list: listState, reveal, column: true };
   // A request's one edit keeps its See edit link; the column holds every other row.
   const seeEvery = single && canSeeAll ? <EditResultLink {...seeProps} place="inline" /> : null;
+  // The column lists and counts what the pass made, so the chat adds no line of counts under Scarlet's reply (the
+  // editor took it out on 2026-11-28); a request's one edit keeps its See edit link.
   return <div ref={host} className="simple-pass" role="group" aria-label="Dialogue pass" data-thread={thread.id}>
-    {made && <Made parts={made} link={seeEvery} />}
     {/* A request about a cut or edit that has no row still shows, under what the pass made. */}
     {nests.filter(nest => !placed.has(nest.key)).map(nest => nest.node)}
     <div className="simple-pass-line req-row">
-      {!made && seeEvery}
+      {seeEvery}
       {/* The pass goes in once its calls are decided and Scarlet finishes checking. */}
       {waiting && pass?.deciding && <span className="simple-pass-ok">Applying…</span>}
       <span className="req-right">{aside}</span>
@@ -605,10 +606,10 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
     });
   });
   useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
+  // No line of counts under Scarlet's reply: the column lists and counts the edits (2026-11-28).
   return <div ref={host} className="simple-pass" role="group" aria-label="Edits" data-thread={thread.id}>
-    {made && <Made parts={made} link={seeEvery} />}
     <div className="simple-pass-line req-row">
-      {!made && seeEvery}
+      {seeEvery}
       <span className="req-right">{aside}
         {/* Undo these edits and File this thread have no place in the chat for now. What they reported still shows. */}
         <ThreadAction projectId={projectId} thread={thread} edits={edits} onPlay={ref => actions.openEdit(thread, ref)} menuOnly menu={false} /></span>
