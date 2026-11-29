@@ -34,6 +34,11 @@ export interface TranscribeInput {
 
 export interface TranscribeResult {
   language?: string;
+  /**
+   * How long a short recording read in one go took, for the log: decoding it, then recognizing its words, and which
+   * build of the bundled Whisper read it where there are two.
+   */
+  timing?: { decodeMs: number; recognizeMs: number; build?: "GPU" | "CPU" };
   /** Optional model display name reported by a custom adapter for this recording. */
   modelLabel?: string;
   segments: TranscriptSegment[];
