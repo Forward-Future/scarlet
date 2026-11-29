@@ -87,6 +87,10 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   }, [duration]); // eslint-disable-line react-hooks/exhaustive-deps
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
   const [quality, setQuality] = useState<ExportQuality>(previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? "delivery");
+  // Everything the editor can set by hand is folded behind More options (the editor's decision, 2026-11-28): Export
+  // alone saves the whole video at the project's size in High quality. It opens unfolded when the last export of this
+  // version changed something, so a setting carried over is never hidden.
+  const [moreOpen, setMoreOpen] = useState(() => plainFormat !== "mp4" || customRange || !!targetHeight || quality !== "delivery");
   const [revealError, setRevealError] = useState("");
   // A percent shows only while it moves.
   const counting = !!busy && exportCounting(busy);
@@ -126,6 +130,12 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   const widthForHeight = (h: number) => Math.round(Math.round(width * h / height) / 2) * 2;
   const shortSide = Math.min(width, height);
   const size = targetHeight ? `${widthForHeight(targetHeight)} × ${targetHeight}` : "Project size";
+  // What Export would save as it stands, said beside More options.
+  const exportSays = [
+    format === "mp4" ? "Video (.mp4)" : `Captions (.${format})`,
+    range ? (invalidRange ? "Custom range" : `${playbackClock(range.start)} – ${playbackClock(range.end)}`) : "Whole video",
+    ...(format === "mp4" ? [size, `${Number(fps.toFixed(3))} fps`, level.label] : []),
+  ].join(" · ");
   const submit = () => {
     if (busy || invalid) return;
     const video: ExportFile["video"] = { kind: custom ? "export" : "full", quality: quality === "best" ? "delivery" : quality };
@@ -210,47 +220,46 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     ) : <>
     <form id="export-working-cut" onSubmit={event => { event.preventDefault(); submit(); }}>
       <fieldset disabled={!!busy} className="min-w-0">
-        {advanced ? <HandoffSummary summary={handoff} /> : <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
-          <Field label="Format" htmlFor="export-format">
-            <PreferenceSelect id="export-format" value={plainFormat} onChange={setPlainFormat}
-              options={[
-                { value: "mp4", label: "Video (.mp4)" },
-                { value: "srt", label: "Captions (.srt)" },
-                { value: "vtt", label: "Captions (.vtt)" },
-              ]} />
-          </Field>
-          <Field label="Range" htmlFor="export-range">
-            <PreferenceSelect id="export-range" value={customRange ? "custom" : "whole"}
-              onChange={value => setCustomRange(value === "custom")} options={[{ value: "whole", label: "Whole video" }, { value: "custom", label: "Custom range" }]} />
-          </Field>
-          {range && <div className="hidden sm:block" />}
-          {range && <>
-            <Field label="From" htmlFor="export-start"><input className="field tnum" id="export-start" value={start} onChange={e => setStart(e.target.value)} /></Field>
-            <Field label="To" htmlFor="export-end"><input className="field tnum" id="export-end" value={end} onChange={e => setEnd(e.target.value)} /></Field>
-          </>}
-          {captions && captionTrackChoices.length > 1 && <Field label="Track" htmlFor="export-track">
-            <PreferenceSelect id="export-track" value={trackId} onChange={setTrackId}
-              options={captionTrackChoices.map(track => ({ value: track.id, label: track.name }))} />
-          </Field>}
-        </div>}
-        {format === "mp4" ? <details className="border-t border-line pt-3">
-          <summary className="cursor-pointer text-xs"><strong>Video options</strong><span className="ml-2 text-muted">{size} · {Number(fps.toFixed(3))} fps · {level.label}</span></summary>
+        {advanced ? <HandoffSummary summary={handoff} /> : <details open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
+          <summary className="cursor-pointer text-xs"><strong>More options</strong><span className="ml-2 text-muted">{exportSays}</span></summary>
           <div className="mt-4 grid grid-cols-1 gap-x-3 sm:grid-cols-2">
-            <Field label="Resolution" htmlFor="export-resolution">
-              <PreferenceSelect id="export-resolution" value={targetHeight} onChange={setTargetHeight} options={[
-                { value: 0, label: `Project · ${width} × ${height}` },
-                ...[2160, 1080, 720, 480].filter(s => s < shortSide).map(s => {
-                  const value = Math.round(height * s / shortSide / 2) * 2;
-                  return { value, label: `${widthForHeight(value)} × ${value}` };
-                }),
-              ]} />
+            <Field label="Format" htmlFor="export-format">
+              <PreferenceSelect id="export-format" value={plainFormat} onChange={setPlainFormat}
+                options={[
+                  { value: "mp4", label: "Video (.mp4)" },
+                  { value: "srt", label: "Captions (.srt)" },
+                  { value: "vtt", label: "Captions (.vtt)" },
+                ]} />
             </Field>
-            <Field label="Quality" htmlFor="export-quality" hint={level.hint}>
-              <PreferenceSelect id="export-quality" value={quality} onChange={setQuality}
-                options={(Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }))} />
+            <Field label="Range" htmlFor="export-range">
+              <PreferenceSelect id="export-range" value={customRange ? "custom" : "whole"}
+                onChange={value => setCustomRange(value === "custom")} options={[{ value: "whole", label: "Whole video" }, { value: "custom", label: "Custom range" }]} />
             </Field>
+            {range && <>
+              <Field label="From" htmlFor="export-start"><input className="field tnum" id="export-start" value={start} onChange={e => setStart(e.target.value)} /></Field>
+              <Field label="To" htmlFor="export-end"><input className="field tnum" id="export-end" value={end} onChange={e => setEnd(e.target.value)} /></Field>
+            </>}
+            {captions && captionTrackChoices.length > 1 && <Field label="Track" htmlFor="export-track">
+              <PreferenceSelect id="export-track" value={trackId} onChange={setTrackId}
+                options={captionTrackChoices.map(track => ({ value: track.id, label: track.name }))} />
+            </Field>}
+            {format === "mp4" && <>
+              <Field label="Resolution" htmlFor="export-resolution">
+                <PreferenceSelect id="export-resolution" value={targetHeight} onChange={setTargetHeight} options={[
+                  { value: 0, label: `Project · ${width} × ${height}` },
+                  ...[2160, 1080, 720, 480].filter(s => s < shortSide).map(s => {
+                    const value = Math.round(height * s / shortSide / 2) * 2;
+                    return { value, label: `${widthForHeight(value)} × ${value}` };
+                  }),
+                ]} />
+              </Field>
+              <Field label="Quality" htmlFor="export-quality" hint={level.hint}>
+                <PreferenceSelect id="export-quality" value={quality} onChange={setQuality}
+                  options={(Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }))} />
+              </Field>
+            </>}
           </div>
-        </details> : null}
+        </details>}
       </fieldset>
     </form>
     {!running && timelineBehind && <p className="mt-3 text-xs text-muted" role="status">{LOADING_LATEST_EDIT}</p>}

@@ -1313,8 +1313,12 @@ it("asks for the file's name once, in the system's Save dialog, which opens on t
   const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
   vi.spyOn(desktop, "finishVideoExport").mockRejectedValue(new Error("Disk full"));
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  // The sheet has no box for the name and no row for the folder: what to export, the video's options, and one button.
-  expect([...container.querySelectorAll("form label")].filter(label => !label.closest("details")).map(label => label.textContent)).toEqual(["Format", "Range"]);
+  // The sheet has no box for the name and no row for the folder, and nothing to set before Export: every option is
+  // folded behind More options, which says what Export saves as it stands (the editor's decision, 2026-11-28).
+  expect([...container.querySelectorAll("form label")].filter(label => !label.closest("details")).map(label => label.textContent)).toEqual([]);
+  expect([...container.querySelectorAll("form details label")].map(label => label.textContent)).toEqual(["Format", "Range", "Resolution", "Quality"]);
+  expect(container.querySelector<HTMLDetailsElement>("form details")!.open).toBe(false);
+  expect(container.querySelector("form details summary")!.textContent).toMatch(/^More optionsVideo \(\.mp4\) · Whole video · Project size · [\d.]+ fps · High$/);
   // The range starts on the whole video, by that name.
   expect(container.querySelector("#export-range")!.textContent).toBe("Whole video");
   expect(container.querySelector("form input, #export-folder")).toBeNull();
