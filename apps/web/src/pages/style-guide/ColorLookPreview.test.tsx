@@ -2,18 +2,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StyleGuideColorAdjustments, type StyleGuideColorLook, type StyleGuideRecord } from "@scarlet/shared";
-import { ColorLookStage } from "./ColorLookStage";
+import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
+import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 
 let root: Root;
 let container: HTMLDivElement;
-const now = "2026-11-24T12:00:00.000Z";
-const base: StyleGuideRecord = {
-  id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [],
-  createdAt: now, updatedAt: now,
-};
-const look = (adjustments: Partial<StyleGuideColorAdjustments> = {}, rest: Partial<StyleGuideColorLook> = {}): StyleGuideRecord =>
-  ({ ...base, colorLook: { name: "Warm studio", notes: "", adjustments: StyleGuideColorAdjustments.parse(adjustments), ...rest } });
+const look = (adjustments: Partial<StyleGuideColorAdjustments> = {}, rest: Partial<StyleGuideColorLook> = {}): StyleGuideColorLook =>
+  ({ name: "Warm studio", notes: "", adjustments: StyleGuideColorAdjustments.parse(adjustments), ...rest });
 
 /** The reference frame's pixels as the canvas hands them back: mid gray, near black, near white, and a skin tone. */
 const SOURCE = [128, 128, 128, 255, 20, 20, 20, 255, 240, 240, 240, 255, 200, 150, 120, 255];
@@ -50,15 +45,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const show = (guide: StyleGuideRecord | null, onSuggestPrompt: (prompt: string) => void = () => {}) =>
-  act(async () => root.render(<ColorLookStage guide={guide} onSuggestPrompt={onSuggestPrompt} />));
+const show = (saved: StyleGuideColorLook) => act(async () => root.render(<ColorLookPreview look={saved} />));
 /** The graded frame's pixels as [r, g, b] for each of SOURCE's four. */
 const graded = () => {
   const data = drawn.graded.at(-1)!;
   return [0, 1, 2, 3].map(i => data.slice(i * 4, i * 4 + 3));
 };
 const [GRAY, DARK, BRIGHT, SKIN] = [0, 1, 2, 3];
-const readouts = () => [...container.querySelectorAll('[aria-label="Saved color look parameters"] .sg-color-stat')].map(s => `${s.querySelector("dt")!.textContent} ${s.querySelector("dd")!.textContent}`);
+const readouts = (saved: StyleGuideColorLook) => colorLookReadouts(saved).map(r => `${r.label} ${r.value}`);
 const slider = () => container.querySelector<HTMLElement>('[role="slider"]')!;
 const stage = () => container.querySelector<HTMLElement>(".sg-color-stage")!;
 const afterClip = () => container.querySelector<HTMLElement>(".sg-color-after-clip")!.style.clipPath;
@@ -66,73 +60,35 @@ const key = (k: string) => act(async () => { slider().dispatchEvent(new Keyboard
 const pointer = (type: string, target: EventTarget, clientX: number) =>
   act(async () => { target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX })); });
 
-it("offers prompts to describe a look before one is saved", async () => {
-  const onSuggestPrompt = vi.fn();
-  await show(base, onSuggestPrompt);
-  expect(container.textContent).toContain("Camera color look");
-  expect(container.querySelector("canvas")).toBeNull();
-  const chips = [...container.querySelectorAll<HTMLButtonElement>(".sg-prompt-chip")];
-  expect(chips.map(c => c.textContent)).toEqual([
-    "Warm studio filmic look with natural skin tones and soft highlight rolloff",
-    "Crisp neutral daylight with gentle shadow lift",
-    "Clean documentary grade, balanced contrast and subtle warmth",
-  ]);
-  await act(async () => chips[1]!.click());
-  expect(onSuggestPrompt).toHaveBeenCalledWith("Crisp neutral daylight with gentle shadow lift");
-  await show(null, onSuggestPrompt);
-  expect(container.querySelectorAll(".sg-prompt-chip")).toHaveLength(3);
+it("lists only the settings a look changes, in a grading panel's figures", () => {
+  expect(readouts(look({ exposure: 0.5, contrast: 1.2, saturation: 0.8, warmth: -0.3, tint: 0.1, gamma: 1.1 })))
+    .toEqual(["Exposure +0.50 EV", "Contrast +20", "Saturation -20", "Warmth -30", "Tint +10", "Gamma 1.10"]);
+  expect(readouts(look({ exposure: -0.25, shadows: 0.2, highlights: -0.4, blacks: -0.1, whites: 0.15 })))
+    .toEqual(["Exposure -0.25 EV", "Shadows +20", "Highlights -40", "Blacks -10", "Whites +15"]);
+  expect(readouts(look())).toEqual([]);
 });
 
-it("names the saved look with its LUT and notes, and lists only the settings it changes", async () => {
-  await show(look({ exposure: 0.5, contrast: 1.2, saturation: 0.8, warmth: -0.3, tint: 0.1, gamma: 1.1 }, { lutName: "Kodak 2383.cube", notes: "Keep skin natural." }));
-  expect(container.querySelector("h3")!.textContent).toBe("Warm studio");
-  expect(container.querySelector(".sg-lut-pill")!.textContent).toBe("Kodak 2383.cube");
-  expect(container.querySelector(".sg-color-notes")!.textContent).toBe("Keep skin natural.");
-  expect(readouts()).toEqual(["Exposure +0.50 EV", "Contrast +20", "Saturation -20", "Warmth -30", "Tint +10", "Gamma 1.10"]);
-  await show(look({ exposure: -0.25, shadows: 0.2, highlights: -0.4, blacks: -0.1, whites: 0.15 }, { name: "" }));
-  expect(container.querySelector("h3")!.textContent).toBe("Saved camera look");
-  expect(container.querySelector(".sg-lut-pill")).toBeNull();
-  expect(container.querySelector(".sg-color-notes")).toBeNull();
-  expect(readouts()).toEqual(["Exposure -0.25 EV", "Shadows +20", "Highlights -40", "Blacks -10", "Whites +15"]);
-});
-
-it("lists no settings for a look that leaves the picture as it is, and shows the frame unchanged", async () => {
+it("shows the frame unchanged for a look that leaves the picture as it is", async () => {
   await show(look());
-  expect(container.querySelector('[aria-label="Saved color look parameters"]')).toBeNull();
+  expect(container.querySelectorAll("canvas")).toHaveLength(2);
+  expect(container.querySelector(".sg-color-stage")!.textContent).toContain("Before");
+  expect(container.querySelector(".sg-color-stage")!.textContent).toContain("After");
   expect(drawn.graded.at(-1)).toEqual(SOURCE);
 });
 
-it("draws the reference frame once and grades it again when the look changes", async () => {
+it("draws the reference frame and grades it, again when the look changes", async () => {
   await show(look({ exposure: 1 }));
-  const fills = drawn.fills;
-  expect(fills).toBeGreaterThan(10);
+  expect(drawn.fills).toBeGreaterThan(10);
   expect(drawn.read).toBe(1);
   // Exposure +1 doubles the light, up to white.
   expect(graded()[DARK]).toEqual([40, 40, 40]);
   expect(graded()[GRAY]).toEqual([255, 255, 255]);
   await show(look({ saturation: 0 }));
-  expect(drawn.fills).toBe(fills);
-  expect(drawn.read).toBe(1);
+  expect(drawn.read).toBe(2);
   // No saturation leaves each colour's brightness in gray.
   expect(graded()[SKIN]).toEqual([158, 158, 158]);
   // Alpha is untouched.
   expect(drawn.graded.at(-1)![15]).toBe(255);
-});
-
-it("draws the reference frame again when a look is removed and one is saved again", async () => {
-  await show(look({ exposure: 1 }));
-  const fills = drawn.fills;
-  // The look goes, and its frames with it.
-  await show(base);
-  expect(container.querySelector("canvas")).toBeNull();
-  // A look saved again has new frames to draw on: Before isn't left blank.
-  await show(look({ exposure: 1 }));
-  expect(container.querySelectorAll("canvas")).toHaveLength(2);
-  expect(drawn.fills).toBe(fills * 2);
-  expect(graded()[DARK]).toEqual([40, 40, 40]);
-  // And that frame is drawn once, as the first was.
-  await show(look({ saturation: 0 }));
-  expect(drawn.fills).toBe(fills * 2);
 });
 
 it("grades contrast and gamma around the middle", async () => {
@@ -182,11 +138,11 @@ it("opens the shadows and pulls down the highlights where they are", async () =>
   expect(20 - graded()[DARK]![0]!).toBeLessThanOrEqual(1);
 });
 
-it("shows the look's details without a frame where there's no canvas to draw on", async () => {
+it("shows no graded frame where there's no canvas to draw on", async () => {
   contextFails = true;
   await show(look({ exposure: 1 }));
   expect(drawn.graded).toEqual([]);
-  expect(readouts()).toEqual(["Exposure +1.00 EV"]);
+  expect(slider()).not.toBeNull();
   contextFails = false;
   vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
   await show(look({ exposure: 0.5 }));

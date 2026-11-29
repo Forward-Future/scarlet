@@ -1,14 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { StyleGuideColorAdjustments, type StyleGuideRecord } from "@scarlet/shared";
-import { Icon } from "../../components/ui/primitives";
+import { useEffect, useRef, useState } from "react";
+import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
 
 const DEFAULT_ADJ: StyleGuideColorAdjustments = StyleGuideColorAdjustments.parse({});
-
-const PROMPT_STARTERS = [
-  "Warm studio filmic look with natural skin tones and soft highlight rolloff",
-  "Crisp neutral daylight with gentle shadow lift",
-  "Clean documentary grade, balanced contrast and subtle warmth",
-];
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
@@ -181,27 +174,27 @@ const READOUTS: readonly ReadoutSpec[] = [
   { key: "gamma", label: "Gamma", format: v => v.toFixed(2) },
 ];
 
-export function ColorLookStage({
-  guide,
-  onSuggestPrompt,
-}: {
-  guide: StyleGuideRecord | null;
-  onSuggestPrompt(prompt: string): void;
-}) {
-  const saved = guide?.colorLook;
-  const adj = saved?.adjustments ?? DEFAULT_ADJ;
+/** What a look changes, in the words and figures of a grading panel. Settings it leaves alone are left out. */
+export function colorLookReadouts(look: StyleGuideColorLook): Array<{ key: string; label: string; value: string }> {
+  const adj = look.adjustments;
+  return READOUTS.filter(spec => Math.abs(adj[spec.key] - DEFAULT_ADJ[spec.key]) > 1e-4).map(spec => ({
+    key: spec.key,
+    label: spec.label,
+    value: spec.format(adj[spec.key]),
+  }));
+}
+
+/** A reference frame as shot and with the look on it, either side of a line the editor can drag. */
+export function ColorLookPreview({ look }: { look: StyleGuideColorLook }) {
+  const adj = look.adjustments;
   const [split, setSplit] = useState(50);
   const [dragging, setDragging] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const afterCanvasRef = useRef<HTMLCanvasElement>(null);
-  const baseImageRef = useRef<ImageData | null>(null);
-  /** The canvas the reference frame was drawn on. A look removed and saved again has a new one, still blank. */
-  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    if (!saved) return;
     const before = beforeCanvasRef.current;
     const after = afterCanvasRef.current;
     if (!before || !after) return;
@@ -214,14 +207,10 @@ export function ColorLookStage({
       return;
     }
     if (!bCtx || !aCtx) return;
-    if (!baseImageRef.current || baseCanvasRef.current !== before) {
-      drawReferenceScene(bCtx, before.width, before.height);
-      baseImageRef.current = bCtx.getImageData(0, 0, before.width, before.height);
-      baseCanvasRef.current = before;
-    }
-    const graded = applyAdjustmentsToImageData(baseImageRef.current, adj);
-    aCtx.putImageData(graded, 0, 0);
-  }, [saved, adj]);
+    drawReferenceScene(bCtx, before.width, before.height);
+    const base = bCtx.getImageData(0, 0, before.width, before.height);
+    aCtx.putImageData(applyAdjustmentsToImageData(base, adj), 0, 0);
+  }, [adj]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -241,102 +230,36 @@ export function ColorLookStage({
     };
   }, [dragging]);
 
-  const savedMetrics = useMemo(() => {
-    if (!saved) return [];
-    return READOUTS.filter(spec => Math.abs(adj[spec.key] - DEFAULT_ADJ[spec.key]) > 1e-4).map(spec => ({
-      key: spec.key,
-      label: spec.label,
-      value: spec.format(adj[spec.key]),
-    }));
-  }, [saved, adj]);
-
-  if (!saved) {
-    return (
-      <div className="style-guide-preview-stage">
-        <div className="style-guide-preview-frame is-empty">
-          <span className="style-guide-preview-placeholder-title">Camera color look</span>
-          <span className="style-guide-preview-placeholder-body">
-            Describe the color and lighting look in chat, or drop a style file or .cube / .3dl look file anywhere — Scarlet will save it here and apply it across projects.
-          </span>
-          <div className="sg-prompt-chips">
-            {PROMPT_STARTERS.map(starter => (
-              <button
-                key={starter}
-                type="button"
-                className="sg-prompt-chip"
-                onClick={() => onSuggestPrompt(starter)}
-              >
-                {starter}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="sg-tab-body">
-      <div className="sg-transition-stage-wrap">
-        <div
-          ref={stageRef}
-          className="sg-color-stage"
-          onPointerDown={e => {
-            setDragging(true);
-            updateSplitFromClientX(e.clientX);
-          }}
-        >
-          <canvas ref={beforeCanvasRef} width={640} height={360} className="sg-color-canvas" aria-hidden="true" />
-          <div className="sg-color-after-clip" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>
-            <canvas ref={afterCanvasRef} width={640} height={360} className="sg-color-canvas" aria-hidden="true" />
-          </div>
-          <span className="sg-ab-tag is-left">Before</span>
-          <span className="sg-ab-tag is-right">After</span>
-          <div
-            role="slider"
-            tabIndex={0}
-            aria-label="Before and after split position"
-            aria-valuemin={5}
-            aria-valuemax={95}
-            aria-valuenow={split}
-            className="sg-color-divider"
-            style={{ left: `${split}%` }}
-            onKeyDown={e => {
-              if (e.key === "ArrowLeft") { e.preventDefault(); setSplit(s => clamp(s - 5, 5, 95)); }
-              if (e.key === "ArrowRight") { e.preventDefault(); setSplit(s => clamp(s + 5, 5, 95)); }
-            }}
-          >
-            <span className="sg-color-handle" aria-hidden="true">‹ ›</span>
-          </div>
-        </div>
+    <div
+      ref={stageRef}
+      className="sg-color-stage"
+      onPointerDown={e => {
+        setDragging(true);
+        updateSplitFromClientX(e.clientX);
+      }}
+    >
+      <canvas ref={beforeCanvasRef} width={640} height={360} className="sg-color-canvas" aria-hidden="true" />
+      <div className="sg-color-after-clip" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>
+        <canvas ref={afterCanvasRef} width={640} height={360} className="sg-color-canvas" aria-hidden="true" />
       </div>
-
-      <div className="sg-color-summary">
-        <div className="sg-color-summary-head">
-          <h3 className="sg-color-title">{saved.name || "Saved camera look"}</h3>
-          {saved.lutName && (
-            <span className="sg-lut-pill">
-              <Icon name="file" size={11} />
-              <span className="truncate max-w-[240px]">{saved.lutName}</span>
-            </span>
-          )}
-        </div>
-        {saved.notes && <p className="sg-color-notes">{saved.notes}</p>}
-
-        {savedMetrics.length > 0 && (
-          <dl className="sg-color-readouts" aria-label="Saved color look parameters">
-            {savedMetrics.map(item => (
-              <div key={item.key} className="sg-color-stat">
-                <dt>{item.label}</dt>
-                <dd className="tnum">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-
-        <p className="sg-color-prompt-hint">
-          Describe color or lighting adjustments in chat — or drop a style settings file or .cube / .3dl file anywhere — and Scarlet will update this look.
-        </p>
+      <span className="sg-ab-tag is-left">Before</span>
+      <span className="sg-ab-tag is-right">After</span>
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label="Before and after split position"
+        aria-valuemin={5}
+        aria-valuemax={95}
+        aria-valuenow={split}
+        className="sg-color-divider"
+        style={{ left: `${split}%` }}
+        onKeyDown={e => {
+          if (e.key === "ArrowLeft") { e.preventDefault(); setSplit(s => clamp(s - 5, 5, 95)); }
+          if (e.key === "ArrowRight") { e.preventDefault(); setSplit(s => clamp(s + 5, 5, 95)); }
+        }}
+      >
+        <span className="sg-color-handle" aria-hidden="true">‹ ›</span>
       </div>
     </div>
   );

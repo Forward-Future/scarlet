@@ -1,0 +1,297 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { StyleGuideColorAdjustments, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
+import { api } from "../../lib/client";
+import type { StyleSoundPlayer } from "./stageAudio";
+import { StyleStage } from "./StyleStage";
+
+let root: Root;
+let container: HTMLDivElement;
+const now = "2026-11-29T12:00:00.000Z";
+const push: StyleGuideTransition = { id: "tr_push", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_pop", usageRule: "Between chapters", isDefault: true };
+const fade: StyleGuideTransition = { id: "tr_fade", name: "Soft fade", type: "dissolve", duration: 0.5, direction: "left", soundId: "builtin:airy-slide", usageRule: "", isDefault: false };
+const pop: StyleGuideSound = { id: "sfx_pop", name: "Subtle pop", source: "builtin", builtInId: "subtle-pop", volumeDb: -12, duration: 0.2, usageRule: "Lower thirds" };
+const hit: StyleGuideSound = { id: "sfx_hit", name: "Big hit", source: "asset", assetId: "ast_hit", volumeDb: -14, usageRule: "" };
+const colorLook = {
+  name: "Warm studio", notes: "Keep skin natural.", lutAssetId: "ast_lut", lutName: "Kodak 2383.cube",
+  adjustments: StyleGuideColorAdjustments.parse({ exposure: 0.5, warmth: -0.3 }),
+};
+const base: StyleGuideRecord = {
+  id: "sg_main", name: "channel-brand", description: "Dark editorial kit", instructions: "", isDefault: false,
+  assets: [{ id: "ast_hit", name: "big_hit.wav", size: 1024, mime: "audio/wav", createdAt: now }],
+  transitions: [push, fade], sounds: [pop, hit], colorLook, createdAt: now, updatedAt: now,
+};
+const empty: StyleGuideRecord = { ...base, description: "", transitions: [], sounds: [], colorLook: undefined };
+
+let player: StyleSoundPlayer;
+type Props = Parameters<typeof StyleStage>[0];
+let onSave: ReturnType<typeof vi.fn<Props["onSave"]>>;
+let onGuideUpdated: ReturnType<typeof vi.fn<Props["onGuideUpdated"]>>;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  player = { playingId: null, progress: 0, play: vi.fn(), stop: vi.fn() };
+  onSave = vi.fn(async () => {});
+  onGuideUpdated = vi.fn();
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const show = (props: Partial<Props> = {}) =>
+  act(async () => root.render(
+    <StyleStage guide={base} disabled={false} player={player} graphics={<div className="graphics">Graphics preview</div>} onSave={onSave} onGuideUpdated={onGuideUpdated} {...props} />,
+  ));
+const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+const rows = () => [...container.querySelectorAll<HTMLElement>(".sg-item-list > li")];
+const groups = () => [...container.querySelectorAll<HTMLElement>(".sg-item-group")].map(g => [g.querySelector("h3")!.textContent, ...[...g.querySelectorAll(".sg-item-name")].map(n => n.textContent)]);
+const row = (name: string) => rows().find(li => li.querySelector(".sg-item-name")?.textContent === name)!;
+const press = (name: string) => act(async () => row(name).querySelector<HTMLButtonElement>(".sg-item-main")!.click());
+const chips = (name: string) => [...row(name).querySelectorAll(".sg-meta-chip, .style-guide-default-badge")].map(c => c.textContent?.trim());
+const rules = (name: string) => [...row(name).querySelectorAll(".sg-item-rule")].map(r => r.textContent);
+const picture = () => container.querySelector(".style-guide-preview-stage")!;
+const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+const alert = () => container.querySelector('[role="alert"]')?.textContent;
+const hint = () => container.querySelector(".sg-stage-hint")!.textContent;
+const dialog = () => container.querySelector("dialog");
+const inDialog = (text: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>("button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
+/** A row's ×, then Remove in the dialog that asks first. */
+async function remove(name: string) {
+  await act(async () => byLabel(`Remove ${name}`).click());
+  await act(async () => inDialog("Remove").click());
+}
+
+it("shows the graphics over one list of the style's transitions, sounds and color look, with no tabs and nothing to fill in", async () => {
+  await show();
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  expect(picture().textContent).toContain("Dark editorial kit");
+  expect(rows().map(li => li.querySelector(".sg-item-name")!.textContent)).toEqual(["Section push", "Soft fade", "Subtle pop", "Big hit", "Warm studio"]);
+  // Only the list scrolls: the picture sits outside it, so it stays in view however long the list is.
+  const list = container.querySelector(".sg-stage-list")!;
+  expect(list.querySelectorAll(".sg-item-group")).toHaveLength(3);
+  expect(list.contains(container.querySelector(".sg-stage-hint"))).toBe(true);
+  expect(list.contains(picture())).toBe(false);
+  // Each kind sits under its own quiet heading, which says the kind so the rows don't.
+  expect(groups()).toEqual([["Transitions", "Section push", "Soft fade"], ["Sounds", "Subtle pop", "Big hit"], ["Color look", "Warm studio"]]);
+  expect(chips("Section push")).toEqual(["Default", "Push left · 0.40s", "Subtle pop"]);
+  expect(rules("Section push")).toEqual(["Between chapters"]);
+  expect(chips("Soft fade")).toEqual(["Dissolve · 0.50s", "Airy slide"]);
+  expect(rules("Soft fade")).toEqual([]);
+  expect(chips("Subtle pop")).toEqual(["0.20s · −12 dB"]);
+  expect(rules("Subtle pop")).toEqual(["Lower thirds"]);
+  // A sound whose length isn't known leaves it out.
+  expect(chips("Big hit")).toEqual(["−14 dB"]);
+  expect(chips("Warm studio")).toEqual(["Kodak 2383.cube"]);
+  expect(rules("Warm studio")).toEqual(["Keep skin natural."]);
+  expect(hint()).toBe("To add or change anything, ask Scarlet in the chat or drop a file.");
+  expect(container.querySelectorAll('[role="tab"], input, select, textarea')).toHaveLength(0);
+  expect([...container.querySelectorAll("button")].every(b => b.classList.contains("sg-item-main") || b.getAttribute("aria-label")?.startsWith("Remove "))).toBe(true);
+});
+
+it("says where a style's transitions, sounds and color look come from when it has none", async () => {
+  await show({ guide: empty });
+  expect(container.querySelector(".sg-item-list")).toBeNull();
+  expect(container.querySelector(".style-guide-preview-caption")).toBeNull();
+  expect(hint()).toBe("Transitions, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
+  await show({ guide: null });
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  expect(container.querySelector(".sg-item-list")).toBeNull();
+});
+
+it("plays a transition in the picture with its sound, then goes back to the graphics", async () => {
+  await show();
+  await press("Section push");
+  expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
+  expect(picture().querySelector(".graphics")).toBeNull();
+  expect(row("Section push").classList.contains("is-active")).toBe(true);
+  await advance(250);
+  expect(player.play).toHaveBeenCalledExactlyOnceWith("sfx_pop");
+  // The sound is the transition's: the sound's own row isn't lit by it.
+  await show({ player: { ...player, playingId: "sfx_pop" } });
+  expect(row("Subtle pop").classList.contains("is-active")).toBe(false);
+  await advance(400 + 700 + 100);
+  expect(picture().querySelector(".sg-ab-stage")).toBeNull();
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  expect(row("Section push").classList.contains("is-active")).toBe(false);
+});
+
+it("plays a sound on a press and stops it on the next", async () => {
+  await show();
+  await press("Subtle pop");
+  expect(player.play).toHaveBeenCalledExactlyOnceWith("sfx_pop");
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  await show({ player: { ...player, playingId: "sfx_pop" } });
+  expect(row("Subtle pop").classList.contains("is-active")).toBe(true);
+  expect(row("Subtle pop").querySelector(".sg-item-main")!.getAttribute("title")).toBe("Stop");
+  await press("Subtle pop");
+  expect(player.stop).toHaveBeenCalled();
+  expect(player.play).toHaveBeenCalledTimes(1);
+  // Once it has played out, a press plays it again.
+  await show();
+  expect(row("Subtle pop").classList.contains("is-active")).toBe(false);
+  await press("Subtle pop");
+  expect(player.play).toHaveBeenCalledTimes(2);
+});
+
+it("shows the color look before and after in the picture with what it changes, and goes back on a second press", async () => {
+  await show();
+  await press("Warm studio");
+  expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
+  expect(picture().querySelector(".graphics")).toBeNull();
+  expect(row("Warm studio").classList.contains("is-active")).toBe(true);
+  expect(row("Warm studio").querySelector(".sg-item-main")!.getAttribute("aria-pressed")).toBe("true");
+  expect(rules("Warm studio")).toEqual(["Keep skin natural.", "Exposure +0.50 EV · Warmth -30"]);
+  // A transition takes the picture while it plays, and the look has it back after.
+  await press("Soft fade");
+  expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
+  expect(picture().querySelector(".sg-color-stage")).toBeNull();
+  await advance(250 + 500 + 700 + 100);
+  expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
+  await press("Warm studio");
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  expect(rules("Warm studio")).toEqual(["Keep skin natural."]);
+  expect(row("Warm studio").querySelector(".sg-item-main")!.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("goes back to the graphics when the look it was showing is taken out of the style elsewhere", async () => {
+  await show();
+  await press("Warm studio");
+  await show({ guide: { ...base, colorLook: undefined } });
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  // A kind the style has none of has no heading.
+  expect(groups().map(g => g[0])).toEqual(["Transitions", "Sounds"]);
+  // A look saved later isn't shown until it is pressed.
+  await show();
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  // A look with no name of its own still has a row.
+  await show({ guide: { ...base, colorLook: { ...colorLook, name: "", lutName: undefined } } });
+  expect(chips("Camera look")).toEqual([]);
+});
+
+it("removes a transition, handing the default to the first one left", async () => {
+  await show();
+  await remove("Soft fade");
+  expect(onSave).toHaveBeenLastCalledWith({ transitions: [push] });
+  await remove("Section push");
+  expect(onSave).toHaveBeenLastCalledWith({ transitions: [{ ...fade, isDefault: true }] });
+  await show({ guide: { ...base, transitions: [push] } });
+  await remove("Section push");
+  expect(onSave).toHaveBeenLastCalledWith({ transitions: [] });
+});
+
+it("removes a starter sound with its pairing on any transition, in one save, stopping it if it's playing", async () => {
+  player = { ...player, playingId: "sfx_pop" };
+  await show();
+  await act(async () => byLabel("Remove Subtle pop").click());
+  expect(player.stop).toHaveBeenCalledTimes(1);
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ sounds: [hit], transitions: [{ ...push, soundId: undefined }, fade] });
+  // A sound no transition uses is saved on its own.
+  onSave.mockClear();
+  await show({ guide: { ...base, transitions: [fade] } });
+  await act(async () => byLabel("Remove Subtle pop").click());
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ sounds: [hit] });
+});
+
+it("removes an uploaded sound by deleting its file, and says why when it can't", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset").mockResolvedValueOnce({ styleGuide: { ...base, assets: [], sounds: [pop] } });
+  await show();
+  await remove("Big hit");
+  expect(del).toHaveBeenCalledWith("sg_main", "ast_hit");
+  expect(onGuideUpdated).toHaveBeenCalledWith({ ...base, assets: [], sounds: [pop] });
+  expect(onSave).not.toHaveBeenCalled();
+  del.mockRejectedValueOnce(new Error("File is in use"));
+  await remove("Big hit");
+  expect(alert()).toBe("File is in use");
+});
+
+it("removes the color look, and goes back to the graphics if it was showing", async () => {
+  await show();
+  await press("Warm studio");
+  await act(async () => byLabel("Remove Warm studio").click());
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ colorLook: null });
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+});
+
+it("says why a removal wasn't saved, and takes it on the next press", async () => {
+  onSave.mockRejectedValueOnce(new Error("Engine is offline"));
+  await show();
+  await remove("Soft fade");
+  expect(alert()).toBe("Engine is offline");
+  await remove("Soft fade");
+  expect(alert()).toBeUndefined();
+  expect(onSave).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the × still while a save is out or Scarlet is updating the style, and still plays", async () => {
+  let done!: () => void;
+  onSave.mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+  await show();
+  await remove("Soft fade");
+  expect(byLabel("Remove Section push").disabled).toBe(true);
+  await act(async () => done());
+  expect(byLabel("Remove Section push").disabled).toBe(false);
+  await show({ disabled: true });
+  expect(byLabel("Remove Subtle pop").disabled).toBe(true);
+  await press("Subtle pop");
+  expect(player.play).toHaveBeenCalledWith("sfx_pop");
+});
+
+it("puts a little search box over a long list, which narrows it by name, use or kind and clears on Esc", async () => {
+  const many = Array.from({ length: 8 }, (_, i): StyleGuideSound => ({ id: `sfx_${i}`, name: `Whoosh ${i + 1}`, source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, usageRule: "" }));
+  await show({ guide: { ...base, sounds: [pop, hit, ...many] } });
+  const box = container.querySelector<HTMLInputElement>('input[aria-label="Search this style"]')!;
+  // The box sits outside the list, so it stays in reach however far the list is scrolled.
+  expect(container.querySelector(".sg-stage-list")!.contains(box)).toBe(false);
+  const search = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await search("lower");
+  expect(groups()).toEqual([["Sounds", "Subtle pop"]]);
+  await search("WHOOSH 1");
+  expect(groups()).toEqual([["Sounds", "Whoosh 1"]]);
+  await search("dissolve");
+  expect(groups()).toEqual([["Transitions", "Soft fade"]]);
+  await search("color");
+  expect(groups()).toEqual([["Color look", "Warm studio"]]);
+  await search("zebra");
+  expect(groups()).toEqual([]);
+  expect(container.querySelector(".sg-stage-empty")!.textContent).toBe("Nothing in this style matches “zebra”.");
+  expect(hint()).toBe("To add or change anything, ask Scarlet in the chat or drop a file.");
+  await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(box.value).toBe("");
+  expect(rows()).toHaveLength(13);
+  // A short list has no box.
+  await show();
+  expect(container.querySelector("input")).toBeNull();
+});
+
+it("asks before it removes a transition or deletes an uploaded sound's file, and leaves them be on Cancel", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset");
+  await show();
+  const asked = () => [dialog()!.open, dialog()!.querySelector("h2")?.textContent, dialog()!.querySelector(".text-muted")?.textContent,
+    [...dialog()!.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])];
+  await act(async () => byLabel("Remove Soft fade").click());
+  expect(asked()).toEqual([true, "Remove “Soft fade”?", "Scarlet takes this transition out of the style guide. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
+  await act(async () => inDialog("Cancel").click());
+  await act(async () => byLabel("Remove Big hit").click());
+  expect(asked()).toEqual([true, "Remove “Big hit”?", "Scarlet deletes the style guide's copy of this file. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
+  await act(async () => inDialog("Cancel").click());
+  expect([dialog(), onSave.mock.calls.length, del.mock.calls.length, rows().length]).toEqual([null, 0, 0, 5]);
+  // A starter sound comes back from the chat in a moment, so it goes at once.
+  await act(async () => byLabel("Remove Subtle pop").click());
+  expect([dialog(), onSave.mock.calls.length]).toEqual([null, 1]);
+});
