@@ -798,7 +798,7 @@ function collapseSectionBatches(
     const authoredTitle = sharedBatchTitle(ordered);
     const label = aiTitle ?? authoredTitle ?? batchLabel(ordered, totalRemoved);
     const metaParts: string[] = [];
-    if (isCutBatch && totalRemoved > 0) metaParts.push(`Cut · ${formatRemovedSeconds(totalRemoved)}`);
+    if (isCutBatch && totalRemoved > 0) metaParts.push(`Cut ${formatRemovedSeconds(totalRemoved)}`);
     else if (aiTitle || authoredTitle) metaParts.push(base);
     if (section === "done" || first.decided) metaParts.push("Kept");
     const tipMeta = metaParts.length > 0 ? metaParts.join(" · ") : undefined;

@@ -412,7 +412,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   return <ChatRail compact={compact} railRef={host} id="simple-review-rail" className="review-rail" label="Edit lists"
     side="left" resizes="edits" storageKey="scarlet.simpleReviewWidth" initialWidth={sideRailWidth}
     minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve}>
-    <header className="review-rail-head">
+    <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>
         {total > 0 && (need > 0 && optional > 0
@@ -437,6 +437,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
         </div>}
         <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>{renderSectionList("low")}</div>
         {!hasYouRows && !showConfident && <p className="simple-review-empty">{nothing ? "No edits yet." : "Nothing waits on you."}</p>}
+        {/* A quiet end to the list, so the room under it reads as meant. */}
+        {(hasYouRows || showConfident) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
       </div>
     </div>
     <div className="review-rail-foot">

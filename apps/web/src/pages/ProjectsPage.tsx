@@ -267,7 +267,7 @@ export function ProjectsPage() {
     <div className="flex-1 overflow-y-auto">
       <Dropzone onFiles={sources => begin(Array.from(sources))} onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="min-h-full">
         <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
-          <header className="library-heading">
+          <header className="library-heading" data-tauri-drag-region="deep">
             <h1>{signIn ? "Scarlet" : "Projects"}</h1>
             <span ref={setSelectionSlot} className="contents" />
             <div className="flex-1" />
