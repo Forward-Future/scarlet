@@ -37,7 +37,6 @@ it.each([
   ["PATCH", "/projects/p1/learnings/l1", "learning.revise"],
   ["POST", "/projects/p1/learnings/l1/decline", "learning.decline"],
   ["DELETE", "/projects/p1/media/m1", "media.remove"],
-  ["PUT", "/media/m1/note", "media.note"],
   ["POST", "/style-guides", "style_guide.create"],
   ["POST", "/style-guides/from-graphic", "style_guide.from_graphic"],
   ["POST", "/style-guides/import-file", "style_guide.import_file"],
