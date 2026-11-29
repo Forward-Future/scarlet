@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createProject, timelineFromKeepRanges, type Author } from "@scarlet/timeline";
+import { openDb, type Db } from "../db.js";
+import { ensureLookupIndexes } from "../dbMigrations.js";
+import { createApp } from "../app.js";
+import { keptEdits } from "../services/changes/editReviews.js";
+import { createRepos, type Repos } from "./index.js";
+
+let db: Db;
+let repos: Repos;
+
+beforeEach(() => {
+  db = openDb(":memory:");
+  repos = createRepos(db);
+});
+afterEach(() => db.close());
+
+const NEW_INDEXES = ["timeline_versions_meta", "changes_reverts", "changes_kept"];
+
+/** The queries as they were before the indexes, word for word, to compare what they find. */
+const BEFORE = {
+  links: `SELECT v.version, v.parent, v.change_id AS changeId, v.description, v.created_at AS createdAt,
+      json_extract(c.json, '$.revertsVersion') AS revertsVersion
+      FROM timeline_versions v LEFT JOIN changes c ON c.id = v.change_id WHERE v.project_id = ?`,
+  summaries: `SELECT v.version, v.parent, v.author, v.change_id, v.description, v.created_at, v.timeline_name, v.duration,
+      json_extract(c.json, '$.revertsVersion') AS reverts_version
+      FROM timeline_versions v LEFT JOIN changes c ON c.id = v.change_id WHERE v.project_id = ? ORDER BY v.created_at DESC, v.rowid DESC`,
+  duration: "SELECT duration FROM timeline_versions WHERE project_id = ? AND version = ?",
+  kept: "SELECT json FROM changes WHERE project_id = ? AND json_extract(json, '$.kept') IS NOT NULL ORDER BY created_at ASC",
+  library: "SELECT p.id, (SELECT duration FROM timeline_versions WHERE project_id = p.id AND version = p.head) AS duration FROM projects p ORDER BY p.updated_at DESC",
+};
+
+/** A project's history with every kind of link a version can have to the edit that made it. */
+function seed() {
+  const project = repos.projects.insert(createProject("Interview"));
+  const author: Author = { type: "agent", name: "Scarlet" };
+  const change = (id: string, json: object, createdAt: string) =>
+    db.prepare("INSERT INTO changes (id, project_id, state, json, created_at) VALUES (?, ?, 'approved', ?, ?)")
+      .run(id, project.id, JSON.stringify({ id, projectId: project.id, ...json }), createdAt);
+  change("chg_cut", { description: "Cut the pause", kept: [{ threadId: "thr_a", spot: 0, at: "2030-01-01T00:00:05.000Z" }] }, "2030-01-01T00:00:01.000Z");
+  change("chg_undo", { revertsVersion: "ver_b" }, "2030-01-01T00:00:02.000Z");
+  change("chg_null_undo", { revertsVersion: null }, "2030-01-01T00:00:03.000Z");
+  change("chg_kept_too", { kept: [] }, "2030-01-01T00:00:03.000Z");
+  const version = (id: string, parent: string | null, changeId: string | null, createdAt: string, end: number, description?: string) =>
+    repos.versions.insert({ version: id, projectId: project.id, parent, changeId, createdAt, description,
+      author: changeId ? author : undefined, timeline: timelineFromKeepRanges(project.id, "med_a", [{ start: 0, end }]) });
+  // Version ids out of creation order, and two versions saved in the same millisecond, keep the orders apart.
+  version("ver_c", null, null, "2030-01-01T00:00:00.000Z", 30);
+  version("ver_a", "ver_c", "chg_cut", "2030-01-01T00:00:01.000Z", 20, "Cut the pause");
+  version("ver_b", "ver_a", "chg_undo", "2030-01-01T00:00:02.000Z", 30, "Undo");
+  version("ver_e", "ver_b", "chg_null_undo", "2030-01-01T00:00:02.000Z", 25);
+  version("ver_d", "ver_e", "chg_missing", "2030-01-01T00:00:03.000Z", 15);
+  repos.projects.update(project.id, { head: "ver_d" });
+  const other = repos.projects.insert(createProject("Other"));
+  repos.versions.insert({ version: "ver_c", projectId: other.id, parent: null, changeId: null, createdAt: "2030-01-02T00:00:00.000Z",
+    timeline: timelineFromKeepRanges(other.id, "med_b", [{ start: 0, end: 7 }]) });
+  repos.projects.update(other.id, { head: "ver_c" });
+  return project;
+}
+
+const plan = (sql: string) => (db.prepare("EXPLAIN QUERY PLAN " + sql).all(...Array(sql.split("?").length - 1).fill("x")) as { detail: string }[])
+  .map(row => row.detail);
+
+it("finds the same history, lengths and kept edits with the indexes as the queries did without them", () => {
+  const project = seed();
+  db.exec(NEW_INDEXES.map(name => `DROP INDEX ${name};`).join(""));
+  const before = {
+    links: db.prepare(BEFORE.links).all(project.id),
+    summaries: db.prepare(BEFORE.summaries).all(project.id),
+    durations: ["ver_a", "ver_d", "ver_missing"].map(v => (db.prepare(BEFORE.duration).get(project.id, v) as { duration: number } | undefined)?.duration),
+    kept: db.prepare(BEFORE.kept).all(project.id),
+    library: (db.prepare(BEFORE.library).all() as { id: string; duration: number }[]).map(p => [p.id, p.duration]),
+  };
+  ensureLookupIndexes(db);
+  expect(NEW_INDEXES.filter(name => db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?").get(name))).toEqual(NEW_INDEXES);
+
+  expect(before.links.length).toBe(5);
+  expect(repos.versions.links(project.id)).toEqual(before.links);
+  const summaries = repos.versions.summaries(project.id, "ver_d");
+  expect(summaries.map(s => [s.version, s.parent, s.author ? JSON.stringify(s.author) : null, s.changeId, s.description ?? null,
+    s.createdAt, s.name, s.duration, s.revertsVersion ?? null]))
+    .toEqual(before.summaries.map(r => Object.values(r as object)));
+  expect(summaries.find(s => s.version === "ver_b")?.revertsVersion).toBe("ver_b");
+  expect(["ver_a", "ver_d", "ver_missing"].map(v => repos.versions.duration(project.id, v))).toEqual(before.durations);
+  expect(before.durations).toEqual([20, 15, undefined]);
+  expect(db.prepare(BEFORE.kept).all(project.id)).toEqual(before.kept);
+  expect(before.kept.length).toBe(2);
+  expect(repos.projects.summaries().map(p => [p.id, p.duration])).toEqual(before.library);
+  expect(before.library.map(([, duration]) => duration).sort((a, b) => Number(a) - Number(b))).toEqual([7, 15]);
+});
+
+it("reads the same without the indexes, should another build have taken them out of the library", () => {
+  const project = seed();
+  const read = () => ({ links: repos.versions.links(project.id), summaries: repos.versions.summaries(project.id, "ver_d"),
+    duration: repos.versions.duration(project.id, "ver_a"), library: repos.projects.summaries().map(p => [p.id, p.duration]) });
+  const indexed = read();
+  db.exec(NEW_INDEXES.map(name => `DROP INDEX ${name};`).join(""));
+  expect(read()).toEqual(indexed);
+  expect(indexed.links).toHaveLength(5);
+  expect(() => db.prepare("SELECT 1 FROM timeline_versions INDEXED BY timeline_versions_meta")).toThrow(/no such index/);
+});
+
+it("reads a version's small fields from the index alone, and parses only the edits that undo or keep something", () => {
+  const project = seed();
+  const prepare = vi.spyOn(db, "prepare");
+  // A version read before, whose edit wasn't named yet, looks again for its edit's name.
+  db.prepare("UPDATE timeline_versions SET change_id = NULL WHERE project_id = ? AND version = 'ver_a'").run(project.id);
+  const fresh = createRepos(db);
+  fresh.versions.get(project.id, "ver_a");
+  fresh.versions.get(project.id, "ver_a");
+  fresh.versions.links(project.id);
+  fresh.versions.summaries(project.id, "ver_d");
+  fresh.versions.duration(project.id, "ver_d");
+  fresh.projects.summaries();
+  const queries = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => /\btimeline_versions\b/.test(sql) && /^SELECT (?!\*)/.test(sql));
+  prepare.mockRestore();
+  const details = queries.flatMap(sql => plan(sql));
+  const versionReads = details.filter(detail => /\b(timeline_versions|v)\b USING/.test(detail));
+  expect(queries.length).toBeGreaterThanOrEqual(4);
+  expect(versionReads.length).toBeGreaterThanOrEqual(4);
+  for (const detail of versionReads) expect(detail).toMatch(/USING COVERING INDEX (timeline_versions_meta|sqlite_autoindex_timeline_versions_1) /);
+  expect(versionReads.filter(detail => detail.includes("timeline_versions_meta")).length).toBeGreaterThanOrEqual(4);
+  expect(details.filter(detail => /SEARCH c /.test(detail))).toEqual([
+    "SEARCH c USING INDEX changes_reverts (id=?) LEFT-JOIN",
+    "SEARCH c USING INDEX changes_reverts (id=?) LEFT-JOIN",
+  ]);
+  expect(plan(BEFORE.kept)).toEqual(["SEARCH changes USING INDEX changes_kept (project_id=?)"]);
+});
+
+it("looks up the edits the editor kept through the kept index", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "scarlet-kept-"));
+  const { ctx } = createApp({ dataDir: join(directory, "engine"), skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });
+  try {
+    const project = ctx.repos.projects.insert(createProject("Interview"));
+    const prepare = vi.spyOn(ctx.db, "prepare");
+    expect(keptEdits(ctx, project.id, "thr_a")).toEqual([]);
+    const sql = prepare.mock.calls.map(([text]) => text).find(text => text.includes("'$.kept'"))!;
+    prepare.mockRestore();
+    expect((ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all(project.id) as { detail: string }[]).map(row => row.detail))
+      .toEqual(["SEARCH changes USING INDEX changes_kept (project_id=?)"]);
+  } finally {
+    await ctx.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("installs the indexes in a library an earlier build made, and keeps them up to date as an earlier build writes", () => {
+  const project = seed();
+  // An earlier build's library has none of them, and that build goes on writing rows without knowing of them.
+  db.exec(NEW_INDEXES.map(name => `DROP INDEX ${name};`).join(""));
+  db.prepare("INSERT INTO changes (id, project_id, state, json, created_at) VALUES ('chg_old_undo', ?, 'approved', ?, '2030-01-01T00:00:09.000Z')")
+    .run(project.id, JSON.stringify({ revertsVersion: "ver_d" }));
+  db.prepare(`INSERT INTO timeline_versions (version, project_id, parent, json, author, change_id, description, created_at)
+    SELECT 'ver_old', project_id, 'ver_d', json, NULL, 'chg_old_undo', 'Undo', '2030-01-01T00:00:09.000Z' FROM timeline_versions
+    WHERE project_id = ? AND version = 'ver_a'`).run(project.id);
+  const log: string[] = [];
+  ensureLookupIndexes(db, line => log.push(line));
+  expect(log.join("\n")).toMatch(/Rebuilt 3 lookup indexes/);
+  // The earlier build's version has no stored length: it is worked out from its timeline, as before.
+  expect(repos.versions.duration(project.id, "ver_old")).toBe(20);
+  expect(repos.versions.links(project.id).find(link => link.version === "ver_old")).toMatchObject({ revertsVersion: "ver_d", changeId: "chg_old_undo" });
+  const old = repos.versions.summaries(project.id, "ver_old").find(s => s.version === "ver_old")!;
+  expect(old).toMatchObject({ revertsVersion: "ver_d", name: "Main", duration: 20, isHead: true });
+  // Opening the library again changes nothing.
+  ensureLookupIndexes(db, line => log.push(line));
+  expect(log).toHaveLength(1);
+});

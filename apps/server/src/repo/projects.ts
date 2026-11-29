@@ -212,17 +212,17 @@ export class ProjectsRepo {
   }
 
   summaries(id?: string): ProjectSummary[] {
-    const rows = this.db.prepare(`SELECT p.*, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
+    const rows = this.db.indexed(`SELECT p.*, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id) AS media_count,
-        (SELECT duration FROM timeline_versions WHERE project_id = p.id AND version = p.head) AS head_duration,
+        (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
         (EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state = 'ready') OR EXISTS(SELECT 1 FROM tasks
           WHERE project_id = p.id AND kind != 'transcribe' AND state IN ('claimed','running','waiting_for_user','queued'))) AS may_wait,
         (SELECT count(*) FROM notes WHERE project_id = p.id AND state IN ('open','in_progress')) AS open_notes
       FROM projects p
       LEFT JOIN media poster ON poster.rowid = (
         SELECT rowid FROM media WHERE project_id = p.id AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
-      ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`)
-      .all(...(id === undefined ? [] : [id])) as Array<ProjectRow & {
+      ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`,
+      s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
         poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null; may_wait: number; open_notes: number; review_revision: number;
       }>;
     // Nothing waits on the editor without a proposal that is ready, a question, or a request still to run: a pass with
