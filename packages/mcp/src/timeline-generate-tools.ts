@@ -17,6 +17,7 @@ import {
   captionsFromWords,
   carriesAudio,
   clipEnd,
+  mediaSourceWindow,
   newId,
   timelineDuration,
   timelineFromKeepRanges,
@@ -36,6 +37,7 @@ import {
   pct1,
   round2,
   round3,
+  round4,
 } from "./analysis.js";
 import type { RecordingCut } from "./brief-pictures.js";
 import { parseSubRip } from "./subrip.js";
@@ -57,6 +59,22 @@ import { errorText, json, noteUnmeasured, type ToolRegistrar, type ToolResult } 
 
 /** Pictures of framings one call returns. */
 const FRAMING_PICTURES = 12;
+const FREEZE_SPAN = 0.05;
+
+/** Non-degenerate playback source window for screen-text OCR, honoring reverse, freeze-frame, and speed ramps. */
+function screenTextRange(clip: MediaClip | undefined, settles: number, sourceTime: number): [number, number] {
+  if (!clip) return [sourceTime, round4(sourceTime + 1)];
+  if (clip.freezeFrame) {
+    const to = clip.sourceOut > sourceTime ? round4(Math.min(clip.sourceOut, sourceTime + FREEZE_SPAN)) : 0;
+    return [sourceTime, to > sourceTime ? to : round4(sourceTime + FREEZE_SPAN)];
+  }
+  const len = clipEnd(clip) - clip.timelineIn;
+  const local = Math.max(0, Math.min(len, settles - clip.timelineIn));
+  const vis = Math.min(1, len - local);
+  const { start, end } = vis > 1e-6 ? mediaSourceWindow(clip, local, vis) : mediaSourceWindow(clip, Math.max(0, len - 1), Math.min(1, len));
+  const from = round4(start), to = round4(end);
+  return to > from ? [from, to] : [sourceTime, round4(sourceTime + FREEZE_SPAN)];
+}
 
 export interface TimelineGenerateToolsDeps {
   tool: ToolRegistrar;
@@ -134,13 +152,23 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (withinOnRecord.some(Boolean)) plan = place();
       }
 
+      const mediaClipsOf = (tl: Timeline) => tl.tracks
+        .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
+        .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
+        .sort((a, b) => a.timelineIn - b.timelineIn);
+      const mediaRunOf = (ops: TimelineOp[]) => mediaClipsOf((() => { try { return applyOps(before, ops); } catch { return before; } })());
+      const placed = plan;
+      let mediaRun = mediaRunOf(plan.ops);
+      const clipsById = new Map(mediaRun.map(c => [c.id, c]));
+
       // What the recording's text says about each frame, where it has been read. A frame whose inset is to sit clear of
       // text waits a little for a reading; nothing else here waits for one.
       const lines = await Promise.all(plan.frames.map(async (f, i) => {
         if (f.notOnPicture) return undefined;
+        const [textFrom, textTo] = screenTextRange(clipsById.get(f.clipId), f.settles, f.sourceTime);
         try {
           const read = await client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
-            `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
+            `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${textFrom}&to=${textTo}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
           return read.done ? read.spans : undefined;
         } catch (err) { unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err); return undefined; }
       }));
@@ -163,14 +191,8 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (!moved) break;
         plan = place();
       }
+      if (plan !== placed) mediaRun = mediaRunOf(plan.ops);
       // Check whether any gliding move runs across a screen change (recording cut or clip source jump across one).
-      const mediaRun = (() => {
-        const laid = (() => { try { return applyOps(before, plan.ops); } catch { return before; } })();
-        return laid.tracks
-          .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
-          .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
-          .sort((a, b) => a.timelineIn - b.timelineIn);
-      })();
       const hasMoves = plan.frames.some(f => f.arrives === "move");
       const mediaAsset = project.media.find(m => m.id === mediaId);
       const mediaSize = { width: mediaAsset?.width || project.settings.width, height: mediaAsset?.height || project.settings.height };
@@ -183,10 +205,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           return read.cuts;
         } catch (err) { unavailableOnce(`failed to read where ${mediaId} cuts for framing`, err); return undefined; }
       })() : undefined;
-      const beforeClip = before.tracks
-        .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
-        .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
-        .find(c => c.timelineIn <= framings[0]!.at + 1e-6 && framings[0]!.at < clipEnd(c) - 1e-6);
+      const beforeClip = mediaClipsOf(before).find(c => c.timelineIn <= framings[0]!.at + 1e-6 && framings[0]!.at < clipEnd(c) - 1e-6);
       const initialFrame = beforeClip ? frameShown(beforeClip, Math.max(0, framings[0]!.at - beforeClip.timelineIn), mediaSize, project.settings) : null;
       const report = plan.frames.map((f, i) => {
         const show = fraction(framings[i]!.show);

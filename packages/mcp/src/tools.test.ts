@@ -316,6 +316,115 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("queries reverse- and speed-aware non-degenerate screen-text windows for inset clear and framing text", async () => {
+    const revScreen = { ...screen, duration: 30 };
+    mock.state.project.media = [...mock.state.project.media.filter(m => m.id !== "scr"), revScreen];
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    const ramp = [{ time: 0, speed: 1, ease: "linear" as const }, { time: 4, speed: 3, ease: "linear" as const }];
+    // Reversed clip (source 10..30 plays 30 -> 10 over t=0..20), speed-ramped clip (source 5..25 over t=21..29),
+    // and combined reverse + speed-ramped clip (source 5..25 plays 25 -> 5 over t=29..37).
+    tl.tracks[0]!.clips = [
+      makeMediaClip("scr", 10, 30, 0, { id: "rev", volume: 0, reverse: true }),
+      makeMediaClip("scr", 5, 25, 21, { id: "rmp", volume: 0, speedKeyframes: ramp }),
+      makeMediaClip("scr", 5, 25, 29, { id: "rev_rmp", volume: 0, reverse: true, speedKeyframes: ramp }),
+    ];
+    tl.tracks.splice(1, 0, { id: "v2", kind: "video", name: "Camera", muted: false, hidden: false,
+      clips: [makeMediaClip("m1", 0, 37, 0, { id: "cam", transform: inset as MediaClip["transform"] })] });
+    mock.state.timeline = tl;
+
+    const queries: Array<{ from: number; to: number }> = [];
+    const allSpans = [
+      { start: 29, end: 30, text: "Reversed end label", box: [0.72, 0.62, 0.78, 0.635] as [number, number, number, number] },
+      { start: 10.5, end: 11, text: "Reversed tail label", box: [0.3, 0.3, 0.5, 0.32] as [number, number, number, number] },
+      { start: 9, end: 10, text: "Ramp label", box: [0.3, 0.3, 0.5, 0.32] as [number, number, number, number] },
+      { start: 20, end: 21, text: "Reversed ramp label", box: [0.3, 0.3, 0.5, 0.32] as [number, number, number, number] },
+    ];
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text") {
+        const from = Number(req.query.get("from")), to = Number(req.query.get("to"));
+        queries.push({ from, to });
+        if (!(from >= 0 && to > from && Math.min(revScreen.duration, to) > Math.max(0, from))) {
+          return reply(res, { error: "bad_range", message: "Choose a range inside the recording." }, 400);
+        }
+        const clampedTo = Math.min(revScreen.duration, to);
+        const spans = allSpans.filter(s => s.end > from && s.start < clampedTo);
+        return reply(res, { from, to: clampedTo, readSeconds: clampedTo - from, done: true, spans });
+      }
+      return others(req, res);
+    };
+
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const preview = JSON.parse(textOf(await ok(c, "timeline_framing", {
+        mediaId: "scr", preview: true,
+        framings: [
+          { at: 0, show: [25, 20, 70, 70], within: [20, 5, 90, 95], over: 0, inset: "clear" },
+          { at: 19, show: [25, 20, 70, 70], over: 1 },
+          { at: 23, show: [25, 20, 70, 70], over: 0 },
+          { at: 31, show: [25, 20, 70, 70], over: 0 },
+        ],
+      })).split("\n")[0]!);
+      // 1. Reversed start (sourceTime=30): queries backward playback window [29, 30] and moves inset clear of the label.
+      // 2. Reversed end (settles=20, sourceTime=10): non-degenerate clip-end window [10, 11].
+      // 3. Speed-ramped at local t=2 (sourceTime=8 -> t=3 is 10.25): queries [8, 10.25] and finds Ramp label at 9..10.
+      // 4. Reversed + speed-ramped at local t=2 (sourceTime=22 -> t=3 is 19.75): queries [19.75, 22] and finds label at 20..21.
+      expect(queries).toEqual([
+        { from: 29, to: 30 },
+        { from: 10, to: 11 },
+        { from: 8, to: 10.25 },
+        { from: 19.75, to: 22 },
+      ]);
+      expect(preview.framings[0].inset).not.toBe("bottom-right");
+      expect(preview.textUnderCover).toBeUndefined();
+      expect(preview.framings[1].text.lines).toBe(1);
+      expect(preview.framings[2].text.lines).toBe(1);
+      expect(preview.framings[3].text.lines).toBe(1);
+    } finally { await c.close(); }
+  });
+
+  it("queries narrow freeze-frame screen-text windows so unplayed text never blocks inset clear", async () => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    tl.tracks[0]!.clips = [makeMediaClip("scr", 12, 16, 0, { id: "frz", volume: 0, freezeFrame: true })];
+    tl.tracks.splice(1, 0, { id: "v2", kind: "video", name: "Camera", muted: false, hidden: false,
+      clips: [makeMediaClip("m1", 0, 4, 0, { id: "cam", transform: inset as MediaClip["transform"] })] });
+    mock.state.timeline = tl;
+
+    const queries: Array<{ from: number; to: number }> = [];
+    const spans = [
+      { start: 12, end: 12.2, text: "Held frame title", box: [0.3, 0.3, 0.5, 0.32] as [number, number, number, number] },
+      { start: 12.4, end: 13, text: "Unplayed body line", box: [0.3, 0.4, 0.5, 0.42] as [number, number, number, number] },
+      { start: 12.4, end: 13, text: "Unplayed toast", box: [0.72, 0.62, 0.78, 0.635] as [number, number, number, number] },
+    ];
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text") {
+        const from = Number(req.query.get("from")), to = Number(req.query.get("to"));
+        queries.push({ from, to });
+        return reply(res, { from, to, readSeconds: to - from, done: true, spans: spans.filter(s => s.end > from && s.start < to) });
+      }
+      return others(req, res);
+    };
+
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const preview = JSON.parse(textOf(await ok(c, "timeline_framing", {
+        mediaId: "scr", preview: true,
+        framings: [{ at: 2, show: [25, 20, 70, 70], within: [20, 5, 90, 95], over: 0, inset: "clear" }],
+      })).split("\n")[0]!);
+      expect({ queries, inset: preview.framings[0].inset, lines: preview.framings[0].text.lines }).toEqual({
+        queries: [{ from: 12, to: 12.05 }],
+        inset: "bottom-right",
+        lines: 1,
+      });
+      expect(preview.textUnderCover).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
   it("skips video-only beside picture reads for still image overlays", async () => {
     mock.state.project.media.push({ id: "photo", kind: "image", name: "photo.jpg", path: "photo.jpg", width: 1200, height: 800, hasAudio: false });
     const others = mock.state.extra!;

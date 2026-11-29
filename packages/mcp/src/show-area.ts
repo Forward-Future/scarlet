@@ -1,5 +1,5 @@
 import { AREA_SLACK, areaAt, type AreaBox, type AreaSide, type HeldArea } from "@scarlet/shared";
-import { clipEnd, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sourceAt, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
 
@@ -65,7 +65,7 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
       const old = was.get(clip.id);
       if (!framed(clip) || (old?.kind === "media" && framing(old) === framing(clip))) continue;
       const known = areasFor(clip.mediaId);
-      const length = clipEnd(clip) - clip.timelineIn, speed = clip.speed ?? 1, edge = Math.min(0.05, length / 4);
+      const length = clipEnd(clip) - clip.timelineIn, edge = Math.min(0.05, length / 4);
       const locals = [...new Set([edge, length / 2, length - edge, ...(clip.keyframes ?? []).map(k => k.time).filter(k => k > 0 && k < length)])];
       let worst: ShownOutside | undefined;
       for (const local of locals) {
@@ -74,7 +74,7 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
         if (layers.slice(layer + 1).some(above => above.some(c => !c.mask && !c.transform?.rotation && !c.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined) && c.timelineIn <= at && at < clipEnd(c) && (() => { const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas); return l <= 0.01 && t <= 0.01 && r >= 0.99 && b >= 0.99; })()))) continue;
         const shows = sourceShown(clip, local, size(clip), canvas);
         if (!shows) continue;
-        const source = clip.sourceIn + local * speed;
+        const source = sourceAt(clip, at);
         const part = shows[0] > 0.01 || shows[1] > 0.01 || shows[2] < 0.99 || shows[3] < 0.99;
         if (!known?.done) { if (part && known && !findings.notRead.includes(clip.mediaId)) findings.notRead.push(clip.mediaId); continue; }
         const held = areaAt(known.areas, source);

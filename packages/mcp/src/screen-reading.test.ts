@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, emptyTimeline } from "@scarlet/timeline";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
-import { framingReport } from "./framing-report.js";
+import { besideReach, framingReport } from "./framing-report.js";
 import { motionSpans } from "./screen-motion.js";
 import type { TimelineWord } from "./timeline-perception.js";
 
@@ -274,6 +274,66 @@ describe("framingReport", () => {
     ]);
     const straightReport = framingReport(null, straight, media, canvas, [], [], { lines: new Map(), seconds: new Map(), cuts: new Map([["screen", [wholeCut(22)]]]), words: [] });
     expect(straightReport[0]!.moves[0]!.screenChanged).toBeUndefined();
+  });
+
+  it("samples stretch text and beside walks via sourceAt for reversed, freeze-frame, and speed-ramped clips", () => {
+    const earlyLine: ScreenLine = { start: 10, end: 13, text: "Frozen frame label", box: [0.7, 0.8, 0.85, 0.83] };
+    const lateLine: ScreenLine = { start: 27, end: 30, text: "Late ramp label", box: [0.7, 0.8, 0.85, 0.83] };
+    const insetEvidence = { lines: new Map([["screen", [earlyLine, lateLine]]]), seconds: new Map(), words: [] };
+    const withInset = (clipPatch: Record<string, unknown>, insetStart: number, insetEnd: number) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
+      { op: "addTrack", track: { id: "inset", kind: "video", name: "Inset", clips: [] } },
+      { op: "addClip", trackId: "scr", clip: { id: "s1", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 30, timelineIn: 0, transform: { scale: 1, x: 0, y: 0 }, ...clipPatch } },
+      { op: "addClip", trackId: "inset", clip: { id: "i", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: insetEnd - insetStart, timelineIn: insetStart, volume: 0, transform: { scale: 0.3, x: 0.32, y: 0.32 } } },
+    ]);
+
+    // Reversed clip (30 -> 10): inset at t=0..3 covers source 30..27 (lateLine), not 10..13.
+    expect(framingReport(null, withInset({ reverse: true }, 0, 3), media, canvas, [], [], insetEvidence)[0]!.holds[0]!.underCover).toEqual(["Late ramp label"]);
+    // Freeze-frame clip (holds source 10): inset at t=17..20 still covers source 10 (earlyLine), not 27..30.
+    expect(framingReport(null, withInset({ freezeFrame: true }, 17, 20), media, canvas, [], [], insetEvidence)[0]!.holds[0]!.underCover).toEqual(["Frozen frame label"]);
+    // Speed-ramped clip (1x -> 3x over 0..4s, duration 8s): inset at t=7..8 covers source 27..30 (lateLine), not flat 17..18.
+    const ramp = [{ time: 0, speed: 1, ease: "linear" as const }, { time: 4, speed: 3, ease: "linear" as const }];
+    expect(framingReport(null, withInset({ speedKeyframes: ramp }, 7, 8), media, canvas, [], [], insetEvidence)[0]!.holds[0]!.underCover).toEqual(["Late ramp label"]);
+
+    // Beside walk edge mapping: reversed (edge=15), freeze-frame (edge=15), and speed-ramped (edge=35).
+    const besideCase = (screenClip: Record<string, unknown>, camPatch: Record<string, unknown> = {}) => {
+      const before = applyOps(emptyTimeline("p"), [
+        { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+        { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
+        { op: "addClip", trackId: "cam", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 30, timelineIn: 0, ...camPatch } },
+        { op: "addClip", trackId: "scr", clip: { id: "s1", kind: "media", mediaId: "screen", timelineIn: 5, ...screenClip } },
+      ]);
+      const after = applyOps(before, [{ op: "updateClip", clipId: "s1", patch: { transform: { scale: 2, x: 0.5, y: 0.5 } } }]);
+      return { before, after };
+    };
+    const changes = (...at: number[]) => at.map(s => ({ at: s, areas: [[0.1, 0.2, 0.4, 0.45, 0.05]] as Array<[number, number, number, number, number]> }));
+    const endLine: ScreenLine = { start: 14, end: 22, text: "Shown at clip end", box: [0.1, 0.1, 0.4, 0.15] };
+    const revBeside = besideCase({ sourceIn: 15, sourceOut: 25, reverse: true });
+    expect(framingReport(revBeside.before, revBeside.after, media, canvas, [], [], { lines: new Map([["screen", [endLine]]]), seconds: new Map([["screen", changes(16, 25)]]), words: [] })[0]!.shownAfter)
+      .toMatchObject({ from: 15, to: 22, showing: ["Shown at clip end"] });
+
+    const freezeBeside = besideCase({ sourceIn: 15, sourceOut: 25, freezeFrame: true });
+    expect(framingReport(freezeBeside.before, freezeBeside.after, media, canvas, [], [], { lines: new Map([["screen", [endLine]]]), seconds: new Map([["screen", changes(16, 25)]]), words: [] })[0]!.shownAfter)
+      .toMatchObject({ from: 15, to: 22, showing: ["Shown at clip end"] });
+
+    const rampLine: ScreenLine = { start: 34, end: 42, text: "Shown after speed ramp", box: [0.1, 0.1, 0.4, 0.15] };
+    const rampBeside = besideCase({ sourceIn: 15, sourceOut: 35, speedKeyframes: ramp });
+    expect(framingReport(rampBeside.before, rampBeside.after, media, canvas, [], [], { lines: new Map([["screen", [rampLine]]]), seconds: new Map([["screen", changes(23, 36)]]), words: [] })[0]!.shownAfter)
+      .toMatchObject({ from: 13, to: 20, showing: ["Shown after speed ramp"] });
+
+    // A frozen, reversed, or speed-ramped camera clip is not a 1x forward sync clock.
+    for (const badClock of [{ freezeFrame: true }, { reverse: true }, { speedKeyframes: ramp }]) {
+      const c = besideCase({ sourceIn: 15, sourceOut: 25 }, badClock);
+      expect(framingReport(c.before, c.after, media, canvas, [], [], { lines: new Map([["screen", [endLine]]]), seconds: new Map(), words: [] })[0]!.shownAfter).toBeUndefined();
+    }
+
+    // Freeze-frame clip reach stays on sourceIn rather than spanning sourceOut.
+    const soloFreeze = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
+      { op: "addClip", trackId: "scr", clip: { id: "s1", kind: "media", mediaId: "screen", sourceIn: 15, sourceOut: 45, timelineIn: 0, freezeFrame: true, transform: { scale: 1, x: 0, y: 0 } } },
+    ]);
+    const soloFramed = framingReport(null, soloFreeze, media, canvas);
+    expect(besideReach(soloFreeze, soloFramed).sources).toEqual([{ id: "screen", from: 14, to: 16 }]);
   });
 });
 
