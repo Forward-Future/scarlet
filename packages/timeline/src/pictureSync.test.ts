@@ -3,7 +3,7 @@ import { applyOps } from "./ops.js";
 import { emptyTimeline, makeMediaClip } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
-import { pictureSyncOps } from "./pictureSync.js";
+import { bySound, pictureOffsets, pictureSyncOnly, pictureSyncOps, unevenPictures } from "./pictureSync.js";
 
 const media: MediaAsset[] = [
   { id: "cam", kind: "video", name: "Camera", path: "cam", duration: 100, hasAudio: true },
@@ -144,5 +144,65 @@ describe("pictureSyncOps sound copy", () => {
     const { timeline } = sync(tl, 0.65);
     expect(clip(timeline, "c1").volume).toBe(0);
     expect(clip(timeline, "c1_audio")).toMatchObject({ audioTrack: 1, volumeKeyframes: c1.volumeKeyframes });
+  });
+});
+
+describe("a picture against its own sound", () => {
+  const leads = (tl: Timeline) => Object.fromEntries(pictureOffsets(tl).map(o => [o.clipId, Math.round(o.soundLeads * 1000) / 1000]));
+
+  it("reads how far each picture plays from its sound, from the clip itself or the track beside it", () => {
+    expect(leads(edit())).toEqual({ c1: 0, c2: 0 });
+    const { timeline } = sync(edit(), 0.2);
+    expect(leads(timeline)).toEqual({ c1: 0.2, c2: 0.2 });
+    // Other footage of the recording laid silent over its sound isn't its picture out of time.
+    timeline.tracks.push({ id: "v3", kind: "video", name: "V3", muted: false, hidden: false, clips: [makeMediaClip("cam", 60, 64, 2, { id: "cutaway", volume: 0 })] });
+    expect(leads(timeline)).toEqual({ c1: 0.2, c2: 0.2 });
+  });
+
+  it("reads the same, as heard, before and after a picture is put in time", () => {
+    const before = edit(), { timeline } = sync(before, 0.2);
+    const heard = (tl: Timeline) => JSON.parse(JSON.stringify(bySound(tl).tracks.map(t => [t.id, t.clips.map(c => { const { id: _i, label: _l, ...rest } = c as MediaClip; return rest; })]),
+      (_, value) => typeof value === "number" ? Math.round(value * 1e6) / 1e6 : value));
+    expect(heard(timeline)).toEqual(heard(before));
+    // A cut is still a change.
+    expect(heard(applyOps(timeline, [{ op: "rippleDelete", start: 3, end: 4 }]))).not.toEqual(heard(before));
+  });
+
+  it("knows a save that only put pictures in time, whoever placed the clips", () => {
+    const before = edit(), { timeline } = sync(before, 0.2);
+    expect(pictureSyncOnly(before, timeline)).toEqual({ start: 0, end: expect.closeTo(25, 6) });
+    // Moved again by hand, a third of a millisecond off here and there, and a note about the sync marked done.
+    const noted = applyOps(timeline, [{ op: "addMarker", marker: { id: "check", time: 0.2, kind: "todo", text: "Check mouth sync" } }]);
+    const byHand = applyOps(noted, [
+      { op: "updateClip", clipId: "c1", patch: { sourceIn: 10.4, sourceOut: 20.4003 } },
+      { op: "updateClip", clipId: "c2", patch: { sourceIn: 25.4, sourceOut: 40.4 } },
+      { op: "updateMarker", markerId: "check", patch: { resolved: true } },
+    ]);
+    expect(pictureSyncOnly(noted, byHand)).toBeUndefined();
+    expect(pictureSyncOnly(noted, byHand, 0.5 / 30)).toEqual({ start: 0, end: expect.closeTo(25, 3) });
+    // Anything else in the save, and it is not only a sync: a cut, a new to-do, a picture moved further than one is.
+    expect(pictureSyncOnly(before, applyOps(timeline, [{ op: "rippleDelete", start: 3, end: 4 }]))).toBeUndefined();
+    expect(pictureSyncOnly(before, noted)).toBeUndefined();
+    expect(pictureSyncOnly(before, applyOps(before, [{ op: "updateClip", clipId: "s1", patch: { sourceIn: 13, sourceOut: 38 } }]))).toBeUndefined();
+    expect(pictureSyncOnly(before, before)).toBeUndefined();
+  });
+
+  it("reports pictures a save left at more than one distance from their sound", () => {
+    const before = edit();
+    // The opening moved seven frames by hand, the rest left as recorded.
+    const opening = applyOps(sync(before, 0).timeline, [{ op: "updateClip", clipId: "c1", patch: { sourceIn: 10.234, sourceOut: 20.234 } }]);
+    expect(unevenPictures(sync(before, 0).timeline, opening)).toEqual([{ mediaId: "cam",
+      moved: [{ soundLeads: 0.234, clips: 1, from: 0, to: 10 }], unmoved: { soundLeads: 0, clips: 1 } }]);
+    // Six more on every clip: the opening is at thirteen.
+    const stacked = applyOps(opening, [
+      { op: "updateClip", clipId: "c1", patch: { sourceIn: 10.434, sourceOut: 20.434 } },
+      { op: "updateClip", clipId: "c2", patch: { sourceIn: 25.2, sourceOut: 40.2 } },
+    ]);
+    expect(unevenPictures(opening, stacked)).toEqual([{ mediaId: "cam", moved: [
+      { soundLeads: 0.434, clips: 1, from: 0, to: 10 }, { soundLeads: 0.2, clips: 1, from: 10, to: 25 }] }]);
+    // The tool sets one distance, replacing both: nothing to report, as for a save that moved no picture.
+    expect(unevenPictures(stacked, sync(stacked, 0.2).timeline)).toEqual([]);
+    expect(leads(sync(stacked, 0.2).timeline)).toEqual({ c1: 0.2, c2: 0.2 });
+    expect(unevenPictures(before, applyOps(before, [{ op: "rippleDelete", start: 3, end: 4 }]))).toEqual([]);
   });
 });

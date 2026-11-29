@@ -13,6 +13,7 @@ import {
   newId,
   onFrame,
   OpError,
+  pictureSyncOnly,
   timelineDuration,
   WritableTimeline,
   type Change,
@@ -259,6 +260,17 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
       body = { ...body, timelineEdits: todos.map((marker, i) => own[i] ?? { label: rowWords(marker.text), range: { start: marker.time, end: marker.time } }) };
     }
   }
+  // A save that only put pictures in time with their own sound is one edit, however the model named its places: every
+  // clip of the recording moves, and a lip-sync fix listed clip by clip was 117 rows for the editor to keep (2026-11-28).
+  const inTime = pictureSyncOnly(base, stored, 0.5 / project.settings.fps);
+  if (inTime) {
+    const named = body.timelineEdits ?? [];
+    const reason = body.reason ?? named.find(edit => edit.reason)?.reason;
+    const check = named.find(edit => edit.check)?.check;
+    const replaces = named.find(edit => edit.replaces)?.replaces;
+    body = { ...body, timelineEdits: [{ label: rowWords(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
+      ...(reason && { reason }), ...(check && { check }), ...(replaces && { replaces }) }] };
+  }
   if (body.timelineEdits?.some(({ range }) => range.end > ends + 1e-6 && range.start < ends)) {
     body = { ...body, timelineEdits: body.timelineEdits.map(e => e.range.end > ends && e.range.start < ends ? { ...e, range: { ...e.range, end: ends } } : e) };
   }
@@ -267,7 +279,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     throw badRequest("invalid_edit_range", `Edit ranges must lie on the resulting timeline, which is ${ends.toFixed(3)} s long. ` +
       `"${off.label}" is ${off.range.start}-${off.range.end} s.`);
   }
-  if (body.timelineEdits?.length) {
+  if (body.timelineEdits?.length && !inTime) {
     const spanning = spanningTimelineEdits(body.timelineEdits, touchedRanges(base, stored, body.ops, diff.ranges), !!body.ops?.length);
     if (spanning.length) {
       throw badRequest("spanning_edit_range", `${spanning.slice(0, 4).join("; ")}${spanning.length > 4 ? `; and ${spanning.length - 4} more` : ""}. ` +
