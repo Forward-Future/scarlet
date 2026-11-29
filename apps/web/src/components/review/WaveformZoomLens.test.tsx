@@ -53,7 +53,6 @@ it("computes centered, edge-clamped, tightened, and hidden inline lens layouts",
   const mid = waveformLensLayout({ time: 10, at: 50, span: 20, start: 0, end: 20, width: 700, fps: 30 })!;
   expect(mid.lensWidth).toBe(300);
   expect(mid.lensSpan).toBe(1);
-  expect(mid.label).toBe("±0.5s audio zoom");
   expect(mid.leftPx).toBe(200);
   expect(mid.cursorPx).toBe(150);
   expect(mid.windowStart).toBeCloseTo(9.5, 6);
@@ -73,7 +72,6 @@ it("computes centered, edge-clamped, tightened, and hidden inline lens layouts",
   // Already zoomed close: tightens to ±0.25s, then hides once the timeline itself matches max detail.
   const tight = waveformLensLayout({ time: 5, at: 50, span: 2.2, start: 0, end: 20, width: 700, fps: 30 })!;
   expect(tight.lensSpan).toBe(0.5);
-  expect(tight.label).toBe("±0.25s audio zoom");
   expect(waveformLensLayout({ time: 5, at: 50, span: 1.0, start: 0, end: 20, width: 700, fps: 30 })).toBeNull();
 });
 
@@ -108,7 +106,8 @@ it("opens the inline waveform lens during drag-up scrubbing, jogs without extra 
   const lens = container.querySelector<HTMLElement>(".waveform-zoom-lens");
   expect(lens).not.toBeNull();
   expect(container.querySelector(".timeline-slider")?.classList.contains("is-wave-zoom")).toBe(true);
-  expect(container.querySelector(".waveform-zoom-badge")?.textContent).toBe("±0.5s audio zoom");
+  // The lens explains itself: no badge over the timeline.
+  expect(container.querySelector(".waveform-zoom-badge")).toBeNull();
   expect(lens!.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(2);
   const beforeJogTime = lens!.dataset.time;
   const fetchesAfterOpen = read.mock.calls.length;

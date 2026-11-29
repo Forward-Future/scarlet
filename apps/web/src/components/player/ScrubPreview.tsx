@@ -107,7 +107,7 @@ function hoverMovie(video: HTMLVideoElement, file: string, lastFrame: number, pa
   };
 }
 
-export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, note, pin, children }: {
+export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, note, pin, dragHint, children }: {
   start?: number;
   duration: number;
   pictureAspect?: number;
@@ -118,6 +118,8 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
   note?: ReactNode;
   /** A time to show instead of the one under the pointer, as a marker's own while the pointer is on it. */
   pin?: number;
+  /** A quiet line under the time, shown only while a drag is held (not on hover). */
+  dragHint?: ReactNode;
   children: ReactNode;
 }) {
   const bar = useRef<HTMLDivElement>(null);
@@ -125,6 +127,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
   const picture = useRef<HTMLCanvasElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const label = useRef<HTMLSpanElement>(null);
+  const hint = useRef<HTMLSpanElement>(null);
   const file = hoverVideo?.url, lastFrame = hoverVideo?.lastFrame;
 
   // Match the picture's long side to the usual preview width. Leave room above the timeline in short windows.
@@ -247,6 +250,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       time = dragId === undefined && pinned.current !== undefined ? pinned.current : start + duration * (offset / rect.width);
       const text = playbackClock(time);
       if (stamp.textContent !== text) stamp.textContent = text;
+      if (hint.current) hint.current.hidden = dragId === undefined;
       tip.hidden = false;
       const width = tip.offsetWidth;
       const left = Math.max(0, Math.min(rect.width - width, offset - width / 2));
@@ -326,6 +330,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       <canvas ref={picture} hidden style={{ aspectRatio: pictureAspect }} className="mx-auto max-w-full bg-black object-contain" />
       {/* A time, so it is set in the interface's face with even-width digits, as the ruler and clocks are. */}
       <span ref={label} className="scrub-preview-time block py-0.5 font-[family-name:var(--font-time)] text-xs tnum" />
+      {dragHint && <span ref={hint} hidden className="scrub-preview-hint">{dragHint}</span>}
       {note}
     </div>
   </div>;
