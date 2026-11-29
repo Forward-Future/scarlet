@@ -135,7 +135,7 @@ export function editTransitionWord(
  * read from its transcript. `fps` lets a split edit under a second read in frames.
  */
 export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
-  { timeline, before, media, fps }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number }): string | undefined {
+  { timeline, before, media, fps, includeMediaNames = true }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number; includeMediaNames?: boolean }): string | undefined {
   if (!change?.ops?.length || !edit.kind || !DETAILED.has(edit.kind)) return;
   if (edit.kind === "transition") {
     const tx = findEditTransition(change, edit, timeline);
@@ -153,7 +153,7 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     if (track?.id && track.kind) trackOf.set(track.id, { kind: track.kind, name: track.name ?? "" });
   }
   const mediaName = (clip: Clip | undefined) => {
-    if (clip?.kind !== "media") return;
+    if (!includeMediaNames || clip?.kind !== "media") return;
     const labeled = helpfulName(clip.label);
     if (labeled) return labeled;
     const file = media.find(m => m.id === clip.mediaId);

@@ -114,6 +114,17 @@ function appendStatus(parts: string[], status?: string, by?: string) {
   if (by) parts.push(by);
 }
 
+const OVERLAY_EFFECT_DETAILS = new Set([
+  "Blurs a region", "Pixelates a region", "Flipped", "Flipped horizontally", "Flipped vertically",
+  "Flipped horizontally & vertically", "Border", "Drop shadow", "Border & drop shadow",
+  "Animated crop", "Removed mask", "Screen blend", "Multiply blend", "Overlay blend", "Add blend",
+]);
+const AUDIO_EFFECT_DETAILS = new Set([
+  "De-esser", "Click removal", "Master audio mix effects", "Cleared master audio effects",
+]);
+const OVERLAY_EFFECT_RE = /^(?:(?:Circular|Window|Diagonal|Split-screen) (?:mask|reveal)|Rotated -?\d+(?:\.\d+)?°|Rotates -?\d+(?:\.\d+)?° → -?\d+(?:\.\d+)?°)$/;
+const TRACK_EFFECTS_RE = /^(?:Track|Cleared) effects on /;
+
 /**
  * Turn compact card detail strings from `editDetail` into simpler plain-English tooltip copy without clip filenames
  * that repeat the row title.
@@ -152,19 +163,20 @@ function humanizeDetail(kind: EditLike["kind"], raw: string): string | undefined
     return /\btransition\b/i.test(first) ? first : `${first} transition`;
   }
 
-  if (kind === "voice") {
+  if (kind === "voice" && /^Voice cleanup\b/i.test(first)) {
     const mix = /\bat (\d+%)$/.exec(first);
     return mix ? `Voice cleanup (${mix[1]})` : "Voice cleanup";
   }
 
   if (kind === "overlay" || kind === "graphic" || kind === "broll") {
-    if (first === "A colour card") return "Colour card";
+    if (first === "A colour card" || first === "A color card") return "Colour card";
     if (/^Fades (?:in|out) over /i.test(first)) return first.toLowerCase();
+    if (OVERLAY_EFFECT_DETAILS.has(first) || OVERLAY_EFFECT_RE.test(first) || TRACK_EFFECTS_RE.test(first)) return first;
     // Omit raw clip/generated-asset names — the edit title already names what was added.
     return undefined;
   }
 
-  if (kind === "audio" || kind === "dip") {
+  if (kind === "audio" || kind === "dip" || kind === "voice") {
     const dipped = /^.+?\s+(down|up) to ([+−-]?\d+ dB)(?:\s+in \d+ places)?$/.exec(first);
     if (dipped) return `${dipped[1] === "down" ? "lowered" : "raised"} to ${dipped[2]}`;
     const added = /^Added .+,\s*([+−-]\d+ dB|muted|at full level)$/.exec(first);
@@ -181,6 +193,7 @@ function humanizeDetail(kind: EditLike["kind"], raw: string): string | undefined
     if (/^(?:Sound )?muted$/i.test(first)) return "muted";
     if (/at full level$/i.test(first)) return "at full volume";
     if (/^(?:Muted|Unmuted) /i.test(first)) return first;
+    if (AUDIO_EFFECT_DETAILS.has(first) || TRACK_EFFECTS_RE.test(first)) return first;
     return undefined;
   }
 
@@ -501,8 +514,9 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   } else {
     if (edit.rejected) parts.push("Rejected");
     const detailEdit = edit.kind === "broll" ? { ...edit, kind: "overlay" as const } : edit;
-    const rawDetail = editDetail(ctx.change, detailEdit, { timeline: ctx.timeline, media: ctx.media ?? [], fps: ctx.fps });
-    const fallback = rawDetail ? {} : timelineFallbackDetail(edit, ctx);
+    const detailOpts = { timeline: ctx.timeline, media: ctx.media ?? [], fps: ctx.fps };
+    const rawDetail = editDetail(ctx.change, detailEdit, { ...detailOpts, includeMediaNames: false });
+    const fallback = rawDetail || editDetail(ctx.change, detailEdit, detailOpts) ? {} : timelineFallbackDetail(edit, ctx);
     const effectiveKind = (edit.kind && edit.kind !== "other" ? edit.kind : undefined) ?? fallback.kind;
     const detailText = rawDetail ? humanizeDetail(effectiveKind, rawDetail) : fallback.detail;
     const kindWord = editKindWord(edit) ?? (fallback.kind ? editKindWord({ kind: fallback.kind }) : undefined);

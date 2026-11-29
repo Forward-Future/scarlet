@@ -10,6 +10,7 @@ const media = [
   { id: "med_gfx", name: "opus-title.mov" },
   { id: "med_demo", name: "screen-demo.mp4" },
   { id: "med_riemann", name: "Riemann’s 1859 paper and the primes.mov" },
+  { id: "med_blend", name: "My Screen Blend.mp4" },
 ];
 
 const timeline = {
@@ -359,5 +360,300 @@ describe("editRowTooltip", () => {
       meta: "2 edits · −1.2 s, Zoom",
       detail: "Punch in",
     });
+  });
+
+  it("preserves colour card and visual, framing, mask, and video track effect details", () => {
+    const colorCard = change({
+      ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_col", kind: "color", color: "#111111", timelineIn: 10, timelineOut: 14 } }],
+    });
+    expect(editRowTooltip(edit({ label: "Dark backdrop", kind: "overlay" }), { change: colorCard, timeline, media }).meta)
+      .toBe("Overlay · Colour card · 4.0 s");
+    expect(editRowTooltip(edit({ label: "Title card backing", kind: "graphic" }), { change: colorCard, timeline, media }).meta)
+      .toBe("Graphic · Colour card · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Blur license plate", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "spotBlur", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Blurs a region · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Pixelate badge", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "pixelate", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Pixelates a region · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Flip shot", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "flip", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Flipped · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Screen light leak", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { blendMode: "screen" } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Screen blend · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Blend texture", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { blendMode: "overlay" } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay blend · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Frame callout", kind: "graphic" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transform: { borderWidth: 4, shadow: { blur: 12 } } } }] }),
+      timeline, media,
+    }).meta).toBe("Graphic · Border & drop shadow · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Mirror graphic", kind: "graphic" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transform: { flipX: true } } }] }),
+      timeline, media,
+    }).meta).toBe("Graphic · Flipped horizontally · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Tilt card", kind: "graphic" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transform: { rotation: 12.5 } } }] }),
+      timeline, media,
+    }).meta).toBe("Graphic · Rotated 12.5° · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Spin card", kind: "graphic" }), {
+      change: change({
+        ops: [{ op: "updateClip", clipId: "clp_main", patch: { keyframes: [{ time: 0, transform: { rotation: 0 } }, { time: 4, transform: { rotation: -15 } }] } }],
+      }),
+      timeline, media,
+    }).meta).toBe("Graphic · Rotates 0° → -15° · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Round inset", kind: "graphic" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { mask: { shape: "circle" } } }] }),
+      timeline, media,
+    }).meta).toBe("Graphic · Circular mask · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Clear mask", kind: "graphic" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { mask: null } }] }),
+      timeline, media,
+    }).meta).toBe("Graphic · Removed mask · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Wipe reveal", kind: "graphic" }), {
+      change: change({
+        ops: [{ op: "updateClip", clipId: "clp_main", patch: { keyframes: [{ time: 0, transform: { cropRight: 1 } }, { time: 4, transform: { cropRight: 0 } }] } }],
+      }),
+      timeline, media,
+    }).meta).toBe("Graphic · Animated crop · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Grade main track", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateTrack", trackId: "trk_v1", patch: { effects: [{ type: "lut", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Track effects on Main · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Clear track grade", kind: "overlay" }), {
+      change: change({ ops: [{ op: "updateTrack", trackId: "trk_v1", patch: { effects: [] } }] }),
+      timeline, media,
+    }).meta).toBe("Overlay · Cleared effects on Main · 4.0 s");
+  });
+
+  it("preserves audio clip, track, and master effect details", () => {
+    expect(editRowTooltip(edit({ label: "Soften sibilance", kind: "audio" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_music", patch: { effects: [{ type: "deesser", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · De-esser · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Remove mouth clicks", kind: "audio" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_music", patch: { effects: [{ type: "declick", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · Click removal · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "EQ music track", kind: "audio" }), {
+      change: change({ ops: [{ op: "updateTrack", trackId: "trk_a1", patch: { effects: [{ type: "eq", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · Track effects on Music · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Clear music EQ", kind: "audio" }), {
+      change: change({ ops: [{ op: "updateTrack", trackId: "trk_a1", patch: { effects: [] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · Cleared effects on Music · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Add master limiter", kind: "audio" }), {
+      change: change({ ops: [{ op: "setTimeline", patch: { audioEffects: [{ type: "limiter", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · Master audio mix effects · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Clear master chain", kind: "audio" }), {
+      change: change({ ops: [{ op: "setTimeline", patch: { audioEffects: [] } }] }),
+      timeline, media,
+    }).meta).toBe("Audio · Cleared master audio effects · 4.0 s");
+  });
+
+  it("gates voice cleanup rewriting while passing through non-cleanup audio details and hiding raw filenames", () => {
+    expect(editRowTooltip(edit({ label: "Clean voice track", kind: "voice" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "voiceCleanup", params: { mix: 0.6 }, enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Voice cleanup (60%)");
+
+    expect(editRowTooltip(edit({ label: "Polish voice track", kind: "voice" }), {
+      change: change({ ops: [{ op: "updateTrack", trackId: "trk_a1", patch: { effects: [{ type: "eq", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Voice cleanup · Track effects on Music · 4.0 s");
+
+    expect(editRowTooltip(edit({ label: "Trim loud voice", kind: "voice" }), {
+      change: change({
+        ops: [{ op: "updateClip", clipId: "clp_main", patch: { volume: 0.5, effects: [{ type: "voiceCleanup", params: { mix: 0.6 }, enabled: true }] } }],
+      }),
+      timeline, media,
+    }).meta).toBe("Voice cleanup · quieter (−6 dB)");
+
+    expect(editRowTooltip(edit({ label: "De-ess dialogue", kind: "voice" }), {
+      change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "deesser", enabled: true }] } }] }),
+      timeline, media,
+    }).meta).toBe("Voice cleanup · De-esser · 4.0 s");
+
+    const rawBlendClip = change({
+      ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_b", kind: "media", mediaId: "med_blend", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }],
+    });
+    const rawSkylineClip = change({
+      ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_s", kind: "media", mediaId: "med_broll", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }],
+    });
+    expect(editRowTooltip(edit({ label: "Add blend asset", kind: "overlay" }), { change: rawBlendClip, timeline, media }).meta).toBe("Overlay · 4.0 s");
+    expect(editRowTooltip(edit({ label: "Add blend graphic", kind: "graphic" }), { change: rawBlendClip, timeline, media }).meta).toBe("Graphic · 4.0 s");
+    expect(editRowTooltip(edit({ label: "Add skyline cutaway", kind: "broll" }), { change: rawSkylineClip, timeline, media }).meta).toBe("B-roll · 4.0 s");
+    expect(editRowTooltip(edit({ label: "Add audio clip", kind: "audio" }), { change: rawSkylineClip, timeline, media }).meta).toBe("Audio · 4.0 s");
+    expect(editRowTooltip(edit({ label: "Add voice clip", kind: "voice" }), { change: rawSkylineClip, timeline, media }).meta).toBe("Voice cleanup · 4.0 s");
+  });
+
+  it("hides effect-like media filenames and labels on addClip even with overlapping clips, and renders all schema blend modes", () => {
+    const effectNamedMedia = [
+      ...media,
+      { id: "med_border", name: "Border.mp4" },
+      { id: "med_screen_blend", name: "Screen blend.mp4" },
+      { id: "med_coffee_blend", name: "Coffee blend.mp4" },
+      { id: "med_deesser", name: "De-esser.wav" },
+    ];
+    const timelineWithOverlapCard = {
+      ...timeline,
+      tracks: timeline.tracks.map(t =>
+        t.id === "trk_v2"
+          ? { ...t, clips: [...t.clips, { id: "clp_overlap_card", kind: "color", timelineIn: 10, timelineOut: 14, color: "#111111" }] }
+          : t),
+    } as unknown as Timeline;
+
+    const addMediaCases = [
+      change({ ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_border", kind: "media", mediaId: "med_border", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }] }),
+      change({ ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_screen", kind: "media", mediaId: "med_screen_blend", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }] }),
+      change({ ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_coffee", kind: "media", mediaId: "med_coffee_blend", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }] }),
+      change({ ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c_shadow", kind: "media", mediaId: "med_broll", label: "Drop shadow", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }] }),
+    ];
+    for (const c of addMediaCases) {
+      expect(editRowTooltip(edit({ label: "Add clip", kind: "overlay" }), { change: c, timeline: timelineWithOverlapCard, media: effectNamedMedia }).meta).toBe("Overlay · 4.0 s");
+      expect(editRowTooltip(edit({ label: "Add clip", kind: "graphic" }), { change: c, timeline: timelineWithOverlapCard, media: effectNamedMedia }).meta).toBe("Graphic · 4.0 s");
+      expect(editRowTooltip(edit({ label: "Add clip", kind: "broll" }), { change: c, timeline: timelineWithOverlapCard, media: effectNamedMedia }).meta).toBe("B-roll · 4.0 s");
+    }
+
+    const addDeesserAudio = change({
+      ops: [{ op: "addClip", trackId: "trk_a1", clip: { id: "c_deess", kind: "media", mediaId: "med_deesser", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }],
+    });
+    expect(editRowTooltip(edit({ label: "Add audio", kind: "audio" }), { change: addDeesserAudio, timeline, media: effectNamedMedia }).meta).toBe("Audio · 4.0 s");
+
+    const blendExpected: Array<[string, string]> = [
+      ["screen", "Overlay · Screen blend · 4.0 s"],
+      ["multiply", "Overlay · Multiply blend · 4.0 s"],
+      ["overlay", "Overlay blend · 4.0 s"],
+      ["add", "Overlay · Add blend · 4.0 s"],
+    ];
+    for (const [blendMode, expected] of blendExpected) {
+      const c = change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { blendMode } }] });
+      expect(editRowTooltip(edit({ label: "Blend overlay", kind: "overlay" }), { change: c, timeline, media }).meta).toBe(expected);
+    }
+  });
+
+  it("preserves timelineFallbackDetail for non-addClip ops when updateClip targets a stale or non-overlapping clipId", () => {
+    const splitZoomTimeline = {
+      ...timeline,
+      tracks: timeline.tracks.map(t =>
+        t.id === "trk_v1"
+          ? {
+            ...t,
+            clips: [
+              { id: "clp_before_split", kind: "media", mediaId: "med_main", timelineIn: 0, sourceIn: 0, sourceOut: 6, speed: 1 },
+              { id: "clp_zoomed_part", kind: "media", mediaId: "med_main", timelineIn: 10, sourceIn: 10, sourceOut: 14, speed: 1, transform: { scale: 1.5 } },
+            ],
+          }
+          : t),
+    } as unknown as Timeline;
+
+    const nonOverlappingUpdate = change({
+      ops: [{ op: "updateClip", clipId: "clp_before_split", patch: { transform: { scale: 1.5 } } }],
+    });
+    const staleUpdate = change({
+      ops: [{ op: "updateClip", clipId: "clp_deleted_original", patch: { keyframes: [] } }],
+    });
+
+    expect(editRowTooltip(edit({ label: "Push in", kind: "zoom" }), { change: nonOverlappingUpdate, timeline: splitZoomTimeline, media }).meta).toBe("Zoom to 150%");
+    expect(editRowTooltip(edit({ label: "Push in", kind: "zoom" }), { change: staleUpdate, timeline: splitZoomTimeline, media }).meta).toBe("Zoom to 150%");
+  });
+
+  it("preserves timelineFallbackDetail in multi-op changes with a far media addClip", () => {
+    const farClip = { id: "clp_far_broll", kind: "media", mediaId: "med_broll", timelineIn: 40, sourceIn: 0, sourceOut: 4, speed: 1 };
+    const farMediaAddOp = { op: "addClip", trackId: "trk_v2", clip: farClip };
+
+    const splitZoomTimeline = {
+      ...timeline,
+      tracks: timeline.tracks.map(t =>
+        t.id === "trk_v1"
+          ? {
+            ...t,
+            clips: [
+              { id: "clp_before_split", kind: "media", mediaId: "med_main", timelineIn: 0, sourceIn: 0, sourceOut: 6, speed: 1 },
+              { id: "clp_zoomed_part", kind: "media", mediaId: "med_main", timelineIn: 10, sourceIn: 10, sourceOut: 14, speed: 1, transform: { scale: 1.5 } },
+            ],
+          }
+          : t.id === "trk_v2"
+            ? { ...t, clips: [...t.clips, farClip] }
+            : t),
+    } as unknown as Timeline;
+
+    const mixedZoom = change({
+      ops: [
+        farMediaAddOp,
+        { op: "updateClip", clipId: "clp_before_split", patch: { transform: { scale: 1.5 } } },
+      ],
+    });
+    expect(editRowTooltip(edit({ label: "Push in", kind: "zoom" }), { change: mixedZoom, timeline: splitZoomTimeline, media }).meta).toBe("Zoom to 150%");
+
+    const rotationKeyframes = [
+      { time: 0, transform: { rotation: 0 } },
+      { time: 4, transform: { rotation: 30 } },
+    ];
+    const reframeTimeline = {
+      ...timeline,
+      tracks: timeline.tracks.map(t =>
+        t.id === "trk_v1"
+          ? {
+            ...t,
+            clips: [
+              { id: "clp_rotated", kind: "media", mediaId: "med_main", timelineIn: 10, sourceIn: 10, sourceOut: 14, speed: 1, keyframes: rotationKeyframes },
+            ],
+          }
+          : t.id === "trk_v2"
+            ? { ...t, clips: [...t.clips, farClip] }
+            : t),
+    } as unknown as Timeline;
+
+    const mixedReframe = change({
+      ops: [
+        farMediaAddOp,
+        { op: "updateClip", clipId: "clp_rotated", patch: { keyframes: rotationKeyframes } },
+      ],
+    });
+    expect(editRowTooltip(edit({ label: "Tilt shot", kind: "reframe" }), { change: mixedReframe, timeline: reframeTimeline, media }).meta).toBe("Reframe · Rotates 0° → 30° · 4.0 s");
+  });
+
+  it("preserves timelineFallbackDetail for unclassified kind 'other' with a matching media addClip", () => {
+    const overlayClip = { id: "clp_other_overlay", kind: "media", mediaId: "med_broll", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1, opacity: 0.5 };
+    const overlayTimeline = {
+      ...timeline,
+      tracks: timeline.tracks.map(t =>
+        t.id === "trk_v2"
+          ? { ...t, clips: [...t.clips, overlayClip] }
+          : t),
+    } as unknown as Timeline;
+
+    const otherAdd = change({
+      ops: [{ op: "addClip", trackId: "trk_v2", clip: overlayClip }],
+    });
+    expect(editRowTooltip(edit({ label: "Soft overlay", kind: "other" }), { change: otherAdd, timeline: overlayTimeline, media }).meta).toBe("Overlay · 50% opacity · 4.0 s");
   });
 });
