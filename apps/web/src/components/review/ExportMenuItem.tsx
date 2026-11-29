@@ -2,13 +2,14 @@ import { fullRenderContext } from "@scarlet/shared";
 import { exportCounting, useExports, videoExport } from "../../lib/exportJobs";
 import { fileBaseName, pct } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
-import { ProgressLine } from "../ui/ProgressLine";
+import { MenuItem } from "../shell/WorkspaceNavigation";
+import { Icon } from "../ui/primitives";
 
 /**
  * A reason to open Export, or nothing: the project's export stopped and the Export sheet hasn't shown why yet. The
- * header's Export button is marked for it.
+ * More menu and its Export row are marked for it.
  */
-function useExportWarning(): string | undefined {
+export function useExportWarning(): string | undefined {
   const projectId = useProjectStore(s => s.current?.id);
   const stopped = useExports(s => { const job = projectId ? s.jobs[projectId] : undefined; return job?.phase === "failed" && !job.seen; });
   return stopped ? "The export didn’t finish" : undefined;
@@ -21,7 +22,7 @@ const NOT_EXPORTED = "Not exported since your last edit";
  * What the project's export is doing when the editor closes the export sheet. `busy` is any export under way, also
  * while its file is being chosen.
  */
-function useExportStatus(): { status?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
+export function useExportStatus(): { status?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
   const projectId = useProjectStore(s => s.current?.id);
   const context = useProjectStore(s => s.current && fullRenderContext(s.current.project));
   const job = useExports(s => projectId ? s.jobs[projectId] : undefined);
@@ -36,19 +37,20 @@ function useExportStatus(): { status?: string; file?: string; running?: boolean;
 }
 
 /**
- * The header's Export button. While the video exports, a line under its word fills as far as it has got, as Media's
- * does while videos cache. Hover names the export's status, and an export that stopped puts the amber mark on it until
- * the Export sheet has shown why. `ready`: the video has edits and nothing waits on the editor or on Scarlet. Then,
- * until this version of the video is exported, the word is white, with no mark: exporting is the next step.
+ * The More menu's Export row. While the video exports, it names how far the export has got; once exported it says
+ * Exported (with the filename on hover); an export that stopped puts the amber dot on it until the Export sheet has
+ * shown why. `ready`: the video has edits and nothing waits on the editor or on Scarlet.
  */
-export function ExportButton({ onOpen, ready = false }: { onOpen(): void; ready?: boolean }) {
-  const { status, file, running, busy, progress } = useExportStatus();
+export function ExportMenuItem({ onOpen, close, ready = false }: { onOpen(): void; close(): void; ready?: boolean }) {
+  const { status, file, running, busy } = useExportStatus();
   const warning = useExportWarning();
   const unexported = ready && !warning && !busy && !file;
   const description = warning ?? (running ? status : file ? `${status} · ${file}` : unexported ? NOT_EXPORTED : status);
-  return <button type="button" className={`btn-quiet simple-export${warning ? " needs-you" : unexported ? " ready" : ""}`} aria-haspopup="dialog"
-    title={description} aria-description={description} onClick={onOpen}>
-    Export{warning && <span className="menu-dot" role="img" aria-label={warning} />}
-    {running && <ProgressLine progress={progress} />}
-  </button>;
+  const value = running || file ? status : undefined;
+  return <MenuItem onClick={() => { close(); onOpen(); }} title={description} description={description}
+    className={warning ? "needs-you" : unexported ? "ready" : undefined}>
+    <Icon name="export" />Export
+    {value && <span className="menu-value">{value}</span>}
+    {warning && <span className="menu-dot" role="img" aria-label={warning} />}
+  </MenuItem>;
 }

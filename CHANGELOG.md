@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- The chat column's top bar now holds only Back, the model selector (with room to show its name even when the chat is narrow), and ⋯. Media, Export, and the project's name now live inside ⋯, with caching/export progress and any warnings still surfaced on ⋯ while it is closed.
 - Pressing an image thumbnail in chat or the message box opens a larger preview of the picture.
 - While you drag along the timeline, the preview now says “Drag up for frame by frame”. Stepping by frames shows one small card with the frame and its time, without the strip of frames behind it or the “audio zoom” label.
 - A group of edits can now be kept one at a time: Keep (K) keeps just the edit the card shows and moves on to the next one in the group, and Keep all (Shift+K) keeps the whole group at once.
