@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Pressing an image thumbnail in chat or the message box opens a larger preview of the picture.
 - While you drag along the timeline, the preview now says “Drag up for frame by frame”. Stepping by frames shows one small card with the frame and its time, without the strip of frames behind it or the “audio zoom” label.
 - When Scarlet has asked you something, a queued message now says “Answer Scarlet first” (it said “Waits for your answer”), and pressing it takes you to the question. With an edit open the question was hidden, so nothing could be answered and every new message queued behind it.
 - A style guide no longer has separate Graphics, Transitions, Sounds and Color look tabs: its picture sits over one list, grouped into its transitions, sounds and color look. Press a row to play or see it in the picture, and its × to remove it. To add or change one, ask Scarlet in the style's chat or drop a file.
