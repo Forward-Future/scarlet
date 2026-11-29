@@ -131,7 +131,7 @@ jobs:
             apps/desktop/src-tauri/binaries/whisper-cli-${{ matrix.triple }}*
             apps/desktop/src-tauri/binaries/whisper-gpu
             apps/desktop/src-tauri/binaries/speaker-gpu
-          key: native-runtimes-${{ matrix.triple }}-vulkan-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/build-speaker-gpu.mjs') }}
+          key: native-runtimes-${{ matrix.triple }}-vulkan-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h', 'apps/desktop/scripts/build-speaker-gpu.mjs') }}
 
       - name: Build bundled whisper.cpp runtime
         run: node apps/desktop/scripts/build-whisper.mjs
