@@ -837,6 +837,8 @@ function collapseSectionBatches(
 
 const rowEditCount = (row: UnifiedRailRow) => row.batch ? row.batch.length : 1;
 
+const sameRows = (a: readonly UnifiedRailRow[], b: readonly UnifiedRailRow[]) => a.length === b.length && a.every((row, i) => row === b[i]);
+
 /** Combine structured thread reports into pre-batch unified rows. */
 function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRailRow[] {
   const allRows: (RailRow & { sourceOrder: number })[] = [];
@@ -908,6 +910,8 @@ export function buildUnifiedRail(
   infos: ReadonlyMap<string, RailInfo>,
   batchSummaries: Readonly<Record<string, string>> = {},
   lingerState?: RailLingerLookup,
+  /** The rows `synthesizeUnifiedRows(infos)` makes, when the caller already has them for these same infos. */
+  unified?: readonly UnifiedRailRow[],
 ): RailView {
   const hasStructured = [...infos.values()].some(info => info.rows !== undefined);
   const sections: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
@@ -939,7 +943,7 @@ export function buildUnifiedRail(
     };
   }
 
-  const unifiedRows = synthesizeUnifiedRows(infos);
+  const unifiedRows = unified ?? synthesizeUnifiedRows(infos);
   const dispRaw: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
   const sectionByKey = new Map<string, RailSection>();
 
@@ -962,15 +966,18 @@ export function buildUnifiedRail(
     sectionByKey.set(unified.key, dispSec);
   }
 
+  const lowIn = sections.low, doneIn = sections.done;
   sections.you.sort(byVideoTime);
-  sections.low = collapseSectionBatches(sections.low, "low", batchSummaries);
+  sections.low = collapseSectionBatches(lowIn, "low", batchSummaries);
   sections.working.sort(byVideoTime);
-  sections.done = collapseSectionBatches(sections.done, "done", batchSummaries);
+  sections.done = collapseSectionBatches(doneIn, "done", batchSummaries);
 
+  // With no row held or arriving in a list, its display list holds the very rows of its logical list in the same order,
+  // and collapsing them again would give the same rows: reuse them (as a list of its own).
   dispRaw.you.sort(byVideoTime);
-  dispRaw.low = collapseSectionBatches(dispRaw.low, "low", batchSummaries);
+  dispRaw.low = sameRows(dispRaw.low, lowIn) ? [...sections.low] : collapseSectionBatches(dispRaw.low, "low", batchSummaries);
   dispRaw.working.sort(byVideoTime);
-  dispRaw.done = collapseSectionBatches(dispRaw.done, "done", batchSummaries);
+  dispRaw.done = sameRows(dispRaw.done, doneIn) ? [...sections.done] : collapseSectionBatches(dispRaw.done, "done", batchSummaries);
 
   const orderedSections: readonly UnifiedRailRow[][] = [sections.you, sections.low, sections.working, sections.done];
   for (const list of orderedSections) for (const row of list) byKey.set(row.key, row);
@@ -1074,6 +1081,45 @@ function infoSignature(info: RailInfo): string {
   return `${info.threadOrder ?? 0}|${info.listLoaded !== false ? 1 : 0}|${editsCount}|${info.rows.map(rowSignature).join("\n")}`;
 }
 
+/** A small number standing for one object, the same number for as long as that object lives. */
+const objectIds = new WeakMap<object, number>();
+let lastObjectId = 0;
+function idOf(value: object | undefined): number {
+  if (!value) return 0;
+  let id = objectIds.get(value);
+  if (id === undefined) objectIds.set(value, id = ++lastObjectId);
+  return id;
+}
+
+/**
+ * What the column copies out of a request's rows that `infoSignature` doesn't cover: earlier keys, hover targets and
+ * the edit objects themselves (by identity, so a cached view never keeps an edit the request has since replaced). A
+ * change here rebuilds the column without telling its readers, as a report with new closures always did.
+ */
+function viewSignature(info: RailInfo): string {
+  if (!info.rows) return "";
+  return JSON.stringify(info.rows.map(row => [
+    row.threadId, row.was ?? null, row.hover ?? null, idOf(row.editRef),
+    row.members.map(m => idOf(m.edit)),
+    row.moment?.subRows.map(s => s.hover ?? null) ?? null,
+  ]));
+}
+
+/**
+ * Nested requests under a row as the column holds them: each draws the node at its place in the request's latest
+ * report (the signature keeps their keys and order), so the column never shows a stale nested request.
+ */
+function reachingNests(nests: readonly Nest[], fresh: () => readonly Nest[] | undefined): readonly Nest[] {
+  if (!nests.length) return nests;
+  return nests.map((nest, i) => ({
+    ...nest,
+    get node() {
+      const now = fresh()?.[i];
+      return now && now.key === nest.key ? now.node : nest.node;
+    },
+  }));
+}
+
 /**
  * The column of edits beside the chat is one unified list per section for the whole video: each request reports its
  * rows (`report`), and the store combines overlapping cross-request edits, sorts every section by video time, and holds
@@ -1082,8 +1128,19 @@ function infoSignature(info: RailInfo): string {
 export class RailStore {
   private hosts = new Map<string, HTMLElement>();
   private refs = new Map<string, (el: HTMLElement | null) => void>();
+  /**
+   * What each request reported last, as it reported it: its closures and nested nodes are the ones a press or a draw
+   * of the column reaches through the rows the column holds (`infos`).
+   */
+  private latest = new Map<string, RailInfo>();
+  /**
+   * What the column is built from: each request's rows as of the last report that changed what the column shows,
+   * with their callbacks and nested nodes reading `latest` when called or drawn, so a cached view never acts on an old
+   * closure.
+   */
   private infos = new Map<string, RailInfo>();
   private signatures = new Map<string, string>();
+  private viewSignatures = new Map<string, string>();
   private linger = new ReviewLinger();
   private lowShown = false;
   private doneShown = false;
@@ -1092,6 +1149,8 @@ export class RailStore {
   private arrived = new Map<string, { keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
   private batchSummaries: Readonly<Record<string, string>> = {};
   private cachedView?: RailView;
+  /** The combined rows of `infos`, before lingering and batching: shared by `syncLinger` and `view` until `infos` changes. */
+  private cachedUnified?: UnifiedRailRow[];
   private listeners = new Set<() => void>();
   private version = 0;
 
@@ -1141,8 +1200,9 @@ export class RailStore {
   private syncLinger() {
     const hasStructured = [...this.infos.values()].some(info => info.rows !== undefined);
     if (!hasStructured) return;
-    const unifiedRows = synthesizeUnifiedRows(this.infos);
+    const unifiedRows = this.unifiedRows();
     const callKeys = new Set(unifiedRows.filter(u => u.isCall).map(u => u.key));
+    const settledKeys = new Set(unifiedRows.filter(u => u.place === "working" || u.place === "done").map(u => u.key));
     const reloading = (key: string) => {
       if (callKeys.has(key)) return false;
       const sep = key.indexOf(":");
@@ -1157,7 +1217,7 @@ export class RailStore {
     for (const key of this.prevHeldKeys) if (this.linger.of(key)) nextHeld.add(key);
     this.prevHeldKeys = nextHeld;
     for (const key of [...this.arrived.keys()]) {
-      if (this.linger.of(key) || (!reloading(key) && !unifiedRows.some(u => u.key === key && (u.place === "working" || u.place === "done")))) {
+      if (this.linger.of(key) || (!reloading(key) && !settledKeys.has(key))) {
         this.clearArrived(key);
       }
     }
@@ -1210,26 +1270,85 @@ export class RailStore {
   /** A request reports its rows and edits. With nothing, it has left. */
   report(threadId: string, info?: RailInfo) {
     if (!info) {
+      this.latest.delete(threadId);
       this.signatures.delete(threadId);
+      this.viewSignatures.delete(threadId);
       if (this.infos.delete(threadId)) {
+        this.infosChanged();
         this.syncLinger();
         this.changed();
       }
       return;
     }
+    // The latest callbacks and nested nodes are always the ones reached, through `latest`.
+    this.latest.set(threadId, info);
     const nextSig = infoSignature(info);
-    const prevSig = this.signatures.get(threadId);
-    // Always keep the latest callbacks/closures, invalidating any cached view without notifying unless data changed.
-    this.infos.set(threadId, info);
-    this.cachedView = undefined;
-    if (prevSig !== nextSig) {
-      this.signatures.set(threadId, nextSig);
+    const nextViewSig = viewSignature(info);
+    const dataChanged = this.signatures.get(threadId) !== nextSig;
+    // Nothing the column shows has changed: the cached view stays, and its rows reach these closures when used.
+    if (!dataChanged && this.viewSignatures.get(threadId) === nextViewSig && this.infos.has(threadId)) return;
+    this.signatures.set(threadId, nextSig);
+    this.viewSignatures.set(threadId, nextViewSig);
+    this.infos.set(threadId, this.reaching(threadId, info));
+    this.infosChanged();
+    // Readers are told only when the data changed, as before.
+    if (dataChanged) {
       this.syncLinger();
       this.changed();
     }
   }
 
-  info(threadId: string) { return this.infos.get(threadId); }
+  info(threadId: string) { return this.latest.get(threadId); }
+
+  private infosChanged() {
+    this.cachedView = undefined;
+    this.cachedUnified = undefined;
+  }
+
+  private unifiedRows() {
+    return (this.cachedUnified ??= synthesizeUnifiedRows(this.infos));
+  }
+
+  /** The row of a request's latest report with this key. */
+  private latestRow(threadId: string, key: string) {
+    return this.latest.get(threadId)?.rows?.find(row => row.key === key);
+  }
+
+  /**
+   * A request's rows as the column holds them: the same data, with each callback and nested node looked up in the
+   * request's latest report when it is called or drawn (falling back to the one reported with the row).
+   */
+  private reaching(threadId: string, info: RailInfo): RailInfo {
+    if (!info.rows) return info;
+    return { ...info, rows: info.rows.map(row => this.reachingRow(threadId, row)) };
+  }
+
+  private reachingRow(threadId: string, row: RailRow): RailRow {
+    const fresh = () => this.latestRow(threadId, row.key);
+    const freshSub = (key: string) => fresh()?.moment?.subRows.find(s => s.key === key);
+    const { open, unkeepCall, moment } = row;
+    return {
+      ...row,
+      ...(open && { open: () => (fresh()?.open ?? open)() }),
+      ...(unkeepCall && { unkeepCall: () => (fresh()?.unkeepCall ?? unkeepCall)() }),
+      nests: reachingNests(row.nests, () => fresh()?.nests),
+      ...(moment && {
+        moment: {
+          ...moment,
+          toggle: () => (fresh()?.moment?.toggle ?? moment.toggle)(),
+          subRows: moment.subRows.map(sub => {
+            const { open: subOpen, unkeep: subUnkeep } = sub;
+            return {
+              ...sub,
+              ...(subOpen && { open: () => (freshSub(sub.key)?.open ?? subOpen)() }),
+              ...(subUnkeep && { unkeep: () => (freshSub(sub.key)?.unkeep ?? subUnkeep)() }),
+              ...(sub.nests && { nests: reachingNests(sub.nests, () => freshSub(sub.key)?.nests) }),
+            };
+          }),
+        },
+      }),
+    };
+  }
 
   /** Apply AI-generated titles for collapsed edit batches, notifying subscribers only when titles change. */
   setBatchSummaries(next?: Readonly<Record<string, string>>) {
@@ -1243,7 +1362,9 @@ export class RailStore {
   }
 
   view(): RailView {
-    return (this.cachedView ??= buildUnifiedRail(this.infos, this.batchSummaries, {
+    if (this.cachedView) return this.cachedView;
+    const structured = [...this.infos.values()].some(info => info.rows !== undefined);
+    return (this.cachedView = buildUnifiedRail(this.infos, this.batchSummaries, {
       of: key => {
         const held = this.linger.of(key);
         if (!held) return undefined;
@@ -1252,7 +1373,7 @@ export class RailStore {
         return held;
       },
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
-    }));
+    }, structured ? this.unifiedRows() : undefined));
   }
 
   total(section: Exclude<RailSection, "low"> | "optional") {
@@ -1270,4 +1391,12 @@ export function useReviewRail() {
   const store = useContext(ReviewRailContext);
   useSyncExternalStore(store?.subscribe ?? never, store?.snapshot ?? zero, store?.snapshot ?? zero);
   return store;
+}
+
+/**
+ * The column of edits, for a request that only reports its rows there: it reads nothing of the column, so it isn't
+ * drawn again each time the column changes.
+ */
+export function useReviewRailReporter() {
+  return useContext(ReviewRailContext);
 }

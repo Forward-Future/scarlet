@@ -16,7 +16,7 @@ import { useProjectStore } from "../../../stores/project";
 import { useWorkingModel } from "../../../lib/workingModel";
 import { useShownCut } from "../../../stores/shownCut";
 import { EditResultLink, entryKeys, namedEdit, nestsUnder, passEntries, passMade, selectedRowKey, useListOpen, usePassFacts, useReveal, useThreadFacts, threadRowPlaces, type Entry } from "../passRows";
-import { useReviewRail, type RailEditMember, type RailRow, type RailSubRow } from "../railStore";
+import { useReviewRailReporter, type RailEditMember, type RailRow, type RailSubRow } from "../railStore";
 import { isWorking, noNests, noRejected, noSpent, type ChatActions, type Nest, type PassList, type Spent } from "../types";
 
 interface SpotClips {
@@ -155,7 +155,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const [open, setOpen] = listState;
   const [host, reveal] = useReveal(open);
   // The column of edits beside the chat, where the rows are drawn.
-  const rail = useReviewRail()!;
+  const rail = useReviewRailReporter()!;
   const { timeline } = useShownCut();
   const media = useProjectStore(s => s.current?.media);
   const fps = useProjectStore(s => s.current?.project.settings.fps);
@@ -363,7 +363,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
   const [open, setOpen] = list;
   const [host, reveal] = useReveal(open);
-  const rail = useReviewRail()!;
+  const rail = useReviewRailReporter()!;
   const { timeline } = useShownCut();
   const media = useProjectStore(s => s.current?.media);
   const fps = useProjectStore(s => s.current?.project.settings.fps);

@@ -136,6 +136,16 @@ export function useSourceCaches() {
   return { caches: byMedia, loaded: !!caches, start };
 }
 
+/**
+ * One value read from the open project's video caches (by media id, as `useSourceCaches` gives them), on the same
+ * shared poll. The caller is drawn again only when that value changes, not at each figure the poll reads.
+ */
+export function useSourceCachesValue<T extends string | number | boolean | undefined>(read: (caches: ReadonlyMap<string, SourceCacheStatus>) => T): T {
+  const projectId = useProjectStore(s => s.current?.id ?? "");
+  const subscribe = useCallback((listener: () => void) => projectId ? poll(projectId).subscribe(listener) : () => {}, [projectId]);
+  return useSyncExternalStore(subscribe, () => read(new Map((projectId ? poll(projectId).caches ?? [] : []).map(c => [c.mediaId, c]))));
+}
+
 /** How far a cache under way has got, as it reads; nothing until the engine has a figure. It says 100% only as Cached. */
 export function cachePercent(cache: Pick<PlaybackCacheStatus, "progress">): string | undefined {
   return cache.progress == null ? undefined : `${Math.min(99, Math.floor(cache.progress * 100))}%`;
