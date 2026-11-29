@@ -91,7 +91,7 @@ function indexedLayers(timeline: Timeline) {
       } else if (c.kind === "caption") {
         key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify(c.style ?? {})}`;
       } else {
-        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, opacity: c.opacity, blendMode: c.blendMode, ...(trackEffects && { trackEffects }) })}`;
+        key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(trackEffects && { trackEffects }) })}`;
       }
       keys.set(c, key);
       return key;
