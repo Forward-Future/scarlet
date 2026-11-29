@@ -1084,7 +1084,9 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(keepAllBtn).toBeTruthy();
     const rejectBtn = container.querySelector<HTMLButtonElement>(".edit-card-reject")!;
     expect(rejectBtn.getAttribute("aria-label")).toBe("Reject just this edit");
-    expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThanOrEqual(3);
+    // The timeline zooms in on the edit the card shows (the editor chose this on 2026-11-29, in place of one view of the
+    // whole group), so the group's other marks are outside the stretch drawn; the one shown is drawn, lit.
+    expect(container.querySelectorAll(".simple-timeline-mark.is-on").length).toBeGreaterThanOrEqual(1);
 
     // Step forward with ] hotkey -> 2 of 3, and composer aim row follows edit #2.
     await act(async () => {

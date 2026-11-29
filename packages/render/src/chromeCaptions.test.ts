@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import type { CaptionClip, Timeline } from "@scarlet/timeline";
 import {
@@ -284,10 +284,13 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     const draw = (extra: { signal?: AbortSignal; callTimeoutMs?: number }) => renderChromeCaptions({
       timeline: captioned, range, settings: project.settings, width: 320, height: 180, fps: 30, sampleRate: 48000, tmp, fontOpts: {}, chromePath: chrome, warn: () => {}, ...extra,
     });
-    // Stopped: the wait ends at once, as a stop and not as a failure.
+    // Stopped: the wait ends at once, as a stop and not as a failure. It is stopped once Chrome has started: on a busy
+    // machine Chrome took longer than the fixed 0.4 s this waited before, and the stop came before there was one.
     const stop = new AbortController();
-    setTimeout(() => stop.abort(), 400);
-    await expect(settled(draw({ signal: stop.signal }), 8_000)).rejects.toMatchObject({ name: "AbortError" });
+    const drawing = settled(draw({ signal: stop.signal }), 8_000);
+    await vi.waitFor(async () => expect(await starts()).toBe(1), { timeout: 8_000, interval: 50 });
+    stop.abort();
+    await expect(drawing).rejects.toMatchObject({ name: "AbortError" });
     // A stop leaves the shared Chrome running for the renders beside this one.
     expect(await starts()).toBe(1);
     // Not answered in time: a failure that says so, and that Chrome is closed, so the next render starts another.
