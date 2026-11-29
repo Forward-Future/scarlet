@@ -8,10 +8,9 @@ import { ReleaseUpdateNotice } from "./ReleaseUpdateNotice";
 import { UpdateSettings } from "./UpdateSettings";
 
 function release(version: string, channel: ReleaseChannel = "stable") {
-  const suffix = { stable: "", "early-access": "-early-access.1", "linux-preview": "-linux-preview.1" }[channel];
+  const suffix = { stable: "", "early-access": "-early-access.1" }[channel];
   const prefix = channel === "early-access" ? "Scarlet-Early-Access-" : "Scarlet-";
-  const files = channel === "linux-preview" ? ["Ubuntu-24.04-amd64.deb"]
-    : ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi"];
+  const files = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi"];
   return { tag_name: "v" + version + suffix, draft: false, prerelease: !!suffix,
     assets: files.map(file => ({ name: prefix + version + "-" + file, state: "uploaded", size: 1024 })) };
 }
@@ -45,9 +44,11 @@ it("only offers a newer stable version with all its published installers", async
   expect(fetchRelease.mock.lastCall?.[0]).toBe("https://api.github.com/repos/Forward-Future/scarlet/releases/latest");
 });
 
-it.each(["early-access", "linux-preview"] as const)("keeps %s on its own feed and checks all pages", async channel => {
-  const other = channel === "early-access" ? "linux-preview" : "early-access";
-  fetchRelease.mockResolvedValueOnce(Response.json(Array(100).fill(release("2.3.4", other))))
+it("keeps early-access on its own feed and checks all pages", async () => {
+  const channel = "early-access";
+  // The downloads repository still holds the Ubuntu Preview releases from before Ubuntu joined the stable release.
+  const preview = { ...release("2.3.4", channel), tag_name: "v2.3.4-linux-preview.1" };
+  fetchRelease.mockResolvedValueOnce(Response.json(Array(100).fill(preview)))
     .mockResolvedValueOnce(Response.json([release("1.0.9", channel), release("1.0.12", channel), release("2.3.4")]));
   const result = await publishedUpdate(channel, "1.0.8");
   expect(result?.version).toBe("1.0.12");

@@ -10,6 +10,8 @@ class DesktopPermissionsTest < Minitest::Test
     @entry = YAML.safe_load(File.read(File.join(workflows, "desktop.yml")))
     @jobs = @entry.fetch("jobs")
     @build = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml"))).fetch("jobs").fetch("build")
+    @linux_workflow = YAML.safe_load(File.read(File.join(workflows, "linux-desktop.yml")))
+    @linux = @linux_workflow.fetch("jobs").fetch("ubuntu")
   end
 
   def test_main_builds_all_installers
@@ -21,6 +23,16 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal false, @build.dig("strategy", "fail-fast")
     assert_equal "${{ needs.version.outputs.version }}", @jobs.dig("build", "with", "version")
     assert_equal "${{ needs.version.outputs.version }}", @jobs.fetch("publish").fetch("steps").last.dig("env", "RELEASE_VERSION")
+    # Ubuntu builds the same version in the same run, so it ships in the same stable release.
+    assert_equal "./.github/workflows/linux-desktop.yml", @jobs.dig("linux", "uses")
+    assert_equal "${{ needs.version.outputs.version }}", @jobs.dig("linux", "with", "version")
+    assert_equal "${{ !inputs.early_access_version }}", @jobs.dig("linux", "if")
+    assert_equal "${{ inputs.version }}", @linux.dig("env", "RELEASE_VERSION")
+    assert_equal "stable", @linux.dig("env", "SCARLET_RELEASE_CHANNEL")
+    feed = @linux.fetch("steps").index { |step| step["name"] == "Select the public app's update feed" }
+    package = @linux.fetch("steps").index { |step| step["name"] == "Build the Debian package" }
+    assert_operator feed, :<, package
+    assert_includes @linux.fetch("steps")[feed].fetch("run"), "tauri.stable.conf.json"
   end
 
   def test_prs_report_a_fast_check_independent_of_full_platform_tests
@@ -75,15 +87,17 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_only_automatic_test_builds_share_runners_with_newer_main_pushes
-    linux = YAML.safe_load(File.read(File.expand_path("../workflows/linux-desktop.yml", __dir__)))
-    # Pushes that publish keep their own group in both, so a newer push never cancels a release's Linux package.
-    [@entry, linux].each do |workflow|
-      condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
-      assert_equal "${{ github.workflow }}-${{ #{condition} && github.ref || github.run_id }}",
-        workflow.fetch("concurrency").fetch("group")
-      assert_equal true, workflow.fetch("concurrency").fetch("cancel-in-progress")
-    end
-    refute_equal @entry.fetch("name"), linux.fetch("name")
+    # Pushes that publish keep their own group, so a newer push never cancels a release, its Linux package included.
+    condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
+    assert_equal "${{ github.workflow }}-${{ #{condition} && github.ref || github.run_id }}",
+      @entry.fetch("concurrency").fetch("group")
+    assert_equal true, @entry.fetch("concurrency").fetch("cancel-in-progress")
+    # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on
+    # the run that called it.
+    refute @linux_workflow.key?("concurrency")
+    trigger = @linux_workflow["on"] || @linux_workflow.fetch(true)
+    assert_equal %w[workflow_call workflow_dispatch], trigger.keys.sort
+    refute_equal @entry.fetch("name"), @linux_workflow.fetch("name")
   end
 
   def test_checks_and_native_builds_have_read_only_repository_access
@@ -91,6 +105,10 @@ class DesktopPermissionsTest < Minitest::Test
     %w[build version].each { |name| refute @jobs.fetch(name).key?("permissions") }
     refute @build.key?("permissions")
     refute @jobs.fetch("build").key?("secrets")
+    refute @jobs.fetch("linux").key?("secrets")
+    refute @jobs.fetch("linux").key?("permissions")
+    assert_equal({"contents" => "read"}, @linux_workflow.fetch("permissions"))
+    refute_includes @linux_workflow.to_s, "secrets."
     assert_equal "${{ #{STABLE_RELEASE} }}", @jobs.dig("build", "with", "release")
     assert_equal "${{ !inputs.release || (!inputs.early_access && #{MAIN_PUSH}) }}", @build.fetch("if")
     assert_equal "${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}", @build.fetch("environment")
@@ -126,12 +144,18 @@ class DesktopPermissionsTest < Minitest::Test
   def test_only_main_can_publish_after_the_whole_matrix_passes
     publish = @jobs.fetch("publish")
     assert_equal STABLE_RELEASE, publish.fetch("if")
-    assert_equal %w[version build ci], publish.fetch("needs")
+    assert_equal %w[version build linux ci], publish.fetch("needs")
     assert_equal "./.github/workflows/ci.yml", @jobs.dig("ci", "uses")
     assert_equal MAIN_PUSH, @jobs.dig("ci", "if")
     assert_equal({"contents" => "write"}, publish.fetch("permissions"))
     upload = @build.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/upload-artifact@") }
     refute upload.key?("if"), "Failed native jobs must not upload a release candidate"
     assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
+    linux_upload = @linux.fetch("steps").find { |step| step["name"] == "Upload the verified Linux candidate" }
+    refute linux_upload.key?("if"), "A failed Linux job must not upload a release candidate"
+    assert_equal "scarlet-desktop-x86_64-unknown-linux-gnu", linux_upload.dig("with", "name")
+    assert_equal "scarlet-desktop-*", publish.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/download-artifact@") }.dig("with", "pattern")
+    signing = publish.fetch("steps").find { |step| step.to_s.include?("secrets.TAURI_SIGNING_PRIVATE_KEY") }
+    assert_includes signing.fetch("run"), "Ubuntu-24.04-amd64.deb"
   end
 end
