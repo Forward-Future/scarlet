@@ -39,6 +39,9 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  // The format is matched to the footage, so its fields are folded behind More options (the editor's decision,
+  // 2026-11-28); the name is the one thing set by hand here.
+  const [moreOpen, setMoreOpen] = useState(false);
 
   // The form starts from the project when the drawer opens. A save that fails puts the project's name back in the
   // store, which must not take what was typed, or the reason it failed, with it.
@@ -49,6 +52,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
       setAspect(undefined);
       setShortSide(undefined);
       setErr(null);
+      setMoreOpen(false);
     }
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -120,36 +124,44 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         <Field label="Name" htmlFor="ps-name">
           <input id="ps-name" className="field" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        {((alphaVersions && (branches?.length ?? 0) > 1) || (project.branch && project.branch !== "main")) && (
-          <p className="text-muted text-[12px] mb-3">
-            Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> version.
-          </p>
-        )}
-        <Field label="Frame rate" htmlFor="ps-fps">
-          {/* A project matched to footage keeps the footage's exact rate (30000/1001 for 29.97), which stands in for the
-              preset that reads the same: two "29.97 fps" rows would move the project off its footage's rate. */}
-          <PreferenceSelect id="ps-fps" value={fps} onChange={setFps}
-            options={[...FPS_OPTIONS.filter(v => fpsLabel(v) !== fpsLabel(settings.fps)), settings.fps].sort((a, b) => a - b)
-              .map(value => ({ value, label: fpsLabel(value) }))} />
-        </Field>
-        <Field label="Aspect" htmlFor="ps-aspect">
-          <PreferenceSelect id="ps-aspect" value={aspect} valueLabel={aspectValueLabel} onChange={setAspect} options={aspectOptions} />
-        </Field>
-        {aspect !== "custom" && (
-          <Field label="Resolution" htmlFor="ps-resolution">
-            <PreferenceSelect
-              id="ps-resolution"
-              value={activeShortSide}
-              onChange={(s) => setShortSide(s === projectShortSide ? undefined : s)}
-              options={resolutionOptions}
-            />
-          </Field>
-        )}
-        {renderAffecting && (
-          <div className="rounded-md border border-warn/40 bg-warn/5 text-warn text-[12px] p-2 mb-3">
-            Changing frame rate, aspect, or resolution invalidates existing renders. Previews will re-render on next use.
+        <details className="mb-3" open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
+          <summary className="cursor-pointer text-xs">
+            <strong>More options</strong>
+            <span className="ml-2 text-muted tnum">{aspect === "custom" ? "Custom" : aspect} · {targetSize.width}×{targetSize.height} · {fpsLabel(fps)}</span>
+          </summary>
+          <div className="mt-4">
+            {((alphaVersions && (branches?.length ?? 0) > 1) || (project.branch && project.branch !== "main")) && (
+              <p className="text-muted text-[12px] mb-3">
+                Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> version.
+              </p>
+            )}
+            <Field label="Frame rate" htmlFor="ps-fps">
+              {/* A project matched to footage keeps the footage's exact rate (30000/1001 for 29.97), which stands in for the
+                  preset that reads the same: two "29.97 fps" rows would move the project off its footage's rate. */}
+              <PreferenceSelect id="ps-fps" value={fps} onChange={setFps}
+                options={[...FPS_OPTIONS.filter(v => fpsLabel(v) !== fpsLabel(settings.fps)), settings.fps].sort((a, b) => a - b)
+                  .map(value => ({ value, label: fpsLabel(value) }))} />
+            </Field>
+            <Field label="Aspect" htmlFor="ps-aspect">
+              <PreferenceSelect id="ps-aspect" value={aspect} valueLabel={aspectValueLabel} onChange={setAspect} options={aspectOptions} />
+            </Field>
+            {aspect !== "custom" && (
+              <Field label="Resolution" htmlFor="ps-resolution">
+                <PreferenceSelect
+                  id="ps-resolution"
+                  value={activeShortSide}
+                  onChange={(s) => setShortSide(s === projectShortSide ? undefined : s)}
+                  options={resolutionOptions}
+                />
+              </Field>
+            )}
+            {renderAffecting && (
+              <div className="rounded-md border border-warn/40 bg-warn/5 text-warn text-[12px] p-2 mb-3">
+                Changing frame rate, aspect, or resolution invalidates existing renders. Previews will re-render on next use.
+              </div>
+            )}
           </div>
-        )}
+        </details>
         <InlineError>{err}</InlineError>
         <div className="flex justify-end gap-2 mt-2">
           <button type="button" className="btn-ghost" disabled={busy} onClick={close}>

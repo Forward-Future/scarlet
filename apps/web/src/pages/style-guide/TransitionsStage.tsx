@@ -1,34 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BUILT_IN_STYLE_SOUNDS, type StyleGuideRecord, type StyleGuideTransition } from "@scarlet/shared";
-import { newId, type TransitionDirection, type TransitionType } from "@scarlet/timeline";
-import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
+import { newId, type TransitionType } from "@scarlet/timeline";
 import { Icon, InlineError } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import type { StyleSoundPlayer } from "./stageAudio";
 
-const TYPE_OPTIONS: Array<{ value: TransitionType; label: string; detail: string }> = [
-  { value: "dissolve", label: "Dissolve", detail: "Smooth crossfade between clips" },
-  { value: "push", label: "Push", detail: "Next clip pushes the current clip off screen" },
-  { value: "slide", label: "Slide", detail: "Next clip slides over the current clip" },
-  { value: "whip", label: "Whip", detail: "Fast directional pan with motion blur" },
-  { value: "dip", label: "Dip", detail: "Fade through a solid colour" },
-];
-
-const DIRECTION_OPTIONS: Array<{ value: TransitionDirection; label: string }> = [
-  { value: "left", label: "Left" },
-  { value: "right", label: "Right" },
-  { value: "up", label: "Up" },
-  { value: "down", label: "Down" },
-];
-
-const DURATION_OPTIONS = [
-  { value: "0.25", label: "0.25 s" },
-  { value: "0.3", label: "0.30 s" },
-  { value: "0.4", label: "0.40 s" },
-  { value: "0.5", label: "0.50 s" },
-  { value: "0.6", label: "0.60 s" },
-  { value: "0.8", label: "0.80 s" },
-  { value: "1", label: "1.00 s" },
+/**
+ * Ready-made transitions a style can take in one press. There is no form here: anything else about a transition
+ * (its name, kind, length, direction, sound, when to use it) is set by asking Scarlet in the style's chat or by
+ * importing a style file (the editor's decision, 2026-11-28).
+ */
+const STARTERS: Array<{ label: string; preset: Omit<StyleGuideTransition, "id" | "isDefault"> }> = [
+  { label: "+ Push left · Soft whoosh", preset: { name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "builtin:soft-whoosh", usageRule: "Default between sections" } },
+  { label: "+ Cross dissolve · 0.5s", preset: { name: "Cross dissolve", type: "dissolve", duration: 0.5, direction: "left", usageRule: "Soft cut between B-roll shots" } },
+  { label: "+ Whip pan · Airy slide", preset: { name: "Whip pan", type: "whip", duration: 0.3, direction: "left", soundId: "builtin:airy-slide", usageRule: "Fast jump to screen demo" } },
 ];
 
 const TYPE_LABEL: Record<TransitionType, string> = {
@@ -125,8 +110,6 @@ export function TransitionsStage({
   const [selectedId, setSelectedId] = useState<string | null>(() => transitions.find(t => t.isDefault)?.id ?? transitions[0]?.id ?? null);
   const [phase, setPhase] = useState(0.42);
   const [playing, setPlaying] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<StyleGuideTransition | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -157,10 +140,10 @@ export function TransitionsStage({
 
   useEffect(() => stopAnim, [stopAnim]);
 
-  const activeTransition = useMemo(() => {
-    if (editingId && draft && editingId === draft.id) return draft;
-    return transitions.find(t => t.id === selectedId) ?? transitions[0] ?? PREVIEW_SAMPLE;
-  }, [editingId, draft, transitions, selectedId]);
+  const activeTransition = useMemo(
+    () => transitions.find(t => t.id === selectedId) ?? transitions[0] ?? PREVIEW_SAMPLE,
+    [transitions, selectedId],
+  );
 
   const runPreview = useCallback((tr: StyleGuideTransition) => {
     stopAnim();
@@ -191,62 +174,16 @@ export function TransitionsStage({
     rafRef.current = requestAnimationFrame(step);
   }, [player, stopAnim]);
 
-  const soundOptions = useMemo(() => {
-    const saved = (guide?.sounds ?? []).map(s => ({
-      value: s.id,
-      label: s.name,
-      detail: `${s.volumeDb} dB${s.usageRule ? ` · ${s.usageRule}` : ""}`,
-      group: "Saved in this style",
-    }));
-    const savedBuiltIns = new Set((guide?.sounds ?? []).filter(s => s.source === "builtin").map(s => s.builtInId));
-    const builtIns = BUILT_IN_STYLE_SOUNDS
-      .filter(s => !savedBuiltIns.has(s.id))
-      .map(s => ({
-        value: `builtin:${s.id}`,
-        label: s.name,
-        detail: `${s.duration.toFixed(2)} s · ${s.defaultVolumeDb} dB`,
-        group: "Built-in starters",
-      }));
-    return [{ value: "", label: "No paired sound" }, ...saved, ...builtIns];
-  }, [guide?.sounds]);
-
-  const openAdd = (preset?: Partial<StyleGuideTransition>) => {
-    const item: StyleGuideTransition = {
-      id: newId("tr"),
-      name: preset?.name ?? "Section push",
-      type: preset?.type ?? "push",
-      duration: preset?.duration ?? 0.4,
-      direction: preset?.direction ?? "left",
-      ...(preset?.color ? { color: preset.color } : {}),
-      ...(preset?.soundId ? { soundId: preset.soundId } : {}),
-      usageRule: preset?.usageRule ?? (transitions.length === 0 ? "Default between sections" : ""),
-      isDefault: preset?.isDefault ?? transitions.length === 0,
-    };
-    setDraft(item);
-    setEditingId(item.id);
-    setSelectedId(item.id);
-    runPreview(item);
-  };
-
-  const openEdit = (tr: StyleGuideTransition) => {
-    setDraft({ ...tr });
-    setEditingId(tr.id);
-    setSelectedId(tr.id);
-  };
-
-  const commitDraft = async () => {
-    if (!draft || !draft.name.trim() || saving) return;
+  /** Saves a starter as it is, after the saved ones. A style's first transition is its default. */
+  const addStarter = async (preset: Omit<StyleGuideTransition, "id" | "isDefault">) => {
+    if (!guide || disabled || saving) return;
+    const item: StyleGuideTransition = { id: newId("tr"), ...preset, isDefault: transitions.length === 0 };
     setSaving(true);
     setErr(null);
+    setSelectedId(item.id);
+    runPreview(item);
     try {
-      const clean: StyleGuideTransition = { ...draft, name: draft.name.trim(), usageRule: draft.usageRule.trim() };
-      const exists = transitions.some(t => t.id === clean.id);
-      const base = exists ? transitions.map(t => (t.id === clean.id ? clean : t)) : [...transitions, clean];
-      const next = clean.isDefault ? base.map(t => ({ ...t, isDefault: t.id === clean.id })) : base;
-      await onSave(next);
-      setEditingId(null);
-      setDraft(null);
-      setSelectedId(clean.id);
+      await onSave([...transitions, item]);
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -270,9 +207,7 @@ export function TransitionsStage({
     setSaving(true);
     setErr(null);
     try {
-      const remaining = transitions.filter(t => t.id !== id);
-      if (editingId === id) { setEditingId(null); setDraft(null); }
-      await onSave(remaining);
+      await onSave(transitions.filter(t => t.id !== id));
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -283,6 +218,18 @@ export function TransitionsStage({
   const styles = transitionStyles(activeTransition, phase);
   const activeSoundName = soundLabelFor(guide, activeTransition.soundId);
   const needsDirection = (type: TransitionType) => type === "push" || type === "slide" || type === "whip";
+  // A starter the style already has, under the name it came with, isn't offered again.
+  const starters = STARTERS.filter(s => !transitions.some(t => t.name === s.preset.name && t.type === s.preset.type));
+  const starterButtons = starters.length > 0 && (
+    <div className="flex flex-wrap gap-2 mt-3">
+      {starters.map(s => (
+        <button key={s.label} type="button" className="btn-ghost text-[12px] py-1 px-2.5" disabled={disabled || saving || !guide}
+          onClick={() => void addStarter(s.preset)}>
+          {s.label}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div className="sg-tab-body">
@@ -343,132 +290,17 @@ export function TransitionsStage({
 
       <div className="sg-section-head">
         <span className="sg-section-title">Saved transitions</span>
-        <button
-          type="button"
-          className="btn-ghost text-[12px] py-1 px-2.5"
-          disabled={disabled || saving || !guide}
-          onClick={() => openAdd()}
-        >
-          <Icon name="plus" size={11} /> Add transition
-        </button>
       </div>
 
       <InlineError>{err}</InlineError>
 
-      {draft && editingId === draft.id && (
-        <div className="sg-inline-editor" role="region" aria-label="Edit transition">
-          <div className="sg-editor-grid">
-            <label className="sg-field">
-              <span>Name</span>
-              <input
-                className="field text-[12.5px] py-1"
-                value={draft.name}
-                maxLength={80}
-                onChange={e => setDraft({ ...draft, name: e.target.value })}
-                placeholder="Section push"
-              />
-            </label>
-            <div className="sg-field">
-              <span>Type</span>
-              <PreferenceSelect
-                compact
-                label="Transition type"
-                options={TYPE_OPTIONS}
-                value={draft.type}
-                onChange={type => {
-                  const next = { ...draft, type, ...(type === "dip" && !draft.color ? { color: "#000000" } : {}) };
-                  setDraft(next);
-                  runPreview(next);
-                }}
-              />
-            </div>
-            <div className="sg-field">
-              <span>Duration</span>
-              <PreferenceSelect
-                compact
-                label="Transition duration"
-                options={DURATION_OPTIONS}
-                value={String(draft.duration)}
-                valueLabel={`${draft.duration.toFixed(2)} s`}
-                onChange={val => {
-                  const next = { ...draft, duration: Number(val) };
-                  setDraft(next);
-                  runPreview(next);
-                }}
-              />
-            </div>
-            {needsDirection(draft.type) && (
-              <div className="sg-field">
-                <span>Direction</span>
-                <PreferenceSelect
-                  compact
-                  label="Transition direction"
-                  options={DIRECTION_OPTIONS}
-                  value={draft.direction}
-                  onChange={direction => {
-                    const next = { ...draft, direction };
-                    setDraft(next);
-                    runPreview(next);
-                  }}
-                />
-              </div>
-            )}
-            <div className="sg-field">
-              <span>Paired sound</span>
-              <PreferenceSelect
-                compact
-                label="Paired sound effect"
-                options={soundOptions}
-                value={draft.soundId ?? ""}
-                onChange={soundId => {
-                  const next = { ...draft, soundId: soundId || undefined };
-                  setDraft(next);
-                  runPreview(next);
-                }}
-              />
-            </div>
-            <label className="sg-field is-wide">
-              <span>Usage rule</span>
-              <input
-                className="field text-[12.5px] py-1"
-                value={draft.usageRule}
-                maxLength={240}
-                onChange={e => setDraft({ ...draft, usageRule: e.target.value })}
-                placeholder="Default between sections"
-              />
-            </label>
-          </div>
-          <div className="sg-editor-actions">
-            <button type="button" className="btn-quiet text-[12px]" onClick={() => { setEditingId(null); setDraft(null); }}>
-              Cancel
-            </button>
-            <button type="button" className="btn-primary text-[12px] py-1 px-3" disabled={!draft.name.trim() || saving} onClick={() => void commitDraft()}>
-              Save transition
-            </button>
-          </div>
-        </div>
-      )}
-
-      {transitions.length === 0 && !draft ? (
+      {transitions.length === 0 ? (
         <div className="sg-empty-card">
           <p className="text-muted text-[13px]">No transitions saved yet.</p>
           <p className="text-dim text-[12px] mt-1">
             Add a starter below or ask Scarlet in chat (for example, “use a 0.4s push left with soft whoosh between chapters”).
           </p>
-          <div className="flex flex-wrap gap-2 mt-3">
-            <button type="button" className="btn-ghost text-[12px] py-1 px-2.5" disabled={disabled || !guide}
-              onClick={() => openAdd({ name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "builtin:soft-whoosh", usageRule: "Default between sections", isDefault: true })}>
-              + Push left · Soft whoosh
-            </button>
-            <button type="button" className="btn-ghost text-[12px] py-1 px-2.5" disabled={disabled || !guide}
-              onClick={() => openAdd({ name: "Cross dissolve", type: "dissolve", duration: 0.5, usageRule: "Soft cut between B-roll shots" })}>
-              + Cross dissolve · 0.5s
-            </button>
-            <button type="button" className="btn-ghost text-[12px] py-1 px-2.5" disabled={disabled || !guide}
-              onClick={() => openAdd({ name: "Whip pan", type: "whip", duration: 0.3, direction: "left", soundId: "builtin:airy-slide", usageRule: "Fast jump to screen demo" })}>
-              + Whip pan · Airy slide
-            </button>
-          </div>
+          {starterButtons}
         </div>
       ) : (
         <ul className="sg-item-list" aria-label="Style guide transitions">
@@ -508,9 +340,6 @@ export function TransitionsStage({
                       Make default
                     </button>
                   )}
-                  <button type="button" className="btn-icon" aria-label={`Edit ${tr.name}`} title="Edit" disabled={disabled || saving} onClick={() => openEdit(tr)}>
-                    <Icon name="pencil" size={12} />
-                  </button>
                   <button type="button" className="btn-icon hover:text-bad" aria-label={`Remove ${tr.name}`} title="Remove" disabled={disabled || saving} onClick={() => void removeItem(tr.id)}>
                     <Icon name="trash" size={12} />
                   </button>
@@ -519,6 +348,13 @@ export function TransitionsStage({
             );
           })}
         </ul>
+      )}
+
+      {transitions.length > 0 && (
+        <div className="sg-item-rule">
+          <p>To add or change a transition, ask Scarlet in the chat or drop a style file.</p>
+          {starterButtons}
+        </div>
       )}
     </div>
   );

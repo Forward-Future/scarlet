@@ -58,7 +58,6 @@ export function SoundsStage({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [draftRules, setDraftRules] = useState<Record<string, string>>({});
   const [draftDb, setDraftDb] = useState<Record<string, number>>({});
 
   const uploadAudioFiles = async (items: Array<File | { path: string }>) => {
@@ -161,7 +160,6 @@ export function SoundsStage({
       await onSave(next);
       // The saved value shows from here on, so a later change (one Scarlet makes from chat) isn't hidden or written over.
       if (patch.volumeDb !== undefined) setDraftDb(prev => (prev[id] === patch.volumeDb ? withoutDraft(prev, id) : prev));
-      if (patch.usageRule !== undefined) setDraftRules(prev => (prev[id]?.trim() === patch.usageRule ? withoutDraft(prev, id) : prev));
     } catch (e) {
       setErr(errorMessage(e));
     }
@@ -244,7 +242,6 @@ export function SoundsStage({
             const asset = sound.source === "asset" && sound.assetId ? guide?.assets.find(a => a.id === sound.assetId) : undefined;
             const isPlaying = player.playingId === sound.id;
             const dbVal = draftDb[sound.id] ?? sound.volumeDb;
-            const ruleVal = draftRules[sound.id] ?? sound.usageRule;
             const bars = builtIn?.waveform ?? DEFAULT_CUSTOM_WAVEFORM;
 
             return (
@@ -309,23 +306,12 @@ export function SoundsStage({
                     <Icon name="trash" size={12} />
                   </button>
                 </div>
-                <div className="sg-sound-rule-row">
-                  <input
-                    className="sg-rule-input"
-                    value={ruleVal}
-                    disabled={disabled || busy}
-                    aria-label={`${sound.name} usage rule`}
-                    placeholder="Add usage rule (e.g. Plays when lower thirds enter)…"
-                    onChange={e => setDraftRules(prev => ({ ...prev, [sound.id]: e.target.value }))}
-                    onBlur={() => {
-                      const trimmed = ruleVal.trim();
-                      if (trimmed !== sound.usageRule) void commitSound(sound.id, { usageRule: trimmed });
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                    }}
-                  />
-                </div>
+                {/* When to use it is Scarlet's to set, from the chat or a style file: it only reads here (2026-11-28). */}
+                {sound.usageRule && (
+                  <div className="sg-sound-rule-row">
+                    <div className="sg-item-rule">{sound.usageRule}</div>
+                  </div>
+                )}
               </li>
             );
           })}

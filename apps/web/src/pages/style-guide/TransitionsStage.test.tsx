@@ -2,8 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BUILT_IN_STYLE_SOUNDS, type StyleGuideRecord, type StyleGuideTransition } from "@scarlet/shared";
-import { openOptions, selectOption } from "../../../test/selectOption";
+import type { StyleGuideRecord, StyleGuideTransition } from "@scarlet/shared";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { TransitionsStage } from "./TransitionsStage";
 
@@ -56,18 +55,9 @@ const clipB = () => container.querySelector<HTMLElement>(".sg-ab-clip.is-b")!.st
 const progress = () => container.querySelector<HTMLElement>(".sg-ab-progress-fill")!.style.width;
 const rows = () => [...container.querySelectorAll<HTMLElement>('[aria-label="Style guide transitions"] > li')];
 const row = (name: string) => rows().find(li => li.querySelector(".sg-item-name")?.textContent === name)!;
-const editor = () => container.querySelector<HTMLElement>('[role="region"][aria-label="Edit transition"]');
-const combo = (label: string) => byLabel(label);
 const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
-async function typeInto(input: HTMLInputElement, text: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
 const alert = () => container.querySelector('[role="alert"]')?.textContent;
-const nameField = () => editor()!.querySelector<HTMLInputElement>('input[placeholder="Section push"]')!;
-const ruleField = () => editor()!.querySelector<HTMLInputElement>('input[placeholder="Default between sections"]')!;
+const STARTERS = ["+ Push left · Soft whoosh", "+ Cross dissolve · 0.5s", "+ Whip pan · Airy slide"];
 
 it("previews a sample push with its sound before any transition is saved, and offers starters", async () => {
   await show({ guide: { ...base, transitions: [] } });
@@ -75,14 +65,24 @@ it("previews a sample push with its sound before any transition is saved, and of
   expect(byLabel("Replay Soft push transition")).toBe(stage());
   expect(container.textContent).toContain("No transitions saved yet.");
   expect(container.querySelector('[aria-label="Style guide transitions"]')).toBeNull();
-  expect(["+ Push left · Soft whoosh", "+ Cross dissolve · 0.5s", "+ Whip pan · Airy slide"].map(t => button(t)?.disabled)).toEqual([false, false, false]);
+  expect(STARTERS.map(t => button(t)?.disabled)).toEqual([false, false, false]);
 });
 
-it("keeps Add and the starters off with no style to save into", async () => {
+it("keeps the starters off with no style to save into", async () => {
   await show({ guide: null });
-  expect(button("Add transition")!.disabled).toBe(true);
-  expect(button("+ Cross dissolve · 0.5s")!.disabled).toBe(true);
+  expect(STARTERS.map(t => button(t)?.disabled)).toEqual([true, true, true]);
   expect(meta()).toContain("Sample preview");
+});
+
+it("has no form: nothing to type or pick, only what to press and where to ask", async () => {
+  await show();
+  // A transition is added or changed in the style's chat or by a style file (the editor's decision, 2026-11-28).
+  expect(container.querySelector('input, select, textarea, [role="combobox"], [aria-haspopup="listbox"]')).toBeNull();
+  expect(button("Add transition")).toBeUndefined();
+  expect(container.querySelector('[aria-label^="Edit "]')).toBeNull();
+  expect(container.textContent).toContain("To add or change a transition, ask Scarlet in the chat or drop a style file.");
+  // A starter the style already has isn't offered again.
+  expect(STARTERS.map(t => !!button(t))).toEqual([false, true, true]);
 });
 
 it("lists saved transitions with their default, type, length, sound and rule, the default chosen", async () => {
@@ -210,18 +210,12 @@ it("makes another transition the default", async () => {
   expect(onSave).toHaveBeenCalledWith([{ ...push, isDefault: false }, { ...fade, isDefault: true }, whip, odd]);
 });
 
-it("removes a transition, closing its editor if it was open", async () => {
+it("removes a transition", async () => {
   await show();
-  await act(async () => byLabel("Edit Whip").click());
-  expect(editor()).not.toBeNull();
   await act(async () => byLabel("Remove Whip").click());
   expect(onSave).toHaveBeenCalledWith([push, fade, odd]);
-  expect(editor()).toBeNull();
-  // Removing another leaves an open editor open.
-  await act(async () => byLabel("Edit Soft fade").click());
   await act(async () => byLabel("Remove Dip").click());
   expect(onSave).toHaveBeenLastCalledWith([push, fade, whip]);
-  expect(editor()).not.toBeNull();
 });
 
 it("keeps the actions still while a save is out", async () => {
@@ -229,26 +223,22 @@ it("keeps the actions still while a save is out", async () => {
   onSave.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await show();
   await act(async () => byLabel("Remove Dip").click());
-  expect(byLabel("Edit Whip").disabled).toBe(true);
-  expect(button("Add transition")!.disabled).toBe(true);
+  expect(byLabel("Remove Whip").disabled).toBe(true);
+  expect(button("+ Cross dissolve · 0.5s")!.disabled).toBe(true);
   await act(async () => finish());
-  expect(byLabel("Edit Whip").disabled).toBe(false);
+  expect(byLabel("Remove Whip").disabled).toBe(false);
+  expect(button("+ Cross dissolve · 0.5s")!.disabled).toBe(false);
 });
 
-it("says why a transition wasn't saved, and keeps what was written", async () => {
+it("says why a starter wasn't saved, and takes it on the next press", async () => {
   onSave.mockRejectedValueOnce(new Error("Scarlet can’t reach its engine right now."));
   await show();
-  await act(async () => byLabel("Edit Soft fade").click());
-  await typeInto(nameField(), "Softer fade");
-  await act(async () => button("Save transition")!.click());
+  await act(async () => button("+ Cross dissolve · 0.5s")!.click());
   expect(alert()).toBe("Scarlet can’t reach its engine right now.");
-  // The editor is still open on the words, and Save can be pressed again.
-  expect(nameField().value).toBe("Softer fade");
-  expect(button("Save transition")!.disabled).toBe(false);
-  await act(async () => button("Save transition")!.click());
+  expect(button("+ Cross dissolve · 0.5s")!.disabled).toBe(false);
+  await act(async () => button("+ Cross dissolve · 0.5s")!.click());
   expect(onSave).toHaveBeenCalledTimes(2);
   expect(alert()).toBeUndefined();
-  expect(editor()).toBeNull();
 });
 
 it("says why a default or a removal wasn't saved", async () => {
@@ -256,132 +246,42 @@ it("says why a default or a removal wasn't saved", async () => {
   await show();
   await act(async () => row("Soft fade").querySelector<HTMLButtonElement>(".sg-item-actions button")!.click());
   expect(alert()).toBe("Disk full");
-  expect(byLabel("Edit Whip").disabled).toBe(false);
+  expect(byLabel("Remove Whip").disabled).toBe(false);
   await act(async () => byLabel("Remove Dip").click());
   expect(alert()).toBe("Style guide is read-only");
-  expect(byLabel("Edit Whip").disabled).toBe(false);
+  expect(byLabel("Remove Whip").disabled).toBe(false);
   // The next save that works clears it.
   await act(async () => byLabel("Remove Dip").click());
   expect(alert()).toBeUndefined();
 });
 
-it("keeps a name and a usage rule to the lengths a style guide saves", async () => {
+it("adds a starter after the saved ones in one press, not as the default, and plays it", async () => {
   await show();
-  await act(async () => byLabel("Edit Soft fade").click());
-  expect(nameField().maxLength).toBe(80);
-  expect(ruleField().maxLength).toBe(240);
-});
-
-it("edits a transition's name, type, length, direction, sound and rule, previewing each change", async () => {
-  await show();
-  await act(async () => byLabel("Edit Section push").click());
-  expect(nameField().value).toBe("Section push");
-  expect(combo("Transition type").textContent).toBe("Push");
-  expect(combo("Transition duration").textContent).toBe("0.40 s");
-  expect(combo("Transition direction").textContent).toBe("Left");
-  expect(combo("Paired sound effect").textContent).toBe("Brand swoosh");
-  expect(ruleField().value).toBe("Between chapters");
-
-  await typeInto(nameField(), "  Chapter push  ");
-  await selectOption(combo("Transition duration"), "0.60 s");
-  expect(player.play).toHaveBeenLastCalledWith("sfx_swoosh");
-  expect(meta()).toContain("0.60 s");
-  await selectOption(combo("Transition direction"), "Down");
-  expect(meta()).toContain("Push down");
-  await selectOption(combo("Transition type"), /^Slide/);
-  expect(meta()).toContain("Slide down");
-  // Sounds saved in the style come first, then the starters it hasn't saved.
-  const options = await openOptions(combo("Paired sound effect"));
-  expect(options.map(o => o.textContent)).toEqual([
-    "No paired sound",
-    "Brand swoosh-10 dB · On pushes",
-    "Ding-12 dB",
-    ...BUILT_IN_STYLE_SOUNDS.filter(s => s.id !== "soft-whoosh").map(s => `${s.name}${s.duration.toFixed(2)} s · ${s.defaultVolumeDb} dB`),
-  ]);
-  expect(document.querySelectorAll(".preference-group")).toHaveLength(2);
-  await act(async () => options.find(o => o.textContent?.startsWith("Ding"))!.click());
-  expect(player.play).toHaveBeenLastCalledWith("sfx_ding");
-  await typeInto(ruleField(), " Between big chapters ");
-  await act(async () => button("Save transition")!.click());
-  expect(onSave).toHaveBeenCalledWith([
-    { ...push, name: "Chapter push", type: "slide", duration: 0.6, direction: "down", soundId: "sfx_ding", usageRule: "Between big chapters", isDefault: true },
-    { ...fade, isDefault: false }, { ...whip, isDefault: false }, { ...odd, isDefault: false },
-  ]);
-  expect(editor()).toBeNull();
-});
-
-it("drops the direction for a dip, gives it black, and can pair no sound", async () => {
-  await show();
-  await act(async () => byLabel("Edit Whip").click());
-  await selectOption(combo("Transition type"), /^Dip/);
-  expect(combo("Transition direction")).toBeNull();
-  await selectOption(combo("Paired sound effect"), "No paired sound");
-  const callsBefore = vi.mocked(player.play).mock.calls.length;
-  await act(async () => stage().click());
-  expect(vi.mocked(player.play).mock.calls.length).toBe(callsBefore);
-  await act(async () => button("Save transition")!.click());
-  expect(onSave.mock.calls[0]![0][2]).toEqual({ ...whip, type: "dip", color: "#000000", soundId: undefined });
-  // Not the default, so the others keep theirs.
-  expect(onSave.mock.calls[0]![0][0]).toEqual(push);
-});
-
-it("keeps a dip's own colour when its type is chosen again", async () => {
-  await show({ guide: { ...base, transitions: [{ ...odd, color: "#ff0000" }] } });
-  await act(async () => byLabel("Edit Dip").click());
-  await selectOption(combo("Transition type"), /^Dip/);
-  await act(async () => button("Save transition")!.click());
-  expect(onSave.mock.calls[0]![0][0]!.color).toBe("#ff0000");
-});
-
-it("won't save a transition without a name, and Cancel leaves it as it was", async () => {
-  await show();
-  await act(async () => byLabel("Edit Soft fade").click());
-  await typeInto(nameField(), "   ");
-  expect(button("Save transition")!.disabled).toBe(true);
-  await act(async () => button("Cancel")!.click());
-  expect(editor()).toBeNull();
-  expect(onSave).not.toHaveBeenCalled();
-  expect(row("Soft fade")).toBeDefined();
-});
-
-it("adds a new transition after the saved ones, not as the default", async () => {
-  await show();
-  await act(async () => button("Add transition")!.click());
-  expect(nameField().value).toBe("Section push");
-  expect(ruleField().value).toBe("");
+  await act(async () => button("+ Cross dissolve · 0.5s")!.click());
   expect(stage().textContent).toContain("Playing…");
-  await typeInto(nameField(), "Quick cut");
-  await act(async () => button("Save transition")!.click());
   const next = onSave.mock.calls[0]![0];
   expect(next.slice(0, 4)).toEqual([push, fade, whip, odd]);
-  expect(next[4]).toEqual({ id: expect.stringMatching(/^tr/), name: "Quick cut", type: "push", duration: 0.4, direction: "left", usageRule: "", isDefault: false });
+  expect(next[4]).toEqual({ id: expect.stringMatching(/^tr/), name: "Cross dissolve", type: "dissolve", duration: 0.5, direction: "left", usageRule: "Soft cut between B-roll shots", isDefault: false });
 });
 
-it("starts a first transition from a starter as the default between sections", async () => {
+it("saves a first transition from a starter as the default between sections", async () => {
   await show({ guide: { ...base, transitions: [] } });
   await act(async () => button("+ Push left · Soft whoosh")!.click());
   expect(player.play).toHaveBeenCalledWith("builtin:soft-whoosh");
-  // The list's empty card gives way to the editor.
-  expect(container.textContent).not.toContain("No transitions saved yet.");
-  await act(async () => button("Save transition")!.click());
   expect(onSave.mock.calls[0]![0]).toEqual([{
     id: expect.stringMatching(/^tr/), name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "builtin:soft-whoosh",
     usageRule: "Default between sections", isDefault: true,
   }]);
 });
 
-it("starts from the dissolve and whip starters with their own settings", async () => {
+it("saves the whip starter with its own settings", async () => {
   await show({ guide: { ...base, transitions: [] } });
-  await act(async () => button("+ Cross dissolve · 0.5s")!.click());
-  expect(nameField().value).toBe("Cross dissolve");
-  expect(combo("Transition direction")).toBeNull();
-  await act(async () => button("Cancel")!.click());
   await act(async () => button("+ Whip pan · Airy slide")!.click());
-  expect(nameField().value).toBe("Whip pan");
-  expect(ruleField().value).toBe("Fast jump to screen demo");
-  await act(async () => button("Save transition")!.click());
-  // A first transition is the default unless the starter says otherwise.
-  expect(onSave.mock.calls[0]![0][0]).toMatchObject({ name: "Whip pan", type: "whip", duration: 0.3, soundId: "builtin:airy-slide", isDefault: true });
+  // A first transition is the default.
+  expect(onSave.mock.calls[0]![0]).toEqual([{
+    id: expect.stringMatching(/^tr/), name: "Whip pan", type: "whip", duration: 0.3, direction: "left", soundId: "builtin:airy-slide",
+    usageRule: "Fast jump to screen demo", isDefault: true,
+  }]);
 });
 
 it("moves to the default transition when the one shown is removed elsewhere, and to the sample when none are left", async () => {

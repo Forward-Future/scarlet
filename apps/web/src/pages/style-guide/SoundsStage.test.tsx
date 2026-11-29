@@ -104,7 +104,6 @@ it("lists each saved sound with where it came from, its length and its level", a
   expect(savedRows()[1]!.textContent).not.toMatch(/\d s/);
   expect(byLabel<HTMLInputElement>("Subtle pop level in dB").value).toBe("-12");
   expect(savedRows()[0]!.textContent).toContain("-12 dB");
-  expect(byLabel<HTMLInputElement>("Subtle pop usage rule").value).toBe("Lower thirds");
   // A starter already in the style says Added instead of offering Add.
   expect(starter("Subtle pop").querySelector(".sg-added-badge")?.textContent).toBe("Added");
   expect(starter("Soft whoosh").querySelector(".sg-added-badge")).toBeNull();
@@ -181,64 +180,44 @@ it("previews a sound at the level being set", async () => {
   expect(player.play).toHaveBeenCalledWith("sfx_pop", -3);
 });
 
-it("saves a usage rule trimmed when the field is left or Enter is pressed, and only when it changed", async () => {
+it("says when to use a sound in plain words, with no field to write it in", async () => {
   await show();
-  const rule = byLabel<HTMLInputElement>("Big hit usage rule");
-  await act(async () => { rule.focus(); rule.blur(); });
-  expect(onSave).not.toHaveBeenCalled();
-  await setValue(rule, "  Plays on chapter titles  ");
-  await act(async () => rule.focus());
-  await act(async () => { rule.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a" })); });
-  expect(document.activeElement).toBe(rule);
-  await act(async () => { rule.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })); });
-  expect(document.activeElement).not.toBe(rule);
-  expect(onSave).toHaveBeenLastCalledWith([pop, { ...hit, usageRule: "Plays on chapter titles" }, orphan]);
+  // When to use a sound is set in the style's chat or by a style file (the editor's decision, 2026-11-28).
+  expect(savedRows().map(li => li.querySelector(".sg-item-rule")?.textContent)).toEqual(["Lower thirds", undefined, undefined]);
+  expect(container.querySelector('[aria-label="Saved sound effects"] input:not([type="range"])')).toBeNull();
+  expect(container.querySelector('[aria-label$="usage rule"]')).toBeNull();
 });
 
-it("shows a level and a rule as saved once they are, so a later change isn't hidden or written over", async () => {
+it("shows a level as saved once it is, so a later change isn't hidden or written over", async () => {
   await show();
   await setValue(byLabel<HTMLInputElement>("Big hit level in dB"), "-20");
   await act(async () => { byLabel("Big hit level in dB").dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
-  const rule = () => byLabel<HTMLInputElement>("Big hit usage rule");
-  await setValue(rule(), "Plays on chapter titles");
-  await act(async () => { rule().focus(); rule().blur(); });
-  expect(onSave).toHaveBeenCalledTimes(2);
-  // Scarlet changes both from chat afterwards.
+  expect(onSave).toHaveBeenCalledTimes(1);
+  // Scarlet changes the level and the rule from chat afterwards.
   const changed = { ...base, sounds: [pop, { ...hit, volumeDb: -6, usageRule: "On title cards" }, orphan] };
   await show({ guide: changed });
   expect(byLabel<HTMLInputElement>("Big hit level in dB").value).toBe("-6");
   expect(savedRows()[1]!.textContent).toContain("-6 dB");
-  expect(rule().value).toBe("On title cards");
-  // Looking at them saves nothing back.
+  expect(savedRows()[1]!.querySelector(".sg-item-rule")?.textContent).toBe("On title cards");
+  // Looking at it saves nothing back.
   await act(async () => { byLabel("Big hit level in dB").dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
-  await act(async () => { rule().focus(); rule().blur(); });
-  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(onSave).toHaveBeenCalledTimes(1);
 });
 
-it("keeps what was written when its save failed", async () => {
+it("says why a level wasn't saved, and keeps the slider where it was put", async () => {
   onSave.mockRejectedValueOnce(new Error("Disk full"));
   await show();
-  const rule = byLabel<HTMLInputElement>("Big hit usage rule");
-  await setValue(rule, "New rule");
-  await act(async () => { rule.focus(); rule.blur(); });
+  await setValue(byLabel<HTMLInputElement>("Big hit level in dB"), "-20");
+  await act(async () => { byLabel("Big hit level in dB").dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
   expect(alert()).toBe("Disk full");
-  expect(rule.value).toBe("New rule");
-});
-
-it("shows why saving a change failed", async () => {
-  onSave.mockRejectedValueOnce(new Error("Disk full"));
-  await show();
-  const rule = byLabel<HTMLInputElement>("Big hit usage rule");
-  await setValue(rule, "New rule");
-  await act(async () => { rule.focus(); rule.blur(); });
-  expect(alert()).toBe("Disk full");
+  expect(byLabel<HTMLInputElement>("Big hit level in dB").value).toBe("-20");
 });
 
 it("saves no change while the stage is turned off", async () => {
   await show({ disabled: true });
   expect(button("Upload audio")!.disabled).toBe(true);
   expect(byLabel("Remove Big hit").disabled).toBe(true);
-  expect(byLabel<HTMLInputElement>("Big hit usage rule").disabled).toBe(true);
+  expect(byLabel<HTMLInputElement>("Big hit level in dB").disabled).toBe(true);
   // A drop from the desktop app still reaches it, and is turned away.
   const upload = vi.spyOn(api, "uploadStyleGuideAsset");
   await act(async () => dropTargets.get(zone())!.drop(["/Users/me/hit.wav"]));
