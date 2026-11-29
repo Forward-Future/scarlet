@@ -3,6 +3,7 @@ import { sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { player } from "../../lib/player";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
 import { ConfirmDialog, Field, Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 
 type PresetAspect = Exclude<ProjectSettings["aspect"], "custom">;
@@ -42,6 +43,7 @@ export function AspectGlyph({ aspect, size = 14 }: { aspect?: ProjectSettings["a
  * and rename or delete them cleanly.
  */
 export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
+  const alphaVersions = useUiStore(s => s.alphaFeatures.versions);
   const project = useProjectStore(s => s.current?.project);
   const branches = useProjectStore(s => s.current?.branches);
   const loadBranches = useProjectStore(s => s.loadBranches);
@@ -113,6 +115,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   }, [renaming?.current]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!project?.head || !settings) return null;
+  // Hidden by default until turned on in Settings → Advanced → Alpha features; if already on a non-main version, keep visible so the editor can switch back.
+  if (!alphaVersions && activeName === "main") return null;
 
   const activeLabel = versionDisplayName(activeName);
   const aspectTag = settings.aspect === "custom" ? `${settings.width}×${settings.height}` : settings.aspect;
@@ -272,20 +276,24 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
               })}
             </div>
             {menuErr && <div className="px-2.5 pt-1"><InlineError>{menuErr}</InlineError></div>}
-            <div role="separator" className="version-menu-sep" />
-            <button
-              type="button"
-              role="menuitem"
-              className="version-new-btn"
-              disabled={busy}
-              onClick={() => {
-                setMenuOpen(false);
-                setCreateOpen(true);
-              }}
-            >
-              <Icon name="plus" size={13} />
-              <span>New version…</span>
-            </button>
+            {alphaVersions && (
+              <>
+                <div role="separator" className="version-menu-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="version-new-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setCreateOpen(true);
+                  }}
+                >
+                  <Icon name="plus" size={13} />
+                  <span>New version…</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

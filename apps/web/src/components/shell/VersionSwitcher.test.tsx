@@ -2,9 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_ALPHA_FEATURES } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
 import { VersionSwitcher } from "./VersionSwitcher";
 
 let root: Root;
@@ -20,6 +22,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
+  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES } });
   vi.restoreAllMocks();
 });
 
@@ -76,7 +79,12 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
     },
   });
 
+  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: false } });
   await act(async () => { root.render(<VersionSwitcher />); });
+  // Hidden by default on Main until enabled in Settings → Advanced → Alpha features.
+  expect(el.querySelector(".version-pill")).toBeNull();
+
+  await act(async () => { useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: true } }); });
   const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
   expect(pill.textContent).toContain("Main");
   expect(pill.textContent).toContain("16:9");
