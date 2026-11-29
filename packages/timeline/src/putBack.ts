@@ -1,6 +1,7 @@
 import type { MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import { firstIndex } from "./intervals.js";
 import { crossfadeJoins, type JoinFade } from "./joinCrossfade.js";
 import { CROSSFADE_TOL, shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { clipDuration, clipEnd, timelineDuration } from "./time.js";
@@ -113,6 +114,25 @@ function findCrossfadeAt(track: Track, at: number, near: number): number | undef
   return undefined;
 }
 
+function asymmetricJoinFadeAt(left: MediaClip, right: MediaClip, leftEnd: number, at: number, near: number): AsymmetricJoinFade | undefined {
+  if (right.mediaId !== left.mediaId || right.speed !== left.speed) return undefined;
+  if (left.timelineIn >= at - near || leftEnd < at - near) return undefined;
+  if (right.timelineIn > at + near || clipEnd(right) <= at + near) return undefined;
+  const leftOverhang = Math.max(0, leftEnd - at);
+  const rightOverhang = Math.max(0, at - right.timelineIn);
+  if (leftOverhang <= near && rightOverhang <= near) return undefined;
+  if (leftOverhang > (left.audioFadeOut ?? 0) + CROSSFADE_TOL) return undefined;
+  if (rightOverhang > (right.audioFadeIn ?? 0) + CROSSFADE_TOL) return undefined;
+  if ((leftOverhang > near && !(left.audioFadeOut > 0)) || (rightOverhang > near && !(right.audioFadeIn > 0))) return undefined;
+  if (!(left.audioFadeOut > 0) && !(right.audioFadeIn > 0)) return undefined;
+  return {
+    leftOverhang,
+    rightOverhang,
+    fadeOut: left.audioFadeOut,
+    fadeIn: right.audioFadeIn,
+  };
+}
+
 /**
  * Straighten an asymmetric or one-sided audio fade overlap at cut join `at` (for example after an audio join cleanup
  * trimmed one side back to the picture cut and shortened its fade while leaving the other side's crossfade overhang).
@@ -128,27 +148,60 @@ function straightenAsymmetricJoinAudio(track: Track, at: number, near: number): 
     if (left.kind !== "media" || leftEnd < at - near) continue;
     for (let j = i + 1; j < clips.length && clips[j]!.timelineIn < leftEnd - FADE_MEET; j++) {
       const right = clips[j]!;
-      if (right.kind !== "media" || right.mediaId !== left.mediaId || right.speed !== left.speed) continue;
-      if (right.timelineIn > at + near || clipEnd(right) <= at + near) continue;
-      const leftOverhang = Math.max(0, leftEnd - at);
-      const rightOverhang = Math.max(0, at - right.timelineIn);
-      if (leftOverhang <= near && rightOverhang <= near) continue;
-      if (leftOverhang > (left.audioFadeOut ?? 0) + CROSSFADE_TOL) continue;
-      if (rightOverhang > (right.audioFadeIn ?? 0) + CROSSFADE_TOL) continue;
-      if ((leftOverhang > near && !(left.audioFadeOut > 0)) || (rightOverhang > near && !(right.audioFadeIn > 0))) continue;
-      if (!(left.audioFadeOut > 0) && !(right.audioFadeIn > 0)) continue;
-      const saved: AsymmetricJoinFade = {
-        leftOverhang,
-        rightOverhang,
-        fadeOut: left.audioFadeOut,
-        fadeIn: right.audioFadeIn,
-      };
+      if (right.kind !== "media") continue;
+      const saved = asymmetricJoinFadeAt(left, right, leftEnd, at, near);
+      if (!saved) continue;
       clips[i] = { ...(leftEnd > at ? trimTail(left, at) : left), audioFadeOut: 0 };
       clips[j] = { ...(right.timelineIn < at ? trimHead(right, at) : right), audioFadeIn: 0 };
       return saved;
     }
   }
   return undefined;
+}
+
+/**
+ * Return shallow copies of `timeline`'s tracks with centered audio crossfades and asymmetric audio join fades
+ * straightened back to their cut joins, matching `inspectCutJoin` without mutating `timeline`.
+ */
+export function straightenJoinFades(timeline: Timeline, fps: number): Track[] {
+  const duration = timelineDuration(timeline);
+  const near = 0.5 / fps;
+  const tracks = timeline.tracks.map(track => ({
+    ...track,
+    clips: [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn),
+  }));
+  for (const track of tracks) straightenCrossfades(track, 0, duration);
+  const videoJoins = [...new Set(tracks.flatMap(track =>
+    track.kind !== "video" ? [] : track.clips.flatMap(clip =>
+      clip.kind !== "media" || clip.enabled === false ? [] : [clip.timelineIn, clipEnd(clip)],
+    ),
+  ))].sort((a, b) => a - b);
+  if (!videoJoins.length) return tracks;
+  for (const track of tracks) {
+    if (track.kind !== "audio") continue;
+    const clips = track.clips;
+    for (let i = 0; i < clips.length; i++) {
+      const left = clips[i]!;
+      if (left.kind !== "media" || left.enabled === false) continue;
+      const leftEnd = clipEnd(left);
+      for (let j = i + 1; j < clips.length && clips[j]!.timelineIn < leftEnd - FADE_MEET; j++) {
+        const right = clips[j]!;
+        if (right.kind !== "media" || right.enabled === false) continue;
+        if (!(left.audioFadeOut > 0) && !(right.audioFadeIn > 0)) continue;
+        const low = firstIndex(videoJoins, at => at >= right.timelineIn - near);
+        let chosen: number | undefined;
+        for (let k = low; k < videoJoins.length && videoJoins[k]! <= leftEnd + near; k++) {
+          const at = videoJoins[k]!;
+          if (asymmetricJoinFadeAt(left, right, leftEnd, at, near)) { chosen = at; break; }
+        }
+        if (chosen === undefined) continue;
+        clips[i] = { ...(leftEnd > chosen ? trimTail(left, chosen) : left), audioFadeOut: 0 };
+        clips[j] = { ...(right.timelineIn < chosen ? trimHead(right, chosen) : right), audioFadeIn: 0 };
+        break;
+      }
+    }
+  }
+  return tracks;
 }
 
 interface JoinTrackInfo {

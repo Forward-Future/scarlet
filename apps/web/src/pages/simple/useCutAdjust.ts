@@ -207,10 +207,10 @@ export function useCutAdjust({
     const prevEnd = neighbors.reduce((max, r) => r.end <= appliedCut.start + 0.5 / fps ? Math.max(max, r.end) : max, 0);
     const nextStart = neighbors.reduce((min, r) => r.start >= appliedCut.end - 0.5 / fps ? Math.min(min, r.start) : min, beforeDur);
     const pad = 1 / fps;
-    const minStart = Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + raw.minStartDelta);
+    const minStart = Math.min(appliedCut.start, Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + raw.minStartDelta));
     const maxStart = Math.min(appliedCut.end, appliedCut.start + raw.maxStartDelta);
     const minEnd = Math.max(appliedCut.start, appliedCut.end + raw.minEndDelta);
-    const maxEnd = Math.min(nextStart < beforeDur ? nextStart - pad : beforeDur, appliedCut.end + raw.maxEndDelta);
+    const maxEnd = Math.max(appliedCut.end, Math.min(nextStart < beforeDur ? nextStart - pad : beforeDur, appliedCut.end + raw.maxEndDelta));
     if (minStart >= appliedCut.start - 0.5 / fps && maxStart <= appliedCut.start + 0.5 / fps &&
         minEnd >= appliedCut.end - 0.5 / fps && maxEnd <= appliedCut.end + 0.5 / fps) return;
     return { minStart, maxStart, minEnd, maxEnd };

@@ -1,4 +1,4 @@
-import { clipRange, firstIndex, historyLineage, makeTimeMap, timelineDuration, withHandles, type Change, type Clip, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipRange, firstIndex, historyLineage, makeTimeMap, straightenJoinFades, timelineDuration, withHandles, type Change, type Clip, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
 import { filterSupersededEdits, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
@@ -238,7 +238,9 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     return backMaps.get(version);
   };
   // Where the working cut jumps in its footage. Two clips that carry on from one another are not a join.
-  const joins = [...new Set(head.tracks.flatMap(track => {
+  // Straighten audio crossfades and asymmetric join fades first so fade overhangs don't register as early joins or shorten cut gaps.
+  const headTracks = straightenJoinFades(head, fps);
+  const joins = [...new Set(headTracks.flatMap(track => {
     const placed = track.clips.flatMap(clip => {
       try { return [{ clip, ...clipRange(clip) }]; } catch { return []; }
     }).sort((x, y) => x.start - y.start);
@@ -410,27 +412,36 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   /** A stretch of a recording: what a join skips, or what a cut took out. */
   type Footage = { mediaId: string; start: number; end: number; from: number };
   type MediaPiece = { mediaId: string; timelineIn: number; sourceIn: number; sourceOut: number; speed: number; end: number };
-  const piecesOf = (timeline: Timeline) => timeline.tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
-    if (clip.kind !== "media" || clip.enabled === false) return [];
-    const speed = clip.speed ?? 1;
-    return [{ mediaId: clip.mediaId, timelineIn: clip.timelineIn, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, speed, end: clip.timelineIn + (clip.sourceOut - clip.sourceIn) / speed }];
-  }).sort((x, y) => x.timelineIn - y.timelineIn)).filter(track => track.length);
+  const piecesCache = new Map<Timeline, MediaPiece[][]>();
+  const piecesOf = (timeline: Timeline) => {
+    let cached = piecesCache.get(timeline);
+    if (!cached) {
+      const tracks = timeline === head ? headTracks : straightenJoinFades(timeline, fps);
+      cached = tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
+        if (clip.kind !== "media" || clip.enabled === false) return [];
+        const speed = clip.speed ?? 1;
+        return [{ mediaId: clip.mediaId, timelineIn: clip.timelineIn, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, speed, end: clip.timelineIn + (clip.sourceOut - clip.sourceIn) / speed }];
+      }).sort((x, y) => x.timelineIn - y.timelineIn)).filter(track => track.length);
+      piecesCache.set(timeline, cached);
+    }
+    return cached;
+  };
   // The footage the working cut skips at each place, track by track: before its first piece, between two pieces of one
   // recording, and after its last. A join in the picture is a few edges, one a track, a millisecond or a frame or two
   // apart (a crossfade moves the sound's), so the ones within two frames of each other are one place.
-  const skips: Array<{ at: number; gap: Footage }> = [];
-  for (const track of piecesOf(head)) {
+  const skips: Array<{ at: number; gap: Footage & { track: number } }> = [];
+  piecesOf(head).forEach((track, trackIndex) => {
     const first = track[0]!, last = track.at(-1)!;
-    if (first.timelineIn <= 0.5 / fps) skips.push({ at: 0, gap: { mediaId: first.mediaId, start: -Infinity, end: first.sourceIn, from: 0 } });
-    if (last.end >= duration - 2 / fps) skips.push({ at: duration, gap: { mediaId: last.mediaId, start: last.sourceOut, end: Infinity, from: 0 } });
+    if (first.timelineIn <= 0.5 / fps) skips.push({ at: 0, gap: { mediaId: first.mediaId, start: -Infinity, end: first.sourceIn, from: 0, track: trackIndex } });
+    if (last.end >= duration - 2 / fps) skips.push({ at: duration, gap: { mediaId: last.mediaId, start: last.sourceOut, end: Infinity, from: 0, track: trackIndex } });
     for (let i = 1; i < track.length; i++) {
       const left = track[i - 1]!, right = track[i]!;
       if (left.mediaId === right.mediaId && right.timelineIn - left.end <= 2 / fps && right.sourceIn - left.sourceOut > 0.5 / fps)
-        skips.push({ at: right.timelineIn, gap: { mediaId: left.mediaId, start: left.sourceOut, end: right.sourceIn, from: 0 } });
+        skips.push({ at: right.timelineIn, gap: { mediaId: left.mediaId, start: left.sourceOut, end: right.sourceIn, from: 0, track: trackIndex } });
     }
-  }
+  });
   skips.sort((x, y) => x.at - y.at);
-  type Spot = { start: number; end: number; gaps: Footage[] };
+  type Spot = { start: number; end: number; gaps: Array<Footage & { track: number }> };
   const spots: Spot[] = [];
   for (const { at, gap } of skips) {
     const spot = spots.at(-1);
@@ -499,26 +510,42 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const wholeOut = (into: ThreadEdit, cuts: ThreadEdit[], spot: Spot): TimeRange | undefined => {
     const source = read(into.beforeCut!.version);
     if (!source) return;
-    const out = cuts.flatMap(cut => takenBy(cut).flat()).flatMap(piece => spot.gaps.flatMap(gap => {
-      const start = Math.max(piece.start, gap.start), end = Math.min(piece.end, gap.end);
-      return gap.mediaId === piece.mediaId && end - start > 1e-6 ? [{ mediaId: gap.mediaId, start, end }] : [];
-    }));
+    // Compare one head track's gaps at a time (best-matching track first) so a later picture-sync offset between
+    // video and audio of the same recording never unions their shifted gaps into a stretch longer than the cut.
+    const takenPieces = cuts.flatMap(cut => takenBy(cut).flat());
+    const byTrack = new Map<number, Array<Footage & { track: number }>>();
+    for (const gap of spot.gaps) byTrack.set(gap.track, [...byTrack.get(gap.track) ?? [], gap]);
+    const trackGaps = [...byTrack.values()].map(gaps => {
+      let seconds = 0;
+      for (const piece of takenPieces) for (const gap of gaps) {
+        if (piece.mediaId !== gap.mediaId) continue;
+        const start = Math.max(piece.start, gap.start), end = Math.min(piece.end, gap.end);
+        if (end - start > 1e-6) seconds += end - start;
+      }
+      return { gaps, seconds };
+    }).sort((a, b) => b.seconds - a.seconds);
     const own = into.beforeCut!.removed;
-    for (const track of piecesOf(source)) {
-      const placed = track.flatMap(piece => out.flatMap(footage => {
-        if (footage.mediaId !== piece.mediaId) return [];
-        const from = Math.max(piece.sourceIn, footage.start), to = Math.min(piece.sourceOut, footage.end);
-        return to - from > 1e-6 ? [{ start: piece.timelineIn + (from - piece.sourceIn) / piece.speed, end: piece.timelineIn + (to - piece.sourceIn) / piece.speed }] : [];
-      })).sort((x, y) => x.start - y.start);
-      if (!placed.length) continue;
-      let reach = placed[0]!.start;
-      if (placed.some(piece => {
-        if (piece.start > reach + 1 / fps) return true;
-        reach = Math.max(reach, piece.end);
-        return false;
-      })) continue;
-      const whole = { start: placed[0]!.start, end: reach };
-      if (whole.start <= own.start + 1 / fps && whole.end >= own.end - 1 / fps) return whole;
+    for (const { gaps } of trackGaps) {
+      const out = takenPieces.flatMap(piece => gaps.flatMap(gap => {
+        const start = Math.max(piece.start, gap.start), end = Math.min(piece.end, gap.end);
+        return gap.mediaId === piece.mediaId && end - start > 1e-6 ? [{ mediaId: gap.mediaId, start, end }] : [];
+      }));
+      for (const track of piecesOf(source)) {
+        const placed = track.flatMap(piece => out.flatMap(footage => {
+          if (footage.mediaId !== piece.mediaId) return [];
+          const from = Math.max(piece.sourceIn, footage.start), to = Math.min(piece.sourceOut, footage.end);
+          return to - from > 1e-6 ? [{ start: piece.timelineIn + (from - piece.sourceIn) / piece.speed, end: piece.timelineIn + (to - piece.sourceIn) / piece.speed }] : [];
+        })).sort((x, y) => x.start - y.start);
+        if (!placed.length) continue;
+        let reach = placed[0]!.start;
+        if (placed.some(piece => {
+          if (piece.start > reach + 1 / fps) return true;
+          reach = Math.max(reach, piece.end);
+          return false;
+        })) continue;
+        const whole = { start: placed[0]!.start, end: reach };
+        if (whole.start <= own.start + 1 / fps && whole.end >= own.end - 1 / fps) return whole;
+      }
     }
   };
   /** `from`'s reason to look, on `into`, kept under `from`'s identity so keeping `into` before doesn't settle it. */

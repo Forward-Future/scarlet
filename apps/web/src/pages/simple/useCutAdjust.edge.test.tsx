@@ -115,6 +115,12 @@ describe("an applied cut's edges", () => {
     expect(adjust!.bounds.maxEnd).toBeCloseTo(200 - PAD, 6);
   });
 
+  it("never pull an edge backward when a neighboring cut sits right up against it", async () => {
+    await render(applied({ otherCuts: [{ start: 48, end: 50 }, { start: 52, end: 52.2 }] }));
+    expect(adjust!.bounds.minStart).toBe(50);
+    expect(adjust!.bounds.maxEnd).toBe(52);
+  });
+
   it("don't move for a cut too short to hold, an interior cut mapped onto 0:00, or a join the working cut doesn't have", async () => {
     await render(applied({ reviewingEdit: { ...appliedEdit, beforeCut: { version: "v1", removed: { start: 50, end: 50.01 } } } }));
     expect(adjust).toBeUndefined();
