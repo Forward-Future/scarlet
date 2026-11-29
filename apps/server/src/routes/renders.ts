@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, mediaFilePath, probeMedia, renderTimelineFrame, resolveLutFile, timelinePreviewDecoder } from "@scarlet/render";
 import { clipEnd, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -25,21 +25,36 @@ import { transitionPackFileMap } from "../services/transitions.js";
 
 /** Index visible clip intervals once so one still stats only the files that can contribute to its pixels. */
 function frameSources(timeline: Timeline) {
-  const clips = timeline.tracks.filter(track => track.kind === "video" && !track.hidden)
-    .flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.enabled ? [{
-      start: clip.timelineIn, end: clipEnd(clip), mediaId: clip.mediaId,
-      luts: [...clip.effects, ...(track.effects ?? [])].flatMap(effect => {
-        const file = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
-        return effect.enabled && effect.type === "lut" && typeof file === "string" ? [file] : [];
-      }),
-    }] : [])).sort((a, b) => a.start - b.start);
+  const noLuts: readonly string[] = [];
+  const lutFiles = (effects?: readonly { type: string; enabled?: boolean; params: Record<string, unknown> }[]) =>
+    effects?.length ? effects.flatMap(effect => {
+      const file = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
+      return effect.enabled !== false && effect.type === "lut" && typeof file === "string" ? [file] : [];
+    }) : noLuts;
+  const clips: Array<{ start: number; end: number; mediaId?: string; luts: readonly string[] }> = [];
+  for (const track of timeline.tracks) {
+    if (track.kind !== "video" || track.hidden) continue;
+    const trackLuts = lutFiles(track.effects);
+    for (const clip of track.clips) {
+      if (clip.enabled === false) continue;
+      if (clip.kind === "media") {
+        const clipLuts = lutFiles(clip.effects);
+        const luts = clipLuts.length && trackLuts.length ? [...clipLuts, ...trackLuts] : clipLuts.length ? clipLuts : trackLuts;
+        clips.push({ start: clip.timelineIn, end: clipEnd(clip), mediaId: clip.mediaId, luts });
+      } else if (clip.kind === "color" && trackLuts.length) {
+        clips.push({ start: clip.timelineIn, end: clipEnd(clip), luts: trackLuts });
+      }
+    }
+  }
+  clips.sort((a, b) => a.start - b.start);
   let leaves = 1;
   while (leaves < clips.length) leaves *= 2;
   const maxEnds = new Float64Array(leaves * 2);
   clips.forEach((clip, i) => { maxEnds[leaves + i] = clip.end; });
   for (let i = leaves - 1; i > 0; i--) maxEnds[i] = Math.max(maxEnds[i * 2]!, maxEnds[i * 2 + 1]!);
-  return (range: TimeRange, paths: Map<string, string>, root: string) => {
+  return (range: TimeRange, paths: Map<string, string>, root: string, lutRoots: readonly string[]) => {
     const files = new Set<string>();
+    const missingLuts = new Set<string>();
     function visit(node: number, first: number, stop: number) {
       if (maxEnds[node]! <= range.start || first >= clips.length || clips[first]!.start >= range.end) return;
       if (stop - first > 1) {
@@ -49,20 +64,22 @@ function frameSources(timeline: Timeline) {
         return;
       }
       const clip = clips[first]!;
-      const source = paths.get(clip.mediaId);
+      const source = clip.mediaId ? paths.get(clip.mediaId) : undefined;
       if (source) files.add(source);
       for (const lut of clip.luts) {
-        const file = fileInDirectory(root, lut);
+        const file = resolveLutFile(lut, root, lutRoots);
         if (file) files.add(file);
+        else missingLuts.add(lut);
       }
     }
     visit(1, 0, leaves);
-    return [...files].map(file => {
+    const stamps = [...files].map(file => {
       try {
         const s = statSync(file);
         return [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs];
       } catch { return [file, null]; }
     });
+    return missingLuts.size ? [...stamps, ...[...missingLuts].sort().map(lut => ["missing-lut", lut])] : stamps;
   };
 }
 
@@ -152,7 +169,9 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: frame / fps, end: (frame + 1) / fps };
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
-    const key = frameKey([project.id, version, frame, size, inputs, sourcesAt.read(range, paths, ctx.paths.media(project.id))], sourcesAt.transitions);
+    const root = ctx.paths.media(project.id);
+    const lutRoots = [ctx.paths.styleGuidesLibrary];
+    const key = frameKey([project.id, version, frame, size, inputs, sourcesAt.read(range, paths, root, lutRoots)], sourcesAt.transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -171,8 +190,6 @@ export function renderRoutes(ctx: Ctx) {
           retried(`cached-frame/${preview.id}`, `[render] frame_fallback render=${logId(preview.id)} project=${logId(project.id)} version=${version} reason=cached_preview frame=${frame}: ${clip((error as Error)?.message ?? String(error))}`);
         }
       }
-      const root = ctx.paths.media(project.id);
-      const lutRoots = [ctx.paths.styleGuidesLibrary];
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
       const pictures = previewPictures(root, { signal });

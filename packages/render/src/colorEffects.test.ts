@@ -4,6 +4,9 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, makeMediaClip, type Timeline } from "@scarlet/timeline";
 import { effectFilters, lutFileStamps, resolveFfmpeg, resolveLutFile, runCapture } from "./index.js";
+import { segmentInfo } from "./segmentKey.js";
+import { segmentTimelines } from "./segmentUtils.js";
+import { planTransitions } from "./transitions.js";
 
 let dir: string;
 let mediaRoot: string;
@@ -178,5 +181,94 @@ describe("style guide LUT resolution and containment", () => {
     const stamps = lutFileStamps(timeline, mediaRoot, [styleGuidesRoot]);
     expect(stamps).toHaveLength(1);
     expect(stamps[0]![1]).not.toBeNull();
+  });
+
+  it("ignores track-level LUT files on tracks without enabled media or color clips so sliced and windowed segment keys match", async () => {
+    const lutFile = path.join(mediaRoot, "track-grade.cube");
+    const identityCube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    await fs.writeFile(lutFile, identityCube);
+
+    const project = createProject("Track LUT parity");
+    project.media.push({
+      id: "m1",
+      kind: "video",
+      name: "Camera",
+      path: "camera.mp4",
+      duration: 6,
+      fps: 30,
+      width: 1920,
+      height: 1080,
+      hasAudio: false,
+      hasAlpha: false,
+      hash: "h-m1",
+    });
+    const lutEffect = { type: "lut", enabled: true, params: { file: "track-grade.cube" } };
+    const timeline: Timeline = {
+      version: "v1",
+      parent: null,
+      projectId: project.id,
+      name: "Main",
+      background: "#000000",
+      markers: [],
+      tracks: [
+        { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, effects: [lutEffect], clips: [makeMediaClip("m1", 0, 2, 0)] },
+        { id: "v2", kind: "video", name: "V2", muted: false, hidden: false, clips: [makeMediaClip("m1", 2, 4, 2)] },
+      ],
+    };
+
+    const ranges = [{ start: 0, end: 2 }, { start: 2, end: 4 }];
+    const [affected, unaffected] = segmentTimelines(timeline, ranges);
+    expect(lutFileStamps(affected!, mediaRoot).map(([name]) => name)).toEqual(["track-grade.cube"]);
+    expect(lutFileStamps(unaffected!, mediaRoot)).toEqual([]);
+
+    const media = new Map(project.media.map(asset => [asset.id, asset]));
+    const transitions = planTransitions(timeline, media, project.settings.fps);
+    const windowedUnaffected: Timeline = {
+      ...unaffected!,
+      tracks: unaffected!.tracks.map(track => track.clips.length ? track : { ...track, effects: undefined }),
+    };
+    const affectedKey1 = segmentInfo(project, affected!, ranges[0]!, dir, { quality: "preview" }, mediaRoot, media, transitions).key;
+    const slicedUnaffectedKey1 = segmentInfo(project, unaffected!, ranges[1]!, dir, { quality: "preview" }, mediaRoot, media, transitions).key;
+    const windowedUnaffectedKey1 = segmentInfo(project, windowedUnaffected, ranges[1]!, dir, { quality: "preview" }, mediaRoot, media, transitions).key;
+    expect(slicedUnaffectedKey1).toBe(windowedUnaffectedKey1);
+
+    await fs.writeFile(lutFile, `TITLE "Updated"\n${identityCube}`);
+    expect(segmentInfo(project, affected!, ranges[0]!, dir, { quality: "preview" }, mediaRoot, media, transitions).key).not.toBe(affectedKey1);
+    expect(segmentInfo(project, unaffected!, ranges[1]!, dir, { quality: "preview" }, mediaRoot, media, transitions).key).toBe(slicedUnaffectedKey1);
+
+    // Disabled media/color clips do not trigger track LUT stamping, while an enabled color clip does.
+    const disabledOnly: Timeline = {
+      ...timeline,
+      tracks: [{
+        id: "v1",
+        kind: "video",
+        name: "V1",
+        muted: false,
+        hidden: false,
+        effects: [lutEffect],
+        clips: [
+          makeMediaClip("m1", 0, 2, 0, { enabled: false }),
+          { id: "card-off", kind: "color", color: "#cc3322", opacity: 1, timelineIn: 0, timelineOut: 2, enabled: false },
+        ],
+      }],
+    };
+    expect(lutFileStamps(disabledOnly, mediaRoot)).toEqual([]);
+
+    const enabledColor: Timeline = {
+      ...timeline,
+      tracks: [{
+        id: "v1",
+        kind: "video",
+        name: "V1",
+        muted: false,
+        hidden: false,
+        effects: [lutEffect],
+        clips: [{ id: "card-on", kind: "color", color: "#cc3322", opacity: 1, timelineIn: 0, timelineOut: 2, enabled: true }],
+      }],
+    };
+    const colorStamps = lutFileStamps(enabledColor, mediaRoot);
+    expect(colorStamps).toHaveLength(1);
+    expect(colorStamps[0]![0]).toBe("track-grade.cube");
+    expect(colorStamps[0]![1]).not.toBeNull();
   });
 });

@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { spawnStats } from "@scarlet/render";
-import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { createProject, emptyTimeline, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { frameKey } from "./renders.js";
@@ -326,4 +326,143 @@ it("keeps cached timeline stills across preparation progress ticks while still i
     expect(nextEtag).not.toBe(etag);
     etag = nextEtag;
   }
+});
+
+const IDENTITY_CUBE = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+const MODIFIED_CUBE = `TITLE "Warm"\n${IDENTITY_CUBE}`;
+const REPLACED_CUBE = `TITLE "Cooler Grade"\n${IDENTITY_CUBE}`;
+
+it.each(["clip", "track"] as const)("invalidates cached timeline stills when a %s style-guide LUT file is modified, replaced, or deleted", async placement => {
+  const { ctx } = workspace;
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "red");
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    duration: 2, fps: 25, width: 160, height: 90, hasAudio: false, hasAlpha: false,
+  }, "ready");
+
+  const rel = "sg_brand/assets/sga_lut/warm.cube";
+  const lutDir = join(ctx.paths.styleGuidesLibrary, "sg_brand", "assets", "sga_lut");
+  mkdirSync(lutDir, { recursive: true });
+  const lutFile = join(lutDir, "warm.cube");
+  writeFileSync(lutFile, IDENTITY_CUBE);
+
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
+  const lutEffect = { type: "lut", enabled: true, params: { file: rel } };
+  if (placement === "clip") {
+    const clip = timeline.tracks[0]!.clips[0]!;
+    if (clip.kind !== "media") throw new Error("Expected media clip");
+    clip.effects.push(lutEffect);
+  } else {
+    timeline.tracks[0]!.effects = [lutEffect];
+  }
+  const lutVersion = storeVersion(ctx, project.id, timeline, { parent: null }).version;
+  const auth = { Authorization: `Bearer ${accessToken(ctx)}` };
+  const fetchStill = (ifNoneMatch?: string) =>
+    workspace.app.request(`/api/projects/${project.id}/versions/${lutVersion}/frame?frame=10&format=160x90@25`, {
+      headers: { ...auth, ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}) },
+    });
+
+  const warm = await fetchStill();
+  expect(warm.status).toBe(200);
+  const etag1 = warm.headers.get("ETag")!;
+  expect(etag1).toBeTruthy();
+  const spawnsAfterWarm = spawnStats.ffmpeg;
+
+  // Unchanged style-guide LUT hits 304 and keeps the same ETag without re-decoding.
+  const unchanged = await fetchStill(etag1);
+  expect(unchanged.status).toBe(304);
+  expect(unchanged.headers.get("ETag")).toBe(etag1);
+  expect(spawnStats.ffmpeg).toBe(spawnsAfterWarm);
+
+  // Modifying the style-guide LUT file invalidates the ETag and returns a fresh 200.
+  writeFileSync(lutFile, MODIFIED_CUBE);
+  const modified = await fetchStill(etag1);
+  expect(modified.status).toBe(200);
+  const etag2 = modified.headers.get("ETag")!;
+  expect(etag2).toBeTruthy();
+  expect(etag2).not.toBe(etag1);
+
+  // Replacing the style-guide LUT file invalidates the ETag again and returns 200.
+  rmSync(lutFile);
+  writeFileSync(lutFile, REPLACED_CUBE);
+  const replaced = await fetchStill(etag2);
+  expect(replaced.status).toBe(200);
+  const etag3 = replaced.headers.get("ETag")!;
+  expect(etag3).toBeTruthy();
+  expect(etag3).not.toBe(etag2);
+
+  // Deleting the style-guide LUT file must invalidate the cached ETag rather than returning 304.
+  rmSync(lutFile);
+  const deleted = await fetchStill(etag3);
+  expect(deleted.status).not.toBe(304);
+  expect(deleted.headers.get("ETag")).not.toBe(etag3);
+});
+
+it("invalidates cached timeline stills when a track-level LUT file on a color clip is modified, replaced, or deleted", async () => {
+  const { ctx } = workspace;
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+
+  const lutFile = join(mediaDir, "grade.cube");
+  writeFileSync(lutFile, IDENTITY_CUBE);
+
+  const timeline = emptyTimeline(project.id);
+  timeline.tracks[0]!.effects = [{ type: "lut", enabled: true, params: { file: "grade.cube" } }];
+  timeline.tracks[0]!.clips = [{ id: "card", kind: "color", color: "#cc3322", opacity: 1, timelineIn: 0, timelineOut: 2, enabled: true }];
+  const lutVersion = storeVersion(ctx, project.id, timeline, { parent: null }).version;
+  const auth = { Authorization: `Bearer ${accessToken(ctx)}` };
+  const fetchStill = (ifNoneMatch?: string) =>
+    workspace.app.request(`/api/projects/${project.id}/versions/${lutVersion}/frame?frame=10&format=160x90@25`, {
+      headers: { ...auth, ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}) },
+    });
+
+  const warm = await fetchStill();
+  expect(warm.status).toBe(200);
+  const etag1 = warm.headers.get("ETag")!;
+  expect(etag1).toBeTruthy();
+  const spawnsAfterWarm = spawnStats.ffmpeg;
+
+  // Unchanged track-level LUT on a color clip hits 304 without re-decoding.
+  const unchanged = await fetchStill(etag1);
+  expect(unchanged.status).toBe(304);
+  expect(unchanged.headers.get("ETag")).toBe(etag1);
+  expect(spawnStats.ffmpeg).toBe(spawnsAfterWarm);
+
+  // Modifying the LUT file invalidates the ETag and returns 200.
+  writeFileSync(lutFile, MODIFIED_CUBE);
+  const modified = await fetchStill(etag1);
+  expect(modified.status).toBe(200);
+  const etag2 = modified.headers.get("ETag")!;
+  expect(etag2).toBeTruthy();
+  expect(etag2).not.toBe(etag1);
+
+  // Replacing the LUT file atomically invalidates the ETag again and returns 200.
+  const replacedTmp = join(mediaDir, "grade.cube.tmp");
+  writeFileSync(replacedTmp, REPLACED_CUBE);
+  renameSync(replacedTmp, lutFile);
+  const replaced = await fetchStill(etag2);
+  expect(replaced.status).toBe(200);
+  const etag3 = replaced.headers.get("ETag")!;
+  expect(etag3).toBeTruthy();
+  expect(etag3).not.toBe(etag2);
+
+  // Deleting the LUT file invalidates the cached ETag rather than returning 304,
+  // and must not collide with an empty-sources (no-LUT / pre-upgrade) ETag.
+  rmSync(lutFile);
+  const deleted = await fetchStill(etag3);
+  expect(deleted.status).not.toBe(304);
+  expect(deleted.headers.get("ETag")).not.toBe(etag3);
+
+  const stored = ctx.repos.projects.get(project.id)!;
+  const inputs = createHash("sha256")
+    .update(JSON.stringify([stored.settings, stored.media.map(({ preparation: _p, ...asset }) => asset)]))
+    .digest("hex");
+  const noLutEtag = `"${frameKey([project.id, lutVersion, 10, 160, inputs, []], false)}"`;
+  const againstNoLut = await fetchStill(noLutEtag);
+  expect(againstNoLut.status).not.toBe(304);
+  expect(againstNoLut.headers.get("ETag")).not.toBe(noLutEtag);
 });

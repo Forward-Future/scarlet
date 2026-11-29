@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
@@ -8,6 +8,7 @@ import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFi
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { computeRenderContentKey, type RenderVersion } from "./renderKeys.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
@@ -562,4 +563,193 @@ it.each([
   const raw = `ffmpeg exited with code 1:\n${stderr}\n--- filter graph ---\n[0:v]trim=start=1:end=3[v0]`;
   expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "failed", error: said, errorDetail: raw });
   expect(lines.filter(line => line.startsWith(`[render] ${render.id} failed:`))).toEqual([`[render] ${render.id} failed: ${raw}`]);
+});
+
+const IDENTITY_CUBE = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+const MODIFIED_CUBE = `TITLE "Warm"\n${IDENTITY_CUBE}`;
+const REPLACED_CUBE = `TITLE "Cooler Grade"\n${IDENTITY_CUBE}`;
+
+it("invalidates render content keys and cached previews when a track-level LUT file is modified, replaced, or deleted", async () => {
+  const { ctx } = workspace;
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  const lutFile = join(mediaDir, "grade.cube");
+  writeFileSync(lutFile, IDENTITY_CUBE);
+
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 4 }]);
+  const unaffectedTrack = { ...timeline.tracks[0]!, id: "v2", name: "Video 2", clips: [makeMediaClip("camera", 4, 10, 4)] };
+  timeline.tracks[0]!.effects = [{ type: "lut", enabled: true, params: { file: "grade.cube" } }];
+  timeline.tracks.splice(1, 0, unaffectedTrack);
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const stored = ctx.repos.projects.get(project.id)!;
+
+  const encodeFull = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const fullInput = { projectId: project.id, version: v, kind: "full" as const, quality: "preview" as const, range: null };
+  const segInput = { projectId: project.id, version: v, kind: "segment" as const, quality: "preview" as const, range: { start: 0, end: 4 } };
+  const unaffectedSegInput = { projectId: project.id, version: v, kind: "segment" as const, quality: "preview" as const, range: { start: 4, end: 8 } };
+  const versions = new Map<string, RenderVersion>();
+
+  const full1 = ctx.renders.request(fullInput);
+  const seg1 = ctx.renders.request(segInput);
+  await settle();
+  const doneFull1 = ctx.repos.renders.get(full1.id)!;
+  const doneSeg1 = ctx.repos.renders.get(seg1.id)!;
+  const fullKey1 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey1 = computeRenderContentKey(ctx, versions, stored, segInput);
+  const unaffectedKey1 = computeRenderContentKey(ctx, versions, stored, unaffectedSegInput);
+  expect(doneFull1.previewContentKey).toBe(fullKey1);
+  expect(doneSeg1.previewContentKey).toBe(segKey1);
+  expect(ctx.renders.isCurrent(doneFull1, stored)).toBe(true);
+  expect(ctx.renders.isCurrent(doneSeg1, stored)).toBe(true);
+  expect(ctx.renders.coveringPreview(stored, v, { start: 0, end: 2 }, 0)?.id).toBe(doneSeg1.id);
+
+  // Modifying the track-level .cube file must invalidate both full and overlapping segment keys,
+  // while a segment containing no clips from the LUT-bearing track keeps its key.
+  writeFileSync(lutFile, MODIFIED_CUBE);
+  const fullKey2 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey2 = computeRenderContentKey(ctx, versions, stored, segInput);
+  expect(fullKey2).not.toBe(fullKey1);
+  expect(segKey2).not.toBe(segKey1);
+  expect(computeRenderContentKey(ctx, versions, stored, unaffectedSegInput)).toBe(unaffectedKey1);
+  expect(ctx.renders.isCurrent(doneFull1, stored)).toBe(false);
+  expect(ctx.renders.isCurrent(doneSeg1, stored)).toBe(false);
+  expect(ctx.renders.coveringPreview(stored, v, { start: 0, end: 2 }, 0)).toBeUndefined();
+
+  encodeFull.mockClear();
+  const full2 = ctx.renders.request(fullInput);
+  expect(full2.id).not.toBe(full1.id);
+  await settle();
+  expect(encodeFull).toHaveBeenCalledTimes(1);
+  const doneFull2 = ctx.repos.renders.get(full2.id)!;
+  expect(doneFull2.previewContentKey).toBe(fullKey2);
+
+  // Replacing the track-level .cube file atomically must invalidate the keys and cached preview again.
+  const replacedTmp = join(mediaDir, "grade.cube.tmp");
+  writeFileSync(replacedTmp, REPLACED_CUBE);
+  renameSync(replacedTmp, lutFile);
+  const fullKey3 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey3 = computeRenderContentKey(ctx, versions, stored, segInput);
+  expect(fullKey3).not.toBe(fullKey2);
+  expect(segKey3).not.toBe(segKey2);
+  expect(computeRenderContentKey(ctx, versions, stored, unaffectedSegInput)).toBe(unaffectedKey1);
+  expect(ctx.renders.isCurrent(doneFull2, stored)).toBe(false);
+
+  // Deleting the track-level .cube file must invalidate the keys again while keeping the unaffected segment key.
+  rmSync(lutFile);
+  expect(computeRenderContentKey(ctx, versions, stored, fullInput)).not.toBe(fullKey3);
+  expect(computeRenderContentKey(ctx, versions, stored, segInput)).not.toBe(segKey3);
+  expect(computeRenderContentKey(ctx, versions, stored, unaffectedSegInput)).toBe(unaffectedKey1);
+});
+
+it.each(["clip", "track"] as const)("invalidates render content keys when a %s style-guide LUT file is modified, replaced, or deleted", async placement => {
+  const { ctx } = workspace;
+  const rel = "sg_brand/assets/sga_lut/warm.cube";
+  const lutDir = join(ctx.paths.styleGuidesLibrary, "sg_brand", "assets", "sga_lut");
+  mkdirSync(lutDir, { recursive: true });
+  const lutFile = join(lutDir, "warm.cube");
+  writeFileSync(lutFile, IDENTITY_CUBE);
+
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+  const lutEffect = { type: "lut", enabled: true, params: { file: rel } };
+  if (placement === "clip") {
+    const clip = timeline.tracks[0]!.clips[0]!;
+    if (clip.kind !== "media") throw new Error("Expected media clip");
+    clip.effects.push(lutEffect);
+  } else {
+    timeline.tracks[0]!.effects = [lutEffect];
+  }
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const stored = ctx.repos.projects.get(project.id)!;
+
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const fullInput = { projectId: project.id, version: v, kind: "full" as const, quality: "preview" as const, range: null };
+  const segInput = { projectId: project.id, version: v, kind: "segment" as const, quality: "preview" as const, range: { start: 0, end: 4 } };
+  const versions = new Map<string, RenderVersion>();
+
+  const full1 = ctx.renders.request(fullInput);
+  await settle();
+  const doneFull1 = ctx.repos.renders.get(full1.id)!;
+  const fullKey1 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey1 = computeRenderContentKey(ctx, versions, stored, segInput);
+  expect(doneFull1.previewContentKey).toBe(fullKey1);
+  expect(ctx.renders.isCurrent(doneFull1, stored)).toBe(true);
+  expect(ctx.renders.coveringPreview(stored, v, { start: 0, end: 2 }, 0)?.id).toBe(doneFull1.id);
+
+  // Modifying the style-guide LUT file in place invalidates full and segment keys.
+  writeFileSync(lutFile, MODIFIED_CUBE);
+  const fullKey2 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey2 = computeRenderContentKey(ctx, versions, stored, segInput);
+  expect(fullKey2).not.toBe(fullKey1);
+  expect(segKey2).not.toBe(segKey1);
+  expect(ctx.renders.isCurrent(doneFull1, stored)).toBe(false);
+  expect(ctx.renders.coveringPreview(stored, v, { start: 0, end: 2 }, 0)).toBeUndefined();
+
+  // Replacing the style-guide LUT file invalidates keys again.
+  rmSync(lutFile);
+  writeFileSync(lutFile, REPLACED_CUBE);
+  const fullKey3 = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const segKey3 = computeRenderContentKey(ctx, versions, stored, segInput);
+  expect(fullKey3).not.toBe(fullKey2);
+  expect(segKey3).not.toBe(segKey2);
+
+  // Deleting the style-guide LUT file invalidates keys again.
+  rmSync(lutFile);
+  expect(computeRenderContentKey(ctx, versions, stored, fullInput)).not.toBe(fullKey3);
+  expect(computeRenderContentKey(ctx, versions, stored, segInput)).not.toBe(segKey3);
+});
+
+it("does not reuse a legacy null-stamped render when a style-guide LUT file is deleted after upgrade", async () => {
+  const { ctx } = workspace;
+  const rel = "sg_brand/assets/sga_lut/warm.cube";
+  const lutDir = join(ctx.paths.styleGuidesLibrary, "sg_brand", "assets", "sga_lut");
+  mkdirSync(lutDir, { recursive: true });
+  const lutFile = join(lutDir, "warm.cube");
+  writeFileSync(lutFile, IDENTITY_CUBE);
+
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+  const clip = timeline.tracks[0]!.clips[0]!;
+  if (clip.kind !== "media") throw new Error("Expected media clip");
+  clip.effects.push({ type: "lut", enabled: true, params: { file: rel } });
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const stored = ctx.repos.projects.get(project.id)!;
+
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const fullInput = { projectId: project.id, version: v, kind: "full" as const, quality: "preview" as const, range: null };
+  const segInput = { projectId: project.id, version: v, kind: "segment" as const, quality: "preview" as const, range: { start: 0, end: 4 } };
+
+  // Seed a completed render row whose previewContentKey matches the pre-upgrade key
+  // (computed with [[rel, null]] while the style-guide LUT existed on disk).
+  const initial = ctx.renders.request(fullInput);
+  await settle();
+  const done = ctx.repos.renders.get(initial.id)!;
+  const format = { quality: "preview" as const, height: done.height!, encoder: done.hwaccel! };
+  const assets = stored.media.filter(asset => asset.id === "camera");
+  const stamps = assets.map(asset => [asset.id, asset.path, undefined, undefined, undefined]);
+  const pictureInputs = assets.map(a => [a.width, a.height, a.fps, a.hasAlpha, a.previewClock, a.originalPlaybackType]);
+  const originals = { ...stored, media: assets.map(asset => ({ ...asset, hash: asset.id })) };
+  const content = segmentKey(originals, timeline, { start: 0, end: 10 }, format);
+  const legacyFullKey = "local-v1-" + sha256(stableStringify([
+    "full-program-v1", stored.id, "preview", content, stamps, timeline.tracks, pictureInputs, v, [[rel, null]],
+  ])) + `-mix${DELIVERY_AUDIO_REVISION}`;
+  const legacyRender = ctx.repos.renders.put({ ...done, previewContentKey: legacyFullKey });
+
+  // Deleting the style-guide LUT after upgrade must not collide with the legacy [name, null] key.
+  rmSync(lutFile);
+  const versions = new Map<string, RenderVersion>();
+  const postDeleteFullKey = computeRenderContentKey(ctx, versions, stored, fullInput);
+  const postDeleteSegKey = computeRenderContentKey(ctx, versions, stored, segInput);
+  const segContent = segmentKey(originals, timeline, { start: 0, end: 4 }, format);
+  const legacySegKey = "range-v2-" + sha256(stableStringify([
+    segInput.kind, segInput.projectId, segInput.range, segContent, stamps, [[rel, null]], pictureInputs,
+  ])) + `-mix${DELIVERY_AUDIO_REVISION}`;
+  expect(postDeleteFullKey).not.toBe(legacyFullKey);
+  expect(postDeleteSegKey).not.toBe(legacySegKey);
+  expect(ctx.renders.isCurrent(legacyRender, stored)).toBe(false);
+  expect(ctx.renders.coveringPreview(stored, v, { start: 0, end: 2 }, 0)).toBeUndefined();
+
+  encode.mockClear();
+  const replacement = ctx.renders.request(fullInput);
+  expect(replacement.id).not.toBe(legacyRender.id);
+  await settle();
+  expect(encode).toHaveBeenCalledTimes(1);
 });

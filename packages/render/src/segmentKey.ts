@@ -224,7 +224,9 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
     }
   };
   for (const track of timeline.tracks) {
-    collect(track.effects);
+    if (track.effects?.length && track.clips.some(clip => clip.enabled !== false && (clip.kind === "media" || clip.kind === "color"))) {
+      collect(track.effects);
+    }
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.enabled === false) continue;
       collect(clip.effects);

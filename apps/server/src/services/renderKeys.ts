@@ -188,11 +188,14 @@ export function resolveRenderVersion(
   const sourceIds = new Set<string>();
   let hasLut = false;
   let hasTransitions = false;
-  for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind !== "media" || clip.enabled === false) continue;
-    sourceIds.add(clip.mediaId);
-    if (clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
-    if (track.kind === "video" && !track.hidden && clip.transitionIn) hasTransitions = true;
+  for (const track of timeline.tracks) {
+    if (track.effects?.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false) continue;
+      sourceIds.add(clip.mediaId);
+      if (clip.effects.some(effect => effect.enabled && effect.type === "lut")) hasLut = true;
+      if (track.kind === "video" && !track.hidden && clip.transitionIn) hasTransitions = true;
+    }
   }
   const entry: RenderVersion = { timeline, duration: timelineDuration(timeline), sourceIds, hasLut, hasTransitions, fullKeys: new Map(), windows: new Map() };
   // A proposal can enqueue a new version within its own database transaction.
@@ -279,7 +282,9 @@ export function computeRenderContentKey(
   const { timeline, sourceIds } = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const luts = entry.hasLut ? lutFileStamps(timeline, root) : [];
+  const luts = entry.hasLut
+    ? lutFileStamps(timeline, root, [ctx.paths.styleGuidesLibrary]).map(([name, stamp]) => [name, stamp ?? "missing"])
+    : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
     let file;
