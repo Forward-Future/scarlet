@@ -389,7 +389,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * even without a scan. Only the first audio stream is measured; other streams keep needing a scan.
    */
   const measured: JoinPage[] = [];
-  const measuring = new Map<string, Promise<void>>();
+  const measuring = new Map<string, Promise<JoinPage | undefined>>();
   /** Prepared levels in five-minute stretches of a recording, read once each, with the levels speech and the room sit at in each. */
   const levelChunks = new Map<string, Promise<{ levels: GapLevels; speech: number; room: number }>>();
   /** Where each recording ends, from the project's media. Undefined when the project doesn't say. */
@@ -499,40 +499,115 @@ export function createMediaSession(deps: MediaSessionDeps) {
   type Inventory = ProjectDetail["project"]["media"];
   let measuringMedia: Promise<Map<string, Inventory[number]>> | undefined;
   const indexMedia = (assets: Inventory) => new Map(assets.map(asset => [asset.id, asset]));
-  async function measureAround(points: Array<{ mediaId: string; t: number }>, knownMedia?: Inventory) {
+  const mediaIndex = () => measuringMedia ??= client.media(projectId)
+    .then(({ media }) => indexMedia(media)).finally(() => { measuringMedia = undefined; });
+  type EdgePoint = { mediaId: string; t: number };
+  /** What of a page says where it reads: enough to tell whether it covers a point. */
+  type Reach = Pick<JoinPage, "mediaId" | "audioStream" | "start" | "end"> & { edges?: unknown };
+  type EdgeWindow = { mediaId: string; from: number; to: number; key: string };
+  /** The window a point's edge needs read, or undefined when its source has no sound to read or a page already covers it. */
+  function windowFor({ mediaId, t }: EdgePoint, media: Map<string, Inventory[number]>, pages: readonly Reach[]): EdgeWindow | undefined {
+    const asset = media.get(mediaId);
+    // A source with no sound has no levels to read: the engine refuses it, and the join check leaves it out anyway.
+    if (!asset?.duration || asset.hasAudio === false || asset.kind === "image" || (dialogueAudioStream(asset) ?? 0) !== 0) return;
+    // A second either side, as far as the recording goes: a window can't reach before its start or past its end.
+    const covered = (p: Reach) => p.mediaId === mediaId && (p.audioStream ?? 0) === 0 && p.edges && p.start <= Math.max(0, t - 1) && p.end >= Math.min(asset.duration!, t + 1);
+    if (pages.some(covered)) return;
+    const from = Math.max(0, Math.floor(t) - 2), to = Math.min(asset.duration, Math.floor(t) + 3);
+    return { mediaId, from, to, key: JSON.stringify([mediaId, from, to]) };
+  }
+  /**
+   * Reads one window's levels and words, once while it is being read, and keeps the page it makes. `kept` hears of the
+   * page just before it joins the others.
+   */
+  function measureWindow({ mediaId, from, to, key }: EdgeWindow, kept?: (page: JoinPage) => void): Promise<JoinPage | undefined> {
+    let job = measuring.get(key);
+    if (!job) {
+      job = (async () => {
+        // The window's words must be where the recording has them. One still waiting for alignment says so.
+        const [wf, words] = await Promise.all([readLevels(mediaId, from, to), transcriptWords(mediaId, false, to + 1, edgeWaitMs).catch(err => {
+          if (err instanceof MediaPreparing) throw err;
+          unavailableOnce(`failed to read the words of ${mediaId} beside an edge`, err);
+          return null;
+        })]);
+        const edges = joinEvidence((words ?? []).filter(w => w.end > from && w.start < to), wf);
+        if (!edges) return undefined;
+        const page: JoinPage = { mediaId, start: from, end: to, audioStream: 0, edges };
+        kept?.(page);
+        measured.push(page);
+        return page;
+      })().finally(() => measuring.delete(key));
+      measuring.set(key, job);
+    }
+    return job;
+  }
+  async function measureAround(points: EdgePoint[], knownMedia?: Inventory) {
     if (!points.length) return;
-    const media = knownMedia ? indexMedia(knownMedia) : await (measuringMedia ??= client.media(projectId)
-      .then(({ media }) => indexMedia(media)).finally(() => { measuringMedia = undefined; }));
-    await Promise.all(points.map(({ mediaId, t }) => {
-      const asset = media.get(mediaId);
-      // A source with no sound has no levels to read: the engine refuses it, and the join check leaves it out anyway.
-      if (!asset?.duration || asset.hasAudio === false || asset.kind === "image" || (dialogueAudioStream(asset) ?? 0) !== 0) return;
-      // A second either side, as far as the recording goes: a window can't reach before its start or past its end.
-      const covered = (p: JoinPage) => p.mediaId === mediaId && (p.audioStream ?? 0) === 0 && p.edges && p.start <= Math.max(0, t - 1) && p.end >= Math.min(asset.duration!, t + 1);
-      if (evidence.scans.some(covered) || measured.some(covered)) return;
-      const from = Math.max(0, Math.floor(t) - 2), to = Math.min(asset.duration, Math.floor(t) + 3);
-      const key = JSON.stringify([mediaId, from, to]);
-      let job = measuring.get(key);
-      if (!job) {
-        job = (async () => {
-          // The window's words must be where the recording has them. One still waiting for alignment says so.
-          const [wf, words] = await Promise.all([readLevels(mediaId, from, to), transcriptWords(mediaId, false, to + 1, edgeWaitMs).catch(err => {
-            if (err instanceof MediaPreparing) throw err;
-            unavailableOnce(`failed to read the words of ${mediaId} beside an edge`, err);
-            return null;
-          })]);
-          const edges = joinEvidence((words ?? []).filter(w => w.end > from && w.start < to), wf);
-          if (edges) measured.push({ mediaId, start: from, end: to, audioStream: 0, edges });
-        })().finally(() => measuring.delete(key));
-        measuring.set(key, job);
-      }
-      return job;
+    const media = knownMedia ? indexMedia(knownMedia) : await mediaIndex();
+    const pages = joinPages();
+    await Promise.all(points.map(point => {
+      const window = windowFor(point, media, pages);
+      return window && measureWindow(window);
     }));
   }
   const joinPages = (): JoinPage[] => [...evidence.scans, ...measured];
   /** Measure every audible source under the given timeline times before a join check. */
   async function measureTimeline(tl: Timeline, times: number[]) {
     await measureAround(audibleSourcePoints(tl, times));
+  }
+  /**
+   * The edges of several timelines checked one after another, each as `measureTimeline` would measure it just before
+   * its check: every window they need is read at once, and `next()` hands each check, in order, the pages it would have
+   * had with the windows read in turn, or the error its measurement would have met. A window read ahead for a later
+   * check stays out of the pages given to an earlier one, since a page better centred on an edge would change what that
+   * check reads there. Ahead, each window is assumed to give a page; one that doesn't is read again when its turn needs it.
+   */
+  function measureTimelinesInOrder(steps: ReadonlyArray<{ tl: Timeline; times: number[] }>) {
+    const points = steps.map(({ tl, times }) => audibleSourcePoints(tl, times));
+    /** Pages read ahead whose turn hasn't come. */
+    const early = new Set<JoinPage>();
+    /** Windows read ahead, by key, until a check takes them. */
+    const ahead = new Map<string, Promise<JoinPage | undefined>>();
+    const visible = () => joinPages().filter(page => !early.has(page));
+    const planned = (async () => {
+      const media = await mediaIndex();
+      const assumed: Reach[] = [];
+      for (const wanted of points) {
+        const pages = [...joinPages(), ...assumed];
+        for (const point of wanted) {
+          const window = windowFor(point, media, pages);
+          if (!window || ahead.has(window.key)) continue;
+          const job = measureWindow(window, page => early.add(page));
+          job.catch(() => {});
+          ahead.set(window.key, job);
+          assumed.push({ mediaId: window.mediaId, audioStream: 0, start: window.from, end: window.to, edges: true });
+        }
+      }
+    })().catch(() => {}); // Without the media list nothing is read ahead, and each check measures in its turn.
+    let turn = 0;
+    return {
+      async next(): Promise<JoinPage[]> {
+        const wanted = points[turn++] ?? [];
+        await planned;
+        if (!wanted.length) return visible();
+        const media = await mediaIndex();
+        const pages = visible();
+        const windows = [...new Map(wanted.flatMap(point => {
+          const window = windowFor(point, media, pages);
+          return window ? [[window.key, window] as const] : [];
+        })).values()];
+        const read = await Promise.allSettled(windows.map(window => {
+          const job = ahead.get(window.key);
+          // Taken now: a later check that needs this window again reads it again, as it would have in turn.
+          ahead.delete(window.key);
+          return job ?? measureWindow(window);
+        }));
+        for (const outcome of read) if (outcome.status === "fulfilled" && outcome.value) early.delete(outcome.value);
+        const failed = read.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+        if (failed) throw failed.reason;
+        return visible();
+      },
+    };
   }
   /** Read the whole interval after the preceding word, even when a long pause puts it outside an ordinary edge reading. */
   async function outgoingPausePages(tl: Timeline, project: ProjectDetail["project"], at: number) {
@@ -650,6 +725,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     measureAround,
     joinPages,
     measureTimeline,
+    measureTimelinesInOrder,
     outgoingPausePages,
     edgesInSound,
     edgeInSoundText,

@@ -383,6 +383,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         calls.add(call);
         const began = performance.now();
         const deadline = Date.now() + toolWait(caps, 0) * 1000;
+        // The editor's Keeps are asked for as the call begins, beside its work, and added once it is done. keptLine
+        // never rejects.
+        const keeps = keptLine();
         try {
           const missed = new Map<string, string>();
           const diagnostic = { misses: new Set<string>(), preparing: false };
@@ -406,7 +409,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           if (outcome === "ok" && misses) outcome = "degraded";
           const line = unmeasuredLine(missed);
           if (line) result = { ...result, content: [...result.content, { type: "text", text: line }] };
-          const kept = await keptLine();
+          const kept = await keeps;
           if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
           await reportResult(name, outcome, began, misses, result);
           return result;

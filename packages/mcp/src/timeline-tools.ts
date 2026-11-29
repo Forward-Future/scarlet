@@ -74,7 +74,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
   const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, readApprovedExample } = deps;
   const {
     getProject, getHeader, getTimeline, peekTimeline, cutAnchor, baseTimeline,
-    headTimelineOrNull, transcriptWords, joinPages, measureTimeline,
+    headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
     edgesInSound, edgeInSoundText,
   } = session;
   const { without, withoutUnlessPreparing, withoutOnce } = errors;
@@ -268,15 +268,28 @@ ${OPS_DOC}`,
         // ripple is measured on the timeline it applies to, in order.
         if (before) {
           const { project } = await getProject();
+          // Each ripple's timeline is laid first, so every edge is read at once, and each check below still sees just the
+          // pages it would have had measured in turn. An op that can't be laid fails where the loop would have reached it.
+          const laid = new Map<number, Timeline>();
+          let unlaid: { at: number; error: unknown } | undefined;
           let on = before;
+          for (const [i, op] of body.ops.entries()) {
+            if (op.op === "rippleDelete" && !op.trackIds && op.end > op.start) laid.set(i, on);
+            try { on = applyOps(on, [op]); } catch (error) { unlaid = { at: i, error }; break; }
+          }
+          const measured = measureTimelinesInOrder([...laid].map(([i, tl]) => {
+            const op = body.ops![i] as Extract<TimelineOp, { op: "rippleDelete" }>;
+            return { tl, times: [op.start, op.end] };
+          }));
           // Every refused edge is named at once: named one at a time, a pass made six calls to learn of six edges (2026-11-15).
           const split: string[] = [];
           for (const [i, op] of body.ops.entries()) {
-            if (op.op === "rippleDelete" && !op.trackIds && op.end > op.start) {
+            const laidOn = laid.get(i);
+            if (laidOn && op.op === "rippleDelete") {
               // Only a measured word split refuses the edit. A recording with nothing to measure goes ahead as asked; one
               // still being prepared is measured when the model calls again.
-              const inside = await measureTimeline(on, [op.start, op.end])
-                .then(() => joinAudio(on, project, op, joinPages(), { onTimeline: true }).filter(e => e.sound === "sound" && e.transcriptSplitsWord))
+              const inside = await measured.next()
+                .then(pages => joinAudio(laidOn, project, op, pages, { onTimeline: true }).filter(e => e.sound === "sound" && e.transcriptSplitsWord))
                 .catch(withoutUnlessPreparing(`failed to measure the edges of ripple ${i}`, []));
               // Where the recording is quiet either side, in the timeline seconds the op is given in, and the levels: named
               // only the word, a pass measured the edge again with its own scripts before each new try (2026-11-23).
@@ -286,7 +299,7 @@ ${OPS_DOC}`,
               };
               split.push(...inside.map(e => `ops[${i}] ${e.edge} at ${(e.edge === "start" ? op.start : op.end).toFixed(2)} s falls inside “${e.transcriptSplitsWord}”, which is sounding there${quiet(e)}`));
             }
-            on = applyOps(on, [op]);
+            if (unlaid?.at === i) throw unlaid.error;
           }
           if (split.length) throw new Error(split.join("; ") +
             ". Nothing was saved. Remove dialogue with dialogue_apply_cuts, where a word reference puts each edge in the recording's silence, or move the edge onto quiet (dialogue_check_join measures it).");

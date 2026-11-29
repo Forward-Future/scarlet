@@ -1,0 +1,17 @@
+[
+  {
+    "type": "change",
+    "text": "Proposed change chg_2: Framed the chart",
+    "data": {
+      "changeId": "chg_2",
+      "toVersion": "v2",
+      "ranges": [
+        {
+          "start": 0,
+          "end": 30
+        }
+      ],
+      "state": "proposed"
+    }
+  }
+]

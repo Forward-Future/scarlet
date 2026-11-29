@@ -92,7 +92,9 @@ export interface ProposePipelineDeps {
 export function createProposePipeline(deps: ProposePipelineDeps) {
   const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception } = deps;
   const { getProject, getHeader, moveBase } = session;
-  const { withoutOnce } = errors;
+  const { withoutOnce, together } = errors;
+  /** Reads the project. A save passes one read of it to every check it makes, as the save doesn't change the media or settings they look at. */
+  type ProjectRead = () => ReturnType<typeof getProject>;
 
   /**
    * Ripple removals go on whole frames, as dialogue cuts do: one that ends between two frames leaves a black frame at
@@ -140,8 +142,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * showed another app beside the demo for a third of their time (2026-11-16); asked for the window on a frame, the
    * same model boxed it to a fifth of a percent.
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline) {
-    const { project } = await getProject();
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject) {
+    const { project } = await readProject();
     const ids = new Set<string>();
     showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
     if (!ids.size) return;
@@ -180,8 +182,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * What an edit's framing shows, stretch by stretch, with the passages read aloud there that it leaves out or covers.
    * Text not read yet doesn't hold the save up: the report says how far it has got.
    */
-  async function framedOn(before: Timeline | null, made: Timeline, smallTextUnder?: number) {
-    const { project } = await getProject();
+  async function framedOn(before: Timeline | null, made: Timeline, smallTextUnder?: number, readProject: ProjectRead = getProject) {
+    const { project } = await readProject();
     const framed = framingReport(before, made, project.media, project.settings, [], [], undefined, smallTextUnder);
     if (!framed.length) return { framed, covered: [], readOff: [] as Array<readonly [number, number]>, unread: [] as string[], words: [] };
     const range = { start: Math.min(...framed.map(f => f.from)), end: Math.max(...framed.map(f => f.to)) };
@@ -211,8 +213,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * The pictures an edit leaves on screen briefly, with those that a cut in the recording itself brings about. A
    * recording's cuts are read once and kept, so only the first save that shows a recording waits for them.
    */
-  async function cutsRead(made: Timeline) {
-    const { project } = await getProject();
+  async function cutsRead(made: Timeline, readProject: ProjectRead = getProject) {
+    const { project } = await readProject();
     const read = await getPerception().cutsOn(made, project, { wait: waitLeft(10, CUTS_WAIT_SECONDS) })
       .catch(error => { noteUnmeasured("where the recordings cut", error); return undefined; });
     const fresh = new Set([...cutsUnread].filter(id => read?.cuts.has(id) && !read.unreadIds.includes(id)));
@@ -222,9 +224,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
   }
 
   /** `early` is the read of the recordings' cuts taken before the save, when there was one. */
-  async function briefOn(before: Timeline | null, made: Timeline, early?: Awaited<ReturnType<typeof cutsRead>>) {
-    const { project } = await getProject();
-    const { read, fresh } = early?.read && !early.read.unreadIds.length ? early : await cutsRead(made);
+  async function briefOn(before: Timeline | null, made: Timeline, early?: Awaited<ReturnType<typeof cutsRead>>, readProject: ProjectRead = getProject) {
+    const { project } = await readProject();
+    const { read, fresh } = early?.read && !early.read.unreadIds.length ? early : await cutsRead(made, readProject);
     const freshToo = new Set([...fresh, ...early?.fresh ?? []]);
     return { brief: newBriefPictures(before, made, project.media, project.settings, read?.cuts, freshToo), unread: read?.unread ?? [] };
   }
@@ -248,8 +250,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       { type: "image" as const, data: looks[i]!.data, mimeType: looks[i]!.mimeType }] : []);
   }
   /** Close pictures of what each inset an edit set shows of its recording, labelled. */
-  async function insetLooks(before: Timeline | null, made: Timeline): Promise<{ insets: InsetToLook[]; content: ToolResult["content"] }> {
-    const { project } = await getProject();
+  async function insetLooks(before: Timeline | null, made: Timeline, readProject: ProjectRead = getProject): Promise<{ insets: InsetToLook[]; content: ToolResult["content"] }> {
+    const { project } = await readProject();
     const insets = insetsToLook(before, made, project.media, project.settings);
     const content: ToolResult["content"] = [];
     const looks = await Promise.all(insets.flatMap((inset, i) => inset.at.map(t =>
@@ -264,6 +266,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
   }
 
   async function propose(body: ProposeChangeRequest, before: Timeline | null, onWholeFrames: FrameAdjustment[] = []): Promise<ToolResult> {
+    // The project is read once for every check this save makes, before and after it: each used to read it again.
+    let projectRead: ReturnType<typeof getProject> | undefined;
+    const readProject: ProjectRead = () => projectRead ??= getProject();
     if (author.type === "agent") {
       const edits = body.timelineEdits ?? [];
       const missing = edits.flatMap((edit, i) => edit.reason ? [] : [`timelineEdits[${i}].reason`]);
@@ -287,7 +292,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         askedMade = asked;
         const had = new Set(before.tracks.flatMap(t => t.clips.map(c => c.id)));
         const named = new Set((body.ops ?? []).flatMap(op => op.op === "addClip" && op.clip.id ? [op.clip.id] : []));
-        const { project } = await getProject();
+        const { project } = await readProject();
         const stable = (id: string) => !!body.timeline || had.has(id) || named.has(id);
         const closed = flashesOntoCuts(before, asked, project.media, project.settings, stable);
         if (closed.ops.length) {
@@ -296,7 +301,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         }
         // An insert's edge that runs under a second past a cut in its recording goes onto that cut, reported as metRecordingCut.
         const laid = closed.ops.length ? applyOps(asked, closed.ops) : asked;
-        early = await cutsRead(laid).catch(withoutOnce("failed to read where the recordings cut before placing the edit", undefined));
+        early = await cutsRead(laid, readProject).catch(withoutOnce("failed to read where the recordings cut before placing the edit", undefined));
         if (early?.read?.cuts.size) {
           const onCuts = edgesOntoRecordingCuts(before, laid, project.media, project.settings, early.read.cuts, stable, early.fresh);
           if (onCuts.ops.length) {
@@ -309,7 +314,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
     const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    if (author.type === "agent" && made) await insideShowAreas(before, made);
+    if (author.type === "agent" && made) await insideShowAreas(before, made, readProject);
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
@@ -323,18 +328,25 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const action = change.state === "approved" ? "Applied" : "Proposed";
     const lines = diffDescription ?? (before && timeline ? describeDiff(diffTimelines(before, timeline), undefined, clipById) : []);
     const unframed = made && !notApplied ? unframedBeside(before, made) : [];
-    const bare = made && !notApplied ? await getProject().then(({ project }) => backgroundShows(before, made, project.media, project.settings)).catch(withoutOnce("failed to check what this edit shows with nothing behind it", [])) : [];
-    const briefNow = made && !notApplied ? await briefOn(before, made, early).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined;
-    const brief = briefNow?.brief ?? [];
     const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
-    const framedNow = made && !notApplied ? await framedOn(before, made).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : undefined;
-    const insetNow = caps.images && made && !notApplied ? await insetLooks(before, made).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined;
-    const eyesNow = caps.images && framedNow ? await eyeLooks(framedNow.framed) : [];
-    await postEvent({
-      type: "change",
-      text: `${action} change ${change.id}: ${change.description}`,
-      data: { changeId: change.id, toVersion: change.toVersion, ranges: change.ranges, state: change.state },
-    });
+    // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
+    // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
+    const checked = made && !notApplied ? made : undefined;
+    let framing: Promise<Awaited<ReturnType<typeof framedOn>> | undefined> = Promise.resolve(undefined);
+    const [bare, briefNow, framedNow, insetNow, eyesNow] = await together(
+      async () => checked ? await readProject().then(({ project }) => backgroundShows(before, checked, project.media, project.settings)).catch(withoutOnce("failed to check what this edit shows with nothing behind it", [])) : [],
+      async () => checked ? await briefOn(before, checked, early, readProject).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined,
+      () => framing = checked ? framedOn(before, checked, undefined, readProject).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : framing,
+      async () => caps.images && checked ? await insetLooks(before, checked, readProject).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined,
+      // The speaker's pictures follow from the framing, as soon as it is known.
+      async () => { const framed = await framing; return caps.images && framed ? await eyeLooks(framed.framed) : []; },
+      () => postEvent({
+        type: "change",
+        text: `${action} change ${change.id}: ${change.description}`,
+        data: { changeId: change.id, toVersion: change.toVersion, ranges: change.ranges, state: change.state },
+      }),
+    );
+    const brief = briefNow?.brief ?? [];
     const result = {
       changeId: change.id,
       state: change.state,

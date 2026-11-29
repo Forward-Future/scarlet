@@ -1,0 +1,6 @@
+{
+  "isError": true,
+  "content": [
+    "Error: ops[2] end at 8.13 s falls inside “w15”, which is sounding there (the recording is quiet at 7.97 s and at 8.33 s) [dBFS in 20 ms steps: -60 -60 -60 -60 -60 -60 -60 -60 -60 -14 -14 -14 -14 -14 -14 | -14 -14 -14 -14 -14 -14 -14 -14 -14 -60 -60 -60 -60 -60 -60]. Nothing was saved. Remove dialogue with dialogue_apply_cuts, where a word reference puts each edge in the recording's silence, or move the edge onto quiet (dialogue_check_join measures it)."
+  ]
+}

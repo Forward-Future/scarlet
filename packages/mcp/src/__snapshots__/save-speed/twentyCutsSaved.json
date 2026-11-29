@@ -1,0 +1,6 @@
+{
+  "isError": false,
+  "content": [
+    "{\"changeId\":\"chg_1\",\"state\":\"proposed\",\"fromVersion\":\"twenty\",\"toVersion\":\"v1\",\"affectedRanges\":[{\"start\":0,\"end\":47.999999999999986}],\"duration\":47.999999999999986,\"diff\":[\"Changed sourceOut on clip_new1 at 0.00\",\"Added media clip clip_new2 at 1.27\",\"Added media clip clip_new3 at 3.07\",\"Added media clip clip_new4 at 4.87\",\"Added media clip clip_new5 at 6.67\",\"Added media clip clip_new6 at 8.47\",\"Added media clip clip_new7 at 10.27\",\"Added media clip clip_new8 at 12.07\",\"Added media clip clip_new9 at 13.87\",\"Added media clip clip_new10 at 15.67\",\"Added media clip clip_new11 at 17.47\",\"Added media clip clip_new12 at 19.27\",\"Added media clip clip_new13 at 21.07\",\"Added media clip clip_new14 at 22.87\",\"Added media clip clip_new15 at 24.67\",\"Added media clip clip_new16 at 26.47\",\"Added media clip clip_new17 at 28.27\",\"Added media clip clip_new18 at 30.07\",\"Added media clip clip_new19 at 31.87\",\"Added media clip clip_new20 at 33.67\",\"Added media clip clip_new21 at 35.47\",\"Duration 60.00 → 48.00\"]}"
+  ]
+}
