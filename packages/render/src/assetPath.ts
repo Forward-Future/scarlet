@@ -13,8 +13,8 @@ export function fileInDirectory(directory: string, name: string): string | undef
   const file = path.resolve(root, name);
   if (!containsFile(root, file)) return undefined;
   try {
-    const target = fs.realpathSync(file);
-    return containsFile(fs.realpathSync(root), target) && fs.statSync(target).isFile() ? target : undefined;
+    const target = fs.realpathSync.native(file);
+    return containsFile(fs.realpathSync.native(root), target) && fs.statSync(target).isFile() ? target : undefined;
   } catch {
     return undefined;
   }
@@ -61,7 +61,7 @@ export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string
   if (asset.storage === "linked") {
     if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
     try {
-      const target = fs.realpathSync(asset.path);
+      const target = fs.realpathSync.native(asset.path);
       return fs.statSync(target).isFile() ? target : undefined;
     } catch {
       return undefined;

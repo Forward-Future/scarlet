@@ -831,7 +831,7 @@ describe("render", () => {
       expect(stdout[1]).toBeLessThan(5);
     }
     expect(() => filter({ path: lut, interp: "nearest,negate" })).toThrow(/interpolation/);
-    const realpath = vi.spyOn(syncFs, "realpathSync");
+    const realpath = vi.spyOn(syncFs.realpathSync, "native");
     try {
       expect(() => filter({ file: src })).toThrow(/project media/);
       expect(realpath).not.toHaveBeenCalled();

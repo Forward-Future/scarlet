@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { heardAudioKey, speechActivity, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
@@ -43,13 +44,20 @@ export async function emissionStore(ctx: Paths, projectId: string, file: string,
   return emissionPath(ctx, projectId, await stamp(file, audio));
 }
 
+function legacyRealpath(path: string): string | undefined {
+  // Older engines resolved library paths with Node's JS realpathSync, which on Windows keeps 8.3 short names.
+  try { return realpathSync(path); } catch { return undefined; }
+}
+
 /**
  * Every store a recording's emissions can be under: older engines wrote under the import path during transcription
  * and the resolved path during a scan, and a recording aligned in another language keeps that language's beside it.
  */
 export async function emissionStorePaths(ctx: Paths, projectId: string, file: string, imported: string, audio?: HeardAudio) {
   const [source, ...identity] = await stamp(file, audio);
-  return [...new Set([source, file, imported])].map(path => emissionPath(ctx, projectId, [path, ...identity]))
+  const paths = new Set([source, file, imported]);
+  for (const legacy of [legacyRealpath(imported), legacyRealpath(file)]) if (legacy) paths.add(legacy);
+  return [...paths].map(path => emissionPath(ctx, projectId, [path, ...identity]))
     .flatMap(store => EMISSION_STORE_SUFFIXES.map(suffix => store + suffix));
 }
 

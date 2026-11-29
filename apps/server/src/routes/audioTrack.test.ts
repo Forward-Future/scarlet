@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { extractWaveform, heardAudio, heardAudioKey } from "@scarlet/render";
+import { extractWaveform, heardAudio, heardAudioKey, mediaFilePath } from "@scarlet/render";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -126,7 +126,7 @@ function rmsOf(wav: Buffer) {
 it("hears the chosen track in everything that listens, and makes its previews and transcript again from it", async () => {
   const { ctx } = workspace;
   const media = await firstTrackSilent();
-  const file = join(ctx.paths.media(project.id), ctx.repos.projects.getMedia(media.id)!.path);
+  const file = mediaFilePath(ctx.paths.media(project.id), ctx.repos.projects.getMedia(media.id)!);
   /** The playback cache, made now for the track the recording hears. */
   const playbackCache = async () => {
     await api("POST", `/media/${media.id}/playback-cache`, {});

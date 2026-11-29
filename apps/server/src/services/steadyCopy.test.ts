@@ -69,4 +69,8 @@ it("tryCloneFile clones when supported or returns false without leaving a partia
     expect(existsSync(destination)).toBe(false);
   }
   await expect(tryCloneFile(join(dir, "does-not-exist.mp4"), join(dir, "never.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(tryCloneFile(source, join(dir, "missing-dir", "never.mp4"))).rejects.toMatchObject({ code: "ENOENT" });
+  const cancel = new AbortController();
+  cancel.abort(new Error("cancelled"));
+  await expect(tryCloneFile(source, join(dir, "aborted.mp4"), cancel.signal)).rejects.toThrow("cancelled");
 });

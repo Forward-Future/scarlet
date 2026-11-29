@@ -25,7 +25,7 @@ it("wraps a caption written without spaces between characters, never inside one,
 
 it("picks a font with Chinese, Japanese, Korean or Thai glyphs for such a caption when its family isn't installed", () => {
   // Font files come back by their real path: on a Mac the temporary folder is /var, a link to /private/var.
-  const fonts = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-fonts-")));
+  const fonts = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-fonts-")));
   dirs.push(fonts);
   writeFileSync(join(fonts, "arial.ttf"), "");
   writeFileSync(join(fonts, "msyh.ttc"), "");
@@ -35,7 +35,7 @@ it("picks a font with Chinese, Japanese, Korean or Thai glyphs for such a captio
 });
 
 it("resolves nested style guide custom font files and matches requested caption font weights without stale cache", async () => {
-  const lib = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-sg-fonts-")));
+  const lib = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-sg-fonts-")));
   dirs.push(lib);
   const opts = { fontDirs: [lib] };
 
@@ -70,7 +70,7 @@ it("resolves nested style guide custom font files and matches requested caption 
     captionStyle: { fontFamily: "BrandSans", fontWeight: "bold", color: "#FFFFFF", backgroundColor: "#000000CC", y: 0.85 },
     clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 2, text: "Hello world", words: [], enabled: true }],
   });
-  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-cap-tmp-")));
+  const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-cap-tmp-")));
   dirs.push(tmp);
   const warnings: string[] = [];
   const drawtexts = await buildCaptionDrawtexts({

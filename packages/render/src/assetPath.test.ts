@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { fileInDirectory, fileInDirectoryAsync, isLinkedMedia, mediaFilePath, resolveMediaFile, resolveMediaFileAsync } from "./assetPath.js";
 
-// The temporary folder in its full spelling: on Windows it can be given with a short name (RUNNER~1), which one
-// lookup expands and the other leaves.
-const root = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-asset-")));
+// Keep both the raw temp path (which can carry a Windows 8.3 short name like RUNNER~1) and its native realpath so
+// tests prove sync and async lookups canonicalize identically.
+const rawRoot = mkdtempSync(join(tmpdir(), "scarlet-asset-"));
+const root = realpathSync.native(rawRoot);
+const rawMedia = join(rawRoot, "media");
 const media = join(root, "media");
 mkdirSync(join(media, "folder"), { recursive: true });
 writeFileSync(join(media, "clip.mp4"), "x");
@@ -17,6 +19,7 @@ describe("fileInDirectory", () => {
   // The engine's request handlers use the one that doesn't block. Both must answer the same.
   it.each(["clip.mp4", "../outside.mp4", "missing.mp4", "folder", "", join(root, "outside.mp4")])("answers the same with and without blocking for %j", async name => {
     expect(await fileInDirectoryAsync(media, name)).toBe(fileInDirectory(media, name));
+    expect(await fileInDirectoryAsync(rawMedia, name)).toBe(fileInDirectory(rawMedia, name));
   });
 
   it("returns a file inside the directory and nothing for a path that leaves it", async () => {
@@ -47,8 +50,11 @@ describe("resolveMediaFile", () => {
     expect(resolveMediaFile(media, { path: "../outside.mp4", storage: "library" })).toBeUndefined();
 
     // Linked assets resolve an existing regular absolute file outside mediaRoot.
+    const rawOutside = join(rawRoot, "outside.mp4");
     expect(resolveMediaFile(media, { path: outside, storage: "linked" })).toBe(outside);
     expect(await resolveMediaFileAsync(media, { path: outside, storage: "linked" })).toBe(outside);
+    expect(resolveMediaFile(rawMedia, { path: rawOutside, storage: "linked" })).toBe(outside);
+    expect(await resolveMediaFileAsync(rawMedia, { path: rawOutside, storage: "linked" })).toBe(outside);
 
     // Linked assets reject relative paths, directories, missing files, and NUL bytes.
     for (const bad of ["../outside.mp4", "clip.mp4", join(media, "folder"), join(root, "gone.mp4"), `${outside}\0`]) {

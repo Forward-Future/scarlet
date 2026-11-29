@@ -36,7 +36,7 @@ afterAll(async () => {
 });
 
 function makeTempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const d = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(d);
   return d;
 }

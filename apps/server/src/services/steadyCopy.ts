@@ -68,8 +68,11 @@ const SMALL_COPY = 16 * 1024 * 1024;
  * Returns `false` (leaving nothing at `destination`) when cloning isn't supported or crosses volumes.
  */
 export async function tryCloneFile(source: string, destination: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  // Verify source and destination directory exist up front: Windows libuv rejects COPYFILE_FICLONE_FORCE
+  // with ENOSYS before touching the filesystem, and macOS checks whether both live on the same volume.
+  const [from, into] = await Promise.all([stat(source), stat(dirname(destination))]);
   if (process.platform === "darwin") {
-    const [from, into] = await Promise.all([stat(source), stat(dirname(destination))]);
     if (from.dev !== into.dev) return false;
     try {
       await run("/bin/cp", ["-c", await realpath(source), destination], { signal });
