@@ -4,9 +4,9 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { planSegments, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { mediaSourceWindow, planSegments, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { MediaAsset, Project, Timeline, TimeRange } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
 import { fnum, runFfmpeg, sampleCount } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
@@ -25,27 +25,35 @@ export interface ProgramAudioOptions extends RenderOptions {
 function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, output: "mix" | "program", media: Map<string, MediaAsset>, bitrate = PROGRAM_AUDIO_BITRATE) {
   const { sampleRate, audioChannels } = project.settings;
   const inputs = timeline.tracks.flatMap(track => track.clips.flatMap(clip => {
-    if (clip.kind !== "media") return [];
+    if (clip.kind !== "media" || clip.freezeFrame) return [];
     const p = clipPlacement(clip, range, 0.5 / sampleRate);
     if (!p) return [];
     const asset = media.get(clip.mediaId);
+    const win = mediaSourceWindow(clip, p.local0, p.vis);
+    const mergedEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
     return [{
       source: asset?.hash ?? asset?.path ?? clip.mediaId, kind: asset?.kind, hasAudio: asset?.hasAudio,
       ...((clip.audioTrack ?? asset?.audioTrack) !== undefined ? { audioTrack: clip.audioTrack ?? asset?.audioTrack } : {}),
       graphicStill: asset?.kind === "graphic" ? isImagePath(asset.path) : undefined,
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,
-      seek: fnum(clip.sourceIn + p.local0 * clip.speed), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
-      effects: clip.effects.filter(effect => effectKind(effect.type) !== "video"),
+      ...(clip.reverse ? { reverse: true } : {}),
+      ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes, sourceDuration: fnum(win.duration) } : {}),
+      seek: fnum(win.start), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
+      effects: mergedEffects.filter(effect => effectKind(effect.type) !== "video"),
       fades: clip.audioFadeIn || clip.audioFadeOut ? [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur] : undefined,
       // The level a keyframe gives is timed from the clip's start, so the section's place in the clip goes with it.
       levels: clip.volumeKeyframes?.length ? [clip.volumeKeyframes, fnum(p.local0)] : undefined,
       // A sound an effect plays late used to end that much early: mixes made then aren't reused.
-      lateTail: audioEffectDelay(clip.effects) > 0 || undefined,
+      lateTail: audioEffectDelay(mergedEffects) > 0 || undefined,
     }];
   }));
+  const masterEffects = (timeline.audioEffects ?? []).filter(e => e.enabled !== false && effectKind(e.type) === "audio");
   const samples = sampleCount(range.start, range.end, sampleRate);
   const codec = output === "program" ? ["-c:a", "aac", "-b:a", bitrate] : ["-c:a", "alac"];
-  const key = sha256(stableStringify([`delivery-mix-${DELIVERY_AUDIO_REVISION}`, sampleRate, audioChannels, samples, inputs, codec]));
+  const key = sha256(stableStringify([
+    `delivery-mix-${DELIVERY_AUDIO_REVISION}`, sampleRate, audioChannels, samples, inputs, codec,
+    ...(masterEffects.length ? [masterEffects] : []),
+  ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
   return { timeline, range, samples, codec, file };
 }
@@ -74,7 +82,7 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
   const audible: Timeline = { ...timeline, tracks: timeline.tracks
     .filter(track => track.kind !== "caption" && !track.muted)
     .map(track => ({ ...track, clips: track.clips.filter(clip => clip.kind === "media" &&
-      clip.enabled !== false && clip.volume > 0 && media.get(clip.mediaId)?.hasAudio !== false) })) };
+      clip.enabled !== false && !clip.freezeFrame && clip.volume > 0 && media.get(clip.mediaId)?.hasAudio !== false) })) };
   const duration = timelineDuration(timeline);
   const bitrate = opts.best ? BEST_AUDIO_BITRATE : opts.quality === "preview" ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE;
   // A short cut list fits one FFmpeg graph. Bound the number of simultaneously open
@@ -83,12 +91,18 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
     const range = opts.exportRange ?? { start: 0, end: snapToFrame(duration, project.settings.fps) };
     return mixAudio(project, audioMixPlan(project, audible, range, cacheDir, "program", media, bitrate), opts);
   }
-  const ranges = exportSegments(planSegments(project, audible, 10, duration), opts.exportRange);
-  const parts = segmentTimelines(audible, ranges);
+  // Apply master bus effects once across the continuous concatenated soundtrack, never independently per 10 s segment.
+  const rawAudible: Timeline = timeline.audioEffects?.length ? { ...audible, audioEffects: undefined } : audible;
+  const masterEffects = (timeline.audioEffects ?? []).filter(e => e.enabled !== false && effectKind(e.type) === "audio");
+  const ranges = exportSegments(planSegments(project, rawAudible, 10, duration), opts.exportRange);
+  const parts = segmentTimelines(rawAudible, ranges);
   const mixes = ranges.map((range, i) => audioMixPlan(project, parts[i]!, range, cacheDir, "mix", media));
   const files = mixes.map(mix => mix.file);
   const { sampleRate, audioChannels } = project.settings;
-  const key = sha256(stableStringify(["delivery-aac-1", sampleRate, audioChannels, bitrate, files.map(f => path.basename(f))]));
+  const key = sha256(stableStringify([
+    "delivery-aac-1", sampleRate, audioChannels, bitrate, files.map(f => path.basename(f)),
+    ...(masterEffects.length ? [masterEffects] : []),
+  ]));
   const file = path.join(cacheDir, "program-" + key + ".m4a");
   if (await fileHasContent(file)) return file;
   await renderBatch(mixes.length, Math.max(1, opts.concurrency ?? 1), opts.signal, async (i, signal) => {
@@ -99,8 +113,21 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
   return withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part.m4a", async staged => {
     const list = path.join(temp, "sound.txt");
     await fs.writeFile(list, files.map(concatFile).join("\n") + "\n");
+    const masterFilters = masterEffects.length
+      ? effectFilters(masterEffects, "audio", { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, warn: () => {} })
+      : [];
+    const masterLate = audioEffectDelay(masterEffects);
+    const totalSamples = mixes.reduce((n, m) => n + m.samples, 0);
+    const afChain = masterFilters.length
+      ? [
+          ...(masterLate > 0 ? [`apad=pad_dur=${fnum(masterLate)}`] : []),
+          ...masterFilters,
+          ...(masterLate > 0 ? [`atrim=start=${fnum(masterLate)}`, "asetpts=PTS-STARTPTS"] : []),
+          `apad,atrim=end_sample=${totalSamples},asetpts=N/SR/TB`,
+        ].join(",")
+      : "asetpts=N/SR/TB";
     await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
-      "-af", "asetpts=N/SR/TB", "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
+      "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
       { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
     await publishSegment(staged, file);
     return file;

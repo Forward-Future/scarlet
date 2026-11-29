@@ -1,0 +1,140 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TransitionPack } from "@scarlet/shared";
+import { api } from "../../lib/client";
+import { editDetail, editTransitionWord } from "../../lib/editDetail";
+import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { TransitionsPanel } from "./TransitionsPanel";
+
+const pack: TransitionPack = {
+  id: "txp_1",
+  name: "Ink sweep",
+  fileName: "ink_sweep.mov",
+  path: "txp_1.mov",
+  mode: "alpha",
+  duration: 0.6,
+  width: 1920,
+  height: 1080,
+  fps: 30,
+  hasAlpha: true,
+  size: 102400,
+  createdAt: "2026-11-28T00:00:00Z",
+};
+
+describe("TransitionsPanel and clear transition labels", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    useUiStore.setState({ agentDraft: "", composerFocus: 0 });
+    useProjectStore.setState({ current: null });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const buttonByText = (pattern: RegExp) =>
+    [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => pattern.test(b.textContent ?? ""));
+
+  it("lists all built-in transitions, filters categories, and inserts the chosen transition into chat", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [pack] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={onClose} />);
+      await Promise.resolve();
+    });
+
+    expect(host.textContent).toContain("Ink sweep");
+    expect(host.textContent).toContain("Whip pan");
+    expect(host.textContent).toContain("Smooth zoom");
+    expect(host.textContent).toContain("Film burn");
+    expect(host.textContent).toContain("Diagonal wipe");
+
+    // Filter to Light shows Light leak and Film burn, hides Whip pan.
+    await act(async () => { buttonByText(/^Light$/)?.click(); });
+    expect(host.textContent).toContain("Light leak");
+    expect(host.textContent).toContain("Film burn");
+    expect(host.textContent).not.toContain("Whip pan");
+
+    // Clicking Film burn fills the composer draft, focuses it, and closes the popover.
+    await act(async () => { buttonByText(/Film burn/)?.click(); });
+    expect(useUiStore.getState().agentDraft).toBe("Add a film burn transition");
+    expect(useUiStore.getState().composerFocus).toBeGreaterThan(0);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("imports and deletes custom transition packs inside the popover", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const importSpy = vi.spyOn(api, "importTransitionPack").mockResolvedValue({ pack });
+    const deleteSpy = vi.spyOn(api, "deleteTransitionPack").mockResolvedValue({});
+
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File([new Uint8Array([1, 2, 3])], "ink_sweep.mov", { type: "video/quicktime" });
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(importSpy).toHaveBeenCalledWith(file);
+    expect(host.textContent).toContain("Ink sweep");
+
+    const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!;
+    await act(async () => {
+      removeBtn.click();
+      await Promise.resolve();
+    });
+    expect(deleteSpy).toHaveBeenCalledWith("txp_1");
+    expect(host.textContent).not.toContain("Ink sweep");
+  });
+
+  it("resolves specific transition names for rows, cards, and timeline badges", () => {
+    const change = {
+      ops: [
+        { op: "updateClip", clipId: "c1", patch: { transitionIn: { type: "whip", duration: 0.3, direction: "left" } } },
+        { op: "updateClip", clipId: "c2", patch: { transitionIn: { type: "pack", duration: 0.6, direction: "left", packId: "txp_1", packName: "Ink sweep", packMode: "alpha" } } },
+      ],
+    };
+    const timeline = {
+      version: "v1", parent: null, projectId: "p1", name: "Main", background: "#000000", markers: [],
+      tracks: [{
+        id: "v1", kind: "video" as const, name: "V1", muted: false, hidden: false,
+        clips: [
+          { id: "c1", kind: "media" as const, mediaId: "m1", sourceIn: 0, sourceOut: 10, timelineIn: 25, timelineOut: 35, speed: 1, volume: 1, opacity: 1, enabled: true, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [] },
+          { id: "c2", kind: "media" as const, mediaId: "m1", sourceIn: 10, sourceOut: 20, timelineIn: 48, timelineOut: 58, speed: 1, volume: 1, opacity: 1, enabled: true, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [] },
+        ],
+      }],
+    };
+    expect(editTransitionWord({ kind: "transition", range: { start: 25, end: 25 } }, change, timeline)).toBe("Whip pan");
+    expect(editDetail(change, { kind: "transition", range: { start: 25, end: 25 } }, { timeline, media: [] })).toBe("Whip pan left, 0.3 s");
+    expect(editTransitionWord({ kind: "transition", range: { start: 48, end: 48 } }, change, timeline)).toBe("Ink sweep");
+    expect(editDetail(change, { kind: "transition", range: { start: 48, end: 48 } }, { timeline, media: [] })).toBe("Ink sweep, 0.6 s");
+
+    // Server-located transition edits pad `range` by ±1.5s for playback and carry the exact join in `at`.
+    const locatedWhip = { changeId: "chg_1", spot: 0, label: "Whip cut", kind: "transition" as const, previous: [], range: { start: 23.5, end: 26.5 }, at: 25 };
+    const locatedPack = { changeId: "chg_1", spot: 1, label: "Ink cut", kind: "transition" as const, previous: [], range: { start: 46.5, end: 49.5 }, at: 48 };
+    expect(editTransitionWord(locatedWhip, change, timeline)).toBe("Whip pan");
+    expect(editTransitionWord(locatedPack, change, timeline)).toBe("Ink sweep");
+    expect(editDetail(change, locatedWhip, { timeline, media: [] })).toBe("Whip pan left, 0.3 s");
+    expect(editDetail(change, locatedPack, { timeline, media: [] })).toBe("Ink sweep, 0.6 s");
+  });
+});

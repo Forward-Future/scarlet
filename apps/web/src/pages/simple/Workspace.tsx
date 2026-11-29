@@ -18,12 +18,13 @@ import { Dropzone, useImportCount, useUploader } from "../../components/media/Up
 import { MediaDrawer } from "../../components/media/MediaDrawer";
 import { useVideoCaching } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
+import { TransitionsPanel } from "../../components/review/TransitionsPanel";
 import { usePlaybackCache } from "../../components/player/usePlaybackCache";
 import { focusAround } from "../../components/player/SimpleProgress";
 import { useCutReview, type SingleCutDrafts } from "../../components/review/useCutReview";
 import { callToPrepare, editToPrepare, usePrepareReviewCuts, type PreparedCut, type CutToPrepare } from "../../components/review/usePrepareNextCut";
 import { CutWordsLine } from "../../components/review/CutTranscript";
-import { editDetail } from "../../lib/editDetail";
+import { editDetail, editTransitionWord } from "../../lib/editDetail";
 import { editSource } from "../../components/review/EditSource";
 import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { ExportSheet } from "../../components/review/ExportVideo";
@@ -135,6 +136,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The rule a line in the chat opened Learnings at.
   const [learnFocus, setLearnFocus] = useState<string>();
   const [panel, setPanel] = useState<Panel>(() => (search.get("panel") === "media" ? "media" : null));
+  const alphaTransitions = useUiStore(s => s.alphaFeatures.transitions);
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
   useEffect(() => {
@@ -1346,12 +1348,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const callUndecided = !openCall || openCallBack || passChoices[openCall.index] === undefined;
   const editUndecided = !!shownEdit?.check && !reviewed(shownEdit);
   const callFocus = listening ? callView ? callView.focus : heard && callTimeline && focusAround(heard, callDuration ?? 0, conflict ? "Current passage" : `Cut · ${lengthLabel(heard.end - heard.start)}`) : undefined;
+  const shownTransitionWord = shownEdit?.kind === "transition"
+    ? editTransitionWord(shownEdit, shownChange ?? threadTimeline.originalChange, timeline)
+    : undefined;
   const editLine = shownEdit && !appliedCut && !shownEdit.beforeCut && !shownEdit.rejected && !reviewRange
     ? threadTimeline.selectedMoment
       ? editFocus({ ...shownEdit, range: momentRange(threadTimeline.selectedMoment) }, cutDuration ?? 0, `${threadTimeline.selectedMoment.edits.length} edits`, firstKey(shownEdit))
       : openContinuousBroll
         ? editFocus({ ...shownEdit, kind: "broll", range: openContinuousBroll.range }, cutDuration ?? 0, "B-roll", openContinuousBroll.key)
-        : editFocus(shownEdit, cutDuration ?? 0, undefined, firstKey(shownEdit))
+        : editFocus(shownEdit, cutDuration ?? 0, shownTransitionWord, firstKey(shownEdit))
     : undefined;
   const rawLineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
     : places.length ? suggestionLine
@@ -1395,10 +1400,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Each applied edit's dot names it, says where it sits and how long it runs, and quotes the change it came from.
   const editDot = (thread: Thread, e: ThreadEdit, title: string, at: number): TimelineDot => {
     const landed = justLanded(e.changeId) ? e.beforeCut || e.at !== undefined ? "cut" as const : "edit" as const : undefined;
+    const change = changeForEdit([...thread.changes, ...thread.flagged ?? []], e);
+    const kindWord = (e.kind === "transition" ? editTransitionWord(e, change, timeline) : undefined) ?? editKindWord(e);
     return { time: at, landed, landedAt: landed ? landedAt(e.changeId) : undefined, title, summary: e.label, edit: `${e.changeId}/${e.spot}`,
       detail: e.beforeCut ? `Cut · ${lengthLabel(e.beforeCut.removed.end - e.beforeCut.removed.start)}`
-        : e.at !== undefined ? editKindWord(e) ?? "Cut" : [editKindWord(e), span(e.range)].filter(Boolean).join(" · "),
-      context: changeForEdit([...thread.changes, ...thread.flagged ?? []], e)?.description,
+        : e.at !== undefined ? kindWord ?? "Cut" : [kindWord, span(e.range)].filter(Boolean).join(" · "),
+      context: change?.description,
       // A press on the edit's marker opens it, as its row in the chat does.
       open: () => actions.openEdit(thread, e) };
   };
@@ -2367,7 +2374,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const cutSwitched = shownSide?.side === "before" && shownSide.at !== undefined;
   // A marker left for the editor changed nothing in the video: its card says what it is, and has nothing to compare or keep.
   const shownMarker = !!reviewingEdit?.marker;
-  const shownKind = reviewingEdit && (shownMarker ? "To do" : reviewingEdit.onlyCheck ? (reviewRange ? undefined : "Check") : openContinuousBroll ? "B-roll" : editKindWord(reviewingEdit));
+  const shownKind = reviewingEdit && (shownMarker ? "To do" : reviewingEdit.onlyCheck ? (reviewRange ? undefined : "Check") : openContinuousBroll ? "B-roll"
+    : (reviewingEdit.kind === "transition" ? editTransitionWord(reviewingEdit, shownChange ?? threadTimeline.originalChange, timeline) : undefined) ?? editKindWord(reviewingEdit));
   // The card's first line says exactly what the edit did: a cut's words, struck, or for any other edit what its steps
   // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
   // spot marked for the editor changed nothing, so neither has one.
@@ -3149,7 +3157,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (beta && marked) {
       const words = preciseRange(marked.start, marked.end);
       const wasWords = was?.markedRange ? preciseRange(was.markedRange.start, was.markedRange.end) : undefined;
-      if (words !== wasWords) insertInDraft(words, wasWords);
+      if (words !== wasWords) insertInDraft(words, wasWords, byKey);
     }
     // A handle stepped a frame by ← or → keeps the keys, so the next press steps it again.
     if (marked && !byKey) box.focusComposer();
@@ -3356,6 +3364,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
+          {panel === "transitions" && alphaTransitions && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}
           {(importFailed || menuError) && <div className="simple-banner" role="status">
             <span>{menuError || "Some files need attention."}</span>

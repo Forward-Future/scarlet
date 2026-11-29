@@ -277,7 +277,7 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
   // The project's own settings and nothing else: the model is the same for every project, and is picked in the menu.
-  expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect"]);
+  expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect", "Resolution"]);
   const name = el.querySelector<HTMLInputElement>("#ps-name")!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed cut");
@@ -302,6 +302,98 @@ it("sends only the name for a rename and includes format for a frame rate or asp
     settings: expect.objectContaining({ fps: 24, aspect: "9:16", width: 1080, height: 1920 }),
   }));
   expect(useUiStore.getState().projectSettingsOpen).toBe(false);
+});
+
+it("keeps a 4K project's resolution class when switching aspect and lets you choose resolution tiers", async () => {
+  const db = buildDb();
+  const base = db.projects.find(p => p.id === PRJ)!;
+  const project = { ...base, settings: { ...base.settings, aspect: "16:9" as const, width: 3840, height: 2160 } };
+  const updateProject = vi.fn().mockResolvedValue(undefined);
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+  }, updateProject });
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+
+  expect(el.querySelector("#ps-aspect")!.textContent).toBe("16:9 landscape");
+  expect(el.querySelector("#ps-resolution")!.textContent).toBe("4K · 3840×2160");
+
+  const aspectOpts = await openOptions(el.querySelector("#ps-aspect")!);
+  expect(aspectOpts.map(o => o.textContent)).toEqual([
+    "16:9 landscape · 3840×2160",
+    "9:16 vertical · 2160×3840",
+    "1:1 square · 2160×2160",
+    "4:5 portrait · 2160×2700",
+  ]);
+  await click(aspectOpts[1]!);
+  expect(el.querySelector("#ps-aspect")!.textContent).toBe("9:16 vertical");
+  expect(el.querySelector("#ps-resolution")!.textContent).toBe("4K · 2160×3840");
+  expect(el.textContent).toContain("invalidates existing renders");
+
+  const resOpts = await openOptions(el.querySelector("#ps-resolution")!);
+  expect(resOpts.map(o => o.textContent)).toEqual([
+    "4K · 2160×3840",
+    "1440p · 1440×2560",
+    "1080p · 1080×1920",
+    "720p · 720×1280",
+  ]);
+  await click(resOpts[0]!);
+
+  await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(updateProject).toHaveBeenCalledWith(expect.objectContaining({
+    settings: expect.objectContaining({ aspect: "9:16", width: 2160, height: 3840 }),
+  }));
+});
+
+it("lets a 1080p project switch up to 4K or down to 720p via the Resolution picker", async () => {
+  const db = buildDb();
+  const base = db.projects.find(p => p.id === PRJ)!;
+  const project = { ...base, settings: { ...base.settings, aspect: "16:9" as const, width: 1920, height: 1080 } };
+  const updateProject = vi.fn().mockResolvedValue(undefined);
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+  }, updateProject });
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+
+  await selectOption(el.querySelector("#ps-resolution")!, /^4K · 3840×2160$/);
+  expect(el.textContent).toContain("invalidates existing renders");
+  await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(updateProject).toHaveBeenLastCalledWith(expect.objectContaining({
+    settings: expect.objectContaining({ aspect: "16:9", width: 3840, height: 2160 }),
+  }));
+
+  await act(() => { useUiStore.setState({ projectSettingsOpen: true }); });
+  await selectOption(el.querySelector("#ps-resolution")!, /^720p · 1280×720$/);
+  await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(updateProject).toHaveBeenLastCalledWith(expect.objectContaining({
+    settings: expect.objectContaining({ aspect: "16:9", width: 1280, height: 720 }),
+  }));
+});
+
+it("keeps an existing custom-aspect project as-is without showing Resolution until a preset aspect is picked", async () => {
+  const db = buildDb();
+  const base = db.projects.find(p => p.id === PRJ)!;
+  const project = { ...base, settings: { ...base.settings, aspect: "custom" as const, width: 2560, height: 1080 } };
+  const updateProject = vi.fn().mockResolvedValue(undefined);
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+  }, updateProject });
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
+
+  expect(el.querySelector("#ps-aspect")!.textContent).toBe("Custom · 2560×1080");
+  expect(el.querySelector("#ps-resolution")).toBeNull();
+  expect(el.textContent).not.toContain("invalidates existing renders");
+
+  await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(updateProject).toHaveBeenLastCalledWith({ name: project.name });
 });
 
 it("lists a project matched to NTSC footage at its own rate once, in place of the preset that reads the same", async () => {

@@ -7,7 +7,7 @@
  * clear of any picture laid over it, and the clip transforms and keyframes that hold it and move between frames,
  * across the cuts that split a demo into clips.
  */
-import { applyOps, clipEnd, newId, Transform, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TransformKeyframe } from "@scarlet/timeline";
+import { applyOps, clipEnd, eased, newId, Transform, type CubicBezier, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TransformKeyframe } from "@scarlet/timeline";
 import { round4 } from "./analysis.js";
 
 /** A box in a picture as fractions of its width and height: left, top, right, bottom. */
@@ -28,8 +28,8 @@ export interface Framing {
   inset?: Corner;
 }
 
-export const MOVE_EASES = ["easeInOut", "easeIn", "easeOut", "linear"] as const;
-export type MoveEase = typeof MOVE_EASES[number];
+export const MOVE_EASES = ["easeInOut", "easeIn", "easeOut", "linear", "expoOut", "expoIn", "expoInOut", "cubicOut", "cubicIn", "cubicInOut"] as const;
+export type MoveEase = (typeof MOVE_EASES)[number] | CubicBezier;
 export const CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
 export type Corner = typeof CORNERS[number];
 
@@ -79,11 +79,11 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo), h
 export const boxMeet = (a: Box, b: Box): Box => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
 const meet = boxMeet;
 const r4 = round4;
-/** Whether a clip carries any explicit transform or keyframe framing. */
-export const isClipFramed = (clip: MediaClip) => !!clip.transform || !!clip.keyframes?.length;
-/** Normalized signature of a clip's transform and keyframes for equality checks across saved versions. */
+/** Whether a clip carries any explicit transform, mask, or keyframe framing. */
+export const isClipFramed = (clip: MediaClip) => !!clip.transform || !!clip.mask || !!clip.keyframes?.length;
+/** Normalized signature of a clip's transform, mask and keyframes for equality checks across saved versions. */
 export const clipFramingKey = (clip: MediaClip) =>
-  JSON.stringify([Transform.parse(clip.transform ?? {}), (clip.keyframes ?? []).map(k => [k.time, k.transform, k.ease ?? "linear"])]);
+  JSON.stringify([Transform.parse(clip.transform ?? {}), clip.mask ?? null, (clip.keyframes ?? []).map(k => [k.time, k.transform, k.mask ?? null, k.ease ?? "linear"])]);
 const WHOLE: Box = [0, 0, 1, 1];
 /** A cover this much of the canvas hides the recording under it: there is nothing to keep clear. */
 const COVERS_ALL = 0.9;
@@ -162,10 +162,6 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
 
 interface Size { width: number; height: number }
 
-const ease = (kind: TransformKeyframe["ease"], p: number) =>
-  kind === "easeIn" ? p * p : kind === "easeOut" ? 1 - (1 - p) ** 2 : kind === "easeInOut" ? p * p * (3 - 2 * p) : p;
-
-/** A clip's scale and offsets at `local` seconds from its start, as the renderer reads its keyframes. */
 /**
  * A clip's transform with its defaults filled in, read once per transform: brief pictures read every clip at each edge
  * near it, and parsing the same transform again for each was most of their time on a long edit. Timelines are copied,
@@ -182,8 +178,8 @@ function baseTransform(transform: MediaClip["transform"]): Transform {
 
 function motionAt(clip: Pick<MediaClip, "transform" | "keyframes">, local: number) {
   const base = baseTransform(clip.transform);
-  const keys = (clip.keyframes ?? []).slice().sort((a, b) => a.time - b.time);
-  const value = (prop: "x" | "y" | "scale") => {
+  const keys = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
+  const value = (prop: "x" | "y" | "scale" | "rotation") => {
     if (!keys.length) return base[prop];
     const points = keys.map(k => ({ time: k.time, value: k.transform[prop] ?? base[prop], ease: k.ease ?? "linear" }));
     for (let i = 0; i < points.length - 1; i++) {
@@ -191,11 +187,11 @@ function motionAt(clip: Pick<MediaClip, "transform" | "keyframes">, local: numbe
       if (local >= b.time) continue;
       const dt = b.time - a.time;
       if (dt <= 0 || a.ease === "hold") return a.value;
-      return a.value + (b.value - a.value) * ease(a.ease, clamp((local - a.time) / dt, 0, 1));
+      return a.value + (b.value - a.value) * eased(a.ease, clamp((local - a.time) / dt, 0, 1));
     }
     return points.at(-1)!.value;
   };
-  return { base, x: value("x"), y: value("y"), scale: value("scale") };
+  return { base, x: value("x"), y: value("y"), scale: value("scale"), rotation: value("rotation") };
 }
 
 /** Where a clip's picture sits on the canvas at `local` seconds from its start, as canvas fractions. It can reach past the canvas. */
@@ -207,10 +203,11 @@ export function pictureBox(clip: Pick<MediaClip, "transform" | "keyframes">, loc
   return [0.5 + x - lw / 2, 0.5 + y - lh / 2, 0.5 + x + lw / 2, 0.5 + y + lh / 2];
 }
 
-/** The area of its source a clip fills the canvas with at `local` seconds, or null when it is turned or leaves background showing. */
-export function frameShown(clip: Pick<MediaClip, "transform" | "keyframes">, local: number, source: Size, canvas: Size): Box | null {
-  const { base } = motionAt(clip, local);
-  if (base.rotation) return null;
+/** The area of its source a clip fills the canvas with at `local` seconds, or null when it is turned, masked, or leaves background showing. */
+export function frameShown(clip: Pick<MediaClip, "transform" | "mask" | "keyframes">, local: number, source: Size, canvas: Size): Box | null {
+  if (clip.mask) return null;
+  const { base, rotation } = motionAt(clip, local);
+  if (rotation) return null;
   const [l, t, r, b] = pictureBox(clip, local, source, canvas);
   const slack = 0.004;
   if (l > slack || t > slack || r < 1 - slack || b < 1 - slack) return null;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ASPECT_PRESETS, type ProjectSettings } from "@scarlet/timeline";
+import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
@@ -8,14 +8,16 @@ import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
 
-const ASPECTS: Array<{ value: ProjectSettings["aspect"]; label: string; dims: string }> = [
-  { value: "16:9", label: "16:9 landscape", dims: "1920×1080" },
-  { value: "9:16", label: "9:16 vertical", dims: "1080×1920" },
-  { value: "1:1", label: "1:1 square", dims: "1080×1080" },
-  { value: "4:5", label: "4:5 portrait", dims: "1080×1350" },
+const ASPECTS: Array<{ value: Exclude<ProjectSettings["aspect"], "custom">; label: string }> = [
+  { value: "16:9", label: "16:9 landscape" },
+  { value: "9:16", label: "9:16 vertical" },
+  { value: "1:1", label: "1:1 square" },
+  { value: "4:5", label: "4:5 portrait" },
 ];
 const FPS_OPTIONS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 const fpsLabel = (fps: number) => `${Number(fps.toFixed(3))} fps`;
+const resolutionName = (shortSide: number) =>
+  shortSide === 4320 ? "8K" : shortSide === 2160 ? "4K" : `${shortSide}p`;
 
 export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) {
   const navigate = useNavigate();
@@ -30,6 +32,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   // that only renames doesn't put the old format back.
   const [pickedFps, setFps] = useState<number>();
   const [pickedAspect, setAspect] = useState<ProjectSettings["aspect"]>();
+  const [pickedShortSide, setShortSide] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -41,6 +44,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
       setName(project.name);
       setFps(undefined);
       setAspect(undefined);
+      setShortSide(undefined);
       setErr(null);
     }
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -51,10 +55,36 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   // its footage while the drawer is open.
   const fps = pickedFps === undefined || fpsLabel(pickedFps) === fpsLabel(settings.fps) ? settings.fps : pickedFps;
   const aspect = pickedAspect ?? settings.aspect;
-  const renderAffecting = fps !== settings.fps || aspect !== settings.aspect;
-  const dimensions = `${settings.width}×${settings.height}`;
-  const aspectOptions = ASPECTS.map(a => ({ value: a.value, label: `${a.label} · ${settings.aspect === a.value ? dimensions : a.dims}` }));
-  if (settings.aspect === "custom") aspectOptions.push({ value: "custom", label: `Custom · ${dimensions}` });
+  const projectShortSide = Math.min(settings.width, settings.height);
+  const activeShortSide = pickedShortSide ?? projectShortSide;
+
+  const targetSize = aspect === settings.aspect && pickedShortSide === undefined
+    ? { width: settings.width, height: settings.height }
+    : sizeForShortSide(aspect, activeShortSide) ?? { width: settings.width, height: settings.height };
+
+  const sizeChanged = aspect !== settings.aspect || targetSize.width !== settings.width || targetSize.height !== settings.height;
+  const renderAffecting = fps !== settings.fps || sizeChanged;
+
+  const aspectOptions: Array<{ value: ProjectSettings["aspect"]; label: string }> = ASPECTS.map(a => {
+    const size = settings.aspect === a.value && pickedShortSide === undefined
+      ? settings
+      : sizeForShortSide(a.value, activeShortSide) ?? settings;
+    return { value: a.value, label: `${a.label} · ${size.width}×${size.height}` };
+  });
+  if (settings.aspect === "custom") {
+    aspectOptions.push({ value: "custom", label: `Custom · ${settings.width}×${settings.height}` });
+  }
+  const aspectValueLabel = aspect === "custom"
+    ? `Custom · ${settings.width}×${settings.height}`
+    : ASPECTS.find(a => a.value === aspect)?.label ?? aspect;
+
+  const resolutionTiers = [...new Set([...RESOLUTION_SHORT_SIDES, activeShortSide])].sort((a, b) => b - a);
+  const resolutionOptions = resolutionTiers.map(s => {
+    const size = aspect === settings.aspect && s === projectShortSide
+      ? settings
+      : sizeForShortSide(aspect, s) ?? settings;
+    return { value: s, label: `${resolutionName(s)} · ${size.width}×${size.height}` };
+  });
 
   // The drawer stays until its save settles, as Cancel does: closed while it runs, a failure would have nowhere to show,
   // and the name in the header would go back to the old one without a word.
@@ -68,8 +98,14 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
           setBusy(true);
           setErr(null);
           try {
-            const dimensions = aspect !== project.settings.aspect ? ASPECT_PRESETS[aspect] : undefined;
-            await updateProject({ name: name.trim() || project.name, ...(renderAffecting && { settings: { fps, aspect, ...dimensions } }) });
+            const nextSettings: Partial<ProjectSettings> = {
+              ...(fps !== project.settings.fps && { fps }),
+              ...(sizeChanged && { aspect, width: targetSize.width, height: targetSize.height }),
+            };
+            await updateProject({
+              name: name.trim() || project.name,
+              ...(Object.keys(nextSettings).length > 0 && { settings: nextSettings }),
+            });
             setOpen(false);
           } catch (e2) {
             setErr(errorMessage(e2));
@@ -89,10 +125,22 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
               .map(value => ({ value, label: fpsLabel(value) }))} />
         </Field>
         <Field label="Aspect" htmlFor="ps-aspect">
-          <PreferenceSelect id="ps-aspect" value={aspect} onChange={setAspect} options={aspectOptions} />
+          <PreferenceSelect id="ps-aspect" value={aspect} valueLabel={aspectValueLabel} onChange={setAspect} options={aspectOptions} />
         </Field>
+        {aspect !== "custom" && (
+          <Field label="Resolution" htmlFor="ps-resolution">
+            <PreferenceSelect
+              id="ps-resolution"
+              value={activeShortSide}
+              onChange={(s) => setShortSide(s === projectShortSide ? undefined : s)}
+              options={resolutionOptions}
+            />
+          </Field>
+        )}
         {renderAffecting && (
-          <div className="rounded-md border border-warn/40 bg-warn/5 text-warn text-[12px] p-2 mb-3">Changing frame rate or aspect invalidates existing renders. Previews will re-render on next use.</div>
+          <div className="rounded-md border border-warn/40 bg-warn/5 text-warn text-[12px] p-2 mb-3">
+            Changing frame rate, aspect, or resolution invalidates existing renders. Previews will re-render on next use.
+          </div>
         )}
         <InlineError>{err}</InlineError>
         <div className="flex justify-end gap-2 mt-2">

@@ -111,3 +111,40 @@ it("only uses a legacy resource endpoint after checking the owning project's lis
   const { note } = await legacy.replyNote(local.id, "Allowed");
   expect(note.replies?.map(reply => reply.text)).toEqual(["Allowed"]);
 });
+
+it("follows newly created projects in standalone MCP sessions while still isolating resources to the active project", async () => {
+  const standalone = createScarletMcpServer(api, {
+    allowProjectSwitch: true,
+    followLatest: true,
+    author: { type: "agent", name: "Antigravity" },
+    fetch: (input, init) => Promise.resolve(workspace.app.request(input, init)),
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "standalone-agent", version: "1" });
+  await standalone.connect(a);
+  await client.connect(b);
+  try {
+    const newest = (await api.createProject({ name: "Brand New Project" })).project;
+    // Ensure its updatedAt is strictly newer than earlier fixture projects created in the same millisecond.
+    workspace.ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run("2099-01-01T00:00:00.000Z", newest.id);
+
+    const res = await client.callTool({ name: "project_get", arguments: {} });
+    const body = JSON.parse((res.content as Array<{ type: string; text: string }>)[0]!.text);
+    expect(body).toMatchObject({ id: newest.id, name: "Brand New Project" });
+
+    // While active on `newest`, a note belonging to `first` is still refused.
+    const foreignNote = (await api.createNote(first, { time: 0, text: "First project note" })).note;
+    const ownNote = (await api.createNote(newest.id, { time: 0, text: "Newest project note" })).note;
+    expect((await client.callTool({ name: "note_reply", arguments: { noteId: foreignNote.id, text: "Nope" } })).isError).toBe(true);
+    expect((await client.callTool({ name: "note_reply", arguments: { noteId: ownNote.id, text: "Works" } })).isError).toBeFalsy();
+
+    // Explicitly switching to `first` unlocks `first`'s notes and locks out `newest`'s notes.
+    const switched = await client.callTool({ name: "project_select", arguments: { projectId: first } });
+    expect(switched.isError).toBeFalsy();
+    expect((await client.callTool({ name: "note_reply", arguments: { noteId: foreignNote.id, text: "Now allowed" } })).isError).toBeFalsy();
+    expect((await client.callTool({ name: "note_reply", arguments: { noteId: ownNote.id, text: "Now blocked" } })).isError).toBe(true);
+  } finally {
+    await client.close();
+    await standalone.close();
+  }
+});

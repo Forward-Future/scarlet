@@ -4,7 +4,9 @@ import { useShownCut } from "../../stores/shownCut";
 import { EditVersion, RejectedMark, ThreadAction, ThreadEdits } from "../../components/review/ThreadEdits";
 import { asksEditor, listPlaces, revisionWord } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
+import { editTransitionWord } from "../../lib/editDetail";
 import { editRowWord } from "../../lib/editKind";
+import { changeForEdit } from "../../lib/editRowTooltip";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { madeSentence } from "../../lib/madeSentence";
@@ -453,6 +455,7 @@ export function ThreadResult({ projectId, thread, edits, rejected, actions, asid
   laterRequests?: number }) {
   const facts = useThreadFacts({ projectId, thread, edits, rejected, actions });
   const { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
+  const { timeline } = useShownCut();
   const linger = useHeldRows(heldLinger);
   const [open, setOpen] = list;
   const [host, reveal] = useReveal(open);
@@ -677,7 +680,9 @@ export function ThreadResult({ projectId, thread, edits, rejected, actions, asid
       const asksNow = asksEditor(revisingNow);
       const version = continuousBroll ? maxVersion : (edit.previous.length ? edit.previous.length + 1 : 0);
       const decided = isKept && !isRevising;
-      const value = continuousBroll ? "B-roll" : editRowWord(edit);
+      const value = continuousBroll
+        ? "B-roll"
+        : ((edit.kind === "transition" ? editTransitionWord(edit, changeForEdit(thread, edit.changeId), timeline) : undefined) ?? editRowWord(edit));
       const decision = decided ? (edit.marker ? "Done" : "Kept") : undefined;
       const check = asksNow || (places > 1 ? needCount > 0 : !!edit.check && !isRevising);
       const title = (edit.reason && edit.summary) || edit.label;

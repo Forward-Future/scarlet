@@ -1,4 +1,4 @@
-import { clipRange, splitEditWords, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
+import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
 import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
 import { editKindWord } from "./editKind";
@@ -67,10 +67,11 @@ const levelWords = (keys: unknown, volume: number) => {
   return `${down ? "lowered" : "raised"} to ${decibels(base + (down ? low : high))}`;
 };
 const transitionWords = (t: Partial<Transition>) => {
-  if (!t.type) return;
-  const name = t.type[0]!.toUpperCase() + t.type.slice(1);
-  const way = t.type === "push" || t.type === "slide" || t.type === "whip" ? ` ${t.direction ?? "left"}` : "";
-  return typeof t.duration === "number" ? `${name}${way} transition · ${seconds(t.duration)}` : `${name}${way} transition`;
+  const detail = transitionDetailLabel(t, ", ");
+  if (!detail) return;
+  const m = /^(.+?),\s*(\d+(?:\.\d+)?\s*s)$/.exec(detail);
+  if (m) return `${m[1]} transition · ${m[2]}`;
+  return /\btransition\b/i.test(detail) ? detail : `${detail} transition`;
 };
 const speedWords = (rate: number) => {
   const clean = Math.round(rate * 100) / 100;
@@ -336,16 +337,39 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
       if (track.kind !== "video") continue;
       for (const clip of track.clips) {
         if (clip.kind !== "media" || !overlaps(rangeOf(clip))) continue;
-        const kfs = (clip.keyframes ?? []).map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
+        const rawKfs = clip.keyframes ?? [];
+        const kfs = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
         if (kfs.length > 1 && kfs[0] !== kfs.at(-1)) {
           if (kind === "zoom" && kfs.some(s => s > 1.001)) return { detail: zoomRangeWords(kfs[0]!, kfs.at(-1)!) };
           if (kind === "reframe" && kfs.every(s => s <= 1.001)) return { detail: `Scales to ${percent(kfs.at(-1)!)}` };
+        }
+        if (kind === "reframe") {
+          const maskKfs = rawKfs.filter(k => k.mask);
+          if (clip.mask || maskKfs.length) {
+            const shape = clip.mask?.shape ?? "linear";
+            const suffix = maskKfs.length > 1 ? "reveal" : "mask";
+            if (shape === "circle") return { detail: `Circular ${suffix}` };
+            if (shape === "rect") return { detail: `Window ${suffix}` };
+            const angle = typeof clip.mask?.angle === "number" ? Math.abs(clip.mask.angle % 90) : 0;
+            return { detail: angle > 1 && angle < 89 ? `Diagonal ${suffix}` : `Split-screen ${suffix}` };
+          }
+          const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
+          if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) {
+            const deg = (v: number) => `${Math.round(v * 10) / 10}°`;
+            return { detail: `Rotates ${deg(rotations[0]!)} → ${deg(rotations.at(-1)!)}` };
+          }
+          const cropAnim = (["cropLeft", "cropRight", "cropTop", "cropBottom"] as const).some(side => {
+            const vals = rawKfs.map(k => k.transform?.[side]).filter((v): v is number => typeof v === "number");
+            return vals.length > 1 && vals.some(v => v !== vals[0]);
+          });
+          if (cropAnim) return { detail: "Animated crop" };
         }
         const tr = clip.transform;
         if (tr) {
           if (kind === "zoom" && typeof tr.scale === "number" && tr.scale > 1.001) return { detail: `Zoom to ${percent(tr.scale)}` };
           if (kind === "reframe") {
             if (typeof tr.scale === "number" && tr.scale < 0.999) return { detail: `Inset at ${percent(tr.scale)}` };
+            if (typeof tr.rotation === "number" && Math.abs(tr.rotation) > 0.1) return { detail: `Rotated ${Math.round(tr.rotation * 10) / 10}°` };
             const cropped = (tr.cropLeft ?? 0) > 0 || (tr.cropRight ?? 0) > 0 || (tr.cropTop ?? 0) > 0 || (tr.cropBottom ?? 0) > 0;
             const moved = Math.abs(tr.x ?? 0) > 0.005 || Math.abs(tr.y ?? 0) > 0.005;
             if (cropped && moved) return { detail: "Cropped & repositioned" };
@@ -368,15 +392,21 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
   }
 
   if (kind === "transition") {
+    const joinAt = edit.at ?? (edit.range.start + edit.range.end) / 2;
+    let best: { words: string; dist: number } | undefined;
     for (const track of timeline.tracks) {
       if (track.kind !== "video") continue;
       for (const clip of track.clips) {
-        if (clip.kind === "media" && clip.transitionIn && Math.abs(clip.timelineIn - edit.range.start) <= SLACK) {
-          const words = transitionWords(clip.transitionIn);
-          if (words) return { detail: words };
+        if (clip.kind === "media" && clip.transitionIn) {
+          const dist = Math.abs(clip.timelineIn - joinAt);
+          if (dist <= SLACK && (!best || dist < best.dist)) {
+            const words = transitionWords(clip.transitionIn);
+            if (words) best = { words, dist };
+          }
         }
       }
     }
+    if (best) return { detail: best.words };
   }
 
   if (kind === "split") {

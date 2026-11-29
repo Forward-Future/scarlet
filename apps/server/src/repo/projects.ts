@@ -1,4 +1,4 @@
-import { MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
+import { aspectSize, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
 import { buildThreads, countReviewDecisions, type ProjectSummary, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
 import type { JsonStore } from "./store.js";
@@ -158,7 +158,11 @@ export class ProjectsRepo {
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow | undefined;
     if (!row) throw new Error(`project ${id} not found`);
     const before = ProjectSettings.parse(JSON.parse(row.settings));
-    const settings = ProjectSettings.parse({ ...before, ...(patch.settings ?? {}) });
+    const patchSettings = patch.settings ?? {};
+    const inferred = patchSettings.aspect && patchSettings.width === undefined && patchSettings.height === undefined
+      ? aspectSize(patchSettings.aspect, before)
+      : undefined;
+    const settings = ProjectSettings.parse({ ...before, ...patchSettings, ...inferred });
     const edited = (patch.head !== undefined && patch.head !== row.head) || JSON.stringify(settings) !== JSON.stringify(before);
     this.db
       .prepare(

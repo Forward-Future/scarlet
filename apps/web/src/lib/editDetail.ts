@@ -1,4 +1,4 @@
-import { clipRange, splitEditWords, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
+import { clipRange, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
 import type { EditKind } from "@scarlet/shared";
 
 type Op = Record<string, unknown>;
@@ -13,7 +13,16 @@ const TOUCH = 0.05;
 const QUOTE_MOST = 90;
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
+const degrees = (value: number) => `${Math.round(value * 10) / 10}°`;
 const seconds = (value: number) => `${Math.round(value * 10) / 10} s`;
+const maskWords = (mask: { shape?: unknown; angle?: unknown } | undefined, animated: boolean) => {
+  const shape = mask?.shape;
+  const suffix = animated ? "reveal" : "mask";
+  if (shape === "circle") return `Circular ${suffix}`;
+  if (shape === "rect") return `Window ${suffix}`;
+  const angle = typeof mask?.angle === "number" ? Math.abs(mask.angle % 90) : 0;
+  return angle > 1 && angle < 89 ? `Diagonal ${suffix}` : `Split-screen ${suffix}`;
+};
 const plainName = (name: string) => name.replace(/\.[a-z0-9]{2,5}$/i, "");
 /**
  * Default camera, phone, and screen-recorder names (such as "2026-11-24 10-26-50" or "IMG_4821") tell the editor
@@ -62,12 +71,62 @@ const voiceWords = (effects: unknown) => {
   const mix = cleanup.params?.mix;
   return typeof mix === "number" && mix < 1 ? `at ${percent(Math.max(0, mix))}` : "";
 };
-const transitionWords = (t: Partial<Transition>) => {
-  if (!t.type) return;
-  const name = t.type[0]!.toUpperCase() + t.type.slice(1);
-  const way = t.type === "push" || t.type === "slide" || t.type === "whip" ? ` ${t.direction ?? "left"}` : "";
-  return typeof t.duration === "number" ? `${name}${way}, ${seconds(t.duration)}` : `${name}${way}`;
-};
+const transitionWords = (t: Partial<Transition>) => transitionDetailLabel(t, ", ");
+
+/** The join timestamp for a transition edit: `edit.at` when located by the server, else the range midpoint. */
+const transitionJoinAt = (edit: { range: TimeRange; at?: number }) =>
+  edit.at ?? (edit.range.start + edit.range.end) / 2;
+
+/** Resolve the specific transition data for a transition edit from its change ops or the timeline. */
+export function findEditTransition(
+  change: Pick<Change, "ops"> | undefined,
+  edit: { kind?: EditKind; range: TimeRange; at?: number },
+  timeline?: Timeline | null,
+): Partial<Transition> | undefined {
+  if (edit.kind !== "transition") return undefined;
+  const joinAt = transitionJoinAt(edit);
+  const clips = new Map<string, Clip>();
+  for (const track of timeline?.tracks ?? []) {
+    for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
+  }
+  const ops = (change?.ops ?? []) as Op[];
+  const found: { tx: Partial<Transition>; dist?: number }[] = [];
+  for (const op of ops) {
+    if (op.op !== "updateClip") continue;
+    const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : undefined;
+    const tx = patch?.transitionIn && typeof patch.transitionIn === "object" ? patch.transitionIn as Partial<Transition> : undefined;
+    if (!tx?.type) continue;
+    const clip = typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;
+    const dist = clip?.kind === "media" ? Math.abs(clip.timelineIn - joinAt) : undefined;
+    found.push({ tx, dist });
+  }
+  const matched = found
+    .filter((f): f is { tx: Partial<Transition>; dist: number } => f.dist !== undefined && f.dist <= SLACK)
+    .sort((a, b) => a.dist - b.dist);
+  if (matched.length) return matched[0]!.tx;
+  if (found.length === 1) return found[0]!.tx;
+  let bestClip: { tx: Partial<Transition>; dist: number } | undefined;
+  for (const track of timeline?.tracks ?? []) {
+    if (track.kind !== "video") continue;
+    for (const clip of track.clips) {
+      if (clip.kind === "media" && clip.transitionIn) {
+        const dist = Math.abs(clip.timelineIn - joinAt);
+        if (dist <= SLACK && (!bestClip || dist < bestClip.dist)) bestClip = { tx: clip.transitionIn, dist };
+      }
+    }
+  }
+  if (bestClip) return bestClip.tx;
+  return found[0]?.tx;
+}
+
+/** Specific transition style label for a transition edit (e.g. "Whip pan", "Dissolve", "Film burn", "Ink sweep"). */
+export function editTransitionWord(
+  edit: { kind?: EditKind; range: TimeRange; at?: number },
+  change?: Pick<Change, "ops">,
+  timeline?: Timeline | null,
+): string | undefined {
+  return transitionKindLabel(findEditTransition(change, edit, timeline));
+}
 
 /**
  * One plain line that says exactly what an edit did, from the steps of the change that made it: the words a caption
@@ -75,9 +134,13 @@ const transitionWords = (t: Partial<Transition>) => {
  * leads or trails its picture. None when the steps say nothing a line can name, or the edit is a cut, whose words are
  * read from its transcript. `fps` lets a split edit under a second read in frames.
  */
-export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange },
+export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
   { timeline, before, media, fps }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number }): string | undefined {
   if (!change?.ops?.length || !edit.kind || !DETAILED.has(edit.kind)) return;
+  if (edit.kind === "transition") {
+    const tx = findEditTransition(change, edit, timeline);
+    if (tx) return transitionWords(tx);
+  }
   const ops = change.ops as Op[];
   const clips = new Map<string, Clip>();
   const trackOf = new Map<string, { kind: string; name: string }>();
@@ -128,9 +191,11 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
       const name = mediaName(clip);
       const lines: (string | undefined)[] = [];
-      const transform = patch.transform as { scale?: unknown } | undefined;
-      const keyframes = Array.isArray(patch.keyframes) ? (patch.keyframes as { transform?: { scale?: unknown } }[])
-        .map(k => k.transform?.scale).filter((s): s is number => typeof s === "number") : [];
+      const transform = patch.transform as { scale?: unknown; rotation?: unknown; flipX?: unknown; flipY?: unknown; borderWidth?: unknown; shadow?: unknown } | undefined;
+      const rawKfs = Array.isArray(patch.keyframes)
+        ? (patch.keyframes as { transform?: { scale?: unknown; rotation?: unknown; cropLeft?: unknown; cropRight?: unknown; cropTop?: unknown; cropBottom?: unknown }; mask?: Record<string, unknown> }[])
+        : [];
+      const keyframes = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
       if (keyframes.length > 1 && keyframes[0] !== keyframes.at(-1)) {
         if (edit.kind !== "reframe" || keyframes.every(s => s <= 1.001)) {
           lines.push(`${edit.kind === "zoom" ? "Zooms" : "Scales"} ${percent(keyframes[0]!)} → ${percent(keyframes.at(-1)!)}`);
@@ -139,6 +204,33 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         if (transform.scale > 1.001 && edit.kind !== "reframe") lines.push(`Zoom to ${percent(transform.scale)}`);
         else if (transform.scale < 0.999) lines.push(`Inset at ${percent(transform.scale)}`);
       }
+      const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
+      if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) {
+        lines.push(`Rotates ${degrees(rotations[0]!)} → ${degrees(rotations.at(-1)!)}`);
+      } else if (typeof transform?.rotation === "number" && Math.abs(transform.rotation) > 0.1) {
+        lines.push(`Rotated ${degrees(transform.rotation)}`);
+      }
+      const cropAnim = (["cropLeft", "cropRight", "cropTop", "cropBottom"] as const).some(side => {
+        const vals = rawKfs.map(k => k.transform?.[side]).filter((v): v is number => typeof v === "number");
+        return vals.length > 1 && vals.some(v => v !== vals[0]);
+      });
+      if (cropAnim) lines.push("Animated crop");
+      const maskKfs = rawKfs.filter(k => k.mask && typeof k.mask === "object");
+      if (patch.mask === null) {
+        lines.push("Removed mask");
+      } else if ((patch.mask && typeof patch.mask === "object") || maskKfs.length > 0) {
+        const clipMask = clip?.kind === "media" ? clip.mask : undefined;
+        const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
+        lines.push(maskWords(maskObj, maskKfs.length > 1));
+      }
+      if (transform?.flipX && transform?.flipY) lines.push("Flipped horizontally & vertically");
+      else if (transform?.flipX) lines.push("Flipped horizontally");
+      else if (transform?.flipY) lines.push("Flipped vertically");
+      const hasBorder = typeof transform?.borderWidth === "number" && transform.borderWidth > 0;
+      const hasShadow = Boolean(transform?.shadow);
+      if (hasBorder && hasShadow) lines.push("Border & drop shadow");
+      else if (hasBorder) lines.push("Border");
+      else if (hasShadow) lines.push("Drop shadow");
       if (typeof patch.volume === "number") lines.push(`${name ? `${name} ` : "Sound "}${gain(patch.volume)}`);
       if ("volumeKeyframes" in patch) {
         const volume = typeof patch.volume === "number" ? patch.volume : clip?.kind === "media" ? clip.volume ?? 1 : 1;
@@ -154,9 +246,34 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         const cleaned = voiceWords(patch.effects);
         if (cleaned !== undefined) lines.push(`Voice cleanup${name ? ` on ${name}` : ""}${cleaned ? ` ${cleaned}` : ""}`);
       }
+      if ("effects" in patch && Array.isArray(patch.effects)) {
+        const types = new Set((patch.effects as { type?: unknown; enabled?: unknown }[])
+          .filter(e => e?.enabled !== false && typeof e?.type === "string").map(e => e.type as string));
+        if (types.has("spotBlur")) lines.push("Blurs a region");
+        if (types.has("pixelate")) lines.push("Pixelates a region");
+        if (types.has("flip")) lines.push("Flipped");
+        if (types.has("deesser")) lines.push("De-esser");
+        if (types.has("declick")) lines.push("Click removal");
+      }
       if (typeof patch.audioFadeIn === "number" && patch.audioFadeIn > 0) lines.push(`Sound fades in over ${seconds(patch.audioFadeIn)}`);
       if (typeof patch.audioFadeOut === "number" && patch.audioFadeOut > 0) lines.push(`Sound fades out over ${seconds(patch.audioFadeOut)}`);
-      if (typeof patch.speed === "number") lines.push(`${Math.round(patch.speed * 100) / 100}× speed`);
+      if (patch.freezeFrame === true) lines.push("Freeze frame");
+      if (patch.reverse === true) lines.push("Reversed");
+      if (Array.isArray(patch.speedKeyframes) && patch.speedKeyframes.length > 0) {
+        const sp = (patch.speedKeyframes as { speed?: unknown }[]).map(k => k?.speed).filter((s): s is number => typeof s === "number");
+        if (sp.length >= 2) {
+          const lo = Math.round(Math.min(...sp) * 100) / 100;
+          const hi = Math.round(Math.max(...sp) * 100) / 100;
+          lines.push(lo !== hi ? `Speed ramp ${lo}× – ${hi}×` : `${lo}× speed`);
+        } else if (sp.length === 1) {
+          lines.push(`${Math.round(sp[0]! * 100) / 100}× speed`);
+        }
+      } else if (typeof patch.speed === "number") {
+        lines.push(`${Math.round(patch.speed * 100) / 100}× speed`);
+      }
+      if (typeof patch.blendMode === "string" && patch.blendMode !== "normal") {
+        lines.push(`${patch.blendMode[0]!.toUpperCase()}${patch.blendMode.slice(1)} blend`);
+      }
       if (typeof patch.text === "string") lines.push(quote(patch.text));
       if (patch.transitionIn && typeof patch.transitionIn === "object") lines.push(transitionWords(patch.transitionIn as Partial<Transition>));
       if (typeof patch.opacity === "number") lines.push(`${name ? `${name} at ` : ""}${percent(patch.opacity)} opacity`);
@@ -169,6 +286,17 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const track = typeof op.trackId === "string" ? trackOf.get(op.trackId) : undefined;
       if (patch.muted === true) return [`Muted ${track?.name || "a track"}`];
       if (patch.muted === false) return [`Unmuted ${track?.name || "a track"}`];
+      if ("effects" in patch) {
+        const eff = Array.isArray(patch.effects) ? patch.effects : [];
+        return [eff.length ? `Track effects on ${track?.name || "a track"}` : `Cleared effects on ${track?.name || "a track"}`];
+      }
+    }
+    if (op.op === "setTimeline") {
+      const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
+      if ("audioEffects" in patch) {
+        const eff = Array.isArray(patch.audioEffects) ? patch.audioEffects : [];
+        return [eff.length ? "Master audio mix effects" : "Cleared master audio effects"];
+      }
     }
     return [];
   };

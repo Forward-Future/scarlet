@@ -46,7 +46,6 @@ const heading = () => el.querySelector("h1")?.textContent;
 const saveButton = () => el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const transcribeWith = () => el.querySelector<HTMLButtonElement>("#tr-provider")!;
 const languageSelect = () => el.querySelector<HTMLButtonElement>("#tr-lang")!;
-const previewHeight = () => el.querySelector<HTMLButtonElement>("#rd-height")!;
 const hardwareAccel = () => el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Hardware acceleration"]')!;
 const customLocalSettings: ServerSettings = {
   ...defaults,
@@ -115,23 +114,20 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
   expect(el.querySelector(".talking-to-you")?.textContent).not.toContain("The engine is offline.");
 });
 
-it("shows only language, preview quality and hardware acceleration on Advanced and saves each right away", async () => {
+it("shows only language and hardware acceleration on Advanced and saves each right away", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#advanced");
-  // No Save button, and internal knobs (note cleanup, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
+  // No Save button, and internal knobs (preview quality, note cleanup, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
   expect(el.querySelector('button[type="submit"]')).toBeNull();
-  expect(el.textContent).not.toMatch(/Note cleanup|Handle seconds|Concurrency|OpenAI model|videotoolbox|nvenc/);
+  expect(el.textContent).not.toMatch(/Preview quality|Preview height|Note cleanup|Handle seconds|Concurrency|OpenAI model|videotoolbox|nvenc/);
+  expect(el.querySelector("#rd-height")).toBeNull();
   expect(languageSelect().textContent).toBe("English");
-  expect(previewHeight().textContent).toBe("540p (default)");
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
 
   // Choosing Auto-detect sends null so the engine clears the saved language.
   await selectOption(languageSelect(), "Auto-detect");
   const sent = JSON.parse(JSON.stringify(save.mock.calls[0]![0]));
   expect(sent).toMatchObject({ transcription: { provider: "openai", language: null } });
-
-  await selectOption(previewHeight(), "720p");
-  expect(save).toHaveBeenLastCalledWith({ render: expect.objectContaining({ previewHeight: 720 }) });
 
   await act(async () => hardwareAccel().click());
   expect(save).toHaveBeenLastCalledWith({ render: expect.objectContaining({ hwaccel: "none" }) });
@@ -308,14 +304,14 @@ it("waits for an immediate Advanced save before switching tabs and puts the choi
     fail = () => reject(new Error("Engine unreachable"));
   }));
   await open("/settings#advanced");
-  await selectOption(previewHeight(), "720p");
+  await act(async () => hardwareAccel().click());
   await press("About");
   expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
   expect(el.textContent).toContain("Saving…");
   await act(async () => fail());
   expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
   expect(el.querySelector('form [role="alert"]')?.textContent).toBe("Engine unreachable");
-  expect(previewHeight().textContent).toBe("540p (default)");
+  expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
   await press("About");
   expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
 });
@@ -608,4 +604,44 @@ it("offers Classic workspace layout on General and omits the removed dictation r
   const classicToggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Classic workspace layout"]')!;
   expect(classicToggle).not.toBeNull();
   expect(classicToggle.getAttribute("aria-checked")).toBe("false");
+});
+
+it("hides Alpha features on public builds until Version is clicked 5 times in About, then toggles Transitions", async () => {
+  vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
+  localStorage.removeItem("scarlet.alphaUnlocked");
+  useUiStore.setState({ alphaUnlocked: false, alphaFeatures: { transitions: false } });
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
+    settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
+  }));
+
+  // Public build starts with Alpha features completely hidden in Advanced.
+  await open("/settings#advanced");
+  expect(el.querySelector("#alpha")).toBeNull();
+
+  // Clicking Version 5 times in About unlocks Alpha features with a link to Advanced.
+  await press("About");
+  const versionBtn = el.querySelector<HTMLButtonElement>(".about-build dd button")!;
+  expect(versionBtn.textContent).toBe(__SCARLET_VERSION__);
+  for (let i = 0; i < 4; i++) await act(async () => versionBtn.click());
+  expect(el.textContent).toContain("1 more click to unlock Alpha features.");
+  expect(useUiStore.getState().alphaUnlocked).toBe(false);
+  await act(async () => versionBtn.click());
+  expect(useUiStore.getState().alphaUnlocked).toBe(true);
+  expect(el.textContent).toContain("Alpha features unlocked.");
+
+  // Advanced now shows the Alpha features card and toggling Transitions persists via updateSettings.
+  await press("Open in Advanced");
+  const alphaCard = el.querySelector("#alpha");
+  expect(alphaCard).not.toBeNull();
+  const txToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Expanded transitions & packs"]')!;
+  expect(txToggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => txToggle.click());
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true } });
+  expect(useUiStore.getState().alphaFeatures.transitions).toBe(true);
+
+  // Turning off & hiding alpha settings resets the switches and hides the card again on public builds.
+  await press("Turn off & hide alpha settings");
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { transitions: false } });
+  expect(useUiStore.getState().alphaUnlocked).toBe(false);
+  expect(el.querySelector("#alpha")).toBeNull();
 });

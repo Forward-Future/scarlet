@@ -18,7 +18,7 @@ function playKey(clip: Clip, role: string) {
     fields.sourceIn = Math.round((clip.sourceIn - timelineIn * (clip.speed ?? 1)) * 1000) / 1000;
     delete fields.sourceOut;
     for (const fade of ["audioFadeIn", "audioFadeOut"] as const) if ((clip[fade] ?? 0) <= SHORT_FADE) delete fields[fade];
-    if (role === "sound") for (const key of ["transform", "keyframes", "opacity", "videoFadeIn", "videoFadeOut", "transitionIn"]) delete fields[key];
+    if (role === "sound") for (const key of ["transform", "keyframes", "mask", "opacity", "videoFadeIn", "videoFadeOut", "transitionIn"]) delete fields[key];
     else for (const key of ["volume", "volumeKeyframes", "audioFadeIn", "audioFadeOut", "audioTrack", "splitEdit"]) delete fields[key];
   } else delete fields.timelineOut;
   return `${role}|${stable(fields)}`;

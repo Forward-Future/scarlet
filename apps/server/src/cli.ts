@@ -3,7 +3,7 @@
  * scarlet-engine — one executable for everything that is not the UI:
  *
  *   scarlet-engine serve [--port 4000] [--data ./data] [--solo]
- *   scarlet-engine mcp --server URL --token-file PATH --project ID [...]
+ *   scarlet-engine mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [...]
  *
  * `serve` is the default when no subcommand is given (so `scarlet-server` keeps
  * working). Scarlet is single-user: there is no login, just an access token
@@ -45,8 +45,8 @@ const HELP = `scarlet-engine <command> [options]
   serve   [--port 4000] [--data ./data] [--solo]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
-  mcp     --server URL --token-file PATH --project ID [--task ID] [--agent X] [--model M] [--workdir DIR]
-          Run the Scarlet MCP server over stdio (what AI CLIs connect to).
+  mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
+          Run the Scarlet MCP server over stdio (what AI CLIs connect to). Defaults to the running Scarlet desktop app and its latest project.
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HOST (bind address, default 127.0.0.1),
@@ -93,6 +93,9 @@ async function runServe(argv: string[]) {
   }
   const skillsSeedDir =
     process.env.SCARLET_SKILLS_SEED ?? (defaultSeed && hasSkills(defaultSeed) ? defaultSeed : undefined);
+  // The sample project ships beside the desktop app; from source it is the checkout's samples/ folder.
+  const checkoutSample = defaultSeed && resolve(defaultSeed, "../samples/first-project");
+  const sampleDir = process.env.SCARLET_SAMPLE_DIR ?? (checkoutSample && existsSync(resolve(checkoutSample, "sample.json")) ? checkoutSample : undefined);
 
   // Nothing else catches these, and either one stops the engine. Say so in the log's own form as it goes.
   const fatal = (what: string) => (err: unknown) => {
@@ -105,6 +108,7 @@ async function runServe(argv: string[]) {
   const { app, ctx } = createApp({
     dataDir,
     skillsSeedDir,
+    sampleDir,
     desktopPid: solo ? process.ppid : undefined,
     prepareSourceProxies: true,
     backgroundCheckpoints: true,

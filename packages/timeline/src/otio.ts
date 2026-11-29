@@ -9,6 +9,7 @@ import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { carriesAudio, clipDuration, clipEnd } from "./time.js";
+import { transitionKindLabel } from "./transitions.js";
 
 type OtioRationalTime = { OTIO_SCHEMA: "RationalTime.1"; rate: number; value: number };
 type OtioTimeRange = { OTIO_SCHEMA: "TimeRange.1"; duration: OtioRationalTime; start_time: OtioRationalTime };
@@ -162,6 +163,7 @@ function otioTrack(
 ): unknown {
   const children: unknown[] = [];
   let cursor = 0;
+  let prevWasClip = false;
   clips.sort((a, b) => a.timelineIn - b.timelineIn);
   for (const clip of clips) {
     if (clip.timelineIn > cursor + 1e-6) {
@@ -173,9 +175,23 @@ function otioTrack(
         markers: [],
         metadata: {},
       });
+      prevWasClip = false;
+    } else if (kind === "Video" && prevWasClip && clip.kind === "media" && clip.transitionIn && clip.enabled !== false) {
+      const txFrames = Math.max(2, Math.round(clip.transitionIn.duration * rate));
+      const inFrames = Math.floor(txFrames / 2);
+      const outFrames = txFrames - inFrames;
+      children.push({
+        OTIO_SCHEMA: "Transition.1",
+        name: transitionKindLabel(clip.transitionIn) ?? "Dissolve",
+        transition_type: "SMPTE_Dissolve",
+        in_offset: frameTime(inFrames, rate),
+        out_offset: frameTime(outFrames, rate),
+        metadata: { scarlet: { transition: clip.transitionIn } },
+      });
     }
     children.push(otioClip(clip, timelineFrames(clip.timelineIn, clipEnd(clip), rate), rate, media, opts));
     cursor = clipEnd(clip);
+    prevWasClip = true;
   }
   return {
     OTIO_SCHEMA: "Track.1",
@@ -256,6 +272,7 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
         clipId: clip.id,
         kind: clip.kind,
         transform: transform ?? null,
+        ...(clip.kind !== "caption" && clip.mask ? { mask: clip.mask } : {}),
         opacity: clip.kind !== "caption" ? clip.opacity : 1,
         volume: clip.kind === "media" ? clip.volume : null,
         ...(clip.kind === "media" && clip.volumeKeyframes?.length ? { volumeKeyframes: clip.volumeKeyframes } : {}),

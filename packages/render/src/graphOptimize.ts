@@ -3,7 +3,7 @@
  * reads, and direct-picture pass-through eligibility.
  */
 import { Transform as TransformSchema, parseColor } from "@scarlet/timeline";
-import type { Clip, MediaAsset, MediaClip, Timeline, TimeRange } from "@scarlet/timeline";
+import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@scarlet/timeline";
 import { effectKind } from "./effects.js";
 import { fnum } from "./exec.js";
 import { clipPlacement, type Placement } from "./graphTransform.js";
@@ -35,9 +35,11 @@ export async function adjacentPictureReads(
   const reads = new Map<MediaClip, SharedPictureRead>();
   for (const [trackIndex, track] of timeline.tracks.entries()) {
     if (track.kind !== "video" || track.hidden) continue;
+    if (track.effects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio")) continue;
     let group: SharedPictureRead | undefined;
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || clip.enabled === false || clip.speed !== 1) continue;
+      if (clip.kind !== "media" || clip.enabled === false || clip.speed !== 1 ||
+          clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) continue;
       const p = clipPlacement(clip, range, 0.5 / fps);
       const asset = media.get(clip.mediaId);
       if (!p || covered(trackIndex, p) || !asset || !hasIndexedAvc(asset) ||
@@ -79,11 +81,21 @@ function fittedSize(iw: number, ih: number, W: number, H: number, scale: number)
  * pixel of this clip: no alpha source, fade, opacity, keyframe, visual effect,
  * crop, rotation or offset, and a picture that fills the canvas.
  */
-function coversCanvas(clip: Clip, p: Placement, media: Map<string, MediaAsset>, W: number, H: number, picture?: ProbeResult): boolean {
+function coversCanvas(
+  clip: Clip,
+  p: Placement,
+  media: Map<string, MediaAsset>,
+  W: number,
+  H: number,
+  picture?: ProbeResult,
+  trackEffects?: readonly Effect[],
+): boolean {
   if (clip.kind !== "media" && clip.kind !== "color") return false;
-  if (clip.opacity < 1 || (clip.kind === "media" && clip.keyframes?.length)) return false;
+  if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return false;
+  if (clip.kind === "media" && (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length)) return false;
+  if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return false;
   const tf = TransformSchema.parse(clip.transform ?? {});
-  if (tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom || tf.cornerRadius || tf.x || tf.y) return false;
+  if (tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom || tf.cornerRadius || tf.borderWidth || tf.shadow || tf.x || tf.y) return false;
   if (clip.kind === "color") {
     const color = parseColor(clip.color);
     if (!color || color.alpha < 1) return false;
@@ -128,7 +140,7 @@ export async function collectCanvasCovers(
       if (!p) continue;
       const asset = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
       const picture = asset?.kind === "video" && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
-      if (coversCanvas(clip, p, media, W, H, picture)) covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis });
+      if (coversCanvas(clip, p, media, W, H, picture, track.effects)) covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis });
     }
   }
   return covers;
@@ -136,11 +148,14 @@ export async function collectCanvasCovers(
 
 /** A single opaque original can bypass the compositor when its unmodified frames occupy the entire section. */
 export function directExportPicture(clip: MediaClip, p: Placement, asset: MediaAsset, probe: ProbeResult | undefined,
-  width: number, height: number, fps: number, duration: number): boolean {
+  width: number, height: number, fps: number, duration: number, trackEffects?: readonly Effect[]): boolean {
   if (asset.kind !== "video" || asset.hasAlpha !== false || asset.fps !== fps || clip.speed !== 1 || clip.opacity !== 1 ||
-      clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut || clip.effects.some(e => e.enabled && effectKind(e.type) !== "audio") ||
+      (clip.blendMode && clip.blendMode !== "normal") || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length ||
+      clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut ||
+      clip.effects.some(e => e.enabled && effectKind(e.type) !== "audio") ||
+      trackEffects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio") ||
       p.pos !== 0 || Math.abs(p.vis - duration) > 1e-7) return false;
-  if (clip.transform) return false;
+  if (clip.transform || clip.mask) return false;
   if (!probe || !matchesCanvasFormat(probe) || probe.width !== width || probe.height !== height || probe.videoStreamCount !== 1 ||
       probe.videoCodec !== "h264" || probe.videoCodecTag !== "avc1" || !probe.formatName?.split(",").includes("mov") ||
       probe.previewClock?.startPts !== 0 || probe.videoStart !== 0 || probe.fps !== fps || !probe.videoTimeBase ||

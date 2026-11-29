@@ -271,7 +271,7 @@ describe("what doesn't carry over", () => {
     tl.tracks.push(captions);
     const losses = handoffLosses(project, tl);
     expect(losses.map(l => l.what)).toEqual([
-      "How the captions look, and their word highlighting: they come in as plain text",
+      "How the captions look, and their word highlighting: the SubRip files carry plain text",
       "LUT on “Intro”",
       "Rounded corners on “cam.mov”",
     ]);
@@ -281,18 +281,55 @@ describe("what doesn't carry over", () => {
     expect(readMe).toContain("0:05  Rounded corners on “cam.mov”");
   });
 
-  it("lists each transition, where it is, since it comes in as a straight cut", () => {
+  it("carries standard transitions natively and reports fallbacks for stylized ones", () => {
     const project = project30();
     const tl = emptyTimeline(project.id);
     tl.tracks[0]!.clips = [
       makeMediaClip("cam", 0, 5, 0),
       makeMediaClip("cam", 10, 14, 5, { label: "Answer", transitionIn: { type: "dissolve", duration: 1, direction: "left" } }),
       makeMediaClip("cam", 20, 24, 9, { transitionIn: { type: "push", duration: 0.5, direction: "left" } }),
+      makeMediaClip("cam", 30, 34, 13, { label: "Punch", transitionIn: { type: "whip", duration: 0.35, direction: "left" } }),
+      makeMediaClip("cam", 40, 44, 17, { transitionIn: { type: "pack", duration: 0.6, direction: "left", packId: "txp_1", packName: "Ink sweep", packMode: "alpha" } }),
     ];
     expect(handoffLosses(project, tl)).toEqual([
-      { at: 5, what: "The dissolve into “Answer” (it comes in as a straight cut)" },
-      { at: 9, what: "The push into “cam.mov” (it comes in as a straight cut)" },
+      { at: 13, what: "Whip pan into “Punch” (exported as Slide)" },
+      { at: 17, what: "Ink sweep into “cam.mov” (exported as Cross Dissolve; its video file is in the Media folder)" },
     ]);
+
+    const xml = toFcpxml(project, tl, new Map([["cam", source()]]));
+    expect(xml).toContain('name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"');
+    expect(xml).toContain('name="Slide" uid=".../Transitions.localized/Movements.localized/Slide.localized/Slide.motn"');
+    expect(xml).toContain('<transition name="Dissolve"');
+    expect(xml).toContain('<transition name="Push"');
+    expect(xml).toContain('<transition name="Whip pan"');
+    expect(xml).toContain('<transition name="Ink sweep"');
+
+    const otio = toOtio(project, tl, { sources: new Map([["cam", source()]]) });
+    const vTrack = otio.tracks.children[0]!;
+    const txItems = vTrack.children.filter(c => c.OTIO_SCHEMA === "Transition.1");
+    expect(txItems).toHaveLength(4);
+    expect(txItems[0]).toMatchObject({
+      OTIO_SCHEMA: "Transition.1",
+      name: "Dissolve",
+      transition_type: "SMPTE_Dissolve",
+    });
+
+    // Round-trip OTIO preserves exact Scarlet transitions.
+    const roundTripped = fromOtio(otio, project, tl);
+    const clips = roundTripped.tracks[0]!.clips;
+    expect(clips[1]?.kind === "media" && clips[1].transitionIn).toMatchObject({ type: "dissolve", duration: 1 });
+    expect(clips[2]?.kind === "media" && clips[2].transitionIn).toMatchObject({ type: "push", duration: 0.5, direction: "left" });
+    expect(clips[3]?.kind === "media" && clips[3].transitionIn).toMatchObject({ type: "whip", duration: 0.35, direction: "left" });
+    expect(clips[4]?.kind === "media" && clips[4].transitionIn).toMatchObject({ type: "pack", packId: "txp_1", packName: "Ink sweep" });
+
+    // When an external editor strips Scarlet's metadata from a Transition.1, Scarlet keeps the clip's style with the new duration.
+    const stripped = structuredClone(otio);
+    for (const child of stripped.tracks.children[0]!.children) {
+      if (child.OTIO_SCHEMA === "Transition.1") child.metadata = {};
+    }
+    const afterResolve = fromOtio(stripped, project, tl);
+    const afterClips = afterResolve.tracks[0]!.clips;
+    expect(afterClips[3]?.kind === "media" && afterClips[3].transitionIn).toMatchObject({ type: "whip", direction: "left" });
   });
 });
 

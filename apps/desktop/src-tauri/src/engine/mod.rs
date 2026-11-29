@@ -408,6 +408,13 @@ impl EngineManager {
                 env.insert("SCARLET_SKILLS_SEED".into(), skills.to_string_lossy().to_string());
             }
         }
+        // The sample project's video and words, shipped beside the app (or the checkout's copy in development).
+        let sample = self.paths.resource_dir.as_ref().map(|res| res.join("sample"))
+            .filter(|dir| dir.join("sample.json").is_file())
+            .or_else(|| tauri::is_dev().then(|| dev_repo_root().join("samples").join("first-project")));
+        if let Some(dir) = sample.filter(|dir| dir.join("sample.json").is_file()) {
+            env.entry("SCARLET_SAMPLE_DIR".into()).or_insert_with(|| dir.to_string_lossy().into_owned());
+        }
         set_chrome_env(&mut env, bundled_chrome(self.paths.resource_dir.as_deref(), tauri::is_dev()).as_deref());
         env.insert("SCARLET_DATA".into(), self.paths.data_dir.to_string_lossy().to_string());
         // Only the public packages are built for a release feed. The engine reports usage under the `release` channel

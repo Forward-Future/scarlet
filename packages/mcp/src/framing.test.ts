@@ -245,6 +245,19 @@ describe("framingOps", () => {
     expect(stretches[0]!.moves[0]!.from).toBeCloseTo(7, 0);
     expect(stretches[0]!.moves[0]!.to).toBeCloseTo(8, 0);
   });
+
+  it("supports expoOut and custom cubic-bezier easing on framing moves", () => {
+    const tl = demo([], 20);
+    const { ops } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0, 0, 1, 1], over: 0 },
+      { at: 2, show: [0.2, 0.2, 0.7, 0.7], over: 0.8, ease: "expoOut" },
+      { at: 6, show: [0, 0, 1, 1], over: 0.8, ease: [0.16, 1, 0.3, 1] },
+    ], { mediaId: "screen" });
+    const after = applyOps(tl, ops);
+    const kfs = clip(after, "screen_0").keyframes ?? [];
+    expect(kfs.some(k => k.ease === "expoOut")).toBe(true);
+    expect(kfs.some(k => Array.isArray(k.ease) && k.ease[0] === 0.16 && k.ease[1] === 1)).toBe(true);
+  });
 });
 
 describe("moveSize", () => {
