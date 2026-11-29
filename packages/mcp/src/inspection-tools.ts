@@ -352,10 +352,13 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         notePreparing();
         return text(`Scarlet is preparing the clip of ${watchTarget(mediaId, version, from, to)}. Call watch_video again with the same stretch to watch it.`);
       }
-      const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${to.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
+      // The stretch as made: one asked to run past the end stops there.
+      const ends = Math.min(to, clip.to);
+      const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${ends.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
       const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
-      const plays = +watchPlays({ from, to, slow: clip.slow }).toFixed(2);
-      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id }), from, to, seconds: +(to - from).toFixed(2),
+      const plays = +watchPlays({ from, to: ends, slow: clip.slow }).toFixed(2);
+      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
+        ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
         ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
         how: "Open this MP4 with your own file viewer to watch it" + (clip.sound ? ", picture and sound." : ".") + (clip.labelled

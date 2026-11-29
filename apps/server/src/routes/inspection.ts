@@ -328,27 +328,31 @@ export function inspectionRoutes(ctx: Ctx) {
     const body = await jsonBody(c, WatchClipRequest);
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const signal = ctx.projectSignal(project.id);
-    const range = { start: body.from, end: body.to };
     const slow = body.slow ?? 1;
+    // A stretch that runs past the end is watched to the end: a length read off a rounded figure overshoots by a hair.
+    const upTo = (length: number, what: string) => {
+      if (body.from >= length - 0.05) throw badRequest("outside", `${what} is ${+length.toFixed(2)} s long: choose a stretch that starts before it ends.`);
+      return { start: body.from, end: Math.min(body.to, length) };
+    };
     const waitMs = Math.max(0, Math.min(120, optionalNumberParam(c.req.query("wait"), "wait") ?? 20)) * 1000;
     const tempDir = ctx.paths.tmp;
-    const answer = async (key: string, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<{ mp4: Buffer; labelled: boolean }>) => {
-      const made = await watchClips.get(`${project.id}:${key}:${body.from}:${body.to}:${slow}`, () => ctx.track(pictureLane(ctx).run(make, { signal }), project.id), waitMs);
+    const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<{ mp4: Buffer; labelled: boolean }>) => {
+      const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}`, () => ctx.track(pictureLane(ctx).run(make, { signal }), project.id), waitMs);
       if (!made) return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
       if (made.mp4.length > WATCH_CLIP_MOST_BYTES) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
-      return c.json({ state: "ready", mp4: made.mp4.toString("base64"), ...shown, from: body.from, to: body.to, labelled: made.labelled, slow } satisfies WatchClipResult);
+      return c.json({ state: "ready", mp4: made.mp4.toString("base64"), ...shown, from: range.start, to: range.end, labelled: made.labelled, slow } satisfies WatchClipResult);
     };
     await mkdir(tempDir, { recursive: true });
     if (body.mediaId) {
       const media = requireMedia(ctx, body.mediaId, project.id);
       if (media.kind !== "video" || !media.duration) throw badRequest("no_video", "Choose a video to watch.");
-      if (body.to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
+      const range = upTo(media.duration, "This recording");
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
       const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
         { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, picture, tempDir, signal });
-      return answer(`source:${media.id}`, { clock: "source", id: media.id, sound }, async () => {
+      return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.
         const copy = media.color?.hdr ? undefined : await previewCopyByTime(ctx.paths.media(project.id), media, Math.min(360, media.height ?? 0), signal).catch(() => undefined);
@@ -361,7 +365,7 @@ export function inspectionRoutes(ctx: Ctx) {
       });
     }
     const timeline = resolveTimeline(ctx, project, body.version);
-    if (body.to > timelineDuration(timeline) + 0.000001) throw badRequest("outside_timeline", "Window exceeds timeline duration.");
+    const range = upTo(timelineDuration(timeline), "The edit");
     // The whole preview when the edit has one, else the playback sections round the stretch, which fill that preview's cache.
     const snapped = snapRange(range, project.settings.fps);
     const render = ctx.renders.fullPreview(project, timeline.version)
@@ -370,7 +374,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
     if (!file) throw notFound("preview file");
     const starts = render.range?.start ?? 0;
-    return answer(`edit:${timeline.version}`, { clock: "edit", id: timeline.version, sound: slow === 1 },
+    return answer(`edit:${timeline.version}`, range, { clock: "edit", id: timeline.version, sound: slow === 1 },
       () => watchClip(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal }));
   });
 
