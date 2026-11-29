@@ -234,6 +234,11 @@ export const Note = z.object({
   projectId: Id,
   /** Version the reviewer was watching. */
   version: Id,
+  /**
+   * The raw file the note is about, when the editor wrote it while watching that file (Notes mode). `time` and `end`
+   * are then seconds in that file, not on the timeline, and the note holds for every request until the editor removes it.
+   */
+  mediaId: Id.optional(),
   time: Seconds,
   end: Seconds.optional(),
   /** Clip(s) under the playhead when the note was made. */

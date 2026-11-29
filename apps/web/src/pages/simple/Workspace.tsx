@@ -3,7 +3,7 @@ import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
-import { appliedReviewChange, timelineDuration, type Change, type CutAssessment, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, requestText, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueTray, useRewordingHold } from "../../components/chat/QueueTray";
@@ -66,6 +66,7 @@ import { WorkspaceComposer as WorkspaceComposerBeta } from "./beta/WorkspaceComp
 import { SimpleHeader } from "./SimpleHeader";
 import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
+import { NoteSavedNotice, NotesModeHeader, ShowingPicker, THE_VIDEO, notesByFile } from "./NotesMode";
 import { savedRewording, saveRewording } from "./rewordingStorage";
 import { savedCollapsed, savedDockList, savedOpenLists, saveCollapsed, saveDockList, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
@@ -538,6 +539,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     cutPlace.current = undefined;
     setSourceChoice({ id: "", play: false });
   };
+  // Notes mode (the new layout): a raw file the editor picked is on the player, and what they write or say is saved as a
+  // note on it for Scarlet to read when they ask for an edit. The picker over the player says what it shows.
+  const notesMode = beta && !!chosenSource && source === chosenSource;
+  const fileNotes = useMemo(() => notesByFile(current.notes), [current.notes]);
+  const rawFiles = previewable.filter(m => m.kind === "video" || m.kind === "audio");
+  // The tag's × sends the message being written as an edit instead, until it is sent or another file is picked.
+  const [noteAsEdit, setNoteAsEdit] = useState(false);
+  useEffect(() => setNoteAsEdit(false), [chosenSource?.id]);
+  const [noteSaved, setNoteSaved] = useState<{ note: Note; text: string }>();
+  const showOnPlayer = (value: string) => value === THE_VIDEO ? backToVideo() : previewSource(value, false);
 
   // Reply and Answer aim the box at one request. Sending clears it. Scarlet's own work in that request doesn't:
   // a run that resumes or asks a question while the editor types leaves their message aimed where it was.
@@ -2403,6 +2414,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // With nothing else for Esc to close, it lets go of the picked request, as a second press on its band does.
   const escLetsGo = !beta && workspaceActive && !!focusThread && !transcript && !reviewingEdit && !listening && !suggestion && !showing;
   useEscapeCloses(escLetsGo, () => { if (focusThread) letGo(focusThread.id); });
+  // In Notes mode, Esc goes back to the video, as the heading's button does. The Transcript beside it takes Esc first.
+  useEscapeCloses(workspaceActive && notesMode && !transcript, backToVideo);
 
   // Keep the newest message in view as replies arrive, unless the editor scrolled up to read.
   const chat = useRef<HTMLDivElement>(null);
@@ -2771,7 +2784,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       : answeringEdit && focusThread ? { thread: focusThread }
       : callCard && passThread
       ? { thread: passThread, ...cutTarget(pass!, listening!.index, listening!.cut) }
-      : editOpen && focusThread && shownChange ? { thread: focusThread, ...editAim(reviewingEdit!, shownChange) } : { thread: askThread };
+      : editOpen && focusThread && shownChange ? { thread: focusThread, ...editAim(reviewingEdit!, shownChange) }
+      // In Notes mode the box takes notes: a waiting question is answered from its Answer in the chat.
+      : notesMode ? {} : { thread: askThread };
     // The box is already on this request (or on New edit). An aim the editor made there by hand stays as it is; one
     // left from a cut or an edit that has since closed doesn't.
     if (why === "moved" && !aim.target && replyTo === aim.thread?.id && !aimForItem.current) return;
@@ -2795,7 +2810,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (text) box.setAgentDraft(box.agentDraft ? `${box.agentDraft} ${text}` : text);
   };
   // Before the page is drawn, so the box never shows a moment of what it was aimed at before.
-  useLayoutEffect(() => { settleAim.current("moved"); }, [selected, aimAgain]);
+  useLayoutEffect(() => { settleAim.current("moved"); }, [selected, aimAgain, notesMode]);
   // Revise (R) on a suggestion's card aimed the box there. That aim goes when the card closes, as one made for a cut
   // or an edit does.
   useLayoutEffect(() => { if (aimForItem.current) settleAim.current("moved"); }, [openSuggestion]);
@@ -3372,6 +3387,21 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   };
   const { effective } = useAgentAvailability();
   const resumeRunWith = resumeRunChoice(tasks, effective);
+  // "Edit now instead" on a note just saved: the note comes off, and its words go to Scarlet as an edit about that moment
+  // of the file. With no model to send to, they wait in the box as an edit instead.
+  const editInsteadOfNote = async ({ note, text }: { note: Note; text: string }) => {
+    setNoteSaved(undefined);
+    await useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {});
+    if (!effective) {
+      setNoteAsEdit(true);
+      useUiStore.getState().setAgentDraft(text);
+      useUiStore.getState().focusComposer();
+      return;
+    }
+    await useProjectStore.getState().createTask(current.id, { kind: "edit", ...effective, instruction: text,
+      context: { ...(head && { version: head }), mediaId: note.mediaId, time: note.time, end: note.end } }).catch(() => {});
+    follow.current = true;
+  };
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
   const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
       onWaits={queueAsked ? () => replyToThread(queueAsked) : undefined}
@@ -3387,11 +3417,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         const item = queuedItems.find(i => i.id === id);
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
+  const sentOnAim = sentUnder(aims.current);
   const composerProps = {
     welcome: !ordered.length && media.length > 0,
     newEdit: !replyTo, playerVersion, mediaId: source?.id, thread: replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. A cut or an edit that's open stays open.
-    onCreated: () => { follow.current = true; }, onSent: sentUnder(aims.current),
+    onCreated: () => { follow.current = true; }, onSent: () => { setNoteAsEdit(false); sentOnAim(); },
+    notes: notesMode && !noteAsEdit && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
+      onEditInstead: () => setNoteAsEdit(true), onSaved: (note: Note, text: string) => setNoteSaved({ note, text }) } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
     messageClock, pausedAt: replyTo ? pausedAt : undefined, targetTime,
@@ -3405,6 +3438,11 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       },
       onCancel: () => setRewording(undefined) },
   };
+  const showingPicker = <ShowingPicker files={rawFiles} notes={fileNotes} value={notesMode ? chosenSource!.id : THE_VIDEO} hasCut={hasCut}
+    cutDuration={cutDuration ?? 0} onChange={showOnPlayer} />;
+  // A raw file's notes are dots on its timeline, at their times in the file: a press goes there.
+  const noteDots: TimelineDot[] = notesMode ? (fileNotes.get(chosenSource!.id) ?? []).map(n => ({ time: n.time, group: "note",
+    title: `Note at ${clockLabel(n.time)}`, summary: n.text, open: () => player.seek(n.time, true) })) : [];
   const composer = beta ? <WorkspaceComposerBeta key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
@@ -3531,9 +3569,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           onPaths={paths => { void uploads.startPaths(paths); setPanel("media"); }}
           onFiles={files => { uploads.start(files); setPanel("media"); }}>
+          {notesMode && <NotesModeHeader picker={showingPicker} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ seekFromMessage, typedTimes, marks: source ? [] : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
+          <CutPreview simple={{ seekFromMessage, typedTimes, showing: beta && !notesMode && rawFiles.length ? showingPicker : undefined,
+            notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onDone={() => setNoteSaved(undefined)} /> : undefined,
+            marks: source ? noteDots : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: cutKey || callView || !stagedCalls.length
               ? joinedPlayer?.clock.removed && playedListen !== appliedListen ? [...joinedPlayer.clock.removed, ...stagedAround.map(c => c.removed)]
@@ -3560,7 +3601,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             onRetryDraft={openingJoin ? single.retry : pinnedCallVersion ? savedBefore.retry : retryDraft} source={source} autoPlaySource={sourceChoice.play && source === chosenSource} hasCut={hasCut}
             change={draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={!!draftVersion && !appliedCut} playChange={reviewPlays}
             active={workspaceActive} onMedia={() => setPanel("media")} joined={joinedPlayer} />
-          {chosenSource && hasCut && source === chosenSource && <div className="simple-decide" role="region" aria-label="Source preview">
+          {!beta && chosenSource && hasCut && source === chosenSource && <div className="simple-decide" role="region" aria-label="Source preview">
             <span className="simple-decide-text"><small>Source clip</small>{chosenSource.name}</span>
             <button type="button" className="btn-ghost" onClick={backToVideo}>Back to the video</button>
           </div>}

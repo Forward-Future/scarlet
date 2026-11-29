@@ -141,7 +141,11 @@ interface PreviewProps {
     /** Set while Scarlet opens again, at launch, what was open at the last quit: that passage is shown and not played. */
     quiet?: { current: boolean };
     /** Called after switching, creating, or deleting a video version. */
-    onVersionSwitched?(): void };
+    onVersionSwitched?(): void;
+    /** At the right of the row over the picture: the picker for what the player shows. */
+    showing?: ReactNode;
+    /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
+    notice?: ReactNode };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
    * Its joins are inside the rendered media, so a cut sounds exactly as it will. `file` is its saved preview, when
@@ -689,10 +693,13 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
       {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
-      {(showMarkTools || showVersionSwitcher) && (
+      {(showMarkTools || showVersionSwitcher || (!expanded && simple.showing)) && (
         <div className="stage-topbar">
           {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
-          {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+          <span className="stage-topbar-end">
+            {!expanded && simple.showing}
+            {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+          </span>
         </div>
       )}
       <div className="watch-viewport">
@@ -746,6 +753,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {!source && <CaughtUpOnMonitor />}
           {/* ⌘Z says on the picture that it is taking a step back, and then that it has. */}
           {!source && <UndoNotice projectId={current.id} />}
+          {simple.notice}
           {cutLoadError && <div className="cut-load-error absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
             {/* Why, on hover, only when it reads as a sentence: a command, a path or a code says nothing to the editor. */}
             <span role="alert" title={failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>

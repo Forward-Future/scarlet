@@ -59,6 +59,11 @@ export interface PromptContext {
   notes?: Note[];
   /** How many review notes are open in the project, for a request that names none: zero spares a turn listing them. */
   openNotes?: number;
+  /**
+   * The notes the editor left on raw files while watching them (Notes mode). Each one's times are seconds in its file.
+   * They hold for every request until the editor removes them, so each request is given them all.
+   */
+  fileNotes?: Note[];
   /** Change being revised, with its diff. */
   change?: { change: Change; diff?: TimelineDiff; description?: string[] };
   /** The pass a request about one staged cut named, when revisions or later parts of the pass have replaced it with `change` since it was sent. */
@@ -737,6 +742,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     // 62 runs listed the notes of a library that held two, each a turn that re-read the whole run (2026-11-24).
     parts.push(`# Review notes\n\n${ctx.openNotes ? `The project has ${ctx.openNotes} open review note${ctx.openNotes === 1 ? "" : "s"}; \`notes_list\` reads them.` : "The project has no open review notes."}`);
   }
+  if (ctx.fileNotes?.length) parts.push(fileNotesSection(ctx.fileNotes, typeof ctx.project === "string" ? [] : ctx.project.project.media));
 
   // Change being revised
   if (ctx.change) {
@@ -792,4 +798,23 @@ function pictureMarkLine(mark: PictureMark, n: number, numbered: boolean): strin
   if (mark.kind === "point") return `${name}a point at ${fraction(x)} across, ${fraction(y)} down`;
   const span = `${fraction(x)}–${fraction(x + w)} across and ${fraction(y)}–${fraction(y + h)} down`;
   return mark.kind === "box" ? `${name}a box over ${span}` : `${name}a line drawn by hand over ${span}`;
+}
+
+/**
+ * The editor's notes on raw files, grouped by file in the order of the media list, each at its time in the file. The
+ * editor wrote them while watching that file, to be read when they ask for an edit; what each one means for the edit
+ * is for the model to read from the words.
+ */
+export function fileNotesSection(notes: Note[], media: Array<{ id: string; name: string }>): string {
+  const order = new Map(media.map((m, i) => [m.id, i]));
+  const byFile = new Map<string, Note[]>();
+  for (const n of [...notes].sort((a, b) => (order.get(a.mediaId!) ?? Infinity) - (order.get(b.mediaId!) ?? Infinity) || a.time - b.time)) {
+    byFile.set(n.mediaId!, [...byFile.get(n.mediaId!) ?? [], n]);
+  }
+  const at = (n: Note) => `${n.time.toFixed(2)}${n.end !== undefined ? `–${n.end.toFixed(2)}` : ""} s`;
+  const lines = [...byFile].flatMap(([id, list]) => [
+    `- "${media.find(m => m.id === id)?.name ?? id}" (${id}):`,
+    ...list.map(n => `  - at ${at(n)}: "${n.text.trim()}"`),
+  ]);
+  return `# The editor's notes on the raw files\n\nThe editor watched these raw files and left these notes while watching, for when they ask for an edit. Times are seconds in the file itself, not on the timeline. They hold for every request until the editor removes them.\n${lines.join("\n")}`;
 }

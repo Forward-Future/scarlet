@@ -12,6 +12,7 @@ import type {
   BatchSummariesRequest,
   BatchSummariesResponse,
   CreateNoteRequest,
+  UpdateNoteRequest,
   ReviseRequest,
   CreateTaskRequest,
   FullRenderKeys,
@@ -745,6 +746,14 @@ export class MockClient implements ScarletApi {
   async notes(projectId: string, state?: string): Promise<{ notes: Note[] }> {
     this.requireAuth();
     return this.latency({ notes: this.store.db.notes.filter((n) => n.projectId === projectId && (!state || n.state === state)) }, 150);
+  }
+  async updateNote(noteId: string, body: UpdateNoteRequest): Promise<{ note: Note }> {
+    this.requireAuth();
+    const at = this.store.db.notes.findIndex(n => n.id === noteId);
+    if (at < 0) throw new ScarletApiError(404, "not_found", "note not found");
+    const note: Note = { ...this.store.db.notes[at]!, ...body, updatedAt: new Date().toISOString() };
+    this.store.db.notes[at] = note;
+    return this.latency({ note }, 120);
   }
 
   // --- renders -------------------------------------------------------------------------

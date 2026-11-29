@@ -119,6 +119,8 @@ interface ProjectState {
 
   createNote(projectId: string, body: CreateNoteRequest): Promise<{ note: Note; task?: Task }>;
   createVoiceNote(projectId: string, blob: Blob, fields: Parameters<typeof api.createVoiceNote>[2]): Promise<{ note: Note; task?: Task }>;
+  /** Take a note off: it stays in the project as dismissed, and Scarlet no longer reads it. */
+  dismissNote(projectId: string, noteId: string): Promise<void>;
 
   /** Approve a rule for a skill. The save runs on the model chosen now. */
   approveLearning(learningId: string, skillId?: string, runWith?: RunChoice): Promise<void>;
@@ -897,6 +899,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async createVoiceNote(projectId, blob, fields) {
       return noteCreated(projectId, await logged("voice-note-created", api.createVoiceNote(projectId, blob, fields), { project: projectId, bytes: blob.size }));
+    },
+    async dismissNote(projectId, noteId) {
+      const { note } = await api.updateNote(noteId, { state: "dismissed" });
+      requestLog("note-dismissed", { project: projectId, note: noteId });
+      patch(projectId, (d) => ({ notes: upsert(d.notes, note) }));
     },
 
     async approveLearning(learningId, skillId, runWith) {

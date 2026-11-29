@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { agentTarget, type PictureMarks, type Task, type TaskAttachment } from "@scarlet/shared";
-import { canStartCutReview, cutSummary, type Project } from "@scarlet/timeline";
+import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
 import { errorMessage } from "../../lib/client";
@@ -17,6 +17,7 @@ import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
 import type { Thread } from "../../lib/threads";
+import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { commandSkillIds, enabledSkills, useSkillsStore } from "../../stores/skills";
 import { commandStyleGuideIds } from "../../stores/styleGuides";
@@ -47,6 +48,12 @@ export function Composer(props: ComposerProps) {
 interface Rewording { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }
 
 export interface PausedAt { time: number; version?: string; mediaId?: string }
+
+/**
+ * Notes mode: a raw file is on the player, and what is written or said is saved as a note on that file, at the time on
+ * screen, for Scarlet to read when the editor asks for an edit. The tag's × sends the message as an edit instead.
+ */
+export interface NotesTarget { mediaId: string; name: string; onEditInstead(): void; onSaved?(note: Note, text: string): void }
 
 interface ComposerProps {
   /** What sits attached to the top of the message box: the requests queued behind the one Scarlet is on. */
@@ -106,9 +113,11 @@ interface ComposerProps {
   welcome?: boolean;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
   dropTarget?: boolean;
+  /** Notes mode (`NotesTarget`): the message is saved as a note on the raw file that's on the player. */
+  notes?: NotesTarget;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -209,8 +218,14 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const displayAnchor = context === "whole" ? null : context ?? selectedEdit ?? null;
   const replying = !!thread;
   const question = replying && (!displayAnchor?.changeId || selectedEdit) ? (askedTask ?? thread.question) : undefined;
+  // In Notes mode a new message is a note on the raw file at the moment picked on it, or else at the time on screen.
+  const noteMode = !!notes && !replying && !rewording;
+  const notePoint = noteMode && displayAnchor?.mediaId === notes.mediaId && !displayAnchor.changeId ? displayAnchor : undefined;
+  const playheadSecond = usePlayerStore(s => noteMode && !notePoint ? Math.floor(s.time) : 0);
+  const noteAt = () => notePoint ? { time: notePoint.time, end: notePoint.end } : { time: usePlayerStore.getState().time };
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
-  const unavailable = !question && none;
+  // A note goes to no model, so it can be saved with none signed in.
+  const unavailable = !question && !noteMode && none;
   const pinnedChange = displayAnchor?.changeId && thread?.changes.find(c => c.id === displayAnchor.changeId);
   const olderCutProposal = thread?.latest?.state === "ready" && thread.latest.fromVersion !== head && canStartCutReview(thread.latest);
   const revising = replying && (!olderCutProposal || pinnedChange === thread.latest) && !thread.active && (!displayAnchor?.changeId || pinnedChange === thread.latest) &&
@@ -220,7 +235,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const timedEdit = spot !== undefined && displayAnchor ? `${displayAnchor.editIndex !== undefined ? "Edit" : "Cut"} at ${clock(displayAnchor.time)}` : undefined;
   const editTitle = timedEdit ? displayAnchor?.label ?? timedEdit : thread && cutSummary(thread.title);
   const mode = !thread ? "New edit" : displayAnchor?.changeId && !timedEdit && !selectedEdit ? "Revising" : "Reply to";
-  const sendLabel = !thread ? "Start new edit" : question ? "Send answer" : displayAnchor?.changeId ? "Send revision" : "Send reply";
+  const sendLabel = noteMode ? "Save note" : !thread ? "Start new edit" : question ? "Send answer" : displayAnchor?.changeId ? "Send revision" : "Send reply";
   const timestamp = displayAnchor && `${timestampLabel(displayAnchor.time)}${displayAnchor.end === undefined ? "" : `–${timestampLabel(displayAnchor.end)}`}`;
   const targetName = timedEdit ? timedEdit : displayAnchor?.changeId ? displayAnchor.label || editTitle || timestamp : timestamp;
   const sourceName = displayAnchor?.mediaId && media?.find(m => m.id === displayAnchor.mediaId)?.name;
@@ -250,6 +265,11 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     const attachments = files?.length ? files : undefined;
     const carried = attachments && { attachments, ...(drawn && { pictureMarks: drawn }) };
     const guides = styleGuideIds?.length ? { styleGuideIds } : undefined;
+    if (noteMode) {
+      const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
+      notes.onSaved?.(note, text);
+      return false;
+    }
     if (question) {
       // An answer about an edit says which, by its time and name: "Edit at 0:08 · Sponsor transition — …".
       const answer = anchor?.editIndex !== undefined ? `${[`Edit at ${clock(anchor.time)}`, anchor.label].filter(Boolean).join(" · ")} — ${text}`
@@ -360,7 +380,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     setBusy(true);
     try {
       const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
-      const { files, drawn, done } = await filesFor();
+      // A note carries no files: anything waiting on the line stays for the next edit.
+      const { files, drawn, done } = noteMode ? { files: undefined, drawn: undefined, done: () => {} } : await filesFor();
       done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds));
       clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
@@ -541,7 +562,17 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const aimRowTime = aimSlot && rowClockAt !== undefined
     ? <AimTimecode key={`rowtime:${placeTag ?? ""}:${rowClockAt}`} value={clock(rowClockAt)} precise={playbackClock(rowClockAt)} />
     : undefined;
-  const aimItem: AimItem | undefined = shownRange ? {
+  const noteTime = notePoint ? notePoint.time : playheadSecond;
+  const noteWhere = notePoint?.end !== undefined ? preciseRange(notePoint.time, notePoint.end) : clock(noteTime);
+  const noteAim: AimItem | undefined = noteMode ? {
+    key: `note:${notes.mediaId}`,
+    name: `Note at ${noteWhere} in ${notes.name}`,
+    displayName: <span className="composer-aim-note"><Icon name="note" size={12} /><span className="composer-aim-verb">Note at</span> <AimTimecode key={`note:${noteWhere}`} value={noteWhere} precise={notePoint?.end === undefined ? playbackClock(noteTime) : undefined} /><span className="composer-aim-file">· {notes.name}</span></span>,
+    title: `Saved as a note on ${notes.name}. Nothing gets edited now.`,
+    clearLabel: "Send as an edit instead",
+    onClear: () => { notes.onEditInstead(); inputRef.current?.focus(); },
+  } : undefined;
+  const aimItem: AimItem | undefined = noteAim ?? (shownRange ? {
     key: `range:${shownRange.start}/${shownRange.end}`,
     name: `Range ${rangeWords}`,
     displayName: <><span className="composer-aim-verb">Range</span> <AimTimecode key={`range:${shownRange.start}/${shownRange.end}`} value={rangeWords} precise={rangePrecise} /></>,
@@ -562,7 +593,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     title: `About ${placeName}`,
     clearLabel: targetIsPoint ? `Take “${placeTag}” off: the message is about the whole video` : newEditInstead!,
     onClear: takeOffTarget,
-  } : undefined;
+  } : undefined);
   const saveLabel = rewording ? "Save the new words" : sendLabel;
   function changeText(text: string) {
     dismissFirstEditHint();
@@ -699,7 +730,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
           <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills}
-            placeholder={rewording ? "What should it ask instead?" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (stopped ? "What should change at this frame?" : placeTag ? "What should change here?" : "What should change?") : replying ? "Write a follow-up…" : NEW_EDIT_HINT}
+            placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (stopped ? "What should change at this frame?" : placeTag ? "What should change here?" : "What should change?") : replying ? "Write a follow-up…" : NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While a message sends or is written down the spinner says why. */}
           <MicButton onResult={(r) => void onVoice(r)} onStart={() => {
@@ -708,12 +739,12 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
             rangeTakenOff.current = undefined;
             voiceReword.current = rewording ? rewordSession : undefined;
             if (!voiceReword.current) voiceAnchor.current = captureTarget();
-          }} onRecording={setRecording} onError={setError} followHold review disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label="Talk to Scarlet" />
+          }} onRecording={setRecording} onError={setError} followHold review disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
           {(busy || speech.busy) && <Spinner className="size-3.5 shrink-0" />}
           {/* Shown once there's something to send (Enter sends too). Stopping an edit is on its card, where its progress is. */}
           {value.trim() && !onlyTime && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
             disabled={busy || speech.busy || (!rewording && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void submitText()}>
-            <Icon name={rewording ? "check" : "arrow"} size={15} />
+            <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
           </button>}
         </div>
       </div>
