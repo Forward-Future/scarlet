@@ -153,7 +153,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const drag = useRef<{
     id: number; start: number; span: number; lifetime: AbortController; finish?: () => void;
     time?: number; x: number; x0: number; y0: number; paint?: number;
-    fine?: { x: number; frame: number };
+    fine?: { x: number; frame: number; anchorAt: number };
     /** A dotted cut pressed on Before: a click opens it, a drag promotes to a normal scrub. */
     gap?: TimelineGap;
   } | null>(null);
@@ -397,12 +397,17 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       : gesture.start + gesture.span * Math.max(0, Math.min(1, (x - rect.left) / rect.width));
     if (gesture.fine) {
       // Frame by frame, the far side of an edge is the first or last frame, and steps carry on from there.
-      if (past) gesture.fine = { x: gesture.x, frame: past === "start" ? firstFrame : lastFrame };
+      if (past) {
+        const edgeFrame = past === "start" ? firstFrame : lastFrame;
+        const edgeAt = Math.max(0, Math.min(100, (edgeFrame / fps - gesture.start) / gesture.span * 100));
+        gesture.fine = { x: gesture.x, frame: edgeFrame, anchorAt: edgeAt };
+      }
       const delta = Math.round((gesture.x - gesture.fine.x) / LOUPE_PX_PER_FRAME);
       const frame = Math.max(firstFrame, Math.min(lastFrame, gesture.fine.frame + delta));
       time = frame / fps;
       const at = Math.max(0, Math.min(100, (time - gesture.start) / gesture.span * 100));
-      setLens(previous => previous?.frame === frame && previous.at === at ? previous : { frame, at });
+      const anchorAt = gesture.fine.anchorAt;
+      setLens(previous => previous?.frame === frame && previous.at === at && previous.anchorAt === anchorAt ? previous : { frame, at, anchorAt });
     }
     if (time === gesture.time) return;
     gesture.time = time;
@@ -443,10 +448,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const edges = useMemo(() => rangeEdges(highlight?.band, gaps, marks), [highlight?.band, gaps, marks]);
   // The close-up's strip loads a run of frames per request from the same cache as the filmstrip.
   const sheet = useMemo(() => previewStrip ? { fps: previewStrip.fps, url: (frames: number[]) => stripUrl(previewStrip, frames) } : undefined, [previewStrip]);
-  const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, range, onRange: onRange ?? noRange, onSeek,
+  const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
     onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
-    frameAt, sheet, pictureAspect, onSeek, onScrubStart, beforeGesture: stopZoom });
+    frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
   const liveBandLabel = cutTrim.liveBand && cutAdjust?.bandPrefix
     ? cutTrim.liveBand.end - cutTrim.liveBand.start <= 0.5 / fps ? (cutAdjust.removeLabel ?? "Put back") : `${cutAdjust.bandPrefix} · ${lengthLabel(cutTrim.liveBand.end - cutTrim.liveBand.start)}`
@@ -544,7 +549,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         }
         if (!gesture.fine && gesture.y0 - e.clientY >= 24 && gesture.time !== undefined && fps > 0 && Number.isFinite(fps)) {
           // Enter at the last coarse position. Movement from here is relative, independent of the timeline zoom.
-          gesture.fine = { x: e.clientX, frame: Math.round(gesture.time * fps) };
+          const anchorAt = Math.max(0, Math.min(100, (gesture.time - gesture.start) / gesture.span * 100));
+          gesture.fine = { x: e.clientX, frame: Math.round(gesture.time * fps), anchorAt };
         }
         gesture.x = e.clientX;
         gesture.paint ??= requestAnimationFrame(seek);
@@ -597,8 +603,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       {marking.layer}
       {waveZoomActive && waveform && waveLens && <WaveformZoomLens waveform={waveform} time={waveLens.time} at={waveLens.at}
         span={span} start={start} end={end} width={width} fps={fps} />}
-      {lens && <FloatingScrubLoupe lens={lens} last={lastFrame} fps={fps}
-        frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} />}
+      {lens && <FloatingScrubLoupe lens={lens} first={firstFrame} last={lastFrame} fps={fps} edges={edges}
+        frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} containerWidth={width} />}
     </TimelineSlider>
   </ScrubPreview>
   </div>

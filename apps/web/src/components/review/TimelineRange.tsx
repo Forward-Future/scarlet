@@ -25,9 +25,16 @@ const PRECISE_SLOP_PX = 2;
 /** The close-up's strip: one picture a frame, about this many in view, the plainest this wide (workspace.css --loupe-picture). */
 export const LOUPE_PICTURES = 7;
 const LOUPE_PICTURE_PX = 88;
+/** Cap the centre magnified picture's height so vertical/portrait videos don't swallow the player. */
+const MAX_LOUPE_HEIGHT_PX = 160;
 /** How much wider than the plainest picture each one is, by its distance from the held frame: the held one biggest, its neighbours stepping down. */
 const LOUPE_SCALES = [2.4, 1.45, 1.15, 1];
-const loupeWidth = (distance: number) => LOUPE_PICTURE_PX * (LOUPE_SCALES[Math.min(LOUPE_SCALES.length - 1, Math.abs(distance))] ?? 1);
+const loupePictureBase = (pictureAspect: number, containerWidth?: number) => {
+  const fitWidth = containerWidth && containerWidth > 0 ? Math.max(48, (containerWidth - 18) / 8) : LOUPE_PICTURE_PX;
+  const fitAspect = MAX_LOUPE_HEIGHT_PX * pictureAspect / LOUPE_SCALES[0]!;
+  return Math.min(LOUPE_PICTURE_PX, fitWidth, fitAspect);
+};
+const loupeWidth = (distance: number, base = LOUPE_PICTURE_PX) => base * (LOUPE_SCALES[Math.min(LOUPE_SCALES.length - 1, Math.abs(distance))] ?? 1);
 /** Pictures drawn past each side of the strip, so a step slides the next one in instead of popping it. */
 const LOUPE_SPARE = 2;
 /** The strip's pictures come in sheets of this many frames in a row, one request a sheet. */
@@ -104,6 +111,7 @@ interface RangeSelect {
   /** One picture of each of these frames in a row, at `fps`: the close-up loads its strip a sheet at a time with it. */
   sheet?: LoupeSheet;
   pictureAspect?: number;
+  containerWidth?: number;
   range?: TimeRange;
   /** `byKey` when a focused handle's ← or → moved it: the handle keeps the keys for the next step. */
   onRange(range: TimeRange | undefined, byKey?: boolean): void;
@@ -144,7 +152,7 @@ export function LoupePicture({ frame, last, fps, frameAt, sheet, foreground }: {
  * still on the ruler opens the same close-up, to draw a range by frames from there, and so does a drag that stops and
  * holds still: the end it was moving carries on by frames. A click on the ruler moves the playhead and keeps the range.
  */
-export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, range, onRange, onSeek, onScrubStart, onPress, onShiftPress, beforeGesture }: RangeSelect) {
+export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onShiftPress, beforeGesture }: RangeSelect) {
   const [live, setLive] = useState<{ range: TimeRange; moving: "start" | "end"; at: number; snapped: boolean; precise?: number }>();
   const [menu, setMenu] = useState<{ x: number; y: number }>();
   const gesture = useRef<Gesture>(undefined);
@@ -351,8 +359,10 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
         <DimMs text={preciseRange(live.range.start, live.range.end)} /> · {lengthLabel(live.range.end - live.range.start)}</span>}
       {!live && <RangePill mid={(left + right) / 2} range={shown} lit={lit} onClear={() => onRange(undefined)} onContextMenu={onContextMenu} />}
       {handle("start")}{handle("end")}
-      {live?.precise !== undefined && edgeTime !== undefined && <RangeLoupe time={edgeTime} at={live.precise} fps={fps} last={lastFrameBefore(end, fps)}
-        inside={live.moving === "end" ? "before" : "after"} snapped={live.snapped} edges={edges} frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} />}
+      {live?.precise !== undefined && edgeTime !== undefined && <RangeLoupe time={edgeTime} at={live.precise} fps={fps}
+        first={Math.min(lastFrameBefore(end, fps), Math.max(0, Math.ceil(start * fps - 1e-6)))} last={lastFrameBefore(end, fps)}
+        inside={live.moving === "end" ? "before" : "after"} snapped={live.snapped} edges={edges} frameAt={frameAt} sheet={sheet}
+        pictureAspect={pictureAspect} containerWidth={containerWidth} />}
       {menu && !live && range && <RangeMenu at={menu} onClear={() => { setMenu(undefined); onRange(undefined); }} onClose={() => setMenu(undefined)} />}
     </>;
   }
@@ -456,44 +466,55 @@ function RangeMenu({ at, onClear, onClose }: { at: { x: number; y: number }; onC
 }
 
 /**
- * The close-up over a held end, as precise seeking shows it: a strip of the video's pictures, one a frame, slides under a
- * line that stays still in its middle, so the picture under the line is the frame the end is on. The close-up stays where
- * it opened. A tick under each picture marks its frame, a taller one each whole second with its time, and a red one the
- * edge of a cut or an edit. The side of the line inside the range is shaded.
+ * The magnified frame-by-frame close-up shared by timeline drag-up scrubbing and range/edge adjustment: a strip of the
+ * video's pictures, one a frame, slides under a line that stays still in its middle, so the magnified picture under the
+ * line is the current frame and its neighbours step down on each side. A tick under each picture marks its frame, a
+ * taller one each whole second with its time, and a red one the edge of a cut or an edit. When `inside` is set (for a
+ * range or cut edge), that side of the tick band is shaded.
  */
-export function RangeLoupe({ time, at, fps, last, inside, snapped, edges, frameAt, sheet, pictureAspect }: { time: number; at: number; fps: number; last: number;
-  inside: "before" | "after"; snapped: boolean; edges: readonly number[]; frameAt?(time: number, exact?: boolean): string | undefined;
-  sheet?: LoupeSheet; pictureAspect: number }) {
-  const frame = Math.round(time * fps);
+export function RangeLoupe({
+  time, at, fps, frame = Math.round(time * fps), first = 0, last, inside, snapped = false, edges = [],
+  frameAt, sheet, pictureAspect, containerWidth, hint = "Drag to move a frame at a time · let go to set",
+  className, role = "status", ariaHidden,
+}: {
+  time: number; frame?: number; at: number; fps: number; first?: number; last: number;
+  inside?: "before" | "after"; snapped?: boolean; edges?: readonly number[];
+  frameAt?(time: number, exact?: boolean): string | undefined;
+  sheet?: LoupeSheet; pictureAspect: number; containerWidth?: number;
+  hint?: string; className?: string; role?: string; ariaHidden?: boolean;
+}) {
   const reach = (LOUPE_PICTURES - 1) / 2 + LOUPE_SPARE;
+  const picturePx = loupePictureBase(pictureAspect, containerWidth);
   // Each picture's left edge from the middle line: the held one is centred on it and the rest step outwards. Pictures are
   // keyed by frame, so a step slides and resizes them into their new places and each picture loads once.
   const offset = (distance: number) => {
-    let x = -loupeWidth(0) / 2;
-    for (let d = 0; d < distance; d++) x += loupeWidth(d);
-    for (let d = 0; d > distance; d--) x -= loupeWidth(d - 1);
+    let x = -loupeWidth(0, picturePx) / 2;
+    for (let d = 0; d < distance; d++) x += loupeWidth(d, picturePx);
+    for (let d = 0; d > distance; d--) x -= loupeWidth(d - 1, picturePx);
     return x;
   };
-  const heldHeight = loupeWidth(0) / pictureAspect;
+  const heldWidth = loupeWidth(0, picturePx);
+  const heldHeight = heldWidth / pictureAspect;
   const pictures = [];
-  for (let f = Math.max(0, frame - reach); f <= Math.min(last, frame + reach); f++) {
+  for (let f = Math.max(first, frame - reach); f <= Math.min(last, frame + reach); f++) {
     const edge = snapTime(f / fps, edges, .5 / fps) !== undefined;
     const second = f % Math.round(fps) === 0;
-    const width = loupeWidth(f - frame), height = width / pictureAspect;
+    const width = loupeWidth(f - frame, picturePx), height = width / pictureAspect;
     pictures.push(<span key={f} className={`timeline-range-loupe-picture${f === frame ? " is-now" : ""}`} data-frame={f}
       style={{ left: offset(f - frame), width, height, top: heldHeight - height }}>
-      <span className="timeline-range-loupe-still"><LoupePicture frame={f} last={last} fps={fps} frameAt={frameAt} sheet={sheet} /></span>
+      <span className="timeline-range-loupe-still"><LoupePicture foreground={f === frame} frame={f} last={last} fps={fps} frameAt={frameAt} sheet={sheet} /></span>
       <i className={`timeline-range-loupe-tick${second ? " is-second" : ""}${edge ? " is-edge" : ""}`} />
       {second && <small>{playbackClock(f / fps).replace(/\.\d+$/, "")}</small>}
     </span>);
   }
-  return <span className="timeline-range-loupe" role="status" data-inside={inside}
-    style={{ left: `clamp(var(--loupe-half), ${at}%, calc(100% - var(--loupe-half)))` } as CSSProperties}>
+  return <span className={className ? `timeline-range-loupe ${className}` : "timeline-range-loupe"} data-frame={frame}
+    role={role} aria-hidden={ariaHidden || undefined} data-inside={inside}
+    style={{ "--loupe-picture": `${picturePx}px`, left: `clamp(var(--loupe-half), ${at}%, calc(100% - var(--loupe-half)))` } as CSSProperties}>
     <span className="timeline-range-loupe-head"><b><DimMs text={playbackClock(time)} /></b>{snapped && <small>On an edit’s edge</small>}</span>
-    <span className="timeline-range-loupe-row" style={{ "--picture-height": `${heldHeight}px`, "--held-picture": `${loupeWidth(0)}px` } as CSSProperties}>
+    <span className="timeline-range-loupe-row" style={{ "--picture-height": `${heldHeight}px`, "--held-picture": `${heldWidth}px` } as CSSProperties}>
       <span className="timeline-range-loupe-film">{pictures}</span>
       <i className="timeline-range-loupe-now" />
     </span>
-    <span className="timeline-range-loupe-hint">Drag to move a frame at a time · let go to set</span>
+    {hint && <span className="timeline-range-loupe-hint">{hint}</span>}
   </span>;
 }
