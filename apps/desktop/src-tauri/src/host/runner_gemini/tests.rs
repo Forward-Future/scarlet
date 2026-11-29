@@ -3,6 +3,7 @@ use super::acp_parse::{absolute_path, names_path, SCARLET_TOOLS};
 use crate::host::runner::testing::sample_mcp;
 
 /// A task folder inside the test's temporary folder, so the run's own Gemini folder beside it goes with it.
+#[cfg(unix)]
 fn task_dir(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let task = dir.path().join("task");
     std::fs::create_dir_all(&task).unwrap();
