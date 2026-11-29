@@ -270,24 +270,30 @@ export function applyLayerMotions(
       continue;
     }
 
+    // With no footage under it (`hardCut`), the arriving picture has nothing to fade over: only the overlay plays.
     if (m.type === "light") {
-      if (m.role === "in") animateAlpha(m, cubic(progress(m, "T")));
+      if (m.role === "in" && !m.hardCut) animateAlpha(m, cubic(progress(m, "T")));
       continue;
     }
 
     if (m.type === "burn") {
-      if (m.role === "in") animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
+      if (m.role === "in" && !m.hardCut) animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
       continue;
     }
 
     if (m.type === "pack") {
-      if (m.role === "in") {
+      if (m.role === "in" && !m.hardCut) {
         const lumaMask = m.packMode === "luma" ? lumaMaskFor?.(m) : undefined;
         if (lumaMask) {
           const base = nextLabel("tpl");
+          const sized = nextLabel("tps");
+          const under = nextLabel("tpu");
           const out = nextLabel("tpa");
           lines.push(`${cur}format=yuva444p${base}`);
-          lines.push(`${base}${lumaMask}alphamerge=${activeWindow(m)}${out}`);
+          // The matte is made at the frame's size and the layer is the size its clip shows it: a clip shown smaller
+          // or punched in takes the matte across its own picture. Two sizes would stop the render.
+          lines.push(`${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`);
+          lines.push(`${under}${sized}alphamerge=${activeWindow(m)}${out}`);
           cur = out;
         } else if (m.packMode === "alpha") {
           // Cut hidden cleanly behind opaque midpoint of transparent swipe.

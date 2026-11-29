@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
 import type { TransitionPack } from "@scarlet/shared";
 import { api, errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
+import { useFileDropTarget } from "../../lib/uiHooks";
 import { useProjectStore } from "../../stores/project";
 import { insertInDraft, useUiStore } from "../../stores/ui";
 import { interactiveFrameUrl } from "./thumbs";
-import { Icon } from "../ui/primitives";
+import { ConfirmDialog, Icon } from "../ui/primitives";
 
 type Filter = "all" | TransitionCategory | "packs";
 
@@ -30,9 +31,19 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const [packs, setPacks] = useState<TransitionPack[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
-  const panel = useRef<HTMLDivElement>(null);
+  // The pack the editor pressed × on, until they say whether it goes: every project shares it.
+  const [removing, setRemoving] = useState<TransitionPack>();
+  const asking = useRef(false);
+  asking.current = !!removing;
+  // The desktop app hands a dropped file to the drop zone under the pointer, by its path: the panel is one, so a
+  // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
+  const { over: dragging, dropProps } = useFileDropTarget(
+    paths => void importFiles(paths.map(path => ({ path }))),
+    files => void importFiles(files),
+    { ignoreChildLeave: true },
+  );
+  const panel = dropProps.ref;
   const fileInput = useRef<HTMLInputElement>(null);
 
   const close = useRef(onClose);
@@ -53,10 +64,12 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     panel.current?.focus();
     const press = (e: PointerEvent) => {
       const at = e.target as Element | null;
-      if (!panel.current?.contains(at)) close.current();
+      // The question about removing a pack is the panel's own: a press in it, or on its backdrop, leaves the panel open.
+      if (!panel.current?.contains(at) && !at?.closest("dialog")) close.current();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || isComposing(e)) return;
+      // Esc closes that question first, and the dialog sees to it.
+      if (e.key !== "Escape" || isComposing(e) || asking.current) return;
       e.preventDefault();
       e.stopPropagation();
       close.current();
@@ -126,7 +139,8 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
     onClose();
   }
 
-  async function importFiles(files: FileList | File[]) {
+  /** A file the editor picked or dropped: its bytes, or in the desktop app where it is on disk. */
+  async function importFiles(files: FileList | (File | { path: string })[]) {
     const list = [...files];
     if (!list.length) return;
     setImporting(true);
@@ -148,30 +162,8 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
 
   async function removePack(pack: TransitionPack) {
     setError("");
-    try {
-      await api.deleteTransitionPack(pack.id);
-      setPacks(prev => prev.filter(p => p.id !== pack.id));
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
-  function onDragOver(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!dragging) setDragging(true);
-  }
-
-  function onDragLeave(e: DragEvent<HTMLDivElement>) {
-    e.stopPropagation();
-    if (!panel.current?.contains(e.relatedTarget as Node | null)) setDragging(false);
-  }
-
-  function onDrop(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(false);
-    if (e.dataTransfer.files?.length) void importFiles(e.dataTransfer.files);
+    await api.deleteTransitionPack(pack.id);
+    setPacks(prev => prev.filter(p => p.id !== pack.id));
   }
 
   const builtins = useMemo(() => {
@@ -192,15 +184,12 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
 
   return (
     <div
-      ref={panel}
       className={`learn-panel tx-panel${dragging ? " is-dropping" : ""}`}
       role="dialog"
       aria-label="Transitions"
       tabIndex={-1}
       data-shortcut-overlay
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      {...dropProps}
     >
       <div className="tx-head">
         <h2 className="learn-title tx-title">Transitions</h2>
@@ -261,7 +250,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
                   key={pack.id}
                   pack={pack}
                   onPick={() => pickTransition(pack.name, true)}
-                  onDelete={() => void removePack(pack)}
+                  onDelete={() => setRemoving(pack)}
                 />
               ))}
             </div>
@@ -301,6 +290,15 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       </div>
 
       <p className="tx-foot">Hover to preview · Click to use in chat</p>
+      <ConfirmDialog
+        open={!!removing}
+        onClose={() => setRemoving(undefined)}
+        onConfirm={() => removePack(removing!)}
+        title={`Delete “${removing?.name ?? ""}”?`}
+        body="Every project shares this transition. A join that uses it plays without it from then on."
+        confirmLabel="Delete"
+        danger
+      />
     </div>
   );
 }

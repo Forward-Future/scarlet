@@ -278,6 +278,24 @@ describe("transitions", () => {
     expect(burnMid[midIdx]!).toBeGreaterThan(150);
   });
 
+  it("leaves both pictures whole under a light leak, film burn or pack on a join with no footage to spare", async () => {
+    // Red runs to the last frame of its file and blue starts on the first of its own: nothing to lay under a fade.
+    const tight = (transition: Transition) => edit([
+      makeMediaClip("red", 2, 4, 0, { id: "red-clip" }),
+      makeMediaClip("blue", 0, 2, 2, { id: "blue-clip", transitionIn: transition }),
+    ]);
+    // A corner the glow hardly reaches: blue's own level there, on its first frame and a few on.
+    const corner = (frame: Buffer) => frame[(62 * 64 + 1) * 3 + 2]!;
+    for (const transition of [{ type: "light", duration: 1, direction: "left" }, { type: "burn", duration: 1, direction: "left" },
+      { type: "pack", duration: 1, direction: "left", packId: "missing", packMode: "screen" }] as Transition[]) {
+      const timeline = tight(transition);
+      expect(planTransitions(timeline, new Map(project.media.map(m => [m.id, m])), 30).joins[0]).toMatchObject({ start: 1.5, end: 2.5 });
+      for (const t of [2, 2.1]) expect(corner(await frameAt(timeline, t)), `${transition.type} at ${t}`).toBeGreaterThan(200);
+      // Red is whole up to the join too.
+      expect(at(await frameAt(timeline, 1.9), 1, 62), transition.type).toMatch(/r|\?/);
+    }
+  });
+
   it("keeps the incoming picture's own transparency through its transition, with no jump when it ends", async () => {
     // Blue comes in half see-through. As its transition ends at 2.5 s it is half there, as it is just after.
     const blue = (frame: Buffer) => frame[(32 * 64 + 32) * 3 + 2]!;
@@ -442,5 +460,16 @@ describe("transitions", () => {
       { transitionPacks },
     ))[0]!;
     expect([at(lumaWithPack, 8), at(lumaWithPack, 56)]).toEqual(["b", "r"]);
+
+    // A clip shown at half size takes the matte at its own size: the left half of the small picture is blue, the
+    // right half red, and the frame round it stays black.
+    const shown = (scale: number) => ({ x: 0, y: 0, scale, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 });
+    const small = edit([
+      makeMediaClip("red", 1, 3, 0, { id: "red-clip", transform: shown(0.5) }),
+      makeMediaClip("blue", 1, 3, 2, { id: "blue-clip", transform: shown(0.5),
+        transitionIn: { type: "pack", duration: 1, direction: "left", packId: "txp_luma", packName: "Matte", packMode: "luma" } }),
+    ]);
+    const smallMatte = (await pictures(small, { start: 2, end: 2 + 1 / 30 }, { transitionPacks }))[0]!;
+    expect([at(smallMatte, 4), at(smallMatte, 22), at(smallMatte, 42), at(smallMatte, 60)]).toEqual([".", "b", "r", "."]);
   });
 });
