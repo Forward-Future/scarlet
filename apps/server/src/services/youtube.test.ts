@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Project, Timeline, Transcript } from "@scarlet/timeline";
 import type { WsEvent, YouTubeChaptersResponse, YouTubeConnectionStatus, YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -592,6 +592,122 @@ describe("YouTube Publishing Kit & Direct Connect", () => {
     expect(res.json).not.toHaveProperty("titleOptions");
     expect(res.json).not.toHaveProperty("tags");
     expect(res.json).not.toHaveProperty("thumbnails");
+  });
+
+  it("reads linked trs_ transcripts from SQLite for active timeline media and skips reads on explicit chapter markers", async () => {
+    const { scarlet, api } = makeApp();
+    const project = (await api<{ project: Project }>("POST", "/projects", {
+      name: "Transcript Chapters Regression",
+      settings: { width: 1280, height: 720, fps: 30, aspect: "16:9", sampleRate: 48000, audioChannels: 2 },
+    })).json.project;
+    const mediaId = "med_talk";
+    const transcriptId = "trs_talk";
+
+    scarlet.ctx.repos.projects.putMedia(project.id, {
+      id: mediaId, kind: "video", name: "talk.mp4", path: "talk.mp4", duration: 90, hasAudio: true, transcriptId,
+    }, "ready");
+    scarlet.ctx.repos.projects.putMedia(project.id, {
+      id: "med_unused", kind: "video", name: "unused.mp4", path: "unused.mp4", duration: 60, hasAudio: true, transcriptId: "trs_unused",
+    }, "ready");
+
+    scarlet.ctx.repos.transcripts.put({
+      id: transcriptId, projectId: project.id, mediaId, language: "en", provider: "whispercpp", createdAt: "2026-11-28T00:00:00.000Z",
+      segments: [
+        { id: "s0", start: 0, end: 1.8, text: "False start cut out.", words: [{ text: "False", start: 0.2, end: 0.6 }, { text: "start.", start: 0.8, end: 1.5 }] },
+        {
+          id: "s1", start: 2.5, end: 10, text: "Welcome to Scarlet video editing.",
+          words: [
+            { text: "Welcome", start: 2.5, end: 3.1 }, { text: "to", start: 3.1, end: 3.3 },
+            { text: "Scarlet", start: 3.3, end: 3.9 }, { text: "video", start: 3.9, end: 4.4 }, { text: "editing.", start: 4.4, end: 5.0 },
+          ],
+        },
+        { id: "s2", start: 18, end: 28, text: "Deleted middle tangent that must never appear.", words: [{ text: "Deleted", start: 18, end: 19 }, { text: "tangent.", start: 19, end: 20 }] },
+        {
+          id: "s3", start: 35, end: 45, text: "Automatic dialogue cleanup demo.",
+          words: [
+            { text: "Automatic", start: 35, end: 36 }, { text: "dialogue", start: 36, end: 37 },
+            { text: "cleanup", start: 37, end: 38 }, { text: "demo.", start: 38, end: 39 },
+          ],
+        },
+        {
+          id: "s4", start: 64, end: 72, text: "Exporting straight to YouTube Studio.",
+          words: [
+            { text: "Exporting", start: 64, end: 65 }, { text: "straight", start: 65, end: 66 },
+            { text: "to", start: 66, end: 66.5 }, { text: "YouTube", start: 66.5, end: 67.5 }, { text: "Studio.", start: 67.5, end: 68.5 },
+          ],
+        },
+      ],
+    });
+    // Newer unlinked transcript for med_talk: omitting media.transcriptId would select this and fail.
+    scarlet.ctx.repos.transcripts.put({
+      id: "trs_newer", projectId: project.id, mediaId, language: "en", provider: "whispercpp", createdAt: "2026-11-28T01:00:00.000Z",
+      segments: [
+        { id: "n1", start: 2.5, end: 10, text: "Newer unlinked transcript words opening.", words: [] },
+        { id: "n2", start: 35, end: 45, text: "Newer unlinked transcript words middle.", words: [] },
+        { id: "n3", start: 64, end: 72, text: "Newer unlinked transcript words ending.", words: [] },
+      ],
+    });
+    scarlet.ctx.repos.transcripts.put({
+      id: "trs_unused", projectId: project.id, mediaId: "med_unused", language: "en", provider: "whispercpp", createdAt: "2026-11-28T00:00:00.000Z",
+      segments: [{ id: "u1", start: 0, end: 5, text: "Unused bin media transcript.", words: [] }],
+    });
+
+    const base = (await api<{ timeline: Timeline }>("GET", `/projects/${project.id}/timeline`)).json.timeline;
+    const vTrack = base.tracks.find(t => t.kind === "video")!;
+    const aTrack = base.tracks.find(t => t.kind === "audio")!;
+    const clipBase = { kind: "media" as const, mediaId, opacity: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true };
+
+    const chg = await api<{ change: { toVersion: string } }>("POST", `/projects/${project.id}/changes`, {
+      fromVersion: base.version,
+      description: "Assemble edited cut without manual chapter markers",
+      skipRender: true,
+      autoApprove: true,
+      ops: [
+        { op: "addClip", trackId: vTrack.id, clip: { ...clipBase, id: "v1", timelineIn: 0, sourceIn: 2, sourceOut: 14, speed: 1, volume: 0 } },
+        { op: "addClip", trackId: vTrack.id, clip: { ...clipBase, id: "v2", timelineIn: 12, sourceIn: 34, sourceOut: 54, speed: 1, volume: 0 } },
+        { op: "addClip", trackId: vTrack.id, clip: { ...clipBase, id: "v3", timelineIn: 32, sourceIn: 60, sourceOut: 84, speed: 2, volume: 0 } },
+        { op: "addClip", trackId: aTrack.id, clip: { ...clipBase, id: "a1", timelineIn: 0, sourceIn: 2, sourceOut: 14, speed: 1, volume: 1 } },
+        { op: "addClip", trackId: aTrack.id, clip: { ...clipBase, id: "a2", timelineIn: 12, sourceIn: 34, sourceOut: 54, speed: 1, volume: 1 } },
+        { op: "addClip", trackId: aTrack.id, clip: { ...clipBase, id: "a3", timelineIn: 32, sourceIn: 60, sourceOut: 84, speed: 2, volume: 1 } },
+      ],
+    });
+    expect(chg.status).toBe(201);
+
+    const getTranscript = vi.spyOn(scarlet.ctx.repos.transcripts, "get");
+    const res = await api<YouTubeChaptersResponse>("GET", `/projects/${project.id}/youtube/chapters`);
+    expect(res.status).toBe(200);
+    expect(res.json.duration).toBe(44);
+    expect(res.json.chapters).toEqual([
+      { time: 0, timestamp: "0:00", title: "Welcome to Scarlet video editing" },
+      { time: 13, timestamp: "0:13", title: "Automatic dialogue cleanup demo" },
+      { time: 34, timestamp: "0:34", title: "Exporting straight to YouTube Studio" },
+    ]);
+    expect(res.json.chaptersText).toBe(
+      "0:00 Welcome to Scarlet video editing\n0:13 Automatic dialogue cleanup demo\n0:34 Exporting straight to YouTube Studio",
+    );
+    expect(getTranscript.mock.calls).toEqual([[transcriptId]]);
+
+    // Explicit chapter markers should return immediately without loading any transcripts.
+    const markChg = await api("POST", `/projects/${project.id}/changes`, {
+      fromVersion: chg.json.change.toVersion,
+      description: "Add explicit chapter markers",
+      skipRender: true,
+      autoApprove: true,
+      ops: [
+        { op: "addMarker", marker: { id: "m_ch1", time: 0, kind: "chapter", text: "Opening", resolved: false } },
+        { op: "addMarker", marker: { id: "m_ch2", time: 20, kind: "chapter", text: "Live Demo", resolved: false } },
+      ],
+    });
+    expect(markChg.status).toBe(201);
+
+    getTranscript.mockClear();
+    const markedRes = await api<YouTubeChaptersResponse>("GET", `/projects/${project.id}/youtube/chapters`);
+    expect(markedRes.status).toBe(200);
+    expect(markedRes.json.chapters).toEqual([
+      { time: 0, timestamp: "0:00", title: "Opening" },
+      { time: 20, timestamp: "0:20", title: "Live Demo" },
+    ]);
+    expect(getTranscript).not.toHaveBeenCalled();
   });
 
   // -------------------------------------------------------------------------

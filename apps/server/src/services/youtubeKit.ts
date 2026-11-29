@@ -12,12 +12,14 @@ import {
 import {
   clipDuration,
   timelineDuration,
+  type Marker,
   type MediaClip,
   type Project,
   type Timeline,
   type Transcript,
 } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { linkedTranscript } from "./transcriptReader.js";
 
 export interface FinalTimelineWord {
   mediaId: string;
@@ -41,6 +43,20 @@ export function formatYouTubeTimestamp(seconds: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function eligibleSpeechClips(timeline: Timeline): { audio: MediaClip[]; video: MediaClip[] } {
+  const audio: MediaClip[] = [];
+  const video: MediaClip[] = [];
+  for (const track of timeline.tracks) {
+    if (track.kind === "caption" || track.muted || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || !clip.enabled) continue;
+      if (track.kind === "audio" && clip.volume > 0) audio.push(clip);
+      else if (track.kind === "video") video.push(clip);
+    }
+  }
+  return { audio, video };
+}
+
 /**
  * Collect spoken words played by `timeline` in playback order, mapped strictly onto the
  * final edited timeline clock (skipping cut footage and respecting clip trims & speed).
@@ -50,17 +66,9 @@ export function collectFinalTimelineWords(
   transcripts: Map<string, Transcript>,
 ): FinalTimelineWord[] {
   if (!transcripts.size) return [];
-  const audioClips: MediaClip[] = [];
-  const videoClips: MediaClip[] = [];
-  for (const track of timeline.tracks) {
-    if (track.kind === "caption" || track.muted || track.hidden) continue;
-    for (const clip of track.clips) {
-      if (clip.kind !== "media" || !clip.enabled || !transcripts.has(clip.mediaId)) continue;
-      if (track.kind === "audio" && clip.volume > 0) audioClips.push(clip);
-      else if (track.kind === "video") videoClips.push(clip);
-    }
-  }
-  const sourceClips = audioClips.length ? audioClips : videoClips;
+  const { audio, video } = eligibleSpeechClips(timeline);
+  const audioClips = audio.filter(c => transcripts.has(c.mediaId));
+  const sourceClips = audioClips.length ? audioClips : video.filter(c => transcripts.has(c.mediaId));
   sourceClips.sort((a, b) => a.timelineIn - b.timelineIn);
 
   const out: FinalTimelineWord[] = [];
@@ -207,6 +215,10 @@ export function normalizeYouTubeChapters(
   }));
 }
 
+function isChapterMarker(marker: Marker, duration: number): boolean {
+  return marker.kind === "chapter" && marker.text.trim().length > 0 && marker.time >= 0 && marker.time <= duration + 1e-3;
+}
+
 /**
  * Build final-cut chapters from explicit `chapter` markers on the timeline (highest priority),
  * or from playback-order edited transcript words, or from video clip switches.
@@ -218,7 +230,7 @@ export function buildFinalCutChapters(
 ): YouTubeChapter[] {
   // 1. Explicit chapter markers on the edited timeline already sit on the final clock.
   const chapterMarkers = timeline.markers
-    .filter(m => m.kind === "chapter" && m.text.trim().length > 0 && m.time >= 0 && m.time <= duration + 1e-3)
+    .filter(m => isChapterMarker(m, duration))
     .sort((a, b) => a.time - b.time);
 
   if (chapterMarkers.length > 0) {
@@ -312,12 +324,20 @@ export function computeYouTubeChapters(
   timeline: Timeline,
 ): YouTubeChaptersResponse {
   const duration = Math.max(0, timelineDuration(timeline));
-  const transcripts = new Map<string, Transcript>();
-  for (const media of project.media) {
-    const tr = ctx.repos.transcripts.get(media.id);
-    if (tr) transcripts.set(media.id, tr);
+  let words: FinalTimelineWord[] = [];
+  if (!timeline.markers.some(m => isChapterMarker(m, duration))) {
+    const { audio, video } = eligibleSpeechClips(timeline);
+    const activeMediaIds = new Set([...audio, ...video].map(c => c.mediaId));
+    if (activeMediaIds.size > 0) {
+      const transcripts = new Map<string, Transcript>();
+      for (const media of project.media) {
+        if (!activeMediaIds.has(media.id)) continue;
+        const tr = linkedTranscript(ctx, project.id, media.id, media.transcriptId);
+        if (tr) transcripts.set(media.id, tr);
+      }
+      words = collectFinalTimelineWords(timeline, transcripts);
+    }
   }
-  const words = collectFinalTimelineWords(timeline, transcripts);
   const chapters = buildFinalCutChapters(timeline, words, duration);
   return {
     version: timeline.version,
