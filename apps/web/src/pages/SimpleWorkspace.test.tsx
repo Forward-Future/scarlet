@@ -110,6 +110,7 @@ afterEach(async () => {
   container.remove();
   useProjectStore.setState(initialStore, true);
   useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
+  for (const job of Object.values(useExports.getState().jobs)) if (job && "cancel" in job) job.cancel();
   useExports.setState({ jobs: {} });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -7521,20 +7522,22 @@ it("says when the chat is dragged near its narrowest, so its header can give its
 
 const openMenu = () => click(container.querySelector('[aria-label="More"]')!);
 const moreButton = () => container.querySelector<HTMLElement>('[aria-label="More"]')!;
+const mediaButton = () => container.querySelector<HTMLButtonElement>('.simple-tools button.simple-media')!;
 /** A row of the menu by its name, whatever status or mark follows the name. */
 const menuRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => i.textContent?.trim().startsWith(name))!;
-/** Open Media or Export from the ⋯ menu. */
-const openMedia = async () => { await openMenu(); await click(menuRow("Media")); };
+/** Open Media from the header icon button, or Export from the ⋯ menu. */
+const openMedia = () => click(mediaButton());
 const openExport = async () => { await openMenu(); await click(menuRow("Export")); };
-/** The thin progress line at the foot of ⋯ while videos cache or export, and how much of it is filled (0–100). */
+/** The thin progress line at the foot of Media or ⋯ while videos cache or export, and how much of it is filled (0–100). */
 const moreLine = () => moreButton().querySelector<HTMLElement>(".progress-line");
+const mediaLine = () => mediaButton().querySelector<HTMLElement>(".progress-line");
 const lineDrawn = (line = moreLine()) => Math.round(parseFloat(line?.querySelector<HTMLElement>("span")?.style.width || "0"));
 /** The header's model selector button. */
 const modelButton = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-model")!;
 /** What hovering the menu's button says. */
 const moreTitle = () => moreButton().querySelector<HTMLElement>(".simple-more")!.title;
 
-it("keeps only Back, the model selector and ⋯ in the chat header, and holds the project name, Media, Export and project tools in ⋯", async () => {
+it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat header, and holds the project name, Export and project tools in ⋯", async () => {
   await show();
   const header = container.querySelector<HTMLElement>(".simple-rail .simple-header")!;
   const back = header.querySelector<HTMLAnchorElement>('a[href="/"]');
@@ -7542,15 +7545,17 @@ it("keeps only Back, the model selector and ⋯ in the chat header, and holds th
   expect(header.querySelector("h1")).toBeNull();
   const tools = header.querySelector(".simple-tools")!;
   expect([...tools.querySelectorAll(":scope > button, :scope > div > button")].map(b => b.getAttribute("aria-label") || b.textContent?.trim()))
-    .toEqual([modelButton().getAttribute("aria-label") || modelButton().textContent?.trim(), "More"]);
-  expect(buttonIn(tools, "Media")).toBeUndefined();
+    .toEqual([modelButton().getAttribute("aria-label") || modelButton().textContent?.trim(), "Media", "More"]);
+  expect(mediaButton().title).toBe("Media");
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
+  expect(mediaButton().getAttribute("aria-description")).toBeNull();
   expect(buttonIn(tools, "Export")).toBeUndefined();
   expect(buttonIn(tools, "History")).toBeUndefined();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
-  expect(menuItems()).toEqual(["Media", "Export", "Learnings", "Transcript", "Project settings", "App settings"]);
+  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Project settings", "App settings"]);
   expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
   await openMenu();
   for (const [open, field] of [[openMedia, "#media-file-types"], [openExport, "#export-range"]] as const) {
@@ -7687,57 +7692,58 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("caches the edit without a ring on the picture or a line on ⋯, which is about the videos", async () => {
+it("caches the edit without a ring on the picture or a line on Media, which is about the videos", async () => {
   const caching = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.42 };
   vi.spyOn(api, "renders").mockResolvedValue({ renders: [caching], fullRenderKeys: data.fullRenderKeys });
   await show();
   await act(async () => {});
   expect(container.querySelector(".simple-cache")).toBeNull();
+  expect(mediaLine()).toBeNull();
   expect(moreLine()).toBeNull();
+  expect(mediaButton().getAttribute("aria-description")).toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
-  expect(menuRow("Media").getAttribute("aria-description")).toBeNull();
   expect(menuItems()).not.toContain("Pause media processing");
 });
 
-it("marks ⋯ and its Media row when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
+it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
   await show();
   await act(async () => {});
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  // A file that couldn't be read is explained only in Media, so ⋯ and its Media row say so.
+  // A file that couldn't be read is explained only in Media, so the Media icon says so.
   const [broken, silent] = data.media.filter(m => m.kind === "video" || m.kind === "audio");
   data = { ...data, media: data.media.map(m => m.id === broken!.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) };
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
-  expect(moreButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken!.name}`);
-  await openMenu();
-  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe(`Couldn’t read ${broken!.name}`);
-  expect(menuRow("Media").getAttribute("aria-description")).toContain(`Couldn’t read ${broken!.name}`);
+  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken!.name}`);
+  expect(mediaButton().title).toBe(`Media · Couldn’t read ${broken!.name}`);
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
   // So is a recording whose transcription stopped before it had a transcript.
   const stopped = { ...data.tasks[0]!, id: "task_transcribe_stopped", kind: "transcribe" as const, agent: "api" as const, state: "failed" as const, interrupted: true,
     error: "Transcription was interrupted.", instruction: `Transcribe ${silent!.name}`, context: { mediaId: silent!.id }, changeIds: [], createdAt: new Date().toISOString() };
   data = { ...data, media: data.media.map(m => m.id === silent!.id ? { ...m, transcriptId: undefined } : m), tasks: [...data.tasks, stopped] };
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(moreButton().getAttribute("aria-description")).toBe("2 files need attention");
-  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 files need attention");
+  expect(mediaButton().getAttribute("aria-description")).toBe("2 files need attention");
+  expect(mediaButton().title).toBe("Media · 2 files need attention");
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
 });
 
-it("marks ⋯ and its Media row when a file failed to import, until Media's list of imports lets it go", async () => {
+it("marks Media when a file failed to import, until Media's list of imports lets it go", async () => {
   vi.spyOn(api, "importMedia").mockRejectedValue(new Error("Scarlet couldn’t read this file."));
   await show();
   await act(async () => { await enqueueImports(PRJ, ["/Users/me/Movies/drone.mov"]); });
-  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
-  expect(moreButton().getAttribute("aria-description")).toBe("Some files need attention");
-  await openMenu();
-  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("Some files need attention");
-  expect(menuRow("Media").getAttribute("aria-description")).toBe("Some files need attention");
+  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  expect(mediaButton().getAttribute("aria-description")).toBe("Some files need attention");
+  expect(mediaButton().title).toBe("Media · Some files need attention");
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
   // Media lists the file with why it failed. Dismissed there, nothing is marked.
-  await click(menuRow("Media"));
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   await vi.waitFor(() => expect(document.querySelector('dialog[open] [aria-label="Dismiss"]')).not.toBeNull());
   expect(document.querySelector("dialog[open]")?.textContent).toContain("Scarlet couldn’t read this file.");
   await click(document.querySelector('dialog[open] [aria-label="Dismiss"]')!);
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(container.querySelector(".simple-banner")).toBeNull();
 });
 
@@ -7818,7 +7824,7 @@ it("keeps the header's model button while no model is ready, and marks it only o
   }
 });
 
-it("shows cache progress on ⋯ and its Media row, and offers Pause from More", async () => {
+it("shows cache progress on Media, leaves ⋯ quiet, and offers Pause from More", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [
     { mediaId: first!.id, state: "caching", progress: 0.3 }, ...rest.map(m => ({ mediaId: m.id, state: "ready" as const })),
@@ -7827,14 +7833,15 @@ it("shows cache progress on ⋯ and its Media row, and offers Pause from More", 
   useProjectStore.setState({ updateProject });
   await show();
   await act(async () => {});
-  // Caching needs nothing from the editor, so nothing gets an amber dot. ⋯ shows a thin progress line and names it on hover.
+  // Caching needs nothing from the editor, so nothing gets an amber dot. Media shows a thin progress line and names it on hover.
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(lineDrawn()).toBe(30);
-  expect(moreLine()!.classList.contains("is-unknown")).toBe(false);
-  expect(moreTitle()).toBe("Caching 30%");
-  expect(moreButton().getAttribute("aria-description")).toBe("Caching 30%");
+  expect(moreLine()).toBeNull();
+  expect(lineDrawn(mediaLine())).toBe(30);
+  expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
+  expect(mediaButton().title).toBe("Media · Caching 30%");
+  expect(mediaButton().getAttribute("aria-description")).toBe("Caching 30%");
   await openMenu();
-  expect(menuRow("Media").querySelector(".menu-value")?.textContent).toBe("Caching 30%");
   // The menu's row says what it pauses: the chat's own Pause, on a request's band, is for editing.
   expect(menuItem("Pause")).toBeUndefined();
   await click(menuItem("Pause media processing"));
@@ -7860,7 +7867,7 @@ it("says in an empty chat that editing can start while the video caches, and sto
   expect(said()).toBe("Describe an edit below, or type / to pick a skill.");
 });
 
-it("draws a line at the foot of ⋯ only while videos cache, and shows its status on hover", async () => {
+it("draws a line at the foot of Media only while videos cache, and shows its status on hover", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   const others = rest.map(m => ({ mediaId: m.id, state: "ready" as const }));
   const caches = vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: first!.id, state: "ready" }, ...others] });
@@ -7873,36 +7880,36 @@ it("draws a line at the foot of ⋯ only while videos cache, and shows its statu
   };
   await show();
   await act(async () => {});
-  // Every video cached: ⋯ is quiet.
-  expect(moreLine()).toBeNull();
-  expect(moreTitle()).toBe("More");
-  expect(moreButton().getAttribute("aria-description")).toBeNull();
+  // Every video cached: Media is quiet.
+  expect(mediaLine()).toBeNull();
+  expect(mediaButton().title).toBe("Media");
+  expect(mediaButton().getAttribute("aria-description")).toBeNull();
   // A cache starts and the engine has no figure yet: a short stretch of the line, which slides.
   await cachesBecome({ state: "caching" });
-  expect(moreLine()!.classList.contains("is-unknown")).toBe(true);
-  expect(lineDrawn()).toBe(0);
-  expect(moreTitle()).toBe("Caching");
+  expect(mediaLine()!.classList.contains("is-unknown")).toBe(true);
+  expect(lineDrawn(mediaLine())).toBe(0);
+  expect(mediaButton().title).toBe("Media · Caching");
   await cachesBecome({ state: "caching", progress: 0.71 });
-  expect(moreLine()!.classList.contains("is-unknown")).toBe(false);
-  expect(lineDrawn()).toBe(71);
-  expect(moreTitle()).toBe("Caching 71%");
-  // A file that needs the editor marks ⋯, puts the warning first, and keeps the caching line.
+  expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
+  expect(lineDrawn(mediaLine())).toBe(71);
+  expect(mediaButton().title).toBe("Media · Caching 71%");
+  // A file that needs the editor marks Media, puts the warning first, and keeps the caching line.
   const broken = rest[0] ?? first!;
   await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
-  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
-  expect(moreLine()).not.toBeNull();
-  expect(moreButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
+  expect(mediaButton().classList.contains("needs-you")).toBe(true);
+  expect(mediaLine()).not.toBeNull();
+  expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
   await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "ready" as const, error: undefined } : m) });
   // Paused, nothing is caching: the line is gone, and nothing under the header says so. The menu's Resume row does.
   await cachesBecome({ state: "uncached", queued: true }, { project: { ...data.project, mediaPaused: true } });
-  expect(moreLine()).toBeNull();
+  expect(mediaLine()).toBeNull();
   expect(container.querySelector(".simple-banner")).toBeNull();
   // Cached: the line goes.
   await cachesBecome({ state: "caching", progress: 0.9 }, { project: { ...data.project, mediaPaused: false } });
-  expect(lineDrawn()).toBe(90);
+  expect(lineDrawn(mediaLine())).toBe(90);
   await cachesBecome({ state: "ready" });
-  expect(moreLine()).toBeNull();
-  expect(moreTitle()).toBe("More");
+  expect(mediaLine()).toBeNull();
+  expect(mediaButton().title).toBe("Media");
 });
 
 it("shows Paused on Media and offers Resume from More while media processing is paused", async () => {
@@ -7916,10 +7923,11 @@ it("shows Paused on Media and offers Resume from More while media processing is 
   // The editor paused it, so nothing under the header says so, and nothing is amber or marked for it.
   expect(container.querySelector(".simple-banner")).toBeNull();
   expect(container.querySelector(".simple-thread")!.textContent).not.toMatch(/paused|Resume/i);
+  expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
+  expect(mediaButton().title).toBe("Media · Paused");
+  expect(mediaButton().getAttribute("aria-description")).toBe("Media processing is paused");
   await openMenu();
-  expect(menuRow("Media").querySelector(".menu-value")?.textContent).toBe("Paused");
-  expect(menuRow("Media").getAttribute("aria-description")).toBe("Media processing is paused");
   expect(menuItem("Resume")).toBeUndefined();
   await click(menuItem("Resume media processing"));
   expect(updateProject).toHaveBeenCalledExactlyOnceWith({ mediaPaused: false }, PRJ);
