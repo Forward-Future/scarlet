@@ -53,6 +53,20 @@ it("lists each queued request with Up next for the first and Queued for the rest
   expect(container.querySelector(".queue-footer")).toBeNull();
 });
 
+it("makes what the first request waits for a press when there is somewhere to go", async () => {
+  const onWaits = vi.fn();
+  await show({ waits: "Answer Scarlet first", onWaits });
+  expect(markers()).toEqual(["Answer Scarlet first", "Queued", "Queued"]);
+  const go = container.querySelector<HTMLButtonElement>("button.queue-next.is-waiting")!;
+  expect(go.title).toBe("Answer Scarlet’s question");
+  await act(async () => go.click());
+  expect(onWaits).toHaveBeenCalledTimes(1);
+  // With nowhere to go, as for the calls of a pass, the words stay words.
+  await show({ waits: "Waits for your calls" });
+  expect(container.querySelector("button.queue-next")).toBeNull();
+  expect(container.querySelector("span.queue-next.is-waiting")?.textContent).toBe("Waits for your calls");
+});
+
 it("says in amber what the first request waits for, and starts it early with the play mark", async () => {
   const onStart = vi.fn();
   await show({ waits: "Waits for your calls", onStart });

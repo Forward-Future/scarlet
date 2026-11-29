@@ -168,6 +168,8 @@
 [data-new-layout] .queue-next { width: auto; margin-left: 4px; color: var(--color-dim); white-space: nowrap; }
 [data-new-layout] .queue-next.is-waiting,
 [data-new-layout] .queue-paused { color: var(--color-warn); }
+[data-new-layout] .queue-waits-go { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+[data-new-layout] .queue-waits-go:hover, [data-new-layout] .queue-waits-go:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 [data-new-layout] .queue-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-right: 0; }
 [data-new-layout] .queue-editing-action { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-weight: 400; color: var(--color-muted); cursor: pointer; }
 [data-new-layout] .queue-remove,

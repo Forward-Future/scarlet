@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- When Scarlet has asked you something, a queued message now says “Answer Scarlet first” (it said “Waits for your answer”), and pressing it takes you to the question. With an edit open the question was hidden, so nothing could be answered and every new message queued behind it.
 - A style guide no longer has separate Graphics, Transitions, Sounds and Color look tabs: its picture sits over one list, grouped into its transitions, sounds and color look. Press a row to play or see it in the picture, and its × to remove it. To add or change one, ask Scarlet in the style's chat or drop a file.
 - A style guide with a long list keeps its picture in view while the list scrolls under it, and has a little search box to find a transition, sound or color look by name.
 - When Scarlet fixes a spot it had asked you to check, it can now take its question back, and it is told about any cut it staged but never checked before it finishes, so fewer leftover items wait in Needs review.

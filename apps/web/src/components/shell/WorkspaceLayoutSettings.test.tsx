@@ -193,6 +193,62 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-rail")).not.toBeNull();
   });
 
+  it("leads from “Answer Scarlet first” under a queued request to Scarlet’s question while the message box is on an open edit", async () => {
+    // An editor was stuck here on 2026-11-29: Scarlet had asked overnight, an edit was open, so the message box talked
+    // to the edit and the question was nowhere in view. Every message they sent queued behind it.
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes }).find(t => t.changes.some(c => c.id === change.id))!.id;
+    const request = { projectId: PRJ, kind: "edit", agent: "claude", createdBy: { type: "human", name: "Editor" }, changeIds: [] };
+    const asking = Task.parse({ ...request, id: "task_asks", instruction: "Fix the music in the intro", state: "waiting_for_user",
+      question: "Keep the upbeat bed or the calm one?", questionChoices: ["Upbeat", "Calm"],
+      createdAt: "2026-11-24T10:00:00.000Z", startedAt: "2026-11-24T10:00:01.000Z" });
+    const queued = Task.parse({ ...request, id: "task_behind", instruction: "Also fix the lighting", state: "queued", createdAt: "2026-11-24T10:02:00.000Z" });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state === "done"), asking, queued], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({ version: project.head!,
+      edits: threadId === ownerThreadId ? [{ changeId: change.id, spot: 0, label: "Cut the false start", range: { start: 0, end: 2 }, previous: [], check: "Check the join." }] : [] }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const question = () => container.querySelector(".composer-ask-text")?.textContent;
+    const waits = () => container.querySelector<HTMLElement>(".queue-next.is-waiting");
+    // With nothing open the question is on the message box.
+    expect(question()).toBe("Keep the upbeat bed or the calm one?");
+    expect(waits()?.textContent).toBe("Answer Scarlet first");
+
+    // An edit opens: the box talks to it, and the question leaves the box.
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!.click());
+    await act(async () => {});
+    expect(container.querySelector(".edit-card")).not.toBeNull();
+    expect(question()).toBeUndefined();
+
+    // The words under the queued request are the way back to it.
+    expect(waits()?.tagName).toBe("BUTTON");
+    expect(waits()?.title).toBe("Answer Scarlet’s question");
+    await act(async () => waits()!.click());
+    expect(question()).toBe("Keep the upbeat bed or the calm one?");
+    expect([...container.querySelectorAll(".composer-ask-choice")].map(b => b.textContent)).toEqual(["Upbeat", "Calm"]);
+    // The edit stays open: only the box moved.
+    expect(container.querySelector(".edit-card")).not.toBeNull();
+  });
+
   it("covers beta pass polish: kept edit lingers in place before smoothly moving to Done, low-risk auto-unfolds, working card shows Stop, paused queue drops Up next, and question names its edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

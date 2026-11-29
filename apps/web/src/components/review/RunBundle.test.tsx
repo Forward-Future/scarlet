@@ -509,8 +509,8 @@ it("says what a request in line again waits for when that is the editor, with th
   act(() => mark(view.host).click());
   expect(startNow).toHaveBeenCalledOnce();
   // Scarlet's question holds it: the words, and no mark, since an answer isn't theirs to waive.
-  view.rerender(<RunBundle task={queued} events={[]} changes={[]} banded held={{ words: "Waits for your answer" }} />);
-  expect(row(view.host)).toEqual(["Waits for your answer", true, false]);
+  view.rerender(<RunBundle task={queued} events={[]} changes={[]} banded held={{ words: "Answer Scarlet first" }} />);
+  expect(row(view.host)).toEqual(["Answer Scarlet first", true, false]);
   view.unmount();
   // With editing paused nothing starts until Resume, whatever else holds the request: it says Paused, and has no mark.
   const paused = render(<RunBundle task={queued} events={[]} changes={[]} paused held={calls} />);
