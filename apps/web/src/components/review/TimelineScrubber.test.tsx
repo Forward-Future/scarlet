@@ -510,3 +510,127 @@ it("keeps the zoom it had when the timeline is built again and the open cut's ba
   await zoomed();
   expect(bandLeft()).toBeCloseTo(54.55, 1);
 });
+
+/** A timed edit open on the timeline with its edge handles, 100 px a second. `duration` stands for the working cut: a new one builds the timeline again. */
+const timedEditOn = (band: { start: number; end: number }, duration: number, cutAdjust: Partial<import("./TimelineScrubber").CutAdjustOptions> & { onCommit(next: { start: number; end: number }): void }, key = "edit-1") =>
+  <TimelineScrubber start={0} duration={duration} playhead={1} fps={30} frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+    highlight={{ key, view: { start: 0, end: 10 }, band, bandLabel: "Text · 2.0 s", tone: "kept" }}
+    cutAdjust={{ bounds: { minStart: 0, maxStart: band.end, minEnd: band.start, maxEnd: 8 }, tone: "edit", bandPrefix: "Text", ...cutAdjust }} />;
+const timedEdit = (...shown: Parameters<typeof timedEditOn>) => act(async () => root.render(timedEditOn(...shown)));
+const edge = (which: "start" | "end") => container.querySelector<HTMLButtonElement>(`[data-cut-handle="${which}"]`)!;
+/** → pressed with the keyboard wherever it is: on the handle when it has the keys, else on the page, where it is the player's. */
+const pressRight = async () => {
+  const key = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+  const target = document.activeElement?.isConnected ? document.activeElement : document.body;
+  await act(async () => { target.dispatchEvent(key); });
+  return key;
+};
+
+it("gives a nudged edge its keys back when its move lands and the timeline is built again", async () => {
+  const onCommit = vi.fn();
+  await timedEdit({ start: 1, end: 3 }, 20, { onCommit });
+  await zoomed();
+  edge("start").focus();
+  await pressRight();
+  expect(onCommit).toHaveBeenCalledTimes(1);
+  expect(onCommit.mock.calls[0]![0].start).toBeCloseTo(1 + 1 / 30, 5);
+
+  // The move is saved as a new working cut. The timeline is built again for it, with the edit where it now starts:
+  // the handle that had the keys went with the old timeline, and the next → skipped the video a second instead.
+  const was = edge("start");
+  await timedEdit({ start: 1 + 1 / 30, end: 3 }, 20.5, { onCommit });
+  expect(edge("start")).not.toBe(was);
+  expect(document.activeElement).toBe(edge("start"));
+  await pressRight();
+  expect(onCommit).toHaveBeenCalledTimes(2);
+  expect(onCommit.mock.calls[1]![0].start).toBeCloseTo(1 + 2 / 30, 5);
+
+  // Built again while the edit is read on the new working cut and has no handles for a moment: they take the keys as they come back.
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={21} playhead={1} fps={30} frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "edit-1", view: { start: 0, end: 10 }, band: { start: 1 + 2 / 30, end: 3 }, bandLabel: "Text · 2.0 s", tone: "kept" }} />));
+  expect(container.querySelector("[data-cut-handle]")).toBeNull();
+  await timedEdit({ start: 1 + 2 / 30, end: 3 }, 21, { onCommit });
+  expect(document.activeElement).toBe(edge("start"));
+});
+
+it("leaves the keys where the editor put them when a nudged edge's timeline is built again", async () => {
+  const onCommit = vi.fn();
+  await timedEdit({ start: 1, end: 3 }, 20, { onCommit });
+  await zoomed();
+
+  // The editor moved the keyboard off the handle before the move landed: it stays off.
+  edge("start").focus();
+  await pressRight();
+  await act(async () => { edge("start").blur(); });
+  await timedEdit({ start: 1 + 1 / 30, end: 3 }, 20.5, { onCommit });
+  expect(document.activeElement).not.toBe(edge("start"));
+
+  // Another edit opened meanwhile: its edge isn't the one that was nudged.
+  edge("end").focus();
+  await pressRight();
+  expect(onCommit).toHaveBeenCalledTimes(2);
+  await timedEdit({ start: 5, end: 7 }, 21, { onCommit }, "edit-2");
+  expect(document.activeElement).not.toBe(edge("end"));
+
+  // An edge that was only pressed, never moved by keys, doesn't take them either.
+  edge("start").focus();
+  await timedEdit({ start: 5, end: 7 }, 21.5, { onCommit }, "edit-2");
+  expect(document.activeElement).not.toBe(edge("start"));
+
+  // The timeline drawn again in the very moment the editor takes the keys off a nudged handle finds them with nobody.
+  // The handle is still standing there, so they weren't lost with it, and it leaves them be.
+  edge("start").focus();
+  await pressRight();
+  act(() => {
+    edge("start").blur();
+    root.render(timedEditOn({ start: 5, end: 7 }, 21.5, { onCommit }, "edit-2"));
+  });
+  expect(document.activeElement).not.toBe(edge("start"));
+  await timedEdit({ start: 5, end: 7 }, 22, { onCommit }, "edit-2");
+  expect(document.activeElement).not.toBe(edge("start"));
+});
+
+it("holds an open edit's edges still while its last move is being saved, and keeps ← → from the player meanwhile", async () => {
+  let saving = true;
+  const onCommit = vi.fn();
+  const pageKeys = vi.fn();
+  window.addEventListener("keydown", pageKeys);
+  try {
+    await timedEdit({ start: 1, end: 3 }, 20, { onCommit, busy: () => saving });
+    await zoomed();
+    const drag = async (which: "start" | "end", from: number, to: number) => {
+      await act(async () => { edge(which).dispatchEvent(new PointerEvent("pointerdown", { pointerId: 4, button: 0, isPrimary: true, clientX: from, bubbles: true })); });
+      await act(async () => {
+        document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 4, clientX: to, bubbles: true }));
+        await new Promise(requestAnimationFrame);
+      });
+      await act(async () => { document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 4, clientX: to, bubbles: true })); });
+    };
+
+    // A drag begun now would start from where the band was before the move being saved, and land on top of it.
+    await drag("end", 300, 400);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(container.querySelector(".timeline-cut-readout")).toBeNull();
+    // The press is the handle's all the same: it doesn't scrub the playhead or start the video.
+    expect(seeks).toEqual([]);
+    expect(released).not.toHaveBeenCalled();
+
+    // A nudge waits too, and its key stays the handle's: on the page it would skip the video a second.
+    edge("start").focus();
+    const held = await pressRight();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(held.defaultPrevented).toBe(true);
+    expect(pageKeys).not.toHaveBeenCalled();
+
+    // Once the band shows the move, its edges move again.
+    saving = false;
+    await pressRight();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    await drag("end", 300, 400);
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit.mock.calls[1]![0]).toEqual({ start: 1, end: 4 });
+  } finally {
+    window.removeEventListener("keydown", pageKeys);
+  }
+});

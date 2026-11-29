@@ -197,6 +197,8 @@ export function ColorLookStage({
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const afterCanvasRef = useRef<HTMLCanvasElement>(null);
   const baseImageRef = useRef<ImageData | null>(null);
+  /** The canvas the reference frame was drawn on. A look removed and saved again has a new one, still blank. */
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (!saved) return;
@@ -212,9 +214,10 @@ export function ColorLookStage({
       return;
     }
     if (!bCtx || !aCtx) return;
-    if (!baseImageRef.current) {
+    if (!baseImageRef.current || baseCanvasRef.current !== before) {
       drawReferenceScene(bCtx, before.width, before.height);
       baseImageRef.current = bCtx.getImageData(0, 0, before.width, before.height);
+      baseCanvasRef.current = before;
     }
     const graded = applyAdjustmentsToImageData(baseImageRef.current, adj);
     aCtx.putImageData(graded, 0, 0);

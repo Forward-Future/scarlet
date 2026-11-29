@@ -748,7 +748,7 @@ describe("pure helpers", () => {
     expect(effectFilters([{ type: "blur", params: { sigma: "3" }, enabled: true }, { type: "blur", params: { sigma: "wide" }, enabled: true }], "video", ctx))
       .toEqual(["gblur=sigma=3", "gblur=sigma=5"]);
     expect(effectFilters([{ type: "compressor", params: { thresholdDb: -20, makeupDb: 6 }, enabled: true }, { type: "limiter", params: { limit: 5 }, enabled: true }], "audio", ctx))
-      .toEqual(["acompressor=threshold=0.1:ratio=3:attack=20:release=250:makeup=1.995262:knee=2.8", "alimiter=limit=1:attack=5:release=50:level=false"]);
+      .toEqual(["acompressor=threshold=0.1:ratio=3:attack=20:release=250:makeup=1.995262:knee=2.8", "alimiter=limit=1:attack=5:release=50:level=false:latency=true", "asetpts=STARTPTS+N/SR/TB"]);
   });
 
   it("stamps each LUT a cut uses, so a changed file is a different picture", async () => {
@@ -2144,6 +2144,42 @@ describe("render", () => {
     expect(kept("still", 0.5, ["07f0d8f8e04582caee8b936339458b8a0a02aa0640e3cd5d8b6e6e9873b018d3", "227157f4ee88dbe400c29b8a28cce09ca1c4bcd9bd3ccff97c903e4ccf9e94fa"])).toEqual([true, true]);
     expect(kept("camera", 0.5, ["95f9f57bf779fe803ca6a66ebd8c429b62cf6caaf53cad583b5c3102bbaf8635", "530bea1422ce6e18ec1cabc96d79eceed7eb9c0167448f0501fc6cb1eb67deed"], { kind: "audio" })).toEqual([true, true]);
     expect(kept("camera", 0.5, ["b92469603e9e79e8cf282862f206cdf3abf0d3ff5adf73c21e6d5188c74af852", "6bfbe292adc1cd99998141c221d4a844616d7161eb0625467f521844307125d0"], { hidden: true })).toEqual([true, true]);
+  });
+
+  it("retires only the sections cached with a sound or a blur that was drawn wrong", () => {
+    const project = createProject("SoundKeys", { width: 1920, height: 1080, fps: 30 });
+    project.media.push({ id: "camera", name: "camera", kind: "video", path: "camera.mp4", hash: "camera", hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30 });
+    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
+    const formats = [preview, { ...preview, allowProxy: true }, { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
+    const on = (type: string, enabled = true) => [{ type, params: {}, enabled }];
+    /** One two-second clip, and which of the previous renderer's files for it still stand: a preview, a preview that may read small copies, and a delivery's picture. */
+    const kept = (change: { clip?: Partial<MediaClip>; track?: Partial<Timeline["tracks"][number]>; timeline?: Partial<Timeline> }, previous: string[]) => {
+      const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 3 }]);
+      Object.assign(timeline, change.timeline);
+      Object.assign(timeline.tracks[0]!, change.track);
+      Object.assign(timeline.tracks[0]!.clips[0]!, change.clip);
+      return formats.map((format, i) => segmentKey(project, timeline, { start: 0, end: 2 }, format) === previous[i]);
+    };
+    const all = [true, true, true], sound = [false, false, true];
+    expect(kept({}, ["ba9eb0e57f023b58371ebff71b55454c17e13a32325d4667bb1192550c98656b", "3921c01cc8a6b740a8231f27bb47cab083df65b4317d78df5c3e1752ac45f673", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e"])).toEqual(all);
+    // A limiter held its sound back by its attack, on a clip, a track or the whole mix, and a pan left a one-channel sound's right side silent. The picture is as it was.
+    expect(kept({ clip: { effects: on("limiter") } }, ["6e7cd10637b74a2944ae655d4b3f0e65c34cae403abd9835ccb15f19be1ca12b", "5885dfb674427bbb4d8bd7476960600ae9878865a00c620816115ea1ac3e8f7a", "9fddf34427e41e474da778cba209f8c139a54223e41cbfdd4e25817c33d25fa8"])).toEqual(sound);
+    expect(kept({ clip: { effects: [{ type: "pan", params: { value: 0.5 }, enabled: true }] } }, ["de477aa4ad6c086f586247baf7365e666366dcd1bf4ee77d4ac76b685504fda2", "3926c018eb26f74956499c4ad38c3514e50f8f2da2f92df4be6c95cbb4116954", "39cc98f9375a447a6e5a833e6ce89575b0d2baa335a8c3d43a4e9f9d9962b9cf"])).toEqual(sound);
+    expect(kept({ track: { effects: on("limiter") } }, ["dece65c00cfb9d3cfb8d17e272008ed901548fb2029773ec2aa550ba558d8c4d", "a1f64f2cbfd0477e401f5895af7c17d4d18ee0ee503c912d00a9a6f5d9fd3b52", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e"])).toEqual(sound);
+    expect(kept({ timeline: { audioEffects: on("limiter") } }, ["60ce0e59405e582b86aadb46e71c55054000d939fbbe502efc9f68dc84c3722d", "b08189dcaceacbe1e72e6eb518728a46089bfff3d0f239f7fd98949ba05119ec", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e"])).toEqual(sound);
+    // Any other sound effect, and a limiter that is switched off, are as they were.
+    expect(kept({ clip: { effects: on("compressor") } }, ["150bbc9770012ec60e067ca936ed5c9afc8afc9449540957812472a869a35b9d", "226d34f371a09fe28d4fc6db896ea7f873664ba4e523cae17d2359db41188299", "157396559c49c1348571f32e83a48aecb2c3275f512b429f66aeedc81f6593ce"])).toEqual(all);
+    expect(kept({ clip: { effects: on("limiter", false) } }, ["1085c878181e48f1248411013620d54f8dd4542534198c0af7e49c9125c2af99", "f3667ad3fdc190e66ae6216a5d5178baf45d076d593b4ae2d7f093afb27ef250", "3a2141667c724d8ef33f30f6e256e195f3a911cb756e3031747077826c1d6de4"])).toEqual(all);
+    expect(kept({ timeline: { audioEffects: on("compressor") } }, ["906764bdb01aa8615828d8908f49e9d61cbc939df93fa9c1a3a1f534cd10da90", "f98acd61cc0b7b7c1e2a0098b1af8f2dd2e24d54ee03b21daa21e233c83e2e30", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e"])).toEqual(all);
+    // A cleaned voice ran 10 ms past the end of a clip played backwards or at a ramped speed, and no other.
+    const cleaned = on("voiceCleanup");
+    expect(kept({ clip: { effects: cleaned } }, ["8755707795e20739cc0c88833728a7021b6d06c336b78ba5d4bd919e6acc94bd", "8ea6732abe3a00d0ca098221d6d074292711581c00fafad8c1ec6cf0a6c431f4", "1e0f066516ace2a55dfc4c4bb8c67203fa44e0e8fe905dd8c605d0008e7a0d6c"])).toEqual(all);
+    expect(kept({ clip: { effects: cleaned, reverse: true } }, ["20ea338c13459564227ebdfae7d101f0d5c81b3ebf4f146da5c682f6e0c5bc8d", "3ffc644a15ea7f177ee836c58d5632591805041b4a3ef3fb2a342039b76194c0", "2c1dbe47193411a53e223f3b7b5e26b2c7411257ea603cd35ee0535e2e3f349d"])).toEqual(sound);
+    expect(kept({ clip: { effects: cleaned, speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 1, ease: "linear" }] } },
+      ["4781cd8bcaadcae43150e30fe3d5d51af71cbe5ddc412b068213d69bffb3f92b", "7e255da8960f66235e737b61ee497da8667a5b3eefaf63f3884feb283ef2ba60", "b9ef85e58fc32b025750812f4e9f5d46eb2f42bae616ff2cb342103e9bb72d00"])).toEqual(sound);
+    // A track's blur was several times too strong in a preview drawn from a small copy of the footage, and nowhere else. A track's colour look is the same at any size.
+    expect(kept({ track: { effects: [{ type: "blur", params: { sigma: 6 }, enabled: true }] } }, ["f86c86da5bee8765b01788b7e56f1ceda44e3f5763508cc853fdd1bdc329ee29", "9e217babe358d0a977e545ead10369a528f5ee9237f36e0133a285fbcfd36785", "f95ae9811d38db37cd31b6c6152fb832f3cb2b99f7a3e88ac94a5d5d9549425f"])).toEqual([true, false, true]);
+    expect(kept({ track: { effects: [{ type: "color", params: { saturation: 1.2 }, enabled: true }] } }, ["e62ddb3f30ab0c3419de1d20a843d33950954a828955478095f34f04edaeca99", "e3ff7a22b27aac9730529a74148dfa995c57c166ef8429b210f89aac749f7519", "0b46c90dd7146fce7fab982329bd0a4c8590c9f2ef6659fbf105058bc1fa0b6f"])).toEqual(all);
   });
 
   it("keeps equivalent segment keys after frame-aligned ripples at 29.97 fps", () => {

@@ -53,6 +53,26 @@ export function effectKind(type: string): EffectKind | undefined {
   return registry.get(type)?.kind;
 }
 
+/**
+ * Whether any enabled effect is one whose sound was wrong in sections cached before it was fixed: a limiter held its
+ * sound back by its attack, and a pan left the right side of a one-channel sound silent. Cache keys say so, which
+ * sets those sections apart from the ones cached then.
+ */
+export function hasRevisedSound(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && (e.type === "limiter" || e.type === "pan"));
+}
+
+/** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */
+const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]);
+
+/**
+ * Whether any enabled effect works in pixels. Effects are drawn on the source picture before it is fitted to the
+ * frame, so on a smaller copy of the source such an effect comes out as many times stronger as the copy is smaller.
+ */
+export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && PIXEL_SIZED.has(e.type));
+}
+
 /** Escape both parsers: filter option values first, then the containing graph. */
 export function escapeFilterPath(p: string): string {
   const value = p.replace(/[\\':]/g, "\\$&");
@@ -519,10 +539,19 @@ registerEffect("compressor", "audio", (p) => {
   ].join(":");
 });
 
-/** limiter { limitDb (default -1) | limit (linear), attack ms, release ms } */
+/**
+ * limiter { limitDb (default -1) | limit (linear), attack ms, release ms }
+ * The limiter looks ahead by its attack and plays the sound that much late: `latency` has it drop that lead and play
+ * out its end, so a clip or a section starts on its sound and keeps its last milliseconds. With an attack longer than
+ * a frame of the sound, it stamps the end it plays out with times that run backwards; the samples are in order, so
+ * they are timed again by their count for the fades and levels that follow.
+ */
 registerEffect("limiter", "audio", (p) => {
   const limit = p.limit !== undefined ? clamp(num(p.limit, 0.89), 0.0625, 1) : clamp(dbToLinear(pick(p, ["limitDb"], -1)), 0.0625, 1);
-  return `alimiter=limit=${fnum(limit)}:attack=${fnum(clamp(pick(p, ["attack"], 5), 0.1, 80))}:release=${fnum(clamp(pick(p, ["release"], 50), 1, 8000))}:level=false`;
+  return [
+    `alimiter=limit=${fnum(limit)}:attack=${fnum(clamp(pick(p, ["attack"], 5), 0.1, 80))}:release=${fnum(clamp(pick(p, ["release"], 50), 1, 8000))}:level=false:latency=true`,
+    "asetpts=STARTPTS+N/SR/TB",
+  ];
 });
 
 /** loudnorm { i (LUFS, default -16), tp (dBTP, default -1.5), lra (LU, default 11) } — single pass */
@@ -549,13 +578,17 @@ registerEffect("declick", "audio", (p) => {
   return `adeclick=w=${fnum(w)}:o=${fnum(o)}:t=${fnum(t)}`;
 });
 
-/** pan { value | pan (-1 left .. 0 center .. 1 right) } — smooth stereo balance */
+/**
+ * pan { value | pan (-1 left .. 0 center .. 1 right) } — smooth stereo balance.
+ * The sound is made stereo first: the balance reads a left and a right, and a mono microphone has only the one
+ * channel, so its right side would be silence.
+ */
 registerEffect("pan", "audio", (p) => {
   const v = clamp(pick(p, ["value", "pan", "balance"], 0), -1, 1);
   if (Math.abs(v) < 1e-4) return undefined;
   const left = v <= 0 ? 1 : Math.cos((v * Math.PI) / 2);
   const right = v >= 0 ? 1 : Math.cos((-v * Math.PI) / 2);
-  return `pan=stereo|c0=${fnum(left, 4)}*c0|c1=${fnum(right, 4)}*c1`;
+  return ["aformat=channel_layouts=stereo", `pan=stereo|c0=${fnum(left, 4)}*c0|c1=${fnum(right, 4)}*c1`];
 });
 
 /** reverb { mix | amount (0..1, default 0.3), decay (0.1..0.9, default 0.4), delay (20..500 ms, default 60) } */

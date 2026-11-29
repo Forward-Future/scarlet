@@ -143,3 +143,100 @@ it("handles shortcuts bound to + with and without modifiers", () => {
   expect(matchesShortcutRelease({ key: "+", code: "Equal", altKey: false }, "voiceHold")).toBe(true);
   expect(matchesShortcutRelease({ key: "=", code: "Equal", altKey: false }, "voiceHold")).toBe(false);
 });
+
+it("treats Shift + a step key as taken by Back / Forward, which answer to it for a frame step", () => {
+  const { bindings } = useShortcutsStore.getState();
+
+  // WatchPage matches Back and Forward with Shift allowed, so Shift + → never reaches another action bound to it.
+  const forward = validateBinding(bindings, "keep", "Shift+ArrowRight", true);
+  expect(forward.ok).toBe(false);
+  expect(forward.conflictId).toBe("stepForward");
+  expect(forward.error).toBe("⇧ → is currently used by “Forward 1 second”.");
+  const back = validateBinding(bindings, "revise", "Shift+ArrowLeft", true);
+  expect(back.ok).toBe(false);
+  expect(back.conflictId).toBe("stepBack");
+
+  // It follows the step key the editor chose, with Shift written where a recorded shortcut has it.
+  useShortcutsStore.getState().setBinding("stepForward", "Alt+G");
+  const moved = useShortcutsStore.getState().bindings;
+  expect(validateBinding(moved, "keep", "Alt+Shift+G", true).conflictId).toBe("stepForward");
+  expect(validateBinding(moved, "keep", "Shift+ArrowRight", true).ok).toBe(true);
+
+  // The same clash from the other side: a step key whose Shift is already another action's.
+  expect(validateBinding(bindings, "stepForward", "L", true).conflictId).toBe("speedUp");
+  const shifted = { ...bindings, keep: "Shift+G" };
+  expect(validateBinding(shifted, "stepBack", "G", true).conflictId).toBe("keep");
+
+  // Shift with any other key, and a chat-box shortcut on Shift + an arrow, are still free.
+  expect(validateBinding(bindings, "keep", "Shift+K", true).ok).toBe(true);
+  expect(validateBinding(bindings, "chatBack", "Mod+Shift+ArrowLeft", true).ok).toBe(true);
+
+  // Keep took Shift + → ("Use ⇧ → here"), which left Forward unassigned. Forward reset to → would take Shift + → back
+  // and leave Keep on a key that never fires, so Keep goes back to its own key with it.
+  const store = useShortcutsStore.getState();
+  store.resetAll();
+  store.replaceBinding("keep", "stepForward", "Shift+ArrowRight");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "Shift+ArrowRight", stepForward: null });
+  store.resetOne("stepForward");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "K", stepForward: "ArrowRight" });
+});
+
+it("ends a hold when a modifier of its shortcut is let go before the key", () => {
+  // macOS never sends the letter's keyup while ⌘ is down: the ⌘ keyup is the only release there is.
+  useShortcutsStore.getState().setBinding("voiceHold", "Mod+J");
+  expect(matchesShortcutRelease({ key: "Meta", code: "MetaLeft", altKey: false }, "voiceHold")).toBe(true);
+  expect(matchesShortcutRelease({ key: "Control", code: "ControlLeft", altKey: false }, "voiceHold")).toBe(true);
+  expect(matchesShortcutRelease({ key: "j", code: "KeyJ", altKey: false }, "voiceHold")).toBe(true);
+  expect(matchesShortcutRelease({ key: "Shift", code: "ShiftLeft", altKey: false }, "voiceHold")).toBe(false);
+
+  useShortcutsStore.getState().setBinding("voiceHold", "Alt+V");
+  expect(matchesShortcutRelease({ key: "Alt", code: "AltLeft", altKey: false }, "voiceHold")).toBe(true);
+  expect(matchesShortcutRelease({ key: "Meta", code: "MetaLeft", altKey: false }, "voiceHold")).toBe(false);
+
+  useShortcutsStore.getState().setBinding("voiceHold", "Shift+V");
+  expect(matchesShortcutRelease({ key: "Shift", code: "ShiftLeft", altKey: false }, "voiceHold")).toBe(true);
+
+  // A shifted symbol let go Shift-first: the key's own keyup then reports another character ("=" for "+").
+  useShortcutsStore.getState().setBinding("voiceHold", "+");
+  expect(matchesShortcutRelease({ key: "Shift", code: "ShiftLeft", altKey: false }, "voiceHold")).toBe(true);
+
+  // A plain key isn't released by a modifier that happens to be pressed and let go meanwhile.
+  useShortcutsStore.getState().setBinding("voiceHold", "V");
+  for (const key of ["Meta", "Control", "Alt", "Shift"]) {
+    expect(matchesShortcutRelease({ key, code: `${key}Left`, altKey: false }, "voiceHold")).toBe(false);
+  }
+});
+
+it("reads macOS Option dead keys (⌥E, ⌥U, ⌥I, ⌥N, ⌥`) from the key pressed", () => {
+  const dead = (code: string) => ({ key: "Dead", code, metaKey: false, ctrlKey: false, altKey: true, shiftKey: false });
+  expect(eventToBinding(dead("KeyE"))).toBe("Alt+E");
+  expect(eventToBinding(dead("KeyU"))).toBe("Alt+U");
+  expect(eventToBinding(dead("KeyI"))).toBe("Alt+I");
+  expect(eventToBinding(dead("KeyN"))).toBe("Alt+N");
+  expect(eventToBinding(dead("Backquote"))).toBe("Alt+`");
+  expect(matchesBinding(dead("KeyE"), "Alt+E")).toBe(true);
+  expect(matchesBinding(dead("Backquote"), "Alt+`")).toBe(true);
+  expect(matchesBinding(dead("KeyE"), "Alt+U")).toBe(false);
+
+  // Modifiers alone, and a dead key with no Option to say which key it was, still aren't shortcuts.
+  expect(eventToBinding({ key: "Alt", code: "AltLeft", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false })).toBeNull();
+  expect(eventToBinding({ key: "Dead", code: "KeyE", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
+});
+
+it("sends an action displaced by a single-row reset back to its own default when that key is free", () => {
+  const store = useShortcutsStore.getState();
+  store.setPreset("jkl");
+  // Revise takes Keep's A ("Use A here"), which leaves Keep unassigned.
+  store.replaceBinding("revise", "keep", "A");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ revise: "A", keep: null });
+
+  store.resetOne("keep");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "A", revise: "R" });
+  expect(useShortcutsStore.getState().overrides).toEqual({});
+
+  // Its own default taken meanwhile, the displaced action is unassigned as before, so no key does two things.
+  store.replaceBinding("revise", "keep", "A");
+  store.setBinding("reject", "R");
+  store.resetOne("keep");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "A", revise: null, reject: "R" });
+});

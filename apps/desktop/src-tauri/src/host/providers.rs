@@ -236,7 +236,8 @@ impl SettingsPatch {
 
 /// A server address as Ollama reads OLLAMA_HOST: `host:port`, a bare host, `0.0.0.0` (which means this computer) or a
 /// full address. Without a scheme it is http, on `default_port` unless it names one. A trailing `/v1` is dropped:
-/// Claude Code adds it. None for an address that isn't http(s).
+/// Claude Code adds it. So are a user name and password: the address goes on Claude Code's command line
+/// (`settings_env`), which other programs can read. None for an address that isn't http(s).
 pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
     let raw = raw.trim();
     let has_scheme = raw.contains("://");
@@ -259,6 +260,8 @@ pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
     if !has_scheme && url.port().is_none() && default_port != 0 {
         url.set_port(Some(default_port)).ok()?;
     }
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
     url.set_query(None);
     url.set_fragment(None);
     let mut out = url.to_string();
@@ -599,6 +602,19 @@ mod tests {
         for bad in ["", "  ", "ftp://host", "file:///etc", "http://"] {
             assert_eq!(n(bad), None, "{bad:?}");
         }
+    }
+
+    /// The address goes on Claude Code's command line (`settings_env`), which other programs can read.
+    #[test]
+    fn an_address_keeps_no_user_name_or_password() {
+        let n = |raw: &str| normalize_host(raw, 11434);
+        assert_eq!(n("http://ana:s3cret@gpu-box:8080/v1").as_deref(), Some("http://gpu-box:8080"));
+        assert_eq!(n("ana:s3cret@gpu-box").as_deref(), Some("http://gpu-box:11434"));
+        assert_eq!(n("https://t0ken@ollama.example.com/").as_deref(), Some("https://ollama.example.com"));
+        let run = run_env("ollama", Some("qwen3"), &env(&[("OLLAMA_HOST", "http://ana:s3cret@gpu-box:8080")])).unwrap();
+        let on_the_command_line = settings_env("ollama", &run).unwrap();
+        assert_eq!(on_the_command_line.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://gpu-box:8080"));
+        assert!(!format!("{on_the_command_line:?}").contains("s3cret"));
     }
 
     #[test]

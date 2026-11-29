@@ -619,6 +619,35 @@ describe("RailStore", () => {
       store.dispose();
     });
 
+    it("moves a big batch kept together as one row: the column changes once at each step, and its row keeps its key", () => {
+      vi.useFakeTimers();
+      const store = new RailStore();
+      const cuts = (place: "optional" | "done") => Array.from({ length: 40 }, (_, i) => makeRow({
+        key: `s/${i}`, threadId: "t1", threadOrder: 0, at: 10 + i * 5, label: `Cut ${i}`, place, editKind: "cut",
+        ...(place === "done" ? { value: "Kept", decision: "Kept" } : { value: "−1.0 s" }),
+      }));
+      store.report("t1", { you: 0, optional: 40, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows: cuts("optional") });
+      store.setLowOpen(true);
+      const batchKey = store.view().display.sections.low[0]!.key;
+      expect(store.view().display.sections.low.map(r => r.batch?.length)).toEqual([40]);
+
+      // Keep all 40 -> they linger in Safe edits as one Kept row.
+      store.report("t1", { you: 0, optional: 0, working: 0, done: 40, threadOrder: 0, listLoaded: true, rows: cuts("done") });
+      const seen: string[] = [];
+      store.subscribe(() => {
+        const v = store.view();
+        seen.push(`low ${v.display.sections.low.map(r => `${r.key} ${r.batch?.length ?? 1}${r.leaving ? " leaving" : ""}`).join(", ")} | done ${v.display.sections.done.map(r => `${r.batch?.length ?? 1}${r.arriving ? " arriving" : ""}`).join(", ")}`);
+      });
+
+      vi.advanceTimersByTime(LINGER_MS);
+      expect(seen).toEqual([`low ${batchKey} 40 leaving | done `]);
+      vi.advanceTimersByTime(LINGER_FADE_MS);
+      expect(seen.slice(1)).toEqual(["low  | done 40 arriving"]);
+      vi.advanceTimersByTime(ARRIVE_MS);
+      expect(seen.slice(2)).toEqual(["low  | done 40"]);
+      store.dispose();
+    });
+
     it("preserves lingers across a transient listLoaded=false refetch when rejecting flagged and safe edits", () => {
       vi.useFakeTimers();
       const store = new RailStore();

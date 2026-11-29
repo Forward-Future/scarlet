@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, type Change, type MediaAsset, type TimeRange, type Timeline, type Transcript } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
+import { TimelineScrubber } from "../../components/review/TimelineScrubber";
 import type { Call } from "../../lib/passCalls";
 import type { Thread } from "../../lib/threads";
 import { player } from "../../lib/player";
@@ -383,5 +384,145 @@ describe("a waiting call's edges", () => {
     await act(async () => { answer.resolve(Promise.reject(new Error("The pass was applied.")) as never); });
     expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", text: "The pass was applied." });
     expect(steps()).toEqual([]);
+  });
+});
+
+describe("an edge moved again before the last move is on the band", () => {
+  /** The caption once its move has landed: the engine saved it as a new change on a new working cut, and the edit is read again there. */
+  const landed = (range: TimeRange, version: string): Partial<Inputs> => {
+    const timeline = withClips(version, [{ ...makeTrack("caption", "Captions", "c1"), clips: [{ id: "cap_1", kind: "caption", timelineIn: range.start, timelineOut: range.end, text: "Hello there", enabled: true }] } as Timeline["tracks"][number]]);
+    return editing({ timeline, head: version, reviewingEdit: { ...captionEdit, changeId: `chg_${version}`, spot: 0, range, previous: [{ changeId: "chg_cap", spot: 1 }] } as unknown as ThreadEdit });
+  };
+
+  it("waits while a move is being saved, and after it until the edit is read again where it landed", async () => {
+    const answer = deferred<{ version: string; rejected: boolean }>();
+    useProjectStore.setState({ adjustEdit: vi.fn(() => answer.promise) });
+    await render(editing());
+    expect(adjust!.busy!()).toBe(false);
+    await commit({ start: 9, end: 14 });
+    expect(adjust!.busy!()).toBe(true);
+    // Saved. The band still shows the caption where it was, until the new working cut's edits are read.
+    await act(async () => { answer.resolve({ version: "v7", rejected: false }); });
+    expect(adjust!.busy!()).toBe(true);
+    await render(editing({ head: "v7" }));
+    expect(adjust!.busy!()).toBe(true);
+    await render(landed({ start: 9, end: 14 }, "v7"));
+    expect(adjust!.busy!()).toBe(false);
+  });
+
+  it("moves again at once after a save that failed, and after the edit was closed", async () => {
+    useProjectStore.setState({ adjustEdit: vi.fn(async () => { throw new Error("The video changed. Try again."); }) });
+    await render(editing());
+    await commit({ start: 9, end: 14 });
+    expect(adjust!.busy!()).toBe(false);
+
+    // Closed before its edits were read again, and opened: nothing holds its edges for good.
+    useProjectStore.setState({ adjustEdit: vi.fn(async () => ({ version: "v7", rejected: false })) });
+    await commit({ start: 9, end: 14 });
+    expect(adjust!.busy!()).toBe(true);
+    await render({});
+    await render(editing());
+    expect(adjust!.busy!()).toBe(false);
+  });
+
+  it("lets go of an edge by itself when its saved move never shows as a new edit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      useProjectStore.setState({ adjustEdit: vi.fn(async () => ({ version: "v6", rejected: false })) });
+      await render(editing());
+      await commit({ start: 9, end: 14 });
+      // Saved, and the edit reads as the same one: nothing would ever tell the edge its move had landed.
+      expect(adjust!.busy!()).toBe(true);
+      vi.advanceTimersByTime(3100);
+      expect(adjust!.busy!()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits on an applied cut and on a call as on a timed edit", async () => {
+    useProjectStore.setState({ adjustCut: vi.fn(async () => ({ version: "v4", rejected: false })) });
+    await render(applied());
+    await commit({ start: 50.5, end: 52 });
+    expect(adjust!.busy!()).toBe(true);
+    // The cut read again on the working cut the move made: half a second of its footage is back.
+    const trimmed: Timeline = { ...applyOps(before, [{ op: "rippleDelete", start: 50.5, end: 52 }]), version: "v4" };
+    await render(applied({ head: "v4", timeline: trimmed, appliedCut: { start: 50.5, end: 52 },
+      reviewingEdit: { ...appliedEdit, changeId: "chg_v4", range: { start: 50.5, end: 50.5 }, at: 50.5, beforeCut: { version: "v1", removed: { start: 50.5, end: 52 } } } }));
+    expect(adjust!.busy!()).toBe(false);
+
+    const heard = { start: 105, end: 107 };
+    const calling = (pass: Change, cut: TimeRange): Partial<Inputs> => ({
+      timeline: null, pass, openCall: { index: 0, start: cut.start, end: cut.end, verdict: "ask", reason: "A retake." } as Call,
+      listening: { changeId: pass.id, index: 0, cut, side: "after", take: 0, key: `${pass.id}/0` }, heard: cut, callTimeline: before, passRemovals: [cut],
+    });
+    const revised = { id: "chg_rev", fromVersion: "v0" } as Change;
+    useProjectStore.setState({ reviseStagedCut: vi.fn(async () => ({ change: revised, index: 0 })) });
+    await render(calling({ id: "chg_pass", fromVersion: "v0" } as Change, heard));
+    await commit({ start: 104.5, end: 107 });
+    expect(adjust!.busy!()).toBe(true);
+    await render(calling(revised, { start: 104.5, end: 107 }));
+    expect(adjust!.busy!()).toBe(false);
+  });
+
+  it("doesn't start a second drag from where the band was before the first one landed", async () => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1000 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 1000, bottom: 40, width: 1000, height: 40, x: 0, y: 0, toJSON() {} });
+    const answer = deferred<{ version: string; rejected: boolean }>();
+    const adjustEdit = vi.fn<(...args: unknown[]) => Promise<{ version: string; rejected: boolean }>>(() => answer.promise);
+    useProjectStore.setState({ adjustEdit });
+    /** The caption's band on the timeline, 20 s across 1000 px, with the handles the hook gives it. */
+    function OnTimeline(props: Partial<Inputs>) {
+      const cutAdjust = useCutAdjust({
+        projectId: "prj_test", head: "v2", timeline: working, media: [], fps: FPS,
+        otherCuts: [], stagedAround: [], setCutSide: () => {}, onAppliedRejected: () => {}, setListening: () => {}, onDecideCall: () => {},
+        ...props,
+      });
+      return <TimelineScrubber start={0} duration={20} playhead={0} fps={FPS} frameAt={() => undefined} onSeek={() => {}}
+        highlight={{ key: "caption", view: { start: 0, end: 20 }, band: props.reviewingEdit!.range }} cutAdjust={cutAdjust} />;
+    }
+    const show = (props: Partial<Inputs>) => act(async () => { root.render(<OnTimeline {...props} />); });
+    const handle = (which: "start" | "end") => container.querySelector<HTMLButtonElement>(`[data-cut-handle="${which}"]`)!;
+    const down = (which: "start" | "end", x: number) => act(async () => {
+      handle(which).dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0, isPrimary: true, clientX: x, bubbles: true }));
+    });
+    const move = (x: number) => act(async () => {
+      document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientX: x, bubbles: true }));
+      await new Promise(requestAnimationFrame);
+    });
+    const up = (x: number) => act(async () => {
+      document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: x, bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    try {
+      await show(editing());
+      // The caption runs 10–14 s. Its start is dragged back a second, to 9 s.
+      await down("start", 500);
+      await move(450);
+      await up(450);
+      expect(adjustEdit).toHaveBeenCalledTimes(1);
+      expect(adjustEdit.mock.calls[0]![3]).toEqual({ start: 9, end: 14 });
+      await act(async () => { answer.resolve({ version: "v7", rejected: false }); });
+
+      // The move is saved, and the band is still where it was. The end is grabbed at once and pulled a second later;
+      // the edit read on the new working cut comes in under the pointer.
+      await down("end", 700);
+      await move(750);
+      await show(landed({ start: 9, end: 14 }, "v7"));
+      await up(750);
+      // Begun on the band as it was, that drag asked for 10–15 s: the start went back to where the first drag took it from.
+      expect(adjustEdit).toHaveBeenCalledTimes(1);
+
+      // With the first move on the band, the end moves from there.
+      await down("end", 700);
+      await move(750);
+      await up(750);
+      expect(adjustEdit).toHaveBeenCalledTimes(2);
+      expect(adjustEdit.mock.calls[1]![1]).toBe("v7");
+      expect(adjustEdit.mock.calls[1]![3]).toEqual({ start: 9, end: 15 });
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    }
   });
 });

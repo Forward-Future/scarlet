@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { connect as connectSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -506,4 +507,189 @@ it("asks to reconnect when Google answers a refresh with invalid_grant on an unu
   const err = await rejection(getValidYouTubeAccessToken(app.ctx));
   expect(err.code).toBe("youtube_reconnect_required");
   expect(getYouTubeStatus(app.ctx).needsReconnect).toBe(true);
+});
+
+/** One request sent exactly as written, which fetch would tidy first. Resolves with what came back, or with nothing after a wait. */
+function rawRequest(redirectUri: string, target: string): Promise<string> {
+  return new Promise(resolve => {
+    const socket = connectSocket(Number(new URL(redirectUri).port), "127.0.0.1");
+    let data = "";
+    const done = () => { clearTimeout(timer); socket.destroy(); resolve(data); };
+    const timer = setTimeout(done, 1500);
+    socket.on("data", chunk => { data += String(chunk); });
+    socket.on("close", done);
+    socket.on("error", done);
+    socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+  });
+}
+
+/** What would have stopped the engine: cli.ts exits on either of these. */
+function watchForCrashes() {
+  const crashes: unknown[] = [];
+  const note = (err: unknown) => { crashes.push(err); };
+  process.on("unhandledRejection", note);
+  process.on("uncaughtException", note);
+  return { crashes, stop: () => { process.off("unhandledRejection", note); process.off("uncaughtException", note); } };
+}
+
+const until = async (ready: () => boolean) => {
+  for (let i = 0; i < 400 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  expect(ready()).toBe(true);
+};
+
+it("answers a request the sign-in listener can't read instead of stopping the engine", async () => {
+  const app = makeApp();
+  const { redirectUri, state } = await startSignIn(app);
+  const watch = watchForCrashes();
+  try {
+    for (const target of ["//", "/\\\\", "http://["]) {
+      expect(await rawRequest(redirectUri, target)).toMatch(/^HTTP\/1\.1 400 /);
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(watch.crashes).toEqual([]);
+  } finally {
+    watch.stop();
+  }
+  // The sign-in is still waiting, and the real answer still lands.
+  expect(getYouTubeStatus(app.ctx).state).toBe("connecting");
+  expect((await callback(redirectUri, `code=good-code&state=${state}`)).status).toBe(200);
+  expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+  expect(logs.join("\n")).not.toContain("good-code");
+});
+
+it("keeps the engine running when the sign-in's status can't be read after Google's answer", async () => {
+  const app = makeApp();
+  const { redirectUri, state } = await startSignIn(app);
+  // A folder where the saved sign-in belongs can't be read, so the status can't be published.
+  mkdirSync(app.ctx.paths.youtubeAuth);
+  const watch = watchForCrashes();
+  try {
+    expect(await rawRequest(redirectUri, `/oauth/youtube/callback?error=access_denied&state=${state}`)).toMatch(/^HTTP\/1\.1 400 /);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(watch.crashes).toEqual([]);
+  } finally {
+    watch.stop();
+  }
+  expect(logs.some(line => line.startsWith("[youtube] oauth callback failed"))).toBe(true);
+});
+
+it("keeps the engine running when the sign-in times out and its status can't be read", async () => {
+  const app = makeApp();
+  app.ctx.options.youtube!.oauthTimeoutMs = 40;
+  const { redirectUri } = await startSignIn(app);
+  mkdirSync(app.ctx.paths.youtubeAuth);
+  const watch = watchForCrashes();
+  try {
+    await until(() => logs.includes("[youtube] oauth timed out"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(watch.crashes).toEqual([]);
+  } finally {
+    watch.stop();
+  }
+  await expect(fetch(redirectUri)).rejects.toThrow();
+});
+
+it("leaves one listener open when Connect is pressed twice at once", async () => {
+  const app = makeApp();
+  const [first, second] = await Promise.all([startSignIn(app), startSignIn(app)]);
+  const waiting = getYouTubeStatus(app.ctx).authUrl;
+  const [kept, dropped] = waiting === second.authUrl.toString() ? [second, first] : [first, second];
+  expect(waiting).toBe(kept.authUrl.toString());
+  await expect(fetch(dropped.redirectUri)).rejects.toThrow();
+  // The one that is waiting still works.
+  expect((await callback(kept.redirectUri, `code=good-code&state=${kept.state}`)).status).toBe(200);
+  expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+});
+
+it("stays disconnected when Disconnect lands while a token refresh is on its way", async () => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.stale", refreshToken: "1//r", expiresAt: Date.now() - 1000 });
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({ token: async () => { await gate; return json(200, { access_token: "ya29.late", expires_in: 3600 }); } });
+  const refresh = getValidYouTubeAccessToken(app.ctx).then(token => ({ token }), (error: unknown) => ({ error }));
+  await until(() => calls.some(c => c.url.pathname === "/token"));
+
+  expect((await app.api("POST", "/settings/youtube/disconnect", {})).json.status.state).toBe("disconnected");
+  answer();
+  expect(await refresh).toMatchObject({ error: { status: 401, code: "youtube_not_connected" } });
+  expect(getYouTubeStatus(app.ctx).state).toBe("disconnected");
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it("stays disconnected when Disconnect lands while Google rejects a token refresh", async () => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.stale", refreshToken: "1//r", expiresAt: Date.now() - 1000 });
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({ token: async () => { await gate; return json(400, { error: "invalid_grant" }); } });
+  const refresh = getValidYouTubeAccessToken(app.ctx).then(token => ({ token }), (error: unknown) => ({ error }));
+  await until(() => calls.some(c => c.url.pathname === "/token"));
+
+  await app.api("POST", "/settings/youtube/disconnect", {});
+  answer();
+  expect(await refresh).toMatchObject({ error: { status: 401 } });
+  expect(getYouTubeStatus(app.ctx).state).toBe("disconnected");
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it("keeps a new sign-in's tokens when it lands while the old one's refresh is on its way", async () => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.stale", refreshToken: "1//old", expiresAt: Date.now() - 1000 });
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({
+    token: async call => {
+      if (call.form.get("grant_type") !== "refresh_token") return json(200, { access_token: "ya29.new-account", refresh_token: "1//new", expires_in: 3600 });
+      await gate;
+      return json(200, { access_token: "ya29.old-account", expires_in: 3600 });
+    },
+  });
+  const refresh = getValidYouTubeAccessToken(app.ctx);
+  await until(() => calls.some(c => c.form.get("grant_type") === "refresh_token"));
+
+  await connect(app);
+  answer();
+  // The refresh was for the sign-in that has been replaced: uploads use the one that is stored now.
+  expect(await refresh).toBe("ya29.new-account");
+  expect(await getValidYouTubeAccessToken(app.ctx)).toBe("ya29.new-account");
+  await getValidYouTubeAccessToken(app.ctx, { forceRefresh: true });
+  expect(calls.at(-1)!.form.get("refresh_token")).toBe("1//new");
+});
+
+it("stays cancelled when Cancel lands while the sign-in code is being exchanged", async () => {
+  const app = makeApp();
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({ token: async () => { await gate; return json(200, { access_token: "ya29.first", refresh_token: "1//refresh-one", expires_in: 3600 }); } });
+  const { redirectUri, state } = await startSignIn(app);
+  // Cancel closes the browser tab's connection, so its request has no answer to wait for.
+  const tab = callback(redirectUri, `code=good-code&state=${state}`).catch(() => undefined);
+  await until(() => calls.some(c => c.url.pathname === "/token"));
+
+  expect((await app.api("POST", "/settings/youtube/cancel", {})).json.status.state).toBe("disconnected");
+  answer();
+  await tab;
+  await until(() => calls.some(c => c.url.pathname === "/youtube/v3/channels"));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(getYouTubeStatus(app.ctx).state).toBe("disconnected");
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+  expect(app.events.at(-1)?.state).toBe("disconnected");
+});
+
+it("doesn't report a failure for a sign-in the editor cancelled while its code was being exchanged", async () => {
+  const app = makeApp();
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({ token: async () => { await gate; return json(401, { error: "invalid_client" }); } });
+  const { redirectUri, state } = await startSignIn(app);
+  const tab = callback(redirectUri, `code=good-code&state=${state}`).catch(() => undefined);
+  await until(() => calls.some(c => c.url.pathname === "/token"));
+
+  await app.api("POST", "/settings/youtube/cancel", {});
+  answer();
+  await tab;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "disconnected" });
+  expect(getYouTubeStatus(app.ctx).error).toBeUndefined();
 });

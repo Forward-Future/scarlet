@@ -162,3 +162,24 @@ it("updates Keep and PlaybackSpeed buttons and handlers live when switching to J
   expect(el.querySelector('[aria-label="Decrease playback speed"]')?.getAttribute("title")).toBe("Decrease playback speed ([)");
   expect(el.querySelector(".playback-speed-shortcut-label")?.textContent).toBe("] shortcut");
 });
+
+it("says Shift + a step key is taken by that step, and records a macOS Option dead key", async () => {
+  await mount();
+  const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;
+  const keyBtn = (id: string) => row(id).querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
+
+  // Shift + → is Forward's frame step: Keep recorded there would never fire, so it is a clash like any other.
+  await click(keyBtn("keep"));
+  await pressKey("ArrowRight", { code: "ArrowRight", shiftKey: true });
+  expect(row("keep").querySelector('[role="alert"]')?.textContent).toContain("Forward 1 second");
+  expect(useShortcutsStore.getState().bindings.keep).toBe("K");
+  const useHere = [...row("keep").querySelectorAll("button")].find(b => b.textContent?.startsWith("Use "))!;
+  await click(useHere);
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "Shift+ArrowRight", stepForward: null });
+
+  // ⌥E arrives as a dead key on macOS. The row takes it instead of staying on "Press keys…".
+  await click(keyBtn("markFrame"));
+  await pressKey("Dead", { code: "KeyE", altKey: true });
+  expect(useShortcutsStore.getState().bindings.markFrame).toBe("Alt+E");
+  expect(keyBtn("markFrame").textContent).not.toContain("Press keys");
+});

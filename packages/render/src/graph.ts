@@ -35,7 +35,7 @@ import {
   type TransitionPlan,
 } from "@scarlet/timeline";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, ffmpegMajor, fnum, requireDrawtext } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
 import { audioEffectDelay, effectFilters } from "./effects.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import type { FontOptions } from "./fonts.js";
@@ -587,7 +587,10 @@ async function writeFilterGraph(
     }
 
     const postChain: string[] = [];
-    if (late && (reversed || ramped)) postChain.push(`apad=pad_dur=${fnum(late)}`);
+    // The late effect is given the clip's sound and that much more to play it out. A clip played backwards or in one
+    // steady stretch of a ramp has already read the extra from its source, so only what is missing is silence:
+    // padding the whole delay on top of it played the clip that much past its end, over the next one.
+    if (late && (reversed || ramped)) postChain.push(`apad=whole_dur=${fnum(p.vis + late)}`);
     postChain.push(...effectFilters(clipEffects, "audio", effectCtx));
     if (late) postChain.push(`atrim=start=${fnum(late)}`, "asetpts=PTS-STARTPTS");
     postChain.push(...levelFilters(clip, p.local0));
@@ -737,7 +740,7 @@ async function writeFilterGraph(
         const pictureSeek = Math.max(seek, firstPicture);
         let proxy: { file: string; start: number } | undefined;
         if (opts.pictureSource && !still && !freeze && !reversed && !ramped) {
-          const needed = proxyHeightForClip(clip, asset, W, H);
+          const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
           if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + visible.vis * speed, needed);
         }
         // Older imports lack a saved picture clock. Validate the current file once
@@ -850,8 +853,8 @@ async function writeFilterGraph(
   let hasCaptionLayer = false;
   if (!opts.audioOnly && hasVisibleCaptions(timeline, range, fps, SR)) {
     const resolved = resolveCaptionRenderer({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-    if (resolved.renderer === "chrome" && resolved.chromePath) {
-      const chromeCaptions = await renderChromeCaptions({
+    const chromeCaptions = resolved.renderer === "chrome" && resolved.chromePath
+      ? await renderChromeCaptions({
         timeline,
         range,
         settings,
@@ -865,7 +868,16 @@ async function writeFilterGraph(
         singleFrame: !!opts.singleFrame,
         signal: opts.signal,
         warn,
-      });
+      }).catch((error: unknown) => {
+        // A Chrome that is there but won't start, exits or stops answering: unless it was asked for by name, the
+        // captions are drawn as they are with no Chrome at all, and the render says so. A stop is not a failure.
+        if (!resolved.orDrawtext || opts.signal?.aborted || error instanceof AbortError) throw error;
+        logRender(() => `[captions] Chrome could not draw the captions, so FFmpeg's text drew them: ${logReason(error)}`, "caption-fallback");
+        warn(`Chrome could not draw the captions (${failureReason(error)}); drew them with FFmpeg's text instead.`);
+        return undefined;
+      })
+      : undefined;
+    if (chromeCaptions) {
       if (chromeCaptions.clipCount > 0) {
         hasCaptionLayer = true;
         // Frosted-glass backdrop blur layers sit directly beneath the caption foreground pills.

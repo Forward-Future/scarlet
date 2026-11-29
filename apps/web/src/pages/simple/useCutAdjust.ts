@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { cutAdjustBounds, editAdjustBounds, timelineDuration, withHandles, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions, CutEdgeReadout } from "../../components/review/TimelineCutTrim";
@@ -88,12 +88,25 @@ function clipIdsOf(change: Change | undefined): string[] | undefined {
  * - Any timed non-cut edit (`adjustEdit`: captions, B-roll, graphics, overlays, added audio clips, split-clip zooms/reframes/voice edits, music dips, J/L split edits)
  * Returns `undefined` whenever no edit is open, another edit spans a cut join, or the edit needs Scarlet to rethink.
  */
+/** How long an edge waits for its last move to show on the band before it can be moved again regardless. */
+const MOVE_HOLD_MS = 3000;
+
 export function useCutAdjust({
   projectId, head, timeline, media, fps,
   focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, leaving, cutKey, appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
   pass, openCall, listening, setListening, conflict, openCallBack, deciding, heard, callTimeline, callView, passRemovals, onDecideCall,
 }: UseCutAdjustInputs): CutAdjustOptions | undefined {
   const busy = useRef(false);
+  // The edit whose move was last saved, or the pass of the call. The save answers before the edit is read again on the
+  // working cut it made (the call, on the pass that took its place), and until then the band is where the move began:
+  // an edge moved from it would be worked out against a place the edit has left. Closing the edit lets go of it too.
+  const moved = useRef<({ edit: ThreadEdit } | { pass: Change }) & { at: number }>(undefined);
+  useLayoutEffect(() => {
+    const was = moved.current;
+    if (was && ("pass" in was ? was.pass !== pass : was.edit !== reviewingEdit)) moved.current = undefined;
+  }, [reviewingEdit, pass]);
+  // A save that changed nothing reads the edit again as the same one: the hold ends by itself, so an edge is never stuck.
+  const saving = useCallback(() => busy.current || (!!moved.current && Date.now() - moved.current.at < MOVE_HOLD_MS), []);
 
   const activeMode = appliedCut && beforeTimeline && timeline && reviewingEdit && focusThread && !leaving && !reviewingEdit.rejected && !reviewingEdit.marker && reviewingEdit.at !== undefined && reviewingEdit.beforeCut
     ? "applied" as const
@@ -258,6 +271,7 @@ export function useCutAdjust({
   const commitApplied = useCallback(async (next: TimeRange) => {
     if (busy.current || !head || !focusThread || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut || !cutKey) return;
     busy.current = true;
+    moved.current = { edit: reviewingEdit, at: Date.now() };
     const own = reviewingEdit.beforeCut.removed;
     const deltaStart = next.start - appliedCut.start;
     const deltaEnd = next.end - appliedCut.end;
@@ -308,6 +322,7 @@ export function useCutAdjust({
       appLog("action", "adjust-cut", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, rejected: res.rejected });
     } catch (e) {
       appLog("action", "adjust-cut-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, name: errorName(e) }, { level: "warn" });
+      moved.current = undefined;
       if (pullsToZero) onEngineLeave?.(false);
       useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
     } finally {
@@ -318,6 +333,7 @@ export function useCutAdjust({
   const commitEdit = useCallback(async (next: TimeRange) => {
     if (busy.current || !head || !focusThread || !reviewingEdit) return;
     busy.current = true;
+    moved.current = { edit: reviewingEdit, at: Date.now() };
     const pullsToZero = next.end - next.start <= 0.5 / fps;
     const startMoved = Math.abs(next.start - reviewingEdit.range.start) >= 0.5 / fps;
     const movedEdge = startMoved ? next.start : next.end;
@@ -362,6 +378,7 @@ export function useCutAdjust({
       appLog("action", "adjust-edit", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, rejected: res.rejected });
     } catch (e) {
       appLog("action", "adjust-edit-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, name: errorName(e) }, { level: "warn" });
+      moved.current = undefined;
       if (pullsToZero) onEngineLeave?.(false);
       useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
     } finally {
@@ -376,6 +393,7 @@ export function useCutAdjust({
       return;
     }
     busy.current = true;
+    moved.current = { pass, at: Date.now() };
     try {
       const nextWorking: TimeRange = callView
         ? { start: callView.toWorking.toMedia(next.start), end: callView.toWorking.toMedia(next.end) }
@@ -409,6 +427,7 @@ export function useCutAdjust({
       appLog("action", "adjust-call", { change: revised.id, cut: newIndex, start: nextWorking.start, end: nextWorking.end });
     } catch (e) {
       appLog("action", "adjust-call-failed", { change: pass.id, cut: openCall.index, name: errorName(e) }, { level: "warn" });
+      moved.current = undefined;
       useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
     } finally {
       busy.current = false;
@@ -423,6 +442,7 @@ export function useCutAdjust({
         bandPrefix: "Cut",
         removeLabel: "Put back",
         describeEdge: describeCutEdge,
+        busy: saving,
         onCommit: next => { void commitApplied(next); },
       };
     }
@@ -433,6 +453,7 @@ export function useCutAdjust({
         bandPrefix: editRowWord(reviewingEdit),
         removeLabel: reviewingEdit.kind === "split" ? "Straight cut" : "Remove",
         describeEdge: describeEditEdge,
+        busy: saving,
         onCommit: next => { void commitEdit(next); },
       };
     }
@@ -443,11 +464,12 @@ export function useCutAdjust({
         bandPrefix: "Cut",
         removeLabel: "Put back",
         describeEdge: describeCutEdge,
+        busy: saving,
         onCommit: next => { void commitCall(next); },
       };
     }
     return undefined;
-  }, [activeMode, appliedBounds, editBounds, callBounds, reviewingEdit, describeCutEdge, describeEditEdge, commitApplied, commitEdit, commitCall]);
+  }, [activeMode, appliedBounds, editBounds, callBounds, reviewingEdit, describeCutEdge, describeEditEdge, saving, commitApplied, commitEdit, commitCall]);
 }
 
 export type { CutChoice };

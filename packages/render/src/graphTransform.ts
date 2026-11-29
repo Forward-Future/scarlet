@@ -15,6 +15,7 @@ import {
 import type {
   Clip,
   ClipMask,
+  Effect,
   KeyframeEase,
   LayerShadow,
   MaskShape,
@@ -25,6 +26,7 @@ import type {
   Transform,
   TransformKeyframe,
 } from "@scarlet/timeline";
+import { hasPixelSizedEffect } from "./effects.js";
 import { even, ffmpegFilters, fnum } from "./exec.js";
 import { isMovingAsset } from "./probe.js";
 
@@ -66,9 +68,13 @@ export function videoClockStart(
     ? localStart : 0;
 }
 
-/** Smallest source picture that preserves the layer at this canvas size. */
-export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number): number | undefined {
-  if (!asset.width || !asset.height || clip.keyframes?.length || clip.effects.length ||
+/**
+ * Smallest source picture that preserves the layer at this canvas size. None when the clip needs its original: a
+ * clip with effects of its own, or on a track whose effects work in pixels (`trackEffects`), which a smaller copy
+ * would show several times stronger than the export. A track's colour look and its sound effects leave the copy usable.
+ */
+export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number, trackEffects?: readonly Effect[]): number | undefined {
+  if (!asset.width || !asset.height || clip.keyframes?.length || clip.effects.length || hasPixelSizedEffect(trackEffects) ||
       clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length ||
       clip.transform?.borderWidth || clip.transform?.shadow) return;
   const t = clip.transform;

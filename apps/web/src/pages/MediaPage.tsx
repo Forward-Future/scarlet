@@ -137,6 +137,9 @@ export function MediaPage({ uploads, onPlay, onClose }: {
   const paused = !!current.project.mediaPaused;
   const locateFile = async (m: MediaAsset) => {
     if (!IS_DESKTOP) return;
+    // One line shows the first of these errors, so an older one would stand in front of why this file couldn't be located.
+    setPickerError("");
+    setCacheError("");
     setRelinkError("");
     setRelinkingId(m.id);
     try {

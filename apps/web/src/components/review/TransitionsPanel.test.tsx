@@ -107,6 +107,45 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(host.textContent).not.toContain("Ink sweep");
   });
 
+  it("lists each imported pack as it lands, and says why the one that failed didn't", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const second: TransitionPack = { ...pack, id: "txp_2", name: "Glitch", fileName: "glitch.mov", path: "txp_2.mov" };
+    const importSpy = vi.spyOn(api, "importTransitionPack")
+      .mockResolvedValueOnce({ pack })
+      .mockRejectedValueOnce(new Error("Scarlet couldn't read broken.mov"))
+      .mockResolvedValueOnce({ pack: second });
+
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const drop = async (files: File[]) => {
+      await act(async () => {
+        Object.defineProperty(input, "files", { value: files, configurable: true });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise(done => setTimeout(done));
+      });
+    };
+    const good = new File([new Uint8Array([1])], "ink_sweep.mov", { type: "video/quicktime" });
+    const broken = new File([new Uint8Array([2])], "broken.mov", { type: "video/quicktime" });
+    await drop([good, broken]);
+
+    // The first pack is saved on the engine, so it is listed although the second file failed.
+    expect(importSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('button[aria-label="Remove Ink sweep"]')).not.toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Scarlet couldn't read broken.mov");
+    expect(buttonByText(/^Import$/)?.disabled).toBe(false);
+
+    // The next import that works adds to the list and clears the reason.
+    await drop([new File([new Uint8Array([3])], "glitch.mov", { type: "video/quicktime" })]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    const names = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove "]')].map(b => b.getAttribute("aria-label"));
+    expect(names).toEqual(["Remove Glitch", "Remove Ink sweep"]);
+  });
+
   it("resolves specific transition names for rows, cards, and timeline badges", () => {
     const change = {
       ops: [

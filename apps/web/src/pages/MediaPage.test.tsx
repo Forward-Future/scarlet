@@ -819,3 +819,20 @@ it("shows linked status, flags missing linked media, relinks via native file pic
     vi.unstubAllGlobals();
   }
 });
+
+it("says why a file couldn't be located, not an earlier error still on the line", async () => {
+  const cold = fixtureVideo({ id: "cold", name: "cold.mov" });
+  const missing = fixtureVideo({ id: "med_missing", name: "B-Roll.mov", path: "/Volumes/External/B-Roll.mov", storage: "linked", missing: true });
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(api, "sourceCache").mockRejectedValue(new Error("There isn’t room on this disk to cache the video."));
+  vi.spyOn(desktop, "pickFile").mockResolvedValue("/Volumes/External/Moved/Other.mov");
+  vi.spyOn(api, "relinkMedia").mockRejectedValue(new Error("That file isn’t the same recording."));
+  await showMedia({ media: [cold, missing], caches: [{ mediaId: "cold", state: "uncached" }] }, async container => {
+    const alert = () => container.querySelector('[role="alert"]')?.textContent;
+    const press = (text: string) => act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text)!.click());
+    await press("Cache now");
+    expect(alert()).toBe("There isn’t room on this disk to cache the video.");
+    await press("Locate file…");
+    expect(alert()).toBe("That file isn’t the same recording.");
+  });
+});

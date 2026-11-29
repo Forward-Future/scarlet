@@ -288,11 +288,13 @@ export function ariaKeyShortcut(binding: string | null | undefined): string | un
 
 /** Normalize the non-modifier key of a KeyboardEvent, handling Option/Alt dead-key characters on macOS via `code`. */
 function eventMainKey(e: { key: string; code?: string; altKey: boolean }): string | null {
-  if (["Meta", "Control", "Shift", "Alt", "CapsLock", "Dead", "Process", "Unidentified"].includes(e.key)) return null;
+  // Before the keys that aren't shortcuts: macOS reports ⌥E, ⌥U, ⌥I, ⌥N and ⌥` as "Dead", and only `code` says which.
   if (e.altKey && e.code) {
     if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3);
     if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
+    if (e.key === "Dead" && e.code === "Backquote") return "`";
   }
+  if (["Meta", "Control", "Shift", "Alt", "CapsLock", "Dead", "Process", "Unidentified"].includes(e.key)) return null;
   if (e.key === " ") return "Space";
   if (e.key.length === 1) return e.key.toUpperCase();
   return e.key;
@@ -356,15 +358,40 @@ export function matchesShortcut(
   return matchesBinding(e, useShortcutsStore.getState().bindings[actionId], options);
 }
 
-/** True when a keyup event releases the main key of `actionId` (for push-to-talk hold keys like V). */
+/**
+ * True when a keyup event releases the main key of `actionId` (for push-to-talk hold keys like V), or a modifier its
+ * binding needs: macOS sends no keyup for a letter while ⌘ is down, and a shifted symbol let go Shift-first reports
+ * another character on its own keyup, so the modifier's keyup can be the only release there is.
+ */
 export function matchesShortcutRelease(
   e: Pick<KeyboardEvent, "key" | "code" | "altKey">,
   actionId: ShortcutActionId,
 ): boolean {
   const binding = useShortcutsStore.getState().bindings[actionId];
   if (!binding) return false;
-  const { main } = parseBinding(binding);
+  const { mods, main } = parseBinding(binding);
+  if (e.key === "Meta" || e.key === "Control") return mods.includes("Mod");
+  if (e.key === "Alt") return mods.includes("Alt");
+  if (e.key === "Shift") return mods.includes("Shift") || SHIFT_IMPLICIT_SYMBOLS.has(main);
   return eventMainKey(e) === main;
+}
+
+/** `binding` with Shift held as well, as `eventToBinding` writes it. A symbol that is typed with Shift already has it. */
+function withShift(binding: string): string {
+  const { mods, main } = parseBinding(binding);
+  if (mods.includes("Shift") || SHIFT_IMPLICIT_SYMBOLS.has(main)) return binding;
+  return [...mods, "Shift", main].join("+");
+}
+
+const isStep = (id: ShortcutActionId) => id === "stepBack" || id === "stepForward";
+
+/**
+ * Whether `binding` on `id` and `other` on `otherId` answer to the same keys. Back and Forward also answer with Shift
+ * held (1 frame), so Shift + their key is theirs too: another action bound there would never fire.
+ */
+function sameKeys(id: ShortcutActionId, binding: string, otherId: ShortcutActionId, other: string | null): boolean {
+  if (!other) return false;
+  return other === binding || (isStep(otherId) && withShift(other) === binding) || (isStep(id) && other === withShift(binding));
 }
 
 export interface BindingValidation {
@@ -394,7 +421,7 @@ export function validateBinding(
   const conflict = SHORTCUT_ACTIONS.find(other =>
     other.id !== actionId &&
     other.scope === action.scope &&
-    bindings[other.id] === binding,
+    sameKeys(actionId, binding, other.id, bindings[other.id]),
   );
   if (conflict) {
     return {
@@ -469,11 +496,15 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => ({
     if (restored) {
       const action = ACTION_BY_ID[id];
       const conflict = SHORTCUT_ACTIONS.find(other =>
-        other.id !== id && other.scope === action.scope && bindings[other.id] === restored,
+        other.id !== id && other.scope === action.scope && sameKeys(id, restored, other.id, bindings[other.id]),
       );
       if (conflict) {
-        // If resetting undoes a swap back to the other action's default, restore it cleanly; otherwise unbind it so no duplicate exists.
-        next[conflict.id] = bindings[id] === base[conflict.id] ? base[conflict.id] : null;
+        // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
+        // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
+        const own = base[conflict.id];
+        const ownFree = !!own && !sameKeys(conflict.id, own, id, restored) && !SHORTCUT_ACTIONS.some(other =>
+          other.id !== id && other.id !== conflict.id && other.scope === action.scope && sameKeys(conflict.id, own, other.id, bindings[other.id]));
+        next[conflict.id] = bindings[id] === own || ownFree ? own : null;
       }
     }
     set(updateOverrides(preset, next));
