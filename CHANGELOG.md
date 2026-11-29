@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- When you ask Scarlet a question (like “why is this page shown here?”), it now just answers and leaves your video alone. If it sees a fix, it asks whether to make it, with a one-press Yes, instead of preparing a suggestion you didn't ask for.
 - A To do now has Done (D) beside Add and Revise, for a good callout you'll handle yourself, later or outside Scarlet (like an end screen you add on YouTube). It moves to Done without counting as a rejection, so Scarlet doesn't learn that it was a bad suggestion, and ⌘Z takes it back.
 - While Scarlet reads what you said, its background work on imported files now steps aside until it has.
 - Exported logs and problem reports now say what computer Scarlet is on and how busy it was beside anything slow.

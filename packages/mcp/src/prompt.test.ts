@@ -18,6 +18,15 @@ it("keeps dialogue take-selection advice in the selected skill", () => {
   expect(buildSystemPrompt({ project, skills: [skill({ name: "dialogue-pass", content: dialogue })] })).toContain(advice);
 });
 
+it("answers a question without editing, and offers any fix it sees for the editor to say yes to", () => {
+  // "Why was this page shown?" got an answer and a suggested edit the editor never asked for (2026-11-29).
+  const prompt = buildSystemPrompt({ project: "A project.", skills: [] });
+  expect(prompt).toContain("When the editor only asks a question");
+  expect(prompt).toContain("change nothing: no edit, suggestion or alternative");
+  expect(prompt).toContain("offer it with `task_question`");
+  expect(prompt).toContain("make it as a requested edit only once they say yes");
+});
+
 it("reads an editor's style after the guide it builds on, and has it win where they differ", () => {
   const guide = skill({ id: "skl_dp", name: "dialogue-pass", content: "---\nname: dialogue-pass\ndescription: Cut dialogue.\n---\nAbout a quarter second at a join." });
   const style = skill({ id: "skl_me", name: "my-style", content: "---\nname: my-style\ndescription: Mine.\nextends: dialogue-pass\n---\nA tenth of a second at a join." });
