@@ -111,6 +111,24 @@ function ready(id: ExtraProvider, models: Array<{ id: string; label?: string }>,
   };
 }
 
+/** Whether each Ollama model was offered when its probe last answered, by address and name, for as long as this process runs. */
+const ollamaLastAnswer = new Map<string, boolean>();
+
+/**
+ * Whether to offer a model, from its `/api/show` probe. An answer decides and is remembered: its `capabilities` list
+ * has `tools`, or, from an Ollama that lists none (one from before `capabilities`), it isn't an embedding model. A probe
+ * that got no answer says nothing of the model, so the last answer this process got for it at that address stands, and
+ * a model never answered for is left out until a probe answers. The desktop host does the same (`ollama_offers`).
+ */
+function ollamaOffers(url: string, name: string, show: Reply | undefined): boolean {
+  const key = `${url}\n${name}`;
+  if (!show) return ollamaLastAnswer.get(key) ?? false;
+  const caps = show.ok ? (show.body as { capabilities?: unknown } | undefined)?.capabilities : undefined;
+  const offered = Array.isArray(caps) ? caps.includes("tools") : !/embed/i.test(name);
+  ollamaLastAnswer.set(key, offered);
+  return offered;
+}
+
 /** Ollama's models that can call tools; an Ollama from before `capabilities` keeps all but embedding models. */
 export async function detectOllama(url: string, fetchFn: FetchFn): Promise<AgentAvailability> {
   const [tags, version] = await Promise.all([request(fetchFn, `${url}/api/tags`), request(fetchFn, `${url}/api/version`)]);
@@ -118,9 +136,7 @@ export async function detectOllama(url: string, fetchFn: FetchFn): Promise<Agent
   const names = list(tags.body, "models").map((m) => field(m, "name")).filter((n): n is string => !!n);
   const kept = await Promise.all(names.map(async (name) => {
     const show = await request(fetchFn, `${url}/api/show`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: name }) });
-    const caps = show?.ok ? list(show.body, "capabilities") : undefined;
-    const hasCaps = !!show?.ok && Array.isArray((show.body as { capabilities?: unknown } | undefined)?.capabilities);
-    return (hasCaps ? caps!.includes("tools") : !/embed/i.test(name)) ? name : undefined;
+    return ollamaOffers(url, name, show) ? name : undefined;
   }));
   const v = field(version?.body, "version");
   return ready("ollama", kept.filter((n): n is string => !!n).map((id) => ({ id })), v ? { version: v } : {});

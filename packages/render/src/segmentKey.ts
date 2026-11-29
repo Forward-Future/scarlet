@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind } from "./chromeCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
-import { clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -89,7 +89,14 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   if (!p) return undefined;
   // A transition's movement in this section, on the section's own clock. Absent for every clip none moves, so their
   // part of the key is as it was.
-  const moving = motionsIn(motions, range.start, range.end).map(m => ({ ...m, start: fnum(m.start), end: fnum(m.end) }));
+  // Two movements were drawn wrong, and saying so on them sets just their sections apart from the ones cached then,
+  // with every other transition's as they were. A dip that began before its section moved its footage or colour a
+  // tick early from there to the section's end, which on a clock that counts frames is a frame, with nothing on the
+  // last one. A luma matte pack made a see-through picture solid inside its matte, and where the join was inside
+  // the section it gave the clip after the join the wrong matte.
+  const moving = motionsIn(motions, range.start, range.end).map(m => ({ ...m, start: fnum(m.start), end: fnum(m.end),
+    ...(m.type === "dip" && Number(fnum(m.start)) < 0 && (clip.kind === "media" || clip.kind === "color") ? { wholeTicks: true } : {}),
+    ...(m.type === "pack" && m.packMode === "luma" && m.role === "in" && clip.kind === "media" ? { ownMatte: true } : {}) }));
   const motion = moving.length ? moving : undefined;
   const source = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
   const still = !!source && isStillAsset(source);
@@ -133,12 +140,22 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const smoothTransform = track.kind === "video" && !track.hidden
     ? (usesExtendedMotion(rest) ? MOTION_TRANSFORM_REVISION : hasAnimatedTransform(rest) ? SMOOTH_TRANSFORM_REVISION : undefined)
     : undefined;
+  // A take on a clock that counts frames, moved onto the section's clock, landed a frame early at about every third
+  // place it could start, with nothing on its last frame: a take from a file with such a clock (`FRAME_CLOCKED`), and
+  // an animated or speed-ramped take of any file, which is put on the project's frames before it is moved. Such takes
+  // are set apart from the ones cached then. One that starts with its section and has no clock of its own to keep was
+  // not moved, and is left, as is a held frame, which was already moved by whole ticks.
+  const videoStart = videoClockStart(rest, p.local0, track.effects);
+  const frameClock = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
+    (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length) &&
+    (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
+      // Read from before its file's first picture, a take is moved to where that picture is.
+      (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, motion, smoothTransform };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
-  const videoStart = videoClockStart(rest, p.local0, track.effects);
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
@@ -147,7 +164,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, motion, smoothTransform };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

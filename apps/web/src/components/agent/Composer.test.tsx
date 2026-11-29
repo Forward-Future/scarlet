@@ -1984,6 +1984,17 @@ it("opens no list for $: the words are sent as written", async () => {
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "$lower-third for Daniel" }));
 });
 
+it("pastes the words, and attaches nothing, when what was copied has a picture of them beside the text", async () => {
+  const upload = vi.spyOn(api, "uploadAttachment");
+  await show();
+  const field = container.querySelector("textarea")!;
+  // Cells copied in Excel, or text in Keynote or Pages, come with a picture of themselves: the words are what was meant.
+  const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  paste.clipboardData = { files: [new File(["png"], "image.png", { type: "image/png" })], getData: (type: string) => type === "text/plain" ? "Q3\t1,200" : "" };
+  await act(async () => { field.dispatchEvent(paste); });
+  expect([paste.defaultPrevented, upload.mock.calls.length, container.querySelector(".composer-files")]).toEqual([false, 0, null]);
+});
+
 it("attaches files dropped or pasted on the box to the next message, in a line on top of the box", async () => {
   const upload = vi.spyOn(api, "uploadAttachment").mockImplementation(async (_project, file, name) => ({
     attachment: { id: `att_${name ?? (file as { path: string }).path}`, name: name ?? (file as { path: string }).path.split("/").pop()!, size: 10 } }));
@@ -1996,7 +2007,7 @@ it("attaches files dropped or pasted on the box to the next message, in a line o
   expect(upload).toHaveBeenCalledWith(PRJ, { path: "/Users/me/Brand guide.pdf" });
   const field = container.querySelector("textarea")!;
   const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
-  paste.clipboardData = { files: [new File(["png"], "logo.png", { type: "image/png" })] };
+  paste.clipboardData = { files: [new File(["png"], "logo.png", { type: "image/png" })], getData: () => "" };
   await act(async () => { field.dispatchEvent(paste); });
   expect(paste.defaultPrevented).toBe(true);
   const names = () => Array.from(container.querySelectorAll(".composer-files .composer-file-name"), n => n.textContent);
@@ -2415,6 +2426,7 @@ it("lets an enclosing chat rail own file drops when dropTarget is false, and tag
       new File(["png"], "thumb.png", { type: "image/png" }),
       new File(["mp3"], "ding.mp3", { type: "audio/mpeg" }),
     ],
+    getData: () => "",
   };
   await act(async () => { field.dispatchEvent(paste); });
   const rows = Array.from(container.querySelectorAll<HTMLElement>(".composer-files .composer-file"));

@@ -657,6 +657,62 @@ it("detects missing linked media dynamically and relinks moved files safely", as
   }
 });
 
+it("refuses to locate a missing file with a different recording, and says how the two differ", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-relink-other-"));
+  try {
+    const video = (name: string, seconds: number, size: string, color = "blue") => {
+      const file = join(external, name);
+      return ffmpeg(["-f", "lavfi", "-i", `color=${color}:size=${size}:d=${seconds}`, "-f", "lavfi", "-i", `sine=frequency=440:d=${seconds}`,
+        "-c:v", "libx264", "-c:a", "aac", "-y", file]).then(() => file);
+    };
+    const picture = (name: string, size: string) => {
+      const file = join(external, name);
+      return ffmpeg(["-f", "lavfi", "-i", `color=red:size=${size}`, "-frames:v", "1", "-y", file]).then(() => file);
+    };
+    const original = await video("take-1.mp4", 2, "160x90");
+    const otherTake = await video("take-2.mp4", 4, "160x90");
+    const otherShape = await video("take-1-vertical.mp4", 2, "90x160");
+    const savedAgain = await video("take-1-saved-again.mp4", 2, "160x90", "green");
+    const still = await picture("title.png", "160x90");
+    const otherStill = await picture("other-title.png", "320x180");
+
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const add = async (file: string) => {
+      const res = await api("POST", `/projects/${project.id}/media/import`, { path: file });
+      expect(res.status).toBe(201);
+      return (await res.json() as { media: { id: string } }).media.id;
+    };
+    const take = await add(original);
+    const title = await add(still);
+    await settle();
+    const before = ctx.repos.projects.getMedia(take)!;
+    rmSync(original);
+    rmSync(still);
+
+    const locate = async (id: string, file: string) => {
+      const res = await api("PUT", `/projects/${project.id}/media/${id}/relink`, { path: file });
+      return { status: res.status, ...(await res.json() as { error?: { code: string; message: string }; media?: { path: string } }) };
+    };
+    // Another take: the transcript and every cut would land on footage they weren't made for.
+    expect(await locate(take, otherTake)).toMatchObject({ status: 400, error: { code: "different_file",
+      message: "That file is 0:04 long and the missing one was 0:02. Choose the original file." } });
+    expect(await locate(take, otherShape)).toMatchObject({ status: 400, error: { code: "different_file",
+      message: "That file’s picture is 90×160 and the missing one’s was 160×90. Choose the original file." } });
+    // A picture has no length, so its size is what is compared.
+    expect(await locate(title, otherStill)).toMatchObject({ status: 400, error: { code: "different_file",
+      message: "That picture is 320×180 and the missing one was 160×90. Choose the original file." } });
+    // Nothing changed on a refusal.
+    expect(ctx.repos.projects.getMedia(take)).toEqual(before);
+
+    // The same recording saved again has other bytes, the same length and the same picture: it is taken.
+    const located = await locate(take, savedAgain);
+    expect(located).toMatchObject({ status: 200, media: { path: realpathSync(savedAgain) } });
+  } finally {
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
 it("records when a file was added on the row without storing addedAt in the asset JSON", () => {
   const { ctx } = workspace;
   const added = ctx.repos.projects.putMedia(project.id, { id: "med_sponsor", kind: "video", name: "Integration.mp4", path: "med_sponsor.mp4", duration: 94 }, "ready");

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound, type BuiltInStyleSound, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
-import { Icon, InlineError } from "../../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { useFileDropTarget } from "../../lib/uiHooks";
@@ -59,6 +59,8 @@ export function SoundsStage({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [draftDb, setDraftDb] = useState<Record<string, number>>({});
+  // An uploaded sound's file is deleted with it, so its trash asks first.
+  const [removal, setRemoval] = useState<StyleGuideSound | null>(null);
 
   const uploadAudioFiles = async (items: Array<File | { path: string }>) => {
     if (disabled || busy) return;
@@ -227,6 +229,9 @@ export function SoundsStage({
       </div>
 
       <InlineError>{err}</InlineError>
+      {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"
+        body="Scarlet deletes the style guide's copy of this file. This cannot be undone."
+        onConfirm={() => removeSound(removal)} />}
 
       {sounds.length === 0 ? (
         <div className="sg-empty-card">
@@ -301,7 +306,7 @@ export function SoundsStage({
                     aria-label={`Remove ${sound.name}`}
                     title="Remove"
                     disabled={disabled || busy}
-                    onClick={() => void removeSound(sound)}
+                    onClick={() => sound.source === "asset" ? setRemoval(sound) : void removeSound(sound)}
                   >
                     <Icon name="trash" size={12} />
                   </button>

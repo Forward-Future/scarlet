@@ -16,6 +16,7 @@ import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
 import { api, errorMessage } from "../lib/client";
+import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
 import { desktop, isDesktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
@@ -275,14 +276,27 @@ export function StyleGuideEditorPage() {
     { ignoreChildLeave: true },
   );
 
-  const exportStyleGuide = () => {
+  const exportStyleGuide = async () => {
     if (!guide) return;
     const payload = JSON.stringify(serializeStyleGuideDefinition(guide), null, 2);
+    const fileName = `${guide.name}.style.json`;
+    // The desktop window keeps no downloads: the file goes where a native Save dialog says, as an exported video does.
+    // A dialog that was cancelled says nothing, and a save that failed says why.
+    if (isDesktop()) {
+      setAskErr(null);
+      try {
+        const choice = await desktop.chooseVideoExport(fileName);
+        if (choice) await desktop.finishTextExport(choice.ticket, payload);
+      } catch (e) {
+        setAskErr(errorMessage(e));
+      }
+      return;
+    }
     const blob = new Blob([payload], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${guide.name}.style.json`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -508,7 +522,7 @@ export function StyleGuideEditorPage() {
             className="btn-quiet"
             disabled={working}
             title="Export all settings (graphics, transitions, sounds, color look) as a .style.json file"
-            onClick={exportStyleGuide}
+            onClick={() => void exportStyleGuide()}
           >
             Export
           </button>
@@ -652,7 +666,7 @@ export function StyleGuideEditorPage() {
                 className="composer-box"
                 onPaste={e => {
                   const files = Array.from(e.clipboardData?.files ?? []);
-                  if (!files.length) return;
+                  if (!files.length || pastedWordsWithPicture(e.clipboardData)) return;
                   e.preventDefault();
                   void handleIncomingFiles(files);
                 }}

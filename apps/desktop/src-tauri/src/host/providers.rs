@@ -446,6 +446,28 @@ pub fn ollama_keeps(name: &str, show: Option<&Value>) -> bool {
     }
 }
 
+/// Whether each Ollama model was offered when its probe last answered, by address and name, for as long as this
+/// process runs.
+static OLLAMA_LAST_ANSWER: StdMutex<BTreeMap<(String, String), bool>> = StdMutex::new(BTreeMap::new());
+
+/// Whether to offer a model, from its `/api/show` probe: None when the server gave no answer, else what it said
+/// (None inside for a refusal or an answer that isn't JSON, as an Ollama from before `capabilities` may give). An
+/// answer decides (`ollama_keeps`) and is remembered. A probe that got no answer says nothing of the model, so the
+/// last answer this process got for it at that address stands, and a model never answered for is left out until a
+/// probe answers. The other host does the same (`ollamaOffers` in apps/agent/src/providers.ts).
+pub fn ollama_offers(url: &str, name: &str, show: Option<Option<&Value>>) -> bool {
+    let key = (url.to_string(), name.to_string());
+    let mut last = OLLAMA_LAST_ANSWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match show {
+        Some(answer) => {
+            let offered = ollama_keeps(name, answer);
+            last.insert(key, offered);
+            offered
+        }
+        None => last.get(&key).copied().unwrap_or(false),
+    }
+}
+
 /// LM Studio's `/api/v0/models`: its language and vision models. None when the answer has no list.
 pub fn lmstudio_models(v0: &Value) -> Option<Vec<String>> {
     let list = v0.get("data")?.as_array()?;
@@ -521,12 +543,22 @@ async fn fetch(request: reqwest::RequestBuilder) -> Result<Value, Option<u16>> {
     response.json().await.map_err(|_| None)
 }
 
+/// What a model's `/api/show` answered: None when the server gave no answer (it couldn't be reached, or took too
+/// long), else its JSON, or None inside when it refused or sent something else.
+async fn show_answer(request: reqwest::RequestBuilder) -> Option<Option<Value>> {
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return Some(None);
+    }
+    Some(response.json().await.ok())
+}
+
 pub async fn probe_ollama(url: &str) -> Option<Found> {
     let client = client(true)?;
     let (tags, version) = tokio::join!(fetch(client.get(format!("{url}/api/tags"))), fetch(client.get(format!("{url}/api/version"))));
     let names = ollama_names(&tags.ok()?);
-    let shows = futures_util::future::join_all(names.iter().map(|name| fetch(client.post(format!("{url}/api/show")).json(&json!({ "model": name }))))).await;
-    let models = names.into_iter().zip(shows).filter(|(name, show)| ollama_keeps(name, show.as_ref().ok())).map(|(name, _)| (name.clone(), name)).collect();
+    let shows = futures_util::future::join_all(names.iter().map(|name| show_answer(client.post(format!("{url}/api/show")).json(&json!({ "model": name }))))).await;
+    let models = names.into_iter().zip(shows).filter(|(name, show)| ollama_offers(url, name, show.as_ref().map(Option::as_ref))).map(|(name, _)| (name.clone(), name)).collect();
     let version = version.ok().and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
     Some(Found { models, version, signed_in: true })
 }
@@ -800,6 +832,80 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(probe_ollama("http://127.0.0.1:1").await, None);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A stand-in Ollama that hangs up without a word when `answer` gives None, as one too busy to answer in time does.
+    async fn ollama_that_may_not_answer(answer: impl Fn(&str, &str) -> Option<(u16, String)> + Send + Sync + 'static) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let answer = std::sync::Arc::new(answer);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    // The head, then as much body as it announces.
+                    let (head, body) = loop {
+                        match stream.read(&mut chunk).await {
+                            Ok(n) if n > 0 => raw.extend_from_slice(&chunk[..n]),
+                            _ => return,
+                        }
+                        let text = String::from_utf8_lossy(&raw).into_owned();
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if body.len() >= length {
+                            break (head.to_string(), body.to_string());
+                        }
+                    };
+                    let route = head.lines().next().and_then(|l| l.rsplit_once(' ')).map(|(route, _)| route.to_string()).unwrap_or_default();
+                    let Some((status, reply)) = answer(&route, &body) else { return };
+                    let head = format!("HTTP/1.1 {status} -\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+                    let _ = stream.write_all(format!("{head}{reply}").as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        url
+    }
+
+    /// The same steps as the other host's test (`apps/agent/src/providers.test.ts`), so the two stay alike.
+    #[tokio::test]
+    async fn an_ollama_model_whose_probe_got_no_answer_is_left_out_until_one_answers() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let round = std::sync::Arc::new(AtomicU8::new(0));
+        let at = round.clone();
+        let url = ollama_that_may_not_answer(move |route, body| match (route, at.load(Ordering::SeqCst)) {
+            ("GET /api/tags", _) => Some((200, json!({ "models": [{ "name": "qwen3:8b" }, { "name": "gemma3:4b" }, { "name": "llama3.1:8b" }, { "name": "busy:70b" }] }).to_string())),
+            ("GET /api/version", _) => Some((200, r#"{"version":"0.12.3"}"#.into())),
+            // Each answer decides: tools, no tools, an older Ollama's refusal of the question, and still nothing for one.
+            ("POST /api/show", 1) if body.contains("qwen3") => Some((200, r#"{"capabilities":["completion","tools"]}"#.into())),
+            ("POST /api/show", 1) if body.contains("gemma3") => Some((200, r#"{"capabilities":["completion"]}"#.into())),
+            ("POST /api/show", 1) if body.contains("llama3.1") => Some((400, "{}".into())),
+            // A later answer replaces the earlier one.
+            ("POST /api/show", 3) if body.contains("qwen3") => Some((200, r#"{"capabilities":["completion"]}"#.into())),
+            ("POST /api/show", 3) if body.contains("busy") => Some((200, r#"{"capabilities":["tools"]}"#.into())),
+            _ => None,
+        }).await;
+        let models = |turn: u8| {
+            round.store(turn, Ordering::SeqCst);
+            let url = url.clone();
+            async move { probe_ollama(&url).await.unwrap().models.into_iter().map(|(id, _)| id).collect::<Vec<_>>() }
+        };
+        // No probe answered (the server was busy loading a model): none is known to call tools, so none is offered.
+        assert_eq!(models(0).await, Vec::<String>::new());
+        assert_eq!(models(1).await, ["qwen3:8b", "llama3.1:8b"]);
+        // Nothing answers again: what each last said stands, and the one never heard from stays out.
+        assert_eq!(models(2).await, ["qwen3:8b", "llama3.1:8b"]);
+        assert_eq!(models(3).await, ["llama3.1:8b", "busy:70b"]);
+        assert_eq!(models(4).await, ["llama3.1:8b", "busy:70b"]);
+        // The same names at another address were never asked there.
+        let other = ollama_that_may_not_answer(|route, _| match route {
+            "GET /api/tags" => Some((200, json!({ "models": [{ "name": "qwen3:8b" }, { "name": "llama3.1:8b" }] }).to_string())),
+            _ => None,
+        }).await;
+        assert_eq!(probe_ollama(&other).await.unwrap().models, []);
     }
 
     #[tokio::test]

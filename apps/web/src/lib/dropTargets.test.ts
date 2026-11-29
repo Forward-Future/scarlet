@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
 import { desktop } from "./desktop";
-import { dropTargets, isFileDragActive, listenForFileDrops, subscribeFileDrag } from "./dropTargets";
+import { dropTargets, isFileDragActive, listenForFileDrops, pastedWordsWithPicture, subscribeFileDrag } from "./dropTargets";
 
 afterEach(() => { stopAppLog(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
@@ -66,4 +66,18 @@ it("tracks window-wide native drag state across enter, leave, drop, and cleanup"
   expect(isFileDragActive()).toBe(false);
   expect(changes).toEqual([true, false, true, false, true, false]);
   off();
+});
+
+it("reads a paste as words only when every file beside the text is a picture", () => {
+  const png = new File(["p"], "image.png", { type: "image/png" });
+  const pdf = new File(["p"], "notes.pdf", { type: "application/pdf" });
+  const paste = (files: File[], text: string) => ({ files: files as unknown as FileList, getData: (type: string) => type === "text/plain" ? text : "" });
+  expect([
+    pastedWordsWithPicture(paste([png], "Q3\t1,200")),
+    pastedWordsWithPicture(paste([png], "")),
+    // A file copied in a file manager can bring its path as text: it is still a file.
+    pastedWordsWithPicture(paste([pdf], "/home/me/notes.pdf")),
+    pastedWordsWithPicture(paste([], "words")),
+    pastedWordsWithPicture(null),
+  ]).toEqual([true, false, false, false, false]);
 });

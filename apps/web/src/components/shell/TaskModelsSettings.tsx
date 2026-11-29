@@ -4,7 +4,7 @@ import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../.
 import { isChoiceHidden, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
-import { Icon, InlineError } from "../ui/primitives";
+import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 import { useServerSetting } from "./useServerSetting";
 
 /** A model's plain name, as the hosts signed in to it call it: its label, else its id, else its agent's name. */
@@ -23,6 +23,8 @@ export function TaskModelsSettings() {
   const prefs = useModelPreferences();
   const { value, error, choose } = useServerSetting("taskModels");
   const [focusId, setFocusId] = useState<string>();
+  // Delete asks first, as every press that deletes does.
+  const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   // The selector shows the models the editor shows in the chat's, and the one already chosen for a row.
@@ -55,13 +57,16 @@ export function TaskModelsSettings() {
         {value.map(type => (
           <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
             onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
-            onDelete={() => save(value.filter(t => t.id !== type.id))} />
+            onDelete={() => setDeleting(type)} />
         ))}
       </ul>
       {value.length < TASK_MODELS_MAX && <div className="task-models-add">
         <button type="button" className="btn-quiet" onClick={add}><Icon name="plus" size={12} />Add task</button>
       </div>}
       {error && <InlineError>{error}</InlineError>}
+      {deleting && <ConfirmDialog open danger onClose={() => setDeleting(undefined)} title={`Delete “${deleting.name}”?`} confirmLabel="Delete"
+        body="Scarlet stops handing this kind of work to a model of its own. The chat’s model does it instead."
+        onConfirm={() => save(value.filter(t => t.id !== deleting.id))} />}
     </section>
   );
 }

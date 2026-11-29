@@ -56,6 +56,8 @@ const savedRows = () => [...container.querySelectorAll('[aria-label="Saved sound
 const starter = (name: string) => [...container.querySelectorAll<HTMLElement>('[aria-label="Built-in starter sound effects"] > li')]
   .find(li => li.querySelector(".sg-item-name")?.textContent === name)!;
 const alert = () => container.querySelector('[role="alert"]')?.textContent;
+const dialog = () => container.querySelector("dialog");
+const inDialog = (text: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>("button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
 const zone = () => container.querySelector<HTMLElement>("[data-file-drop]")!;
 async function setValue(input: HTMLInputElement, value: string) {
   await act(async () => {
@@ -241,17 +243,39 @@ it("takes a removed starter off the transitions paired with it, in the same save
   expect(onSave).toHaveBeenCalledExactlyOnceWith([hit, orphan], [{ ...tr("tr_pop"), soundId: undefined }, transitions[1], transitions[2], transitions[3]]);
 });
 
-it("removes an uploaded sound by deleting its file, and says why when it can't", async () => {
+it("removes an uploaded sound by deleting its file once the editor says so, and says why when it can't", async () => {
   const del = vi.spyOn(api, "deleteStyleGuideAsset").mockResolvedValueOnce({ styleGuide: { ...base, assets: [], sounds: [pop, orphan] } });
   await show();
   await act(async () => byLabel("Remove Big hit").click());
+  expect(del).not.toHaveBeenCalled();
+  await act(async () => inDialog("Remove").click());
+  expect(dialog()).toBeNull();
   expect(del).toHaveBeenCalledWith("sg_main", "ast_hit");
   expect(player.stop).not.toHaveBeenCalled();
   expect(onGuideUpdated).toHaveBeenCalledWith({ ...base, assets: [], sounds: [pop, orphan] });
   expect(onSave).not.toHaveBeenCalled();
   del.mockRejectedValueOnce(new Error("File is in use"));
   await act(async () => byLabel("Remove Big hit").click());
+  await act(async () => inDialog("Remove").click());
   expect(alert()).toBe("File is in use");
+});
+
+it("leaves an uploaded sound and its file where they are on Cancel", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset");
+  await show();
+  await act(async () => byLabel("Remove Big hit").click());
+  await act(async () => inDialog("Cancel").click());
+  expect([dialog(), del.mock.calls.length, onSave.mock.calls.length, savedRows().length]).toEqual([null, 0, 0, 3]);
+});
+
+it("asks before it deletes an uploaded sound's file", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset");
+  await show();
+  await act(async () => byLabel("Remove Big hit").click());
+  expect(del).not.toHaveBeenCalled();
+  expect([dialog()!.open, dialog()!.querySelector("h2")?.textContent, dialog()!.querySelector(".text-muted")?.textContent,
+    [...dialog()!.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])])
+    .toEqual([true, "Remove “Big hit”?", "Scarlet deletes the style guide's copy of this file. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
 });
 
 it("uploads chosen audio files one after another and saves them as sounds", async () => {

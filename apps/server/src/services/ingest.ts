@@ -4,7 +4,7 @@ import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises"
 import { basename, extname, isAbsolute, join } from "node:path";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type User } from "@scarlet/shared";
-import { hasInitialTimeline, newId, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
+import { clock, hasInitialTimeline, newId, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { readMissingColors } from "./mediaColor.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -380,9 +380,35 @@ export async function ingestMedia(
 const RELINK_INLINE_HASH_BYTES = 64 * 1024 * 1024;
 const kindLabel = (kind: MediaKind) => kind === "audio" ? "audio" : kind === "image" ? "an image" : kind === "graphic" ? "a graphic" : "a video";
 
+/** How far a located file's length may be from the missing one's: a container rounds a length, another take doesn't land this close. */
+const RELINK_LENGTH_SLACK_SECONDS = 0.5;
+
+/**
+ * Why a file picked for a missing one is another recording, in the editor's words, or nothing when what Scarlet already
+ * knows of both agrees. The transcript, the waveform and every cut stay on the file, so a different take would put them
+ * on footage they weren't made for. A picture has no length, so its size is what it has to compare.
+ */
+function differentFile(existing: MediaAsset, probe: Pick<MediaAsset, "kind" | "duration" | "width" | "height">): string | undefined {
+  const was = existing.duration, is = probe.duration;
+  if (was && is && Math.abs(is - was) > RELINK_LENGTH_SLACK_SECONDS) {
+    // Two lengths in the same second read apart by their tenths.
+    const tenths = clock(is) === clock(was);
+    const length = (seconds: number) => tenths ? `${clock(seconds)}.${Math.floor(seconds * 10 + 1e-6) % 10}` : clock(seconds);
+    return `That file is ${length(is)} long and the missing one was ${length(was)}. Choose the original file.`;
+  }
+  if (existing.width && existing.height && probe.width && probe.height && (probe.width !== existing.width || probe.height !== existing.height)) {
+    const size = `${probe.width}×${probe.height}`, sizeWas = `${existing.width}×${existing.height}`;
+    return probe.kind === "image"
+      ? `That picture is ${size} and the missing one was ${sizeWas}. Choose the original file.`
+      : `That file’s picture is ${size} and the missing one’s was ${sizeWas}. Choose the original file.`;
+  }
+  return undefined;
+}
+
 /**
  * Point an existing project media item at a local file on disk (leaving that file in place as linked storage).
- * Verifies the file exists, is readable by ffprobe, and matches the asset's kind before saving.
+ * Verifies the file exists, is readable by ffprobe, matches the asset's kind and is the recording that went missing
+ * (the same bytes, or the same length and picture size) before saving.
  */
 export async function relinkMedia(
   ctx: Ctx,
@@ -435,6 +461,9 @@ export async function relinkMedia(
     }
     fingerprintStamp = { size: latest.size, mtimeMs: latest.mtimeMs, ctimeMs: latest.ctimeMs };
   }
+  // The same bytes are the same file, whatever an earlier probe made of them.
+  const different = hash && hash === existing.hash ? undefined : differentFile(existing, probe);
+  if (different) throw badRequest("different_file", different);
   let updatedAsset!: MediaAsset;
   const stored = ctx.db.transaction(() => {
     const current = ctx.repos.projects.getMedia(mediaId);

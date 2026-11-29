@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BUILT_IN_STYLE_SOUNDS, type StyleGuideRecord, type StyleGuideTransition } from "@scarlet/shared";
 import { newId, type TransitionType } from "@scarlet/timeline";
-import { Icon, InlineError } from "../../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import type { StyleSoundPlayer } from "./stageAudio";
 
@@ -112,6 +112,8 @@ export function TransitionsStage({
   const [playing, setPlaying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // The trash asks first, as every press that deletes does.
+  const [removal, setRemoval] = useState<StyleGuideTransition | null>(null);
 
   const rafRef = useRef<number | null>(null);
   const resetTimerRef = useRef<number | null>(null);
@@ -293,6 +295,9 @@ export function TransitionsStage({
       </div>
 
       <InlineError>{err}</InlineError>
+      {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"
+        body="Scarlet takes this transition out of the style guide. This cannot be undone."
+        onConfirm={() => removeItem(removal.id)} />}
 
       {transitions.length === 0 ? (
         <div className="sg-empty-card">
@@ -340,7 +345,7 @@ export function TransitionsStage({
                       Make default
                     </button>
                   )}
-                  <button type="button" className="btn-icon hover:text-bad" aria-label={`Remove ${tr.name}`} title="Remove" disabled={disabled || saving} onClick={() => void removeItem(tr.id)}>
+                  <button type="button" className="btn-icon hover:text-bad" aria-label={`Remove ${tr.name}`} title="Remove" disabled={disabled || saving} onClick={() => setRemoval(tr)}>
                     <Icon name="trash" size={12} />
                   </button>
                 </div>

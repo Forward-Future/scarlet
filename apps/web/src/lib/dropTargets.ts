@@ -68,3 +68,12 @@ export function listenForFileDrops(platform: DesktopPlatform) {
     void unlisten.then(off => off?.()).catch(() => undefined);
   };
 }
+
+/**
+ * What was pasted is words with a picture of them beside it: cells copied in Excel and text from Keynote or Pages
+ * arrive that way, and the words are what was meant. A pasted file that isn't a picture is still a file.
+ */
+export function pastedWordsWithPicture(data: Pick<DataTransfer, "files" | "getData"> | null | undefined) {
+  const files = Array.from(data?.files ?? []);
+  return files.length > 0 && files.every(f => f.type.startsWith("image/")) && !!data?.getData?.("text/plain");
+}

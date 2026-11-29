@@ -209,6 +209,8 @@ export const desktop = {
   finishVideoExport: (ticket: number, url: string) => invoke<string>("finish_video_export", { ticket, url }),
   /** Write the folder for finishing the edit in another app at the chosen destination. Returns its path. */
   finishFolderExport: (ticket: number, files: HandoffFile[]) => invoke<string>("finish_folder_export", { ticket, files }),
+  /** Write a file whose text the window made (a style guide's file) at the chosen destination. Returns its path. */
+  finishTextExport: (ticket: number, text: string) => invoke<string>("finish_text_export", { ticket, text }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   /** Save the logs and a system report as one .zip the editor picks a place for. Null when cancelled. */
   exportLogs: () => invoke<string | null>("export_logs"),

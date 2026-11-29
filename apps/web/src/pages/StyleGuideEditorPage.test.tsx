@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { api } from "../lib/client";
+import { desktop } from "../lib/desktop";
 import { dropTargets } from "../lib/dropTargets";
 import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
@@ -533,5 +534,78 @@ it("stops a sound that is playing when the editor leaves its tab", async () => {
     await act(async () => stageTab(el, "Sounds").click());
     expect(el.querySelector('[aria-label="Stop Long riser"]')).toBeNull();
     expect(el.querySelector('[aria-label="Play Long riser"]')).not.toBeNull();
+  });
+});
+
+/** A saved style guide's page with Export in its header, in the desktop app or outside it. */
+async function withExport(inDesktop: boolean, check: (el: HTMLDivElement, press: () => Promise<void>, guide: StyleGuideRecord) => Promise<void>) {
+  const now = "2026-11-28T10:00:00.000Z";
+  const guide: StyleGuideRecord = { id: "sg_kit", name: "studio-kit", description: "", instructions: "Keep titles small.", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now };
+  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
+  vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
+  if (inDesktop) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  try {
+    await showEditor(`/settings/style-guides/${guide.id}`, async el => {
+      const exportButton = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Export")!;
+      await check(el, async () => { await act(async () => exportButton().click()); await act(async () => {}); }, guide);
+    });
+  } finally {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  }
+}
+/** Every press on a download link, and what it would have saved as. */
+const downloads = () => {
+  const saved: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.download); });
+  return saved;
+};
+
+it("saves an exported style guide where a native Save dialog says in the desktop app, under the style guide's name", async () => {
+  const saved = downloads();
+  const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Users/me/Desktop/studio-kit.style.json" });
+  const finish = vi.spyOn(desktop, "finishTextExport").mockResolvedValue("/Users/me/Desktop/studio-kit.style.json");
+  await withExport(true, async (el, press) => {
+    await press();
+    expect(choose).toHaveBeenCalledExactlyOnceWith("studio-kit.style.json");
+    expect(finish).toHaveBeenCalledTimes(1);
+    const [ticket, text] = finish.mock.calls[0]!;
+    expect(ticket).toBe(7);
+    expect(JSON.parse(text)).toMatchObject({ name: "studio-kit", instructions: "Keep titles small." });
+    // The window's own download is not used there: the Mac window would drop it.
+    expect([saved, el.querySelector('[role="alert"]')]).toEqual([[], null]);
+  });
+});
+
+it("says nothing when the Save dialog for a style guide is cancelled", async () => {
+  const saved = downloads();
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(null);
+  const finish = vi.spyOn(desktop, "finishTextExport");
+  await withExport(true, async (el, press) => {
+    await press();
+    expect([finish.mock.calls.length, saved, el.querySelector('[role="alert"]')]).toEqual([0, [], null]);
+  });
+});
+
+it("says why an exported style guide couldn't be saved", async () => {
+  downloads();
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Volumes/Locked/studio-kit.style.json" });
+  vi.spyOn(desktop, "finishTextExport").mockRejectedValue("Could not write to the chosen folder (permission denied)");
+  await withExport(true, async (el, press) => {
+    await press();
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe("Could not write to the chosen folder (permission denied)");
+    // The next export that works clears it.
+    vi.mocked(desktop.finishTextExport).mockResolvedValue("/Users/me/Desktop/studio-kit.style.json");
+    await press();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+it("downloads an exported style guide outside the desktop app", async () => {
+  const saved = downloads();
+  const choose = vi.spyOn(desktop, "chooseVideoExport");
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:style"), revokeObjectURL: vi.fn() }));
+  await withExport(false, async (_el, press) => {
+    await press();
+    expect([saved, choose.mock.calls.length]).toEqual([["studio-kit.style.json"], 0]);
   });
 });

@@ -47,6 +47,13 @@ export interface Placement {
  * the first frame past it. Testing a millisecond early puts both frames on the right side. */
 export const FRAME_SLACK = 0.001;
 
+/**
+ * Containers whose clock ticks once a frame, where most tick thousands of times a second: FFmpeg reads an AVI, an MXF
+ * and an Ogg video on a clock of 1/30 s or 1001/30000 s at those rates. A file's clock is not on its record, so its
+ * name says so. The graph and its cache key share this.
+ */
+export const FRAME_CLOCKED = /\.(avi|mxf|ogv)$/i;
+
 /** The same intersection and minimum span must drive both the graph and its cache key. */
 export function clipPlacement(clip: Clip, range: TimeRange, minimum: number): Placement | undefined {
   const end = clipEnd(clip);

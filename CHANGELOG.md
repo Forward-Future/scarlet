@@ -6,6 +6,19 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- With the Video editor (J/K/L) keys, [ and ] now step through a group of edits while its card is open instead of changing the playback speed.
+- Removing a style guide's uploaded sound or transition, or deleting a task model, now asks first.
+- An edit's card now counts its place among everything in Needs review, so “2 of 6” matches the column.
+- Locate file… no longer accepts a different recording in place of a missing one: it says how the two differ and asks for the original.
+- Exporting a style guide now asks where to save the file.
+- Text pasted from Excel, Keynote or Pages now lands in the message box as words instead of being attached as a picture.
+- When a video version can't be deleted, Scarlet now says what holds it: a request waiting its turn, a question waiting on your answer, or edits waiting on you.
+- A model connected to Scarlet from another app no longer puts a change in the project you were on before you made a new one.
+- An Ollama model is offered only once Ollama has said it can use tools, so a model that can't edit no longer shows up while Ollama is busy.
+- On Windows, Settings and Export no longer pause each time Scarlet checks your YouTube sign-in.
+- A see-through or rounded-corner clip keeps its own transparency through a matte transition pack, and the matte now plays correctly after the join.
+- A dip no longer plays the rest of its section a frame early or ends it on a black frame.
+- A clip with an animated zoom or pan, and footage from AVI, MXF or Ogg files, no longer skips a frame or flashes black at the end of a clip.
 - A light leak, film burn or overlay pack on a join where neither clip has footage to spare no longer dims the picture at the cut.
 - A matte transition pack now plays on a clip shown smaller or larger than the frame, where before the video couldn't be made.
 - A video file dropped on the Transitions panel now becomes a transition pack, instead of going into the project or onto your next message.

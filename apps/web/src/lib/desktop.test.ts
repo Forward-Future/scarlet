@@ -30,6 +30,12 @@ it("passes a command to the desktop with its arguments and hands back the answer
   expect(lines).toEqual([]);
 });
 
+it("hands text the window made to the desktop to write where the editor chose", async () => {
+  command.mockResolvedValue("/Users/me/Desktop/studio-kit.style.json");
+  await expect(desktop.finishTextExport(7, "{}")).resolves.toBe("/Users/me/Desktop/studio-kit.style.json");
+  expect(command).toHaveBeenCalledExactlyOnceWith("finish_text_export", { ticket: 7, text: "{}" });
+});
+
 it("logs a command the desktop refused, as a warning, and still fails the caller", async () => {
   command.mockRejectedValue("This update is no longer ready. Scarlet will check again.");
   await expect(desktop.restartForUpdate("abc123")).rejects.toBe("This update is no longer ready. Scarlet will check again.");

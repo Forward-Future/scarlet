@@ -403,6 +403,71 @@ describe("transitions", () => {
     }
   });
 
+  it("draws a dip the same frame for frame when a section starts partway through it, on footage whose clock counts frames", async () => {
+    // Each frame a shade lighter than the one before, in files timed in whole frames: a frame shown a tick early is
+    // four levels off, before the dip's own fade is counted.
+    const apart: string[] = [];
+    for (const [name, r, rate] of [["30", "30", 30], ["29.97", "30000/1001", 30000 / 1001], ["23.976", "24000/1001", 24000 / 1001]] as const) {
+      const file = `shades-${name}.avi`;
+      await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+        "-i", `color=c=black:s=64x64:r=${r}:d=2,geq=lum='16+4*N':cb=128:cr=128`, "-c:v", "mpeg4", "-q:v", "2", path.join(dir, file)]);
+      const timed: Project = createProject("Timed", { width: 64, height: 64, fps: rate, aspect: "custom" });
+      timed.media = [{ id: "shades", kind: "video", name: "shades", path: file, duration: 2, fps: rate, width: 64, height: 64, hasAudio: false, hasAlpha: false }];
+      // Two takes of 24 frames, joined by a dip ten frames long: five down to black, five up from it.
+      const timeline = { ...edit([
+        makeMediaClip("shades", 0, 24 / rate, 0, { id: "first" }),
+        makeMediaClip("shades", 24 / rate, 48 / rate, 24 / rate, { id: "second", transitionIn: { type: "dip", duration: 10 / rate, direction: "left" } }),
+      ]), projectId: timed.id };
+      const shade = async (from: number, to: number) => {
+        const graph = await buildFilterGraph(timed, timeline, { start: from / rate, end: to / rate }, { mediaRoot: dir, pictureOnly: true });
+        try {
+          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+          return Array.from({ length: stdout.length / (64 * 64) }, (_, frame) => stdout[frame * 64 * 64 + 32 * 64 + 32]!);
+        } finally { await graph.cleanup(); }
+      };
+      const whole = await shade(12, 36);
+      // Sections that start two frames into the way down and two frames into the way up.
+      const parts = [...await shade(12, 21), ...await shade(21, 26), ...await shade(26, 36)];
+      expect(parts.length, name).toBe(whole.length);
+      // The dip is there: black at the join, and the footage as it is either side of it.
+      expect([whole[0]! > 40, whole[12]! < 20, whole[23]! > 140], `${name}: ${whole.join(" ")}`).toEqual([true, true, true]);
+      // Frame 32 is clear of the dip, in a section that starts inside it: it is the footage's own frame 32.
+      expect(Math.abs(parts[20]! - Math.round(4 * 32 * 255 / 219)), `${name}: ${parts[20]}`).toBeLessThanOrEqual(1);
+      whole.forEach((level, i) => { if (Math.abs(level - parts[i]!) > 1) apart.push(`${name} frame ${12 + i}: ${parts[i]} for ${level}`); });
+    }
+    expect(apart).toEqual([]);
+  });
+
+  it("keeps the incoming picture's own transparency inside a luma matte pack, with no jump at the join or when the pack ends", async () => {
+    // A matte that wipes in from the left: white up to a column that crosses the picture as the pack plays.
+    const matte = path.join(dir, "matte-wipe.mp4");
+    await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+      "-i", "color=c=black:s=64x64:r=30:d=1,geq=lum='if(lt(X,64*N/29),255,0)':cb=128:cr=128", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", matte]);
+    const transitionPacks = { txp_wipe: matte };
+    const timeline = join({ type: "pack", duration: 1, direction: "left", packId: "txp_wipe", packName: "Wipe", packMode: "luma" });
+    const shots = (range: { start: number; end: number }) => pictures(timeline, range, { transitionPacks });
+    /** How blue the picture is near its left edge, which the matte shows from 1.6 s on, and at its right edge, which it shows last, from 2.43 s. */
+    const blue = async (time: number) => { const [frame] = await shots({ start: time, end: time + 1 / 30 }); return [frame![(32 * 64 + 4) * 3 + 2]!, frame![(32 * 64 + 60) * 3 + 2]!]; };
+    const times = [1.7, 2, 2.2, 2.4, 2.6];
+    // Opaque, blue is all there wherever the matte has got to, before the join, on it and after it.
+    const solid = await Promise.all(times.map(blue));
+    expect(solid.map(([left, right]) => [left! > 230, right! > 230]), JSON.stringify(solid)).toEqual([[true, false], [true, false], [true, false], [true, false], [true, true]]);
+    // Half see-through, it is half there after the pack, and as much inside the matte all the way through the pack.
+    (timeline.tracks[0]!.clips[1] as MediaClip).opacity = 0.5;
+    const half = await Promise.all(times.map(blue));
+    const after = half[4]![0]!;
+    expect(after).toBeGreaterThan(100);
+    expect(after).toBeLessThan(150);
+    expect(Math.max(...half.map(([left]) => Math.abs(left! - after))), `left edge at ${times.join(", ")} s: ${half.map(([left]) => left).join(", ")}`).toBeLessThan(30);
+    expect(half.map(([, right]) => right! < 30 ? "red" : Math.abs(right! - after) < 30 ? "half" : right), JSON.stringify(half)).toEqual(["red", "red", "red", "red", "half"]);
+    // Sections that start before the join and after it, partway through the pack, draw the frames the whole does.
+    const whole = await shots({ start: 1, end: 3 });
+    const parts = [...await shots({ start: 1, end: 1.8 }), ...await shots({ start: 1.8, end: 2.2 }), ...await shots({ start: 2.2, end: 3 })];
+    expect(parts.length).toBe(whole.length);
+    const apart = parts.map((frame, i) => frame.reduce((most, v, k) => Math.max(most, Math.abs(v - whole[i]![k]!)), 0));
+    expect(Math.max(...apart), `frames apart: ${apart.map((most, i) => most > 4 ? i : -1).filter(i => i >= 0).join(" ")}`).toBeLessThanOrEqual(4);
+  });
+
   it("renders new stylized transitions deterministically across split section boundaries", async () => {
     for (const type of ["slide", "zoom", "blur", "light", "burn", "wipe", "spin"] as const) {
       const timeline = join({ type, duration: 1, direction: type === "zoom" ? "in" : "left" });
@@ -471,5 +536,60 @@ describe("transitions", () => {
     ]);
     const smallMatte = (await pictures(small, { start: 2, end: 2 + 1 / 30 }, { transitionPacks }))[0]!;
     expect([at(smallMatte, 4), at(smallMatte, 22), at(smallMatte, 42), at(smallMatte, 60)]).toEqual([".", "b", "r", "."]);
+  });
+});
+
+describe("takes on a clock that counts frames", () => {
+  it("plays each take from its own first frame to its last after a straight cut, on footage whose clock counts frames", async () => {
+    // The shades again. A take placed a hair under a whole frame of its file's clock played a frame early, a shade
+    // lighter all through, and left its last frame empty.
+    const wrong: string[] = [];
+    for (const [name, r, rate] of [["30", "30", 30], ["29.97", "30000/1001", 30000 / 1001], ["23.976", "24000/1001", 24000 / 1001]] as const) {
+      const file = `shades-${name}.avi`;
+      await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+        "-i", `color=c=black:s=64x64:r=${r}:d=2,geq=lum='16+4*N':cb=128:cr=128`, "-c:v", "mpeg4", "-q:v", "2", path.join(dir, file)]);
+      const timed: Project = createProject("Timed", { width: 64, height: 64, fps: rate, aspect: "custom" });
+      timed.media = [{ id: "shades", kind: "video", name: "shades", path: file, duration: 2, fps: rate, width: 64, height: 64, hasAudio: false, hasAlpha: false }];
+      for (const cut of [4, 5, 6, 7, 12]) {
+        // The file's first frames up to the cut, then eight of its frames from the tenth on.
+        const timeline = { ...edit([
+          makeMediaClip("shades", 0, cut / rate, 0, { id: "first" }),
+          makeMediaClip("shades", 10 / rate, 18 / rate, cut / rate, { id: "second" }),
+        ]), projectId: timed.id };
+        const graph = await buildFilterGraph(timed, timeline, { start: 0, end: (cut + 8) / rate }, { mediaRoot: dir, pictureOnly: true });
+        try {
+          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+          const shown = Array.from({ length: stdout.length / (64 * 64) }, (_, frame) => stdout[frame * 64 * 64 + 32 * 64 + 32]!);
+          const meant = Array.from({ length: cut + 8 }, (_, frame) => Math.round(4 * (frame < cut ? frame : 10 + frame - cut) * 255 / 219));
+          if (shown.length !== meant.length || shown.some((level, frame) => Math.abs(level - meant[frame]!) > 2)) wrong.push(`${name} cut at frame ${cut}: ${shown.join(" ")}, for ${meant.join(" ")}`);
+        } finally { await graph.cleanup(); }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("plays each frame of an animated take in its place, in a section that starts partway through it or before it", async () => {
+    // The shades in an ordinary file. A take that zooms is put on the project's frames before it is moved onto its
+    // section's clock, and from two section starts in three it skipped a frame and left the section's last one empty.
+    await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+      "-i", "color=c=black:s=64x64:r=30:d=2,geq=lum='16+4*N':cb=128:cr=128", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", path.join(dir, "shades.mp4")]);
+    const plain: Project = createProject("Zoomed", { width: 64, height: 64, fps: 30, aspect: "custom" });
+    plain.media = [{ id: "shades", kind: "video", name: "shades", path: "shades.mp4", duration: 2, fps: 30, width: 64, height: 64, hasAudio: false, hasAlpha: false }];
+    const keyframes = [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 1.6, transform: { scale: 1.2 }, ease: "linear" as const }];
+    const wrong: string[] = [];
+    // The take starts with the video, or four frames into it.
+    for (const lead of [0, 4]) {
+      const timeline = { ...edit([makeMediaClip("shades", 0, 48 / 30, lead / 30, { id: "take", keyframes })]), projectId: plain.id };
+      for (const from of [0, 1, 2, 3, 4, 5, 10]) {
+        const graph = await buildFilterGraph(plain, timeline, { start: from / 30, end: (from + 8) / 30 }, { mediaRoot: dir, pictureOnly: true });
+        try {
+          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+          const shown = Array.from({ length: stdout.length / (64 * 64) }, (_, frame) => stdout[frame * 64 * 64 + 32 * 64 + 32]!);
+          const meant = Array.from({ length: 8 }, (_, frame) => from + frame < lead ? 0 : Math.round(4 * (from + frame - lead) * 255 / 219));
+          if (shown.length !== 8 || shown.some((level, frame) => Math.abs(level - meant[frame]!) > 2)) wrong.push(`take at frame ${lead}, section from frame ${from}: ${shown.join(" ")}, for ${meant.join(" ")}`);
+        } finally { await graph.cleanup(); }
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });

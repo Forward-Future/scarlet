@@ -530,6 +530,32 @@ pub(crate) async fn finish_folder_export(app: &AppHandle, state: &AppState, dest
     saved.map(|()| path.to_string_lossy().into_owned())
 }
 
+/// Write `text` at `dest` under a hidden name beside it, renamed into place once it is on the disk: the chosen name
+/// holds the whole file or what was there before. It gets the permissions a plain create would.
+pub(crate) fn write_text_export(dest: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let parent = dest.parent().ok_or("Unsupported save destination")?;
+    let mut temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
+    temp.write_all(text.as_bytes()).and_then(|()| temp.as_file().sync_all()).map_err(|e| format!("Could not write the file ({})", e.kind()))?;
+    temp.persist(dest).map_err(|e| format!("Could not save the file ({})", e.error.kind()))?;
+    Ok(())
+}
+
+/// Save a file whose text the window made (a style guide's file) where the editor chose, then forget the destination.
+pub(crate) async fn finish_text_export(destinations: &ExportDestinations, ticket: u64, text: String) -> Result<String, String> {
+    let path = destinations.path_for(ticket)?;
+    let dest = path.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || write_text_export(&dest, &text)).await.map_err(|e| e.to_string())?;
+    // Never where it went: the editor typed the file's name.
+    match &saved {
+        Ok(()) => log::info!("export file saved"),
+        Err(e) => log::warn!("export file could not be saved: {e}"),
+    }
+    // A ledger error is separate from the file's outcome, as for a video: `change` logs it.
+    let _ = destinations.discard(ticket);
+    saved.map(|()| path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,6 +571,22 @@ mod tests {
         File::create(out.path().join("b.mp4")).unwrap();
         let mode = |name: &str| fs::metadata(out.path().join(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode("a.mp4"), mode("b.mp4"));
+    }
+
+    #[test]
+    fn writes_a_text_export_whole_at_the_chosen_name() {
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("studio-kit.style.json");
+        write_text_export(&dest, "{\"name\":\"studio-kit\"}").unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{\"name\":\"studio-kit\"}");
+        // Saved again over the first, as the Save dialog's Replace allows, and nothing else is left beside it.
+        write_text_export(&dest, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{}");
+        let names: Vec<_> = std::fs::read_dir(out.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, vec!["studio-kit.style.json".to_string()]);
+        // A folder that isn't there is refused with a reason that names no path.
+        let missing = out.path().join("gone").join("a.style.json");
+        assert_eq!(write_text_export(&missing, "{}").unwrap_err(), "Could not write to the chosen folder (entity not found)");
     }
 
     #[test]

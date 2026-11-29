@@ -125,7 +125,9 @@ it("stores independent aspect ratios and resolutions per version, and renames an
   });
   const runningTask = workspace.ctx.repos.tasks.put({ ...queuedTask, state: "running" });
   expect(await api("PATCH", path("/branches/Reels"), { name: "TikTok" })).toMatchObject({ status: 409, code: "branch_busy" });
-  expect(await api("DELETE", path("/branches/Reels"))).toMatchObject({ status: 409, code: "branch_busy" });
+  const whileRunning = await api("DELETE", path("/branches/Reels"));
+  expect(whileRunning).toMatchObject({ status: 409, code: "branch_busy" });
+  expect(whileRunning.json.error.message).toBe("Wait for Scarlet to finish editing this version, or stop the edit first.");
   workspace.ctx.repos.tasks.put({ ...runningTask, state: "done" });
 
   // Renaming after the task finishes migrates the task's context.branch.
@@ -156,9 +158,15 @@ it("keeps a version that still has a request waiting its turn, a question, or an
   const request = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Tighten the dialogue",
     context: { branch: "Short", version: cut.version }, createdBy: { type: "human", name: "Editor" } });
   expect(request.state).toBe("queued");
-  expect(await remove()).toMatchObject(busy);
+  // Each refusal says what holds the version, since nothing is running for the editor to wait for.
+  const held = async () => {
+    const refused = await remove();
+    expect(refused).toMatchObject(busy);
+    return refused.json.error.message as string;
+  };
+  expect(await held()).toBe("This version has a request waiting its turn. Take it out of the queue first.");
   ctx.repos.tasks.put({ ...request, state: "waiting_for_user" });
-  expect(await remove()).toMatchObject(busy);
+  expect(await held()).toBe("Scarlet is waiting on your answer for this version. Answer or stop that edit first.");
 
   // Finished, with a pass whose calls wait on the editor: it could never go in once its version had gone.
   ctx.repos.tasks.put({ ...request, state: "done" });
@@ -166,7 +174,7 @@ it("keeps a version that still has a request waiting its turn, a question, or an
   const pass: Change = { id: "chg_calls", projectId: project.id, taskId: request.id, description: "Tightened the dialogue", author: { type: "agent", id: "claude", name: "Claude" },
     state: "ready", intent: "suggestion", noteIds: [], renders: [], ranges: [], fromVersion: cut.version, toVersion: cut.version, ops: [], createdAt: at, updatedAt: at };
   ctx.repos.changes.put(pass);
-  expect(await remove()).toMatchObject(busy);
+  expect(await held()).toBe("This version has edits waiting on you. Keep or reject them first.");
   // The same request on another version holds nothing here.
   expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 200 });
   expect(branchOf()).toBe("Short");

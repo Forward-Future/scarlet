@@ -57,6 +57,13 @@ const rows = () => [...container.querySelectorAll<HTMLElement>('[aria-label="Sty
 const row = (name: string) => rows().find(li => li.querySelector(".sg-item-name")?.textContent === name)!;
 const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
 const alert = () => container.querySelector('[role="alert"]')?.textContent;
+const dialog = () => container.querySelector("dialog");
+const inDialog = (text: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>("button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
+/** The trash on a transition's row, then Remove in the dialog that asks. */
+async function remove(name: string) {
+  await act(async () => byLabel(`Remove ${name}`).click());
+  await act(async () => inDialog("Remove").click());
+}
 const STARTERS = ["+ Push left · Soft whoosh", "+ Cross dissolve · 0.5s", "+ Whip pan · Airy slide"];
 
 it("previews a sample push with its sound before any transition is saved, and offers starters", async () => {
@@ -210,19 +217,38 @@ it("makes another transition the default", async () => {
   expect(onSave).toHaveBeenCalledWith([{ ...push, isDefault: false }, { ...fade, isDefault: true }, whip, odd]);
 });
 
-it("removes a transition", async () => {
+it("removes a transition once the editor says so", async () => {
   await show();
   await act(async () => byLabel("Remove Whip").click());
+  expect(onSave).not.toHaveBeenCalled();
+  await act(async () => inDialog("Remove").click());
+  expect(dialog()).toBeNull();
   expect(onSave).toHaveBeenCalledWith([push, fade, odd]);
-  await act(async () => byLabel("Remove Dip").click());
+  await remove("Dip");
   expect(onSave).toHaveBeenLastCalledWith([push, fade, whip]);
+});
+
+it("leaves a transition where it is on Cancel", async () => {
+  await show();
+  await act(async () => byLabel("Remove Whip").click());
+  await act(async () => inDialog("Cancel").click());
+  expect([dialog(), onSave.mock.calls.length, rows().length]).toEqual([null, 0, 4]);
+});
+
+it("asks before it removes a transition", async () => {
+  await show();
+  await act(async () => byLabel("Remove Whip").click());
+  expect(onSave).not.toHaveBeenCalled();
+  expect([dialog()!.open, dialog()!.querySelector("h2")?.textContent, dialog()!.querySelector(".text-muted")?.textContent,
+    [...dialog()!.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])])
+    .toEqual([true, "Remove “Whip”?", "Scarlet takes this transition out of the style guide. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
 });
 
 it("keeps the actions still while a save is out", async () => {
   let finish!: () => void;
   onSave.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await show();
-  await act(async () => byLabel("Remove Dip").click());
+  await remove("Dip");
   expect(byLabel("Remove Whip").disabled).toBe(true);
   expect(button("+ Cross dissolve · 0.5s")!.disabled).toBe(true);
   await act(async () => finish());
@@ -247,11 +273,11 @@ it("says why a default or a removal wasn't saved", async () => {
   await act(async () => row("Soft fade").querySelector<HTMLButtonElement>(".sg-item-actions button")!.click());
   expect(alert()).toBe("Disk full");
   expect(byLabel("Remove Whip").disabled).toBe(false);
-  await act(async () => byLabel("Remove Dip").click());
+  await remove("Dip");
   expect(alert()).toBe("Style guide is read-only");
   expect(byLabel("Remove Whip").disabled).toBe(false);
   // The next save that works clears it.
-  await act(async () => byLabel("Remove Dip").click());
+  await remove("Dip");
   expect(alert()).toBeUndefined();
 });
 

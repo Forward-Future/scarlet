@@ -39,7 +39,7 @@ import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePre
 import { FramingPreview } from "../components/review/FramingPreview";
 import { useNotePositions } from "../lib/useNotePositions";
 import type { ProgressFocus } from "../components/player/SimpleProgress";
-import { inFullScreen } from "./simple/types";
+import { inFullScreen, stepsGroupedCard } from "./simple/types";
 import { editFocus } from "../lib/editKind";
 import { editPlaybackRange } from "../lib/editPlaybackRange";
 import { momentRange } from "../lib/editMoments";
@@ -527,6 +527,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   useHotkeys((e) => {
     if (!active || useUiStore.getState().notePopover) return;
+    // A grouped card's stepper has [ and ] while it is shown, also when playback speed is bound to them.
+    if (stepsGroupedCard(e)) return;
     if (cutReview && !inFullScreen() && handleCutArrow(e, stepCut)) return;
     if (matchesShortcut(e, "playPause")) {
       if (playingBefore) return;
