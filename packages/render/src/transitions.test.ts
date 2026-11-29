@@ -318,6 +318,7 @@ describe("transitions", () => {
     expect(Math.abs(await red(1.6) - await red(1.4))).toBeLessThan(30);
   });
 
+  // Renders both pictures and four transitions: on a Windows runner the file took 169 s, and this went past 60 s.
   it("zooms and spins about the middle of each picture, at the size its clip shows it", async () => {
     // Red and blue again, each with a white square in its middle.
     for (const colour of ["red", "blue"]) {
@@ -372,7 +373,7 @@ describe("transitions", () => {
       expect(Math.max(Math.abs(middle.x - 31.5), Math.abs(middle.y - 31.5)), `${type} ${direction}`).toBeLessThanOrEqual(1);
     }
     for (const [kind, most] of Object.entries(resized)) expect(most, `${kind}: ${JSON.stringify(resized)}`).toBeLessThanOrEqual(24);
-  });
+  }, 180_000);
 
   it("leaves every frame in its place around a zoom or a spin, on footage whose clock counts frames at 29.97", async () => {
     // Each frame a shade lighter than the one before, in a file timed in frames of 1001/30000 s: a frame shown a

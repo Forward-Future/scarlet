@@ -154,7 +154,9 @@ async function prerender() {
 
 /** Drives the retry pauses with fake timers while the real file reads and fake replies run. */
 async function runOut(id: string) {
-  for (let i = 0; i < 200 && isUploadActive(getYouTubeUpload(workspace.ctx, id)!.phase); i++) {
+  // Bounded by real time, not a count of turns: the upload reads its file for real, and on a slow Linux runner 200 turns
+  // ended with a retry still waiting on the fake clock, which never fired once real timers were back (2026-11-29).
+  for (const until = Date.now() + 60_000; Date.now() < until && isUploadActive(getYouTubeUpload(workspace.ctx, id)!.phase);) {
     await new Promise(resolve => setImmediate(resolve));
     await vi.advanceTimersByTimeAsync(100);
   }
