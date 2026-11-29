@@ -13,6 +13,7 @@ import {
   diffTimelines,
   frameAligned,
   timelineDuration,
+  unevenPictures,
   type Author,
   type MediaAsset,
   type Project,
@@ -52,6 +53,13 @@ import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 const NOT_APPLIED_NEXT = "Nothing was applied. Another request changed this footage after fromVersion. Read that passage on currentVersion and make the edit again there.";
 /** Said when the editor asked for what changed it: a request about one edit runs beside the request that made it. */
 const EDITOR_ASKED_NEXT = "The editor asked for the changes in `editorAsked` meanwhile, and what they did stands: keep it, and make your edit around it only where it still fits.";
+
+/** Said with `pictureFromSound`: what its figures are, and the tool that sets one distance through a recording. */
+const PICTURE_FROM_SOUND_NEXT = "Each recording in pictureFromSound has pictures this save moved against their own sound, now at more than one distance from it: " +
+  "`soundLeads` is the seconds a picture plays later in its recording than the sound beside it (0 is as recorded), on `clips` clips between `from` and `to` in seconds of the edit, " +
+  "and `unmoved` is where most of the recording's other pictures play. Unless the recording drifts, a mouth keeps time at one distance all through it: " +
+  "timeline_picture_sync sets that for every clip of the recording at once, replacing what each had.";
+
 
 /**
  * Seconds a save waits for the cuts of a recording it shows that aren't read yet. A recording is read once and kept:
@@ -318,6 +326,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const bare = made && !notApplied ? await getProject().then(({ project }) => backgroundShows(before, made, project.media, project.settings)).catch(withoutOnce("failed to check what this edit shows with nothing behind it", [])) : [];
     const briefNow = made && !notApplied ? await briefOn(before, made, early).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined;
     const brief = briefNow?.brief ?? [];
+    const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
     const framedNow = made && !notApplied ? await framedOn(before, made).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : undefined;
     const insetNow = caps.images && made && !notApplied ? await insetLooks(before, made).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined;
     const eyesNow = caps.images && framedNow ? await eyeLooks(framedNow.framed) : [];
@@ -342,6 +351,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: BRIEF_PICTURES_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
+      ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
       ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.
