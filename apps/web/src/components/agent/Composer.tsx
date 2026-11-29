@@ -213,7 +213,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   // A cut or an edit goes by its time, never a number: "Edit at 0:11".
   const timedEdit = spot !== undefined && displayAnchor ? `${displayAnchor.editIndex !== undefined ? "Edit" : "Cut"} at ${clock(displayAnchor.time)}` : undefined;
   const editTitle = timedEdit ? displayAnchor?.label ?? timedEdit : thread && cutSummary(thread.title);
-  const mode = !thread ? "New thread" : displayAnchor?.changeId && !timedEdit && !selectedEdit ? "Revising" : "Reply to";
+  const mode = !thread ? "New edit" : displayAnchor?.changeId && !timedEdit && !selectedEdit ? "Revising" : "Reply to";
   const sendLabel = !thread ? "Start new edit" : question ? "Send answer" : displayAnchor?.changeId ? "Send revision" : "Send reply";
   const timestamp = displayAnchor && `${timestampLabel(displayAnchor.time)}${displayAnchor.end === undefined ? "" : `–${timestampLabel(displayAnchor.end)}`}`;
   const targetName = timedEdit ? timedEdit : displayAnchor?.changeId ? displayAnchor.label || editTitle || timestamp : timestamp;
@@ -716,8 +716,9 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
 
   // Files dropped on the box attach to the message. Dropped anywhere else in the workspace, they're added to the project.
   return <div {...dropProps} className={none ? "composer-dock needs-agent" : "composer-dock"}>
-    <InlineError>{error || (refused && unavailable && unavailableReason)}</InlineError>
     {editor}
+    {/* Why a message couldn't be sent reads right under the box it was written in, not over the question, tag and files. */}
+    <InlineError>{error || (refused && unavailable && unavailableReason)}</InlineError>
     {dropping && <div className="composer-drop" aria-hidden="true">Attach to your message</div>}
   </div>;
 }

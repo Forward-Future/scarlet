@@ -122,7 +122,7 @@ function ProjectActions({ project }: { project: ProjectSummary }) {
     </Modal>
     {dialog === "trash" && <ConfirmDialog open onClose={() => setDialog(null)} danger
       title={`Move “${project.name}” to Trash?`} confirmLabel="Move to Trash"
-      body="You can restore this project and its footage from Trash for 30 days."
+      body="You can restore it from Trash for 30 days."
       onConfirm={() => remove(project.id)} />}
   </>;
 }

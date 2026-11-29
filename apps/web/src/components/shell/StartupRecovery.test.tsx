@@ -22,10 +22,10 @@ it("opens native logs while the engine is offline and can copy an error without 
     info.mockClear();
     await act(async () => root.render(<StartupRecovery title="Scarlet couldn’t start" detail="Bridge unavailable" />));
     expect(button("Open logs")).toBeUndefined();
-    await act(async () => button("Copy diagnostics")!.click());
+    await act(async () => button("Copy error details")!.click());
     expect(copy).toHaveBeenCalledWith("Scarlet couldn’t start\nBridge unavailable");
     expect(info).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Diagnostics copied.");
+    expect(container.textContent).toContain("Error details copied.");
   } finally {
     await act(async () => root.unmount());
     vi.restoreAllMocks();
@@ -41,7 +41,15 @@ it("sends a report of what stopped Scarlet in one press", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<StartupRecovery title="Scarlet couldn’t start" detail="Engine exited with code 1" showLogs />));
-    expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Report a problem", "Open logs", "Copy diagnostics"]);
+    expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Report a problem", "Open logs", "Copy error details"]);
+    const report = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Report a problem")!;
+    // Starting failed: the report is the main button. The screen moves the window from its top strip.
+    expect(report().className).toBe("btn-primary");
+    expect(container.querySelector('main > [data-tauri-drag-region="deep"]')).not.toBeNull();
+    // While Scarlet is only on its way back it is a quiet one, so a routine reconnect doesn't invite a report.
+    await act(async () => root.render(<StartupRecovery title="Reconnecting to Scarlet…" detail="Waiting for Scarlet to come back." showLogs waiting />));
+    expect(report().className).toBe("btn-ghost");
+    await act(async () => root.render(<StartupRecovery title="Scarlet couldn’t start" detail="Engine exited with code 1" showLogs />));
     await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Report a problem")!.click());
     expect(send.mock.calls[0]![0].about).toBe("Scarlet couldn’t start: Engine exited with code 1");
     expect(container.textContent).toContain("Report sent");

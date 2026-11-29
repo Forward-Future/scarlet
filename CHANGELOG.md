@@ -10,6 +10,26 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - A style guide no longer has separate Graphics, Transitions, Sounds and Color look tabs: its picture sits over one list, grouped into its transitions, sounds and color look. Press a row to play or see it in the picture, and its × to remove it. To add or change one, ask Scarlet in the style's chat or drop a file.
 - A style guide with a long list keeps its picture in view while the list scrolls under it, and has a little search box to find a transition, sound or color look by name.
 - When Scarlet fixes a spot it had asked you to check, it can now take its question back, and it is told about any cut it staged but never checked before it finishes, so fewer leftover items wait in Needs review.
+- The project's name stays readable in the header on Mac at any chat width.
+- Connecting YouTube is one press: Connect YouTube opens Google's sign-in. Disconnecting it, and removing a saved key, now ask first.
+- The Before/After switch no longer disappears on some edits: it stays, dimmed, and says why on hover.
+- The timeline's zoom now says how much of the video is in view (“Fit”, “12 s”, “2:30”) instead of a percentage.
+- Typing a letter on a closed dropdown opens its list instead of changing the setting.
+- The “Learned for…” line in the chat now shows the rule on its own line, so you can read it.
+- Queued requests no longer jump as the pointer passes over them, and they and your answers are the same shape as your other messages.
+- A failed preview says what went wrong once, without sending you to the logs, and errors in the skill chat, style guide chat and Media read in plain words.
+- Waiting and error notes on the picture are in plain words, and every retry button reads “Retry”.
+- ⌘Z's note reads naturally for every kind of step (“Kept again”, “Put the edge back”).
+- Buttons across the workspace now show their name the moment you point at them.
+- The edit card, timeline, menus, hover notes and notes on the picture share the same neutral greys and one look each.
+- The clock no longer shows twice in the player, and the marking bar shows the frame's time and how many marks it has.
+- A grouped row says how many edits it holds, and an empty chat or edits column says what it is for.
+- Settings' top row leads with the way back and fits on one row, its cards share one title style, and “Checking with you” explains each choice in two short sentences.
+- The startup screen is quiet grey and says only “Opening Scarlet…”; while Scarlet reconnects, Report a problem is a quiet button.
+- You can drag the window from the top of Settings, the style guide editor, and the startup and error screens on Mac.
+- In the projects grid, a project's checkbox and ⋯ menu show when you point at it, leaving the picture clear.
+- Making a project says “files” throughout, and Trash says one thing everywhere: “You can restore it from Trash for 30 days.”
+- Skills are called “Skills” everywhere, and messages no longer mention an “engine”.
 - On Windows, opening and closing edits while Scarlet works no longer leaves the video waiting a minute or more on “Loading clip…”.
 - On Windows, a quick drag along the timeline could leave the player on “Loading clip…” for good. It now picks the video up again by itself, where you were.
 - A picture added to the message box now shows a little preview of itself beside its name.

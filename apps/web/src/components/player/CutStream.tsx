@@ -6,10 +6,14 @@ import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
 import { player } from "../../lib/player";
 import { playbackLog } from "../../lib/playbackLog";
 import type { JoinClock } from "../../lib/joinClock";
+import { failureReason } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { Icon } from "../ui/primitives";
 import { decoderLeadIn, parkVideo } from "./parkVideo";
 import { FramedVideo } from "./FramedVideo";
+
+/** What the picture says when the reason it couldn't play is a command, a path or a code. */
+const COULDNT_PLAY = "Couldn’t play the video.";
 
 export function CutStream({ project, timeline, version, onStart, draft = false, proposed = false, joins, parkedAt }: { project: Project; timeline: Timeline; version: string; onStart(): void; draft?: boolean; proposed?: boolean; joins?: JoinClock; parkedAt?: number }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -127,10 +131,10 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       data-wait-stage={waiting ? "rendering" : undefined} data-wait-progress={waitProgress}
       onClick={() => player.toggle()} onPlaying={() => setStatus("ready")}
       onWaiting={() => setStatus("waiting")} onCanPlay={() => setStatus("ready")} onSeeked={e => { if (e.currentTarget.readyState >= 2) setStatus("ready"); }} onLoadedData={() => setStatus("ready")} />
-    {plan.error && <p role="alert" className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">{plan.error}</p>}
+    {plan.error && <p role="alert" className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">{failureReason(plan.error) ?? COULDNT_PLAY}</p>}
     {!plan.error && status !== "ready" && !waiting && (error || draft) && <div className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">
-      <div>{error && <p role="alert" className="mb-2 text-sm">{error}</p>}
-        <button className="btn-ghost" onClick={() => player.play()}><Icon name="play" /> {error ? "Retry playback" : "Play"}</button>
+      <div>{error && <p role="alert" className="mb-2 text-sm">{failureReason(error) ?? COULDNT_PLAY}</p>}
+        <button className="btn-ghost" onClick={() => player.play()}><Icon name="play" /> {error ? "Retry" : "Play"}</button>
       </div>
     </div>}
   </>;

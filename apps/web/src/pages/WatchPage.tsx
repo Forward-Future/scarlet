@@ -41,6 +41,7 @@ import { useNotePositions } from "../lib/useNotePositions";
 import type { ProgressFocus } from "../components/player/SimpleProgress";
 import { inFullScreen, stepsGroupedCard } from "./simple/types";
 import { editFocus } from "../lib/editKind";
+import { failureReason } from "../lib/threads";
 import { editPlaybackRange } from "../lib/editPlaybackRange";
 import { momentRange } from "../lib/editMoments";
 import { editKey } from "../lib/keptEdits";
@@ -461,7 +462,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const next = cutReview?.cuts[cutIndex + delta];
     if (next) threadView?.choose(next);
   }
-  const editCompare = <BeforeToggle on={before} shortcutActive={active && !simple.holdPassage} toggle={() => {
+  // An edit with no Before to play keeps the pill, dimmed, with the reason on hover. A marker changed nothing, so it has none.
+  const editCompare = <BeforeToggle on={before} shortcutActive={active && !simple.holdPassage} unavailable={original.unavailable} toggle={() => {
     player.pause();
     setBeforeOf(before ? undefined : selectedKey);
   }} />;
@@ -744,8 +746,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {!source && <CaughtUpOnMonitor />}
           {/* ⌘Z says on the picture that it is taking a step back, and then that it has. */}
           {!source && <UndoNotice projectId={current.id} />}
-          {cutLoadError && <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
-            <span role="alert" title={cutLoadError.reason}>{cutLoadError.message}</span>
+          {cutLoadError && <div className="cut-load-error absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
+            {/* Why, on hover, only when it reads as a sentence: a command, a path or a code says nothing to the editor. */}
+            <span role="alert" title={failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>
             <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>
           </div>}
           {playingBefore && originalChange && selectedPassage ? <EditBeforePreview key={threadView?.request}
@@ -767,10 +770,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>
       </div>
       {(source || cut || change || draftVersion) && <div className="cut-transport">
-        {selectedEdit && simple.compareHost && !original.unavailable && createPortal(editCompare, simple.compareHost)}
+        {selectedEdit && simple.compareHost && !selectedEdit.marker && createPortal(editCompare, simple.compareHost)}
         {selectedEdit && simple.compareHost === undefined && <div className="thread-review-tools">
           <p className="timeline-edit-description" role="status">{selectedEdit.label}</p>
-          {!original.unavailable && editCompare}
+          {!selectedEdit.marker && editCompare}
         </div>}
         {simple.above}
         <div>

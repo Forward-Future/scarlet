@@ -53,7 +53,7 @@ export function FfmpegSetupBanner() {
   return (
     <section className="card ffmpeg-banner p-4 mb-5 flex flex-wrap items-center justify-between gap-4" role="region" aria-label="Video tools setup">
       <div className="min-w-0 space-y-1">
-        <h2 className="text-[14px] font-medium text-fg">Install FFmpeg to import and export video</h2>
+        <h2 className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">Install FFmpeg to import and export video</h2>
         <p className="text-[12.5px] text-muted">
           {status.canInstall
             ? "Scarlet downloads a verified copy of FFmpeg automatically — no terminal needed."
@@ -81,7 +81,7 @@ export function FfmpegSetupCard() {
     <section className="card p-5 space-y-3" aria-labelledby="ffmpeg-setup-heading">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 space-y-1">
-          <h2 id="ffmpeg-setup-heading" className="text-[15px] font-medium text-fg">Video tools (FFmpeg)</h2>
+          <h2 id="ffmpeg-setup-heading" className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">Video tools (FFmpeg)</h2>
           <p className="text-[12.5px] text-muted">
             {status.installed
               ? "Ready for importing, playback, and exports."

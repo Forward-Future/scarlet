@@ -178,6 +178,8 @@ export function requestTarget(task: Task, made: Change | undefined, changes: rea
 
 /** A run that failed with nothing more to say about it. Its block's own row says so, so the chat doesn't repeat it. */
 export const COULDNT_FINISH = "Scarlet couldn’t finish this edit.";
+/** An edit whose version couldn't be prepared, when the engine gave no reason that reads. */
+const COULDNT_PREPARE = "Scarlet couldn’t prepare the preview for this edit.";
 /**
  * Why a run or a render failed, when what its host or model reported reads as a sentence the editor can act on ("You've
  * hit your usage limit"). A CLI that ended by itself reports its name and code, then the end of what it wrote: its last
@@ -313,7 +315,9 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
       const finalSummary = task && !dialogueTasks.has(task.id) ? editConfirmation(summary, request) : undefined;
       const description = editConfirmation(cutSummary(c.description), request);
       const text = c.state === "approved" ? appliedEditSummary(c)
-        : c.state === "failed" ? `Scarlet couldn’t prepare the preview for this edit.${failureReason(c.error) ? ` ${failureReason(c.error)}` : ""}`
+        // The reason the engine gave is already a sentence on what failed ("Scarlet couldn’t render this part of the
+        // video. Try once more."), so it stands alone; with none that reads, the chat says what didn't happen.
+        : c.state === "failed" ? failureReason(c.error) ?? COULDNT_PREPARE
         : passReceipt(c) ?? finalSummary ?? description ?? "Scarlet prepared a version for you to review.";
       const at = c.state === "approved" ? c.updatedAt ?? c.createdAt
         : finalReply && parseTimestamp(task.finishedAt) > parseTimestamp(c.createdAt) ? task.finishedAt : c.createdAt;

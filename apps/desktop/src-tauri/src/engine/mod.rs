@@ -183,7 +183,7 @@ fn ended(s: &mut EngineStatus, quitting: bool, asked: bool, code: Option<i32>) {
     s.token = None;
     if !asked {
         let code = code.map(|c| format!(" (exit code {c})")).unwrap_or_default();
-        s.error = Some(format!("Scarlet’s engine stopped unexpectedly{code}. Starting it again…"));
+        s.error = Some(format!("Scarlet stopped unexpectedly{code}. Starting it again…"));
     }
 }
 
@@ -758,10 +758,10 @@ mod tests {
         let mut crashed = ready.clone();
         ended(&mut crashed, false, false, Some(1));
         assert_eq!((crashed.state.as_str(), crashed.url.as_deref(), crashed.token.as_deref(), crashed.pid), ("starting", None, None, None));
-        assert_eq!(crashed.error.as_deref(), Some("Scarlet’s engine stopped unexpectedly (exit code 1). Starting it again…"));
+        assert_eq!(crashed.error.as_deref(), Some("Scarlet stopped unexpectedly (exit code 1). Starting it again…"));
         let mut killed = ready.clone();
         ended(&mut killed, false, false, None);
-        assert_eq!(killed.error.as_deref(), Some("Scarlet’s engine stopped unexpectedly. Starting it again…"));
+        assert_eq!(killed.error.as_deref(), Some("Scarlet stopped unexpectedly. Starting it again…"));
         // A dev rebuild's restart and a quit are Scarlet's own doing, and carry no error.
         for (quitting, state) in [(false, "starting"), (true, "stopped")] {
             let mut asked = ready.clone();

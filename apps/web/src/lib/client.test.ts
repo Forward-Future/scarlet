@@ -7,7 +7,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 /** What an action that failed shows the editor: the words of the error it threw, as the window shows any of them. */
 const shown = (call: Promise<unknown>) => call.then(() => "no failure", (error: unknown) => [errorMessage(error), error instanceof Error ? error.message : String(error)]);
-const ENGINE_AWAY = "Scarlet can’t reach its engine right now.";
+const ENGINE_AWAY = "Scarlet isn’t responding right now.";
 
 it.each(["Load failed", "Failed to fetch", "NetworkError when attempting to fetch resource."])(
   "says Scarlet can't reach its engine, not the webview's %j, when a request never gets an answer", async words => {

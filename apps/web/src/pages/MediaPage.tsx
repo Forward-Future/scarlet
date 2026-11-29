@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage, IS_DESKTOP } from "../lib/client";
+import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock } from "../lib/format";
@@ -216,7 +217,7 @@ export function MediaPage({ uploads, onPlay }: {
                   {m.missing ? (
                     <span className="text-warn" title={m.path}>File missing</span>
                   ) : m.status === "failed" ? (
-                    <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{m.error ? `: ${m.error}` : ""}</span>
+                    <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}</span>
                     <ReportLink className="simple-link ml-2" about={`${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`} /></>
                   ) : (
                     // A length reads as the player and History write it: 0:20, 1:02:07.

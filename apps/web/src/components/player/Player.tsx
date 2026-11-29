@@ -10,6 +10,7 @@ import { FramedVideo } from "./FramedVideo";
 import { SourcePlayer } from "./SourcePlayer";
 import { logPlayRefusal } from "../../lib/playbackLog";
 import { player } from "../../lib/player";
+import { failureReason } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { selectHeadRender, useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
@@ -107,7 +108,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
             <p>Couldn’t play this video.</p>
             <button className="btn-ghost mt-2" onClick={() => setFailedSrc(undefined)}>Retry</button>
           </div> : source && !isPlayableMedia(source) ? <div>
-            {source.status === "failed" ? <p>{source.error || "The preview couldn’t be prepared."}</p>
+            {source.status === "failed" ? <p>{failureReason(source.error) ?? "The preview couldn’t be prepared."}</p>
               : <span className="inline-flex gap-2 items-center"><Spinner /> Preparing a compatible preview…</span>}
           </div> : <div>
             <p className="font-medium">{hasMedia ? "No playable footage yet" : "Blank project"}</p>

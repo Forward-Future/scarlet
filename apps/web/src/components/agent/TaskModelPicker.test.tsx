@@ -59,10 +59,10 @@ it("names the chosen model on its button, with its provider", async () => {
   await show({ value: "codex:gpt-6", missing: { agent: "codex", model: "gpt-6", name: "GPT-6" } });
   expect(trigger().textContent).toBe("GPT-6 (not signed in)");
   expect(trigger().title).toBe("Codex · GPT-6 (not signed in)");
-  // A saved model nobody can name is shown as it was saved, with no provider to name.
+  // A saved model nobody can name yet, as while the models are still read, shows "…", never its internal key.
   await show({ value: "claude:old-model" });
-  expect(trigger().textContent).toBe("claude:old-model");
-  expect(trigger().title).toBe("claude:old-model");
+  expect(trigger().textContent).toBe("…");
+  expect(trigger().title).toBe("…");
 });
 
 it("opens on every model with Same as chat first, and on the chosen model's provider", async () => {

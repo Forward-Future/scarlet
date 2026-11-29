@@ -30,7 +30,7 @@ export function SimpleHeader({ projectName, importing, importFailed, threadInput
   const alphaTransitions = useUiStore(s => s.alphaFeatures.transitions);
   // The window moves by its headings: on macOS there is no title bar of its own (lib/titleBar.ts).
   return <header className="simple-header" data-tauri-drag-region="deep">
-    <Link to="/" className="simple-back" onClick={() => player.pause()} title="All projects" aria-label="All projects">
+    <Link to="/" className="simple-back" onClick={() => player.pause()} title="Projects" aria-label="Projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
     <h1 title={projectName}>{projectName}</h1>
     <ConnectionStatus />

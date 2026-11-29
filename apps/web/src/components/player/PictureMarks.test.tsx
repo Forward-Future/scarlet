@@ -38,6 +38,8 @@ const press = (type: string, x: number, y: number) => act(async () => {
   frame.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0 }));
 });
 const marks = () => usePictureMarksStore.getState().byProject.prj?.marks ?? [];
+/** The player rests at 7 s in these tests, so that is the frame marked. */
+const FRAME_AT = "0:07";
 
 it("draws a line, a box and a point on the frame, in fractions of the picture, and numbers them once there are several", async () => {
   await show();
@@ -116,18 +118,31 @@ it("starts marking from a tool over the picture, and ends it when the lit tool i
   await show();
   const tool = (name: string) => container.querySelector(`[aria-label="${name}"]`) as HTMLButtonElement;
   expect(tool("Undo").disabled).toBe(true);
+  // After Clear, the bar says which frame is marked and how many marks it has: nothing until a frame is.
+  const status = () => container.querySelector(".picture-mark-tools .picture-mark-status")?.textContent;
+  expect(status()).toBeUndefined();
   await act(async () => tool("Box").click());
   expect(player.pause).toHaveBeenCalled();
   expect(usePictureMarksStore.getState()).toMatchObject({ marking: "prj", tool: "box" });
+  expect(status()).toBe(FRAME_AT);
   await press("pointerdown", 20, 20);
   await press("pointermove", 100, 80);
   await press("pointerup", 100, 80);
   expect(tool("Undo").disabled).toBe(false);
+  expect(status()).toBe(`${FRAME_AT} · 1 mark`);
+  await press("pointerdown", 120, 20);
+  await press("pointermove", 160, 60);
+  await press("pointerup", 160, 60);
+  expect(status()).toBe(`${FRAME_AT} · 2 marks`);
+  await act(async () => usePictureMarksStore.getState().undo("prj"));
   await act(async () => tool("Box").click());
   expect(usePictureMarksStore.getState().marking).toBeNull();
   expect(marks()).toHaveLength(1);
+  // The marks stay once marking ends, and so does what the bar says of them.
+  expect(status()).toBe(`${FRAME_AT} · 1 mark`);
   await act(async () => tool("Clear marks").click());
   expect(marks()).toHaveLength(0);
+  expect(status()).toBeUndefined();
 });
 
 it("explains each top-left icon on hover (including disabled buttons) and hides when leaving", async () => {

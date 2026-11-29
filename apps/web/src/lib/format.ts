@@ -16,14 +16,14 @@ export function relTime(iso?: string): string {
 }
 
 /**
- * A project in the Trash, in one wording wherever the Trash is listed: "Deleted 1h ago · gone for good in 20 days".
+ * A project in the Trash, in one wording wherever the Trash is listed: "Moved to Trash 1h ago · deleted for good in 20 days".
  * Without the day it goes (an older engine's storage list) only the first half is said.
  */
 export function trashedLine(deletedAt: string, purgeAt?: string): string {
-  if (!purgeAt) return `Deleted ${relTime(deletedAt)}`;
+  if (!purgeAt) return `Moved to Trash ${relTime(deletedAt)}`;
   const days = Math.max(0, Math.ceil((Date.parse(purgeAt) - Date.now()) / 86_400_000));
   // A project past its date waits for the next sweep: "in 0 days" reads as a mistake.
-  return `Deleted ${relTime(deletedAt)} · gone for good ${days === 0 ? "today" : `in ${plural(days, "day")}`}`;
+  return `Moved to Trash ${relTime(deletedAt)} · deleted for good ${days === 0 ? "today" : `in ${plural(days, "day")}`}`;
 }
 
 /** The day something happened, for a heading over a list by day: "Today", "Yesterday", "Nov 13", or with its year. */

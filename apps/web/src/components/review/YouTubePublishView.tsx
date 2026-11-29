@@ -105,7 +105,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     }
   }, [current.id, duration, hasCut, project.head]);
 
-  // Hydrate YouTube connection, active uploads, and final-cut chapters when switching into the tab.
+  // Hydrate YouTube connection, active uploads, and the video's chapters when switching into the tab.
   useEffect(() => {
     if (!active) return;
     void loadStatus();
@@ -267,7 +267,7 @@ export function YouTubePublishView({
     if (upload.phase === "queued") return "Preparing upload…";
     if (upload.phase === "rendering") {
       const percent = Math.round(upload.progress * 100);
-      return percent > 0 && percent < 97 ? `Rendering video… · ${pct(upload.progress)}` : "Rendering video…";
+      return percent > 0 && percent < 97 ? `Exporting… · ${pct(upload.progress)}` : "Exporting…";
     }
     if (upload.phase === "uploading") {
       const bytes = upload.bytesTotal
@@ -305,9 +305,7 @@ export function YouTubePublishView({
               <span className="truncate">
                 {status?.needsReconnect
                   ? "Your YouTube sign-in expired. Reconnect to upload."
-                  : status?.configured
-                    ? "Connect your YouTube channel to upload straight from Scarlet."
-                    : "Connect YouTube in Settings to enable direct upload."}
+                  : "Connect your YouTube channel to upload straight from Scarlet."}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -317,7 +315,7 @@ export function YouTubePublishView({
                 </button>
               ) : (
                 <SettingsLinkButton className="btn-ghost text-[12px] py-1 px-2.5" onBeforeNavigate={onClose}>
-                  Set up in Settings
+                  Connect in Settings
                 </SettingsLinkButton>
               )}
             </div>
@@ -337,7 +335,7 @@ export function YouTubePublishView({
               <p className="mt-0.5 text-[12px] text-muted truncate">{upload.title}</p>
               <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] text-dim">
                 <span className="chip bg-raised text-fg capitalize">{upload.visibility}</span>
-                {upload.reusedRender && <span>Reused your existing export</span>}
+                {upload.reusedRender && <span>Reused your last export.</span>}
               </div>
             </div>
           </div>
@@ -352,7 +350,7 @@ export function YouTubePublishView({
             </div>
             <input
               id="yt-title"
-              className="field border border-line"
+              className="field"
               maxLength={100}
               value={title}
               onChange={e => setTitle(e.target.value)}
@@ -360,7 +358,7 @@ export function YouTubePublishView({
             />
           </div>
 
-          {/* Description with final-cut chapters */}
+          {/* Description with the video's chapters */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <div className="flex items-center gap-2">
@@ -371,7 +369,7 @@ export function YouTubePublishView({
                   </span>
                 ) : chapters.length > 0 ? (
                   <span className="text-[11px] text-dim">
-                    {chapters.length} {chapters.length === 1 ? "chapter" : "chapters"} from final cut
+                    {chapters.length} {chapters.length === 1 ? "chapter" : "chapters"} from the video
                   </span>
                 ) : null}
               </div>
@@ -391,7 +389,7 @@ export function YouTubePublishView({
             <textarea
               id="yt-description"
               rows={6}
-              className="field border border-line min-h-[124px] py-2 text-[12.5px] resize-y font-sans leading-relaxed"
+              className="field min-h-[124px] py-2 text-[12.5px] resize-y font-sans leading-relaxed"
               maxLength={5000}
               value={description}
               onChange={e => setDescription(e.target.value)}
@@ -431,7 +429,7 @@ export function YouTubePublishView({
             {progressLabel()}
           </ActivityProgress>
           {upload.reusedRender && upload.phase === "uploading" && (
-            <p className="mt-1 text-[11px] text-dim">Reused your existing export for this cut.</p>
+            <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>
           )}
           <p className="mt-1.5 text-[11.5px] text-muted">Your upload continues in the background while you edit.</p>
         </div>
@@ -511,7 +509,7 @@ export function YouTubePublishFooter({
         onClick={() => void ctrl.publish()}
       >
         {submitBusy && <Spinner className="size-3" />}
-        {failed ? "Retry upload" : "Export & Upload to YouTube"}
+        {failed ? "Retry upload" : "Publish to YouTube"}
       </button>
     </>
   );

@@ -25,8 +25,9 @@
 [data-new-layout] .composer-aim-row-time { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; color: var(--color-dim); font-variant-numeric: tabular-nums; }
 [data-new-layout] .composer-aim-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); }
 
-[data-new-layout] .composer-ask { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px; border: 1px solid #4b3f2c; border-bottom: 0;
-  border-radius: 12px 12px 0 0; background: #1b1915; }
+[data-new-layout] .composer-ask { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px;
+  border: 1px solid color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); border-bottom: 0;
+  border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-new-layout] .composer-ask + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 [data-new-layout] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
 [data-new-layout] .composer-ask-head { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--color-warn); }
@@ -43,9 +44,10 @@
 [data-new-layout] .composer-ask-clear:disabled { opacity: .5; cursor: default; }
 [data-new-layout] .composer-ask-text { margin: 5px 0 0; font-size: 13px; line-height: 1.45; color: var(--color-fg); overflow-wrap: anywhere; white-space: pre-wrap; }
 [data-new-layout] .composer-ask-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
-[data-new-layout] .composer-ask-choice { max-width: 100%; padding: 4px 11px; border: 1px solid #4b4b4b; border-radius: 999px; background: #222; color: var(--color-fg);
-  font-size: 12.5px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-[data-new-layout] .composer-ask-choice:hover:not(:disabled) { border-color: var(--color-muted); background: #2a2a2a; }
+/* An answer to pick is a soft pill with no outline, as "Keep N safe edits" is. */
+[data-new-layout] .composer-ask-choice { max-width: 100%; padding: 4px 11px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%); color: var(--color-fg);
+  font-size: 12.5px; font-weight: 500; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; transition: background-color .12s ease; }
+[data-new-layout] .composer-ask-choice:is(:hover, :focus-visible):not(:disabled) { background: rgb(255 255 255 / 12%); }
 [data-new-layout] .composer-ask-choice:disabled { opacity: .5; cursor: default; }
 
 /* No horizontal dividers across the chat: bubbles separate its parts. */
@@ -56,29 +58,9 @@
 /* Shift + click timeline hover hint. */
 [data-new-layout] .simple-timeline-add { display: block; padding: 6px 10px 7px; border-top: 1px solid var(--color-line); text-align: left; font-size: 12px; line-height: 1.35; color: var(--color-fg); }
 
-/* Kept badge: round 17px badge with corner tick so keeping one doesn't widen the column or shift the list. */
-[data-new-layout] .edit-badge.is-kept { display: inline-grid; position: relative; width: 17px; padding: 0; border-radius: 50%; border-color: var(--color-fg); background: var(--color-fg); color: var(--color-bg); }
-[data-new-layout] .edit-badge.is-kept svg { position: absolute; right: -6px; bottom: -4px; width: 9px; height: 9px; padding: 1px; border-radius: 50%;
-  background: var(--color-fg); box-shadow: 0 0 0 1.5px var(--color-bg); color: var(--color-bg); stroke-width: 2.8; }
-[data-new-layout] .simple-pass-list > li > button.is-decided .edit-badge.is-kept svg,
-[data-new-layout] .simple-edit.is-decided .edit-badge.is-kept svg { background: var(--color-muted); }
 
 /* Chat-only fallback review list tabs & optional line (narrow window). */
 [data-new-layout] .simple-review-tabs { margin: 12px 0 5px; }
-[data-new-layout] .simple-review-rest { display: grid; grid-template-columns: minmax(18px, max-content) minmax(0, 1fr); column-gap: 8px; align-items: center; width: 100%;
-  margin: 6px 0 2px; padding: 5px 0; border: 0; background: none; color: var(--color-muted); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
-[data-new-layout] .simple-review-rest.is-pass { padding-left: 12px; }
-[data-new-layout] .simple-review-rest:is(:hover, :focus-visible) { color: var(--color-fg); }
-[data-new-layout] .simple-review-rest:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; border-radius: 3px; }
-[data-new-layout] .simple-review-rest-chev { display: inline-grid; place-items: center; width: 17px; color: var(--color-dim); }
-[data-new-layout] .simple-review-rest-chev svg { transition: transform .14s ease; }
-[data-new-layout] .simple-review-rest[aria-expanded="true"] .simple-review-rest-chev svg { transform: rotate(90deg); }
-[data-new-layout] .simple-review-rest-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-[data-new-layout] .simple-review-rest-checks { display: inline-grid; place-items: center; color: var(--color-dim); cursor: help; }
-[data-new-layout] .simple-review-rest-checks:hover { color: var(--color-fg); }
-@media (prefers-reduced-motion: reduce) {
-  [data-new-layout] .simple-review-rest-chev svg { transition: none; }
-}
 
 /* Text rhythm: a little more air between turns, and Scarlet's replies a touch softer than the editor's own words, so
    who said what reads at a glance. */
@@ -123,8 +105,9 @@
 }
 [data-new-layout] .unit-meta { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; max-width: 100%; }
 [data-new-layout] .unit-meta:not(:has(> :not(.unit-state:empty, .run-tokens.is-quiet))) { display: none; }
+/* A press on the editor's bubble shows nothing here, so it doesn't offer one: no hand and no lit bubble under the pointer. */
+[data-new-layout] .unit > .unit-msg.is-markable { cursor: auto; }
 [data-new-layout] .unit > .unit-msg.is-markable:hover { background: none; }
-[data-new-layout] .unit > .unit-msg.is-markable:hover:not(:has(> .rev-target:hover)) .unit-bubble { background: #313131; }
 [data-new-layout] .unit:has(.simple-review-tab-count) > .unit-msg > .unit-meta > .unit-state:has(> .unit-dot) { display: none; }
 [data-new-layout] .unit-answer { flex: none; align-self: center; line-height: 19px; white-space: nowrap; }
 [data-new-layout] .unit-bubble > .run-tokens.is-quiet { top: 0; bottom: 0; right: 0; }
@@ -135,10 +118,12 @@
 [data-new-layout] .simple-pin { border-top: 0; }
 [data-new-layout] .simple-pin > .unit > .unit-msg { padding-top: 8px; }
 [data-new-layout] .simple-pin:has(> .unit:not([hidden])) + .composer-dock { border-top: 0; padding-top: 9px; }
-[data-new-layout] .req-say.is-yours { display: block; -webkit-line-clamp: unset; overflow: visible; width: fit-content; max-width: 86%; margin-left: auto; padding: 7px 12px; border-left: 0; border-radius: 12px; background: var(--bubble); color: var(--color-fg); }
+[data-new-layout] .req-say.is-yours { display: block; -webkit-line-clamp: unset; overflow: visible; width: fit-content; max-width: 86%; margin-left: auto; padding: 9px 14px; border-left: 0; border-radius: 14px; background: var(--bubble); color: var(--color-fg); }
 /* Scarlet's reply reads on up to four lines before it folds (the editor's ask, 2026-11-28). */
 [data-new-layout] .req-say.said:not(.is-yours),
 [data-new-layout] .simple-msg.from-scarlet .said { -webkit-line-clamp: 4; }
+/* The one sentence Scarlet said before it began still folds at three. */
+[data-new-layout] .req-lead .req-say.said { -webkit-line-clamp: 3; }
 
 /* Numbered pass calls short list. */
 [data-new-layout] .simple-pass-list.is-short > li > .subunit { margin-left: 16px; padding-left: 16px; }
@@ -158,13 +143,13 @@
 [data-new-layout] .queue-row:hover,
 [data-new-layout] .queue-row:focus-within { background: none; color: inherit; }
 [data-new-layout] .queue-row.is-rewording { background: none; color: inherit; }
-[data-new-layout] .queue-bubble { display: flex; flex-direction: column; gap: 6px; -webkit-line-clamp: unset; overflow: visible; margin: 0; padding: 7px 12px; border-radius: 12px;
+[data-new-layout] .queue-bubble { display: flex; flex-direction: column; gap: 6px; -webkit-line-clamp: unset; overflow: visible; margin: 0; padding: 9px 14px; border-radius: 14px;
   background: #2a2a2a; font-size: 13px; line-height: 1.45; color: var(--color-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 [data-new-layout] .queue-bubble-text { margin: 0; }
-[data-new-layout] .queue-target { flex: none; margin-right: 7px; padding: 0 6px; border: 1px solid var(--color-line); border-radius: 4px; font-size: 12px; line-height: inherit; color: var(--color-muted); }
+[data-new-layout] .queue-target { flex: none; margin-right: 7px; padding: 0 6px; border: 1px solid var(--color-line); border-radius: 4px; font-size: 11.5px; line-height: inherit; color: var(--color-muted); }
 [data-new-layout] .queue-text { flex: none; overflow: visible; text-overflow: clip; white-space: inherit; }
 [data-new-layout] .queue-foot { display: flex; align-items: center; gap: 2px; min-height: 20px; }
-[data-new-layout] .queue-row:not(:hover, :focus-within, .is-rewording) .queue-foot:not(:has(.queue-next)) { min-height: 0; height: 0; overflow: hidden; }
+/* The foot keeps its height whether or not the pointer is on the row: its pencil and × fade in (simple.css), so nothing under it moves. */
 [data-new-layout] .queue-next { width: auto; margin-left: 4px; color: var(--color-dim); white-space: nowrap; }
 [data-new-layout] .queue-next.is-waiting,
 [data-new-layout] .queue-paused { color: var(--color-warn); }
@@ -178,7 +163,7 @@
 [data-new-layout] .queue-row.is-rewording .queue-bubble { box-shadow: inset 0 0 0 1px var(--color-muted); }
 [data-new-layout] .queue-reword[aria-pressed="true"] { background: var(--color-line); color: var(--color-fg); }
 /* The same request in a row about several spots: one bubble, its tag a press away from each. */
-[data-new-layout] .queue-batch-open { display: inline; margin-left: 0; font: inherit; font-size: 12px; background: none; cursor: pointer; }
+[data-new-layout] .queue-batch-open { display: inline; margin-left: 0; font: inherit; font-size: 11.5px; background: none; cursor: pointer; }
 [data-new-layout] .queue-batch-open:hover,
 [data-new-layout] .queue-batch-open:focus-visible { border-color: var(--color-muted); color: var(--color-fg); }
 [data-new-layout] .queue-batch-close { align-self: flex-end; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--color-dim); cursor: pointer; }
@@ -202,7 +187,6 @@
 [data-new-layout] .review-rail-list > .review-tier-sep,
 [data-new-layout] .review-rail-list > .simple-review-empty { contain: inline-size; }
 [data-new-layout] .review-rail-list > .review-low-body:not([hidden]) { display: grid; grid-template-columns: subgrid; }
-[data-new-layout] .review-slot { display: contents; }
 [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-flash] > button { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
 [data-new-layout] .review-tier-sep { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin: 10px 6px 5px; padding-top: 8px;
   border-top: 1px solid var(--color-seam); font-size: 11.5px; font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; }
@@ -233,11 +217,9 @@
 [data-new-layout] .review-rail .simple-pass-list.simple-edits.has-hours > li > .simple-pass-list.is-moment { margin-left: 60px; }
 [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li:has(> button.is-asking) > .subunit { display: none; }
 [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li > button.is-asking-current:not(.is-on) { background: rgba(255, 255, 255, .07); border-radius: 8px; }
-[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button .edit-badge { border-color: var(--color-dim); color: var(--color-muted); }
-[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-time.is-need, .edit-badge.is-check, .simple-pass-value.is-need) { border-color: var(--color-dim); background: none; color: var(--color-dim); }
+[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-time.is-need, .simple-pass-value.is-need) { border-color: var(--color-dim); background: none; color: var(--color-dim); }
 [data-new-layout] .review-rail .simple-review-empty { padding: 8px 6px; }
-[data-new-layout] .review-rail-end { margin: 24px 0 8px; text-align: center; font-size: 12px; color: #5c5c5c; }
-[data-new-layout] .review-rail .simple-review-rest { padding-left: 6px; }
+[data-new-layout] .review-rail-end { margin: 24px 0 8px; text-align: center; font-size: 12px; color: var(--color-dim); }
 [data-new-layout] .review-rail :is(.simple-pass-list, .simple-edits) { max-height: none; overflow: visible; margin: 0; border-top: 0; }
 [data-new-layout] .review-rail .simple-edit { width: 100%; margin: 0; align-items: center; }
 [data-new-layout] .review-rail .simple-edits > li.has-unkeep > .simple-row-unkeep { right: 6px; }
@@ -250,10 +232,10 @@
 [data-new-layout] .review-rail :is(.simple-edit-title, .simple-pass-label) { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
 [data-new-layout] .review-rail :is(.simple-edit-title, .simple-pass-label) > :is(.simple-pass-tick, .simple-pass-spin, .edit-version, .simple-pass-more) { flex: none; }
 
-/* Compact stepper on the edit card when stepping through a collapsed batch. */
+/* Compact stepper on the edit card when stepping through a collapsed batch: a borderless soft pill, as "Keep N safe edits" is. */
 [data-new-layout] .edit-card-stepper {
   flex: none; display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 3px;
-  border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-raised);
+  border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%);
   font-size: 11.5px; color: var(--color-muted); font-variant-numeric: tabular-nums;
 }
 [data-new-layout] .edit-card-step {
@@ -272,8 +254,8 @@
 [data-new-layout] .review-rail-tip {
   position: fixed; z-index: 40; display: flex; flex-direction: column; gap: 3px;
   width: max-content; max-width: min(400px, calc(100vw - 24px));
-  padding: 7px 10px; border: 1px solid var(--color-line); border-radius: 7px;
-  background: var(--color-raised); box-shadow: 0 4px 16px rgb(0 0 0 / 45%);
+  padding: 7px 10px; border: 1px solid var(--color-line); border-radius: 6px;
+  background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
   font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg);
   text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
 }
@@ -317,11 +299,6 @@
   position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now), [data-lingering="working"][data-working]:not([data-paused])):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg { position: absolute; top: 5px; right: 6px; z-index: 1; padding: 0; }
 [data-new-layout] .req .simple-edits > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg { right: -2px; }
-[data-new-layout] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)) > button .edit-badge {
-  position: relative; border-color: transparent; background: var(--color-raised); color: var(--color-fg); }
-[data-new-layout] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)) > button .edit-badge.is-kept svg { display: none; }
-[data-new-layout] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)) > button .edit-badge::after { content: ""; position: absolute; inset: -1.2px;
-  border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 /* In beta layout the leading time slot becomes the 15px spinning ring while working, so hide the inline title spinner. */
 [data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button .simple-pass-spin,
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button .simple-pass-spin { display: none; }
@@ -332,11 +309,11 @@
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { content: ""; width: 15px; height: 15px;
   border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.edit-badge, .simple-pass-time, .edit-row-time)::after,
+  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: req-mark-turn 1s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.edit-badge, .simple-pass-time, .edit-row-time)::after,
+  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
 
@@ -388,14 +365,12 @@
   [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: none; }
 }
 @media (max-width: 767px) { [data-new-layout] .review-rail { display: none; } }
-[data-new-layout] .simple-need-link { align-self: flex-start; display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--color-fg);
-  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 
 
 /* Smoother motion: a row or a turn eases in as it arrives, an opened section fades in, and the pills' and chips' colours
    change gently. Only the arrival moves (fill backwards, so nothing is left transformed after it); with motion reduced
    none of it moves. */
-[data-new-layout] :is(.review-filter-chip, .review-sec) { transition: color .12s ease, background-color .12s ease, border-color .12s ease; }
+[data-new-layout] .review-sec { transition: color .12s ease, background-color .12s ease, border-color .12s ease; }
 @media (prefers-reduced-motion: no-preference) {
   [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li { animation: polish-rise-in .18s ease-out backwards; }
   [data-new-layout] .simple-chat > .simple-turn { animation: polish-rise-in .2s ease-out backwards; }

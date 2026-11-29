@@ -5,7 +5,7 @@ import { isComposing } from "../../lib/hotkeys";
 import { useHostsStore } from "../../stores/hosts";
 import { ProviderIcon } from "../agent/ModelProviders";
 import { useLocalHost } from "./AgentSignIn";
-import { InlineError, SectionTitle, Toggle } from "../ui/primitives";
+import { ConfirmDialog, InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
 const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter"];
 
@@ -43,6 +43,8 @@ export function ProviderSettings() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Remove key forgets the saved key, so it asks first.
+  const [removingKey, setRemovingKey] = useState(false);
   useEffect(() => setSavedHost(null), [liveHost]);
   useEffect(() => {
     if (!isDesktop()) return;
@@ -120,7 +122,7 @@ export function ProviderSettings() {
                     placeholder={isKey ? "sk-or-…" : PROVIDER_DEFAULT_URL[id]} />
                   <button type="submit" className="btn-quiet text-[12px]" disabled={busy || (isKey && !draft.trim())}>{busy ? "Checking…" : "Save"}</button>
                   {isKey && hasKey && !settings?.openrouter.keyFromEnv && (
-                    <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => void save({ provider: id, apiKey: null })}>Remove key</button>
+                    <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => setRemovingKey(true)}>Remove key</button>
                   )}
                   {!isKey && customUrl && (
                     <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => void save({ provider: id, url: null })}>Use default</button>
@@ -135,6 +137,9 @@ export function ProviderSettings() {
         })}
       </ul>
       {error && <InlineError>{error}</InlineError>}
+      <ConfirmDialog open={removingKey} onClose={() => setRemovingKey(false)} onConfirm={() => save({ provider: "openrouter", apiKey: null })}
+        title="Remove your OpenRouter key?" confirmLabel="Remove key" danger
+        body="Scarlet forgets the key saved on this computer, and OpenRouter’s models leave the model selector until you add one again." />
     </section>
   );
 }

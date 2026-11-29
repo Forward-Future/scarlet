@@ -532,7 +532,7 @@ it("explains a paused or unavailable replacement and never offers it for a silen
     expect(silentRow!.querySelector('[aria-label="Re-transcribe"]')).toBeNull();
     const action = recording!.querySelector<HTMLButtonElement>('button[aria-label="Re-transcribe"]')!;
     expect(action.getAttribute("aria-disabled")).toBe("true");
-    expect(recording!.textContent).toContain("Transcribed · caching paused");
+    expect(recording!.textContent).toContain("Transcribed · paused");
     await act(() => action.click());
     expect(container.querySelector("dialog")).toBeNull();
     expect(submit).not.toHaveBeenCalled();
@@ -571,6 +571,10 @@ it("reads a transcription the pause stopped as paused, in the gray of its paused
 it("says a file it couldn’t read, and why, in the word and apostrophe every error has", async () => {
   await showMedia({ media: [fixtureVideo({ id: "cam", name: "cam.mov", status: "failed", error: "No video stream." })] }, async container => {
     expect(container.querySelector(".media-meta")?.textContent).toBe("Couldn’t read this file: No video stream.");
+  });
+  // A command, a path or a code says nothing to the editor: the row keeps to its own words, and Report still carries it.
+  await showMedia({ media: [fixtureVideo({ id: "cam", name: "cam.mov", status: "failed", error: "ffprobe exited with code 1: /Users/me/Movies/cam.mov: Invalid data found when processing input" })] }, async container => {
+    expect(container.querySelector(".media-meta > .text-bad")?.textContent).toBe("Couldn’t read this file");
   });
 });
 
@@ -647,7 +651,7 @@ it("asks before taking a file Scarlet couldn't read out of the project, from a s
     expect(pageLine()).toEqual(["The disk is full."]);
     // Only the file that couldn't be read has it, after its jobs at the row's end. It has no text: hovering names it.
     expect(rows().map(row => row.lastElementChild!.className)).toEqual(["media-jobs", "edit-card-icon media-remove"]);
-    expect(rows()[1]!.querySelector(".media-meta")?.textContent).toBe("Couldn’t read this file: moov atom not found");
+    expect(rows()[1]!.querySelector(".media-meta")?.textContent).toBe("Couldn’t read this file: Moov atom not found.");
     expect([x().textContent, x().getAttribute("aria-label"), x().title, x().previousElementSibling?.className]).toEqual(["", "Remove broken.mov", "Remove", "media-jobs"]);
 
     // The project's copy is deleted with it, so the press asks first, as Move to Trash does. Cancel leaves everything.

@@ -107,18 +107,18 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
         <>
           <button className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="submit" form="new-project" className="btn-primary" disabled={busy}>
-            {busy && <Spinner className="size-3" />} {files.length ? "Create and import" : "Create project"}
+            {busy && <Spinner className="size-3" />} Create project
           </button>
         </>
       }
     >
       <form id="new-project" onSubmit={e => { e.preventDefault(); void create(); }}>
-        <Dropzone onFiles={sources => addFootage(Array.from(sources))} onPaths={paths => { void addDroppedPaths(paths); }} label="Drop to add videos" notice={notice}>
+        <Dropzone onFiles={sources => addFootage(Array.from(sources))} onPaths={paths => { void addDroppedPaths(paths); }} label="Drop to add files" notice={notice}>
           <Field label="Project name" htmlFor="np-name">
             <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
           <fieldset>
-            <legend className="label">Media files</legend>
+            <legend className="label">Files</legend>
             <input ref={fileInput} type="file" hidden multiple accept={ACCEPTED_MEDIA} onChange={e => {
               if (e.target.files) addFootage(Array.from(e.target.files));
               e.target.value = "";

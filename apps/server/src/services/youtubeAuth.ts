@@ -20,6 +20,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
 import { clip, throttledPerCtx } from "../logText.js";
 import { restrictWindowsAccess } from "../privateStorage.js";
+import { DEFAULT_YOUTUBE_CLIENT_ID, DEFAULT_YOUTUBE_CLIENT_SECRET } from "./youtubeClient.js";
 
 const storeFailures = throttledPerCtx();
 
@@ -257,6 +258,11 @@ function maskClientId(id: string): string {
   return `${clean.slice(0, 8)}…${clean.slice(-14)}`;
 }
 
+/**
+ * Which Google app signs in: the one named in the environment, else the editor's own saved in Settings, else the one
+ * built into this build (`youtubeClient.ts`). The built-in one reads as "env" too: either way it is Scarlet's, not the
+ * editor's, and needs nothing from them.
+ */
 function resolveClientConfig(ctx: Ctx, store = readStore(ctx)): {
   clientId?: string;
   clientSecret?: string;
@@ -274,6 +280,13 @@ function resolveClientConfig(ctx: Ctx, store = readStore(ctx)): {
       clientId: store.customClientId,
       clientSecret: store.customClientSecret,
       source: "custom",
+    };
+  }
+  if (DEFAULT_YOUTUBE_CLIENT_ID) {
+    return {
+      clientId: DEFAULT_YOUTUBE_CLIENT_ID,
+      clientSecret: DEFAULT_YOUTUBE_CLIENT_SECRET || undefined,
+      source: "env",
     };
   }
   return { source: "none" };
@@ -426,7 +439,7 @@ export async function startYouTubeConnect(ctx: Ctx): Promise<{ authUrl: string; 
   const store = readStore(ctx);
   const cfg = resolveClientConfig(ctx, store);
   if (!cfg.clientId) {
-    throw badRequest("youtube_not_configured", "Add a Google OAuth Client ID in Settings before connecting YouTube.");
+    throw badRequest("youtube_not_configured", "This build can’t sign in to YouTube by itself yet. Add your own Google app in Settings first.");
   }
 
   const state = stateFor(ctx);
@@ -636,7 +649,7 @@ async function exchangeCodeForTokens(
   if (!res.ok || typeof json.access_token !== "string") {
     const errCode = typeof json.error === "string" ? json.error : "token_exchange_failed";
     if (errCode === "invalid_client") {
-      throw new HttpError(400, "youtube_invalid_client", "Google rejected the OAuth Client ID or secret. Check your OAuth settings and try again.");
+      throw new HttpError(400, "youtube_invalid_client", "Google didn’t accept this Google app. Check its Client ID and secret in Settings and try again.");
     }
     throw new HttpError(502, errCode, "Couldn’t complete Google sign-in. Try connecting again.");
   }
@@ -743,7 +756,7 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
     }
     const cfg = resolveClientConfig(ctx, latest);
     if (!cfg.clientId) {
-      throw new HttpError(401, "youtube_not_configured", "Google OAuth Client ID is missing. Check Settings and reconnect YouTube.");
+      throw new HttpError(401, "youtube_not_configured", "YouTube sign-in isn’t set up any more. Check Settings and reconnect YouTube.");
     }
     const tokenUrl = ctx.options.youtube?.tokenUrl ?? DEFAULT_TOKEN_URL;
     const body = new URLSearchParams({

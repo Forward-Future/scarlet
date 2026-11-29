@@ -324,7 +324,8 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       className="scrub-preview pointer-events-none absolute bottom-full left-0 z-10 max-w-full overflow-hidden rounded-md border border-line bg-panel text-center shadow-lg">
       {file && <video ref={video} hidden muted playsInline preload="metadata" />}
       <canvas ref={picture} hidden style={{ aspectRatio: pictureAspect }} className="mx-auto max-w-full bg-black object-contain" />
-      <span ref={label} className="block py-0.5 font-mono text-xs tnum" />
+      {/* A time, so it is set in the interface's face with even-width digits, as the ruler and clocks are. */}
+      <span ref={label} className="scrub-preview-time block py-0.5 font-[family-name:var(--font-time)] text-xs tnum" />
       {note}
     </div>
   </div>;

@@ -87,10 +87,14 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
     const head = run[0]!;
     const names = run.map(item => item.target!);
     return <div key={head.id} className="queue-row queue-batch">
-      <p className="queue-bubble">
-        <button type="button" className="queue-target queue-batch-open" aria-expanded={false}
-          aria-label={`${run.length} requests: ${names.join(", ")}. Show each`} title="Show each" onClick={() => toggle(run)}>{runTag(names)}</button>
-        <span className="queue-text">{head.text}</span></p>
+      {/* The same bubble a single request has: its tag sits in the line, before the words. */}
+      <div className="queue-bubble">
+        <p className="queue-bubble-text">
+          <button type="button" className="queue-target queue-batch-open" aria-expanded={false}
+            aria-label={`${run.length} requests: ${names.join(", ")}. Show each`} title="Show each" onClick={() => toggle(run)}>{runTag(names)}</button>
+          <span className="queue-text">{head.text}</span>
+        </p>
+      </div>
       <div className="queue-foot">
         <button type="button" className="queue-remove" aria-label={`Remove all ${run.length} from the queue: ${head.text}`}
           title={`Remove all ${run.length} from the queue`} onClick={() => run.forEach(item => onRemove(item.id))}><Icon name="x" size={11} /></button>

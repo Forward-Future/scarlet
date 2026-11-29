@@ -231,6 +231,18 @@ it("says why the host stopped a run and offers Resume, keeping what it saved", (
   expect(notice(legacy)).toMatchObject({ tone: "warn", text: "The edit ran out of time. What it saved is kept.", action: { taskId: legacy.id, label: "Resume agent" } });
 });
 
+it("says why an edit's preview failed once, in the engine's own sentence, and says what didn't happen when it gave none", () => {
+  const said = (error: string | undefined) => {
+    const made = task("made", "done", { changeIds: ["c1"] });
+    const [thread] = buildThreads({ tasks: [made], changes: [change("c1", "failed", { taskId: "made", error })], notes: [] });
+    return threadConversation(thread!, []).entries.find(e => e.kind === "change")?.text;
+  };
+  // The engine's reason is a whole sentence on what failed: "Scarlet couldn’t" isn't said twice, and it sends nobody to the logs.
+  expect(said("Scarlet couldn’t render this part of the video. Try once more.")).toBe("Scarlet couldn’t render this part of the video. Try once more.");
+  expect(said("Scarlet can’t read “Camera” in this project’s files.")).toBe("Scarlet can’t read “Camera” in this project’s files.");
+  for (const error of [undefined, "ffmpeg exited with code 1", "render failed"]) expect(said(error)).toBe("Scarlet couldn’t prepare the preview for this edit.");
+});
+
 it("says why a run failed when its host or model gave a reason that reads, and nothing more when it gave none", () => {
   const said = (error: string | undefined) => {
     const failed = task("broke", "failed", { error });

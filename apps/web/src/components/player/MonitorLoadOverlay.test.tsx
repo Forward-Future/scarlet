@@ -107,7 +107,7 @@ it("stays silent inside the 180ms grace period and escalates cleanly through lea
   expect(pill()).toBeNull();
   await after(1);
   expect(pill()?.getAttribute("role")).toBe("status");
-  expect(pill()?.textContent).toContain("Preparing cut…");
+  expect(pill()?.textContent).toContain("Preparing this edit…");
   expect(hint()).toBeNull();
 
   // At 2.5s total on After of a review cut: quiet Before shortcut hint appears.
@@ -139,8 +139,7 @@ it("bridges openingJoin into CutStream preroll without resetting timers and show
 
   // Remaining 500ms reaches 1.5s total without resetting.
   await after(500);
-  expect(pill()?.textContent).toContain("Rendering clip");
-  expect(pill()?.textContent).toContain("1 of 2");
+  expect(pill()?.textContent).toBe("Rendering· 1 of 2");
 
   // First section lands -> advances to 2 of 2 and progress bar moves forward.
   await render({ openingJoin: false, showVideo: true, videoWaiting: true, waitStage: "rendering", waitProgress: "1/2" });

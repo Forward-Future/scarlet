@@ -49,7 +49,7 @@ export function TrashButton() {
   return (
     <>
       <button className="btn-quiet" onClick={() => { setError(""); setOpen(true); }}>
-        <Icon name="trash" size={12} /> Trash ({items.length})
+        <Icon name="trash" size={14} /> Trash ({items.length})
       </button>
       <Modal
         open={open && !emptying}

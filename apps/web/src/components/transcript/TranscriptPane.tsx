@@ -179,7 +179,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
   };
 
   if (!project) return null;
-  if (!assets.length) return <EmptyState icon="diff" title="No speech media in this edit" body="The transcript follows audio and video clips with audible sound." />;
+  if (!assets.length) return <EmptyState icon="diff" title="No speech in the video yet" body="Add footage with sound and its words show here." />;
   // A file with no transcript yet is said after the words, plainly: Media is where a transcription is started.
   const status = assets.filter(asset => !asset.transcriptId).map(asset => (
     <p key={asset.id} className="transcript-missing">
@@ -262,7 +262,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
             }} />
           {query.trim() && (
             <span className="transcript-search-count" data-empty={hits.length ? undefined : ""} title="Enter for the next, Shift + Enter for the one before">
-              {hits.length ? `${shownHit + 1} of ${hits.length}` : "No matches"}
+              {hits.length ? `${shownHit + 1} of ${hits.length}` : "No matches."}
             </span>
           )}
           {query.trim() && hits.length > 1 && (

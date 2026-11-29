@@ -49,7 +49,7 @@ function TrashedProjectView({ project }: { project: TrashedProject }) {
   return (
     <EmptyState icon="trash" title="This project is in Trash" body={`Restore “${project.name}” to open it here.`}
       action={<>
-        <Link className="btn-quiet" to="/">All projects</Link>
+        <Link className="btn-quiet" to="/">Projects</Link>
         <button className="btn-primary" disabled={restoring} onClick={restore}>
           {restoring ? "Restoring…" : "Restore project"}
         </button>

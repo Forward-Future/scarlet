@@ -452,7 +452,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                     <button
                       ref={gearButton}
                       type="button"
-                      aria-label="Model actions"
+                      aria-label="Model settings"
                       aria-haspopup="menu"
                       aria-expanded={gearOpen}
                       title="Model settings"
@@ -469,15 +469,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                 <div
                   ref={gearMenu}
                   role="menu"
-                  aria-label="Model actions"
-                  className="absolute right-2 top-[38px] z-20 w-44 rounded-lg border border-line bg-panel p-1 shadow-xl"
+                  aria-label="Model settings"
+                  // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
+                  className="absolute right-2 top-[38px] z-20 w-44 card shadow-2xl p-1"
                 >
                   {inProject ? (
                     <>
                       <button
                         type="button"
                         role="menuitem"
-                        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg hover:bg-raised"
+                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
                         onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen("models"); }}
                       >
                         Manage models…
@@ -485,7 +486,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                       <button
                         type="button"
                         role="menuitem"
-                        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-raised hover:text-fg"
+                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
                         onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen(true); }}
                       >
                         Manage sign-in…
@@ -496,7 +497,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                       <Link
                         to="/settings#models"
                         role="menuitem"
-                        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg hover:bg-raised"
+                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
                         onClick={() => { setGearOpen(false); setOpen(false); }}
                       >
                         Manage models…
@@ -504,19 +505,19 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                       <Link
                         to="/settings#hosts"
                         role="menuitem"
-                        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-raised hover:text-fg"
+                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
                         onClick={() => { setGearOpen(false); setOpen(false); }}
                       >
                         Manage sign-in…
                       </Link>
                     </>
                   )}
-                  <div className="my-1 border-t border-line/60" role="separator" />
+                  <div className="my-1 border-t border-line" role="separator" />
                   <button
                     type="button"
                     role="menuitem"
                     disabled={modelRefresh.busy}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-muted hover:bg-raised hover:text-fg disabled:opacity-50"
+                    className={`${MENU_ITEM_CLASS} text-fg`}
                     onClick={() => void modelRefresh.refresh()}
                   >
                     <span className={modelRefresh.busy ? "inline-flex animate-spin" : "inline-flex"}>

@@ -5,6 +5,7 @@ import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import type { Skill, SkillVersion, Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { api, errorMessage } from "../lib/client";
+import { chatFailure } from "./skills/chatFailure";
 import { clockTime, dayName } from "../lib/format";
 import { isActiveTask } from "../lib/taskRun";
 import { diffLines } from "../lib/textDiff";
@@ -384,12 +385,21 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setDirty(true);
   };
 
-  // A skill that can't be read still has the way back to the library, and Retry reads it again without reloading the window.
+  // The toolbar is the window's top row, which moves it, except in a project's dialog (Create a skill), where it isn't.
+  const drag = onReturnToEdit ? undefined : "deep";
+  const back = <button className="btn-quiet" data-close={onReturnToEdit ? "" : undefined} aria-keyshortcuts="Escape"
+    title={onReturnToEdit ? "Back to edit (Esc)" : "Skills (Esc)"} onClick={onReturnToEdit ?? (() => navigate("/settings/skills"))}>
+    {onReturnToEdit ? "← Back to edit" : "← Skills"}
+  </button>;
+  // A skill that can't be read, or is still being read, has the way back, and Retry reads it again without reloading the window.
   if (!isNew && loadError) return <div className="flex-1 min-h-0 flex flex-col">
-    <div className="skill-editor-toolbar" data-tauri-drag-region="deep"><button className="btn-quiet" aria-keyshortcuts="Escape" title="Skill library (Esc)" onClick={() => navigate("/settings/skills")}>← Skill library</button></div>
+    <div className="skill-editor-toolbar" data-tauri-drag-region={drag}>{back}</div>
     <ErrorState title="Couldn’t load skill" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
   </div>;
-  if (!isNew && !loaded) return <Loading label="Loading skill…" />;
+  if (!isNew && !loaded) return <div className="flex-1 min-h-0 flex flex-col">
+    <div className="skill-editor-toolbar" data-tauri-drag-region={drag}>{back}</div>
+    <Loading label="Loading skill…" />
+  </div>;
 
   const mark = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
@@ -399,11 +409,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Marked while something is unsaved, as the Settings form is: Save then shows when Esc has put the keyboard on it. */}
-      <div className="skill-editor-toolbar" data-tauri-drag-region="deep" data-unsaved={unsaved || undefined}>
-        <button className="btn-quiet" data-close={onReturnToEdit ? "" : undefined} aria-keyshortcuts="Escape"
-          title={onReturnToEdit ? "Back to edit (Esc)" : "Skill library (Esc)"} onClick={onReturnToEdit ?? (() => navigate("/settings/skills"))}>
-          {onReturnToEdit ? "← Back to edit" : "← Skill library"}
-        </button>
+      <div className="skill-editor-toolbar" data-tauri-drag-region={drag} data-unsaved={unsaved || undefined}>
+        {back}
         {/* The name is edited where it reads. It is saved as a slug ("My Skill" as my-skill). */}
         <input id="sk-name" ref={nameField} className="skill-name" aria-label="Name" aria-invalid={nameErr ? true : undefined} value={name} disabled={working || creating} placeholder="new-skill" spellCheck={false}
           style={{ width: `calc(${Math.max(name.length, 9) + 1}ch + 18px)` }} onChange={(e) => { setNameErr(null); mark(setName)(e.target.value); }} />
@@ -453,7 +460,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
                     </div></div>
                     : active ? <div className="req" data-state="working" aria-busy><div className="req-row req-status"><span role="status" className="working-text">Revising the skill…</span></div></div>
                     : e.state === "done" ? <div className="req" data-state="done"><div className="req-said"><Said className="req-say" text={e.summary?.trim() || "Done."}><MarkedKeywords text={e.summary?.trim() || "Done."} /></Said></div></div>
-                    : e.state === "failed" && e.error ? <div className="req" data-state="failed"><div className="req-said"><p className="req-say is-note is-bad">{e.error}</p></div></div>
+                    : e.state === "failed" && e.error ? <div className="req" data-state="failed"><div className="req-said"><p className="req-say is-note is-bad">{chatFailure(e.error)}</p></div></div>
                     : null}
                 </div>;
               })}

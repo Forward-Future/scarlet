@@ -160,8 +160,14 @@ it("adds an OpenRouter key, then offers to change or remove it", async () => {
   expect(status("openrouter")).toBe("1 model. Turn on the ones you want in Model selector above.");
   await act(async () => button(row("openrouter"), "Change key")!.click());
   expect(field("OpenRouter key").value).toBe("");
+  // Remove key asks first: the key is still saved until the editor says so.
   await act(async () => button(row("openrouter"), "Remove key")!.click());
+  expect(save).toHaveBeenCalledTimes(1);
+  const dialog = container.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Remove your OpenRouter key?");
+  await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove key")!.click());
   expect(save).toHaveBeenLastCalledWith({ provider: "openrouter", apiKey: null });
+  expect(container.querySelector("dialog")).toBeNull();
   expect(button(row("openrouter"), "Add key")).toBeDefined();
 });
 

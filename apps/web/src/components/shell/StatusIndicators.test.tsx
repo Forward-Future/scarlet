@@ -57,5 +57,7 @@ it("stays quiet through a short drop in the connection, then says in words what 
   expect(said()).toBeUndefined();
   await after(1);
   expect(said()).toBe("Offline: live updates paused");
-  expect(container.querySelector('[role="status"]')?.getAttribute("title")).toContain("Your work is saved either way.");
+  // The hover says it in the editor's words, with no "engine", and the pill keeps to one line.
+  expect(container.querySelector('[role="status"]')?.getAttribute("title")).toBe("Live updates are paused. Your work is saved either way.");
+  expect(container.querySelector('[role="status"]')?.className).toContain("whitespace-nowrap");
 });

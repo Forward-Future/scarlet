@@ -140,7 +140,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     </fieldset>
     {trashOpen && count > 0 && <ConfirmDialog open danger onClose={() => { if (!busy) setTrashOpen(false); }}
       title={`Move ${plural(batchSize || count, "project")} to Trash?`} confirmLabel="Move to Trash"
-      body="Projects and their footage can be restored from Trash for 30 days."
+      body={(batchSize || count) === 1 ? "You can restore it from Trash for 30 days." : "You can restore them from Trash for 30 days."}
       onConfirm={() => apply("trash")} />}
   </>;
 }

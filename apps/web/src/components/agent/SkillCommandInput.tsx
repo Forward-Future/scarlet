@@ -171,7 +171,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         {markedText}<span aria-hidden="true">{value.slice(end)}{"​"}</span>
       </div>}
     </div>
-    {open && mode === "skill" && <div className="composer-skills" role="listbox" id={listId} aria-label="Editing skills" data-shortcut-overlay>
+    {open && mode === "skill" && <div className="composer-skills" role="listbox" id={listId} aria-label="Skills" data-shortcut-overlay>
       <div className="composer-skill-head">
         <div className="eyebrow">Skills</div>
         <button type="button" className="composer-skill-switch" tabIndex={-1}
@@ -210,7 +210,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
       </div>
       {!skillMatches.length && <div role="status" className="px-2 py-1 text-muted text-[12px]">
         {status === "error" ? <>Couldn’t load skills. <button type="button" className="underline" onMouseDown={e => e.preventDefault()} onClick={() => void load()} title="Press Enter to retry">Retry</button></>
-          : status !== "ready" ? "Loading skills…" : query ? "No matching skills." : "No enabled skills in this project."}
+          : status !== "ready" ? "Loading skills…" : query ? "No matching skills." : "No skills turned on."}
       </div>}
       {favError && <div role="alert" className="px-2 py-1 text-bad text-[12px]">{favError}</div>}
       <div className="composer-skill-footer">

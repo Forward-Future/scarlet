@@ -29,10 +29,10 @@ export function revisionActionLabel(
   edit?: Pick<ThreadEdit, "beforeCut" | "kind" | "marker">,
   isCall?: boolean,
 ): string {
-  if (isAddRequest(task)) return "Adding to-do";
-  if (isRejectRequest(task)) return "Removing edit";
+  if (isAddRequest(task)) return "Adding to do";
+  if (isRejectRequest(task)) return "Rejecting edit";
   if (isCall || edit?.beforeCut || edit?.kind === "cut") return "Revising cut";
-  if (edit?.marker) return "Revising to-do";
+  if (edit?.marker) return "Revising to do";
   const kind = edit && editKindWord(edit);
   if (kind && kind !== "Edit") {
     const noun = kind === "B-roll" ? "B-roll" : kind.toLowerCase();
@@ -63,7 +63,7 @@ export function fallbackRevisionTitle(
  */
 export function RevisionTargetHeader({ target }: { target: RevisionTargetInfo }) {
   const genericTitle = target.title === "This edit" || target.title === "Cut";
-  const showAction = target.action === "Adding to-do" || target.action === "Removing edit" || genericTitle;
+  const showAction = target.action === "Adding to do" || target.action === "Rejecting edit" || genericTitle;
   const content = <>
     <Icon name="reply" size={11} />
     <span className={showAction ? "rev-target-action" : "rev-target-action sr-only"}>{target.action}</span>

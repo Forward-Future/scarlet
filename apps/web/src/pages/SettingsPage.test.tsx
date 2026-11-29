@@ -73,7 +73,7 @@ it("shows reporting locked off by the environment even with a saved opt-in", asy
   const toggle = el.querySelector<HTMLButtonElement>('[aria-label="Send usage reports"]')!;
   expect(toggle.disabled).toBe(true);
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(el.textContent).toContain("turned off by the engine environment");
+  expect(el.textContent).toContain("Usage reports are turned off on this computer.");
 });
 
 it("saves how Scarlet talks to the editor when they leave the field, in their own words", async () => {
@@ -225,13 +225,13 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   const pick = card.querySelector<HTMLElement>("#check-in")!;
   // Balanced until the editor says otherwise, and the line under it says what that step brings them.
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("About one in four of the cuts that take words out: the ones Scarlet thinks most likely to be wrong. They go into the video either way and wait in Needs review until you keep them. The same share of the lines said twice that Scarlet would leave in comes to you as a call: Keep takes one out.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you to check about one in four of the cuts that take words out, and of the repeated lines it left in: the ones it is least sure of. The cuts are already in the video and wait in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("About half of the cuts that take words out");
+  expect(card.querySelector(".transcription-status")?.textContent).toContain("Scarlet asks you to check about half of the cuts that take words out");
 });
 
 const typeInto = (field: HTMLInputElement, value: string) => act(async () => {
@@ -242,10 +242,10 @@ const typeInto = (field: HTMLInputElement, value: string) => act(async () => {
 it("shows the settings once Retry gets through after a failed load", async () => {
   vi.spyOn(api, "settings").mockRejectedValueOnce(new Error("Engine unreachable"));
   await open("/settings#advanced");
-  expect(el.textContent).toContain("Couldn’t load server settings");
+  expect(el.textContent).toContain("Couldn’t load settings");
   expect(el.textContent).toContain("Engine unreachable");
   await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Retry")!.click());
-  expect(el.textContent).not.toContain("Couldn’t load server settings");
+  expect(el.textContent).not.toContain("Couldn’t load settings");
   expect(el.querySelector("#tr-lang")).not.toBeNull();
 });
 

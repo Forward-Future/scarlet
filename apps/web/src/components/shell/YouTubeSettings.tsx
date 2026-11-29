@@ -4,7 +4,7 @@ import { api, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { initials } from "../../lib/format";
 import { useYouTubeStore } from "../../stores/youtube";
-import { InlineError, Spinner } from "../ui/primitives";
+import { ConfirmDialog, InlineError, Spinner } from "../ui/primitives";
 
 function YouTubeMark({ size = 20 }: { size?: number }) {
   return (
@@ -24,8 +24,10 @@ async function openExternal(url: string) {
 }
 
 /**
- * Settings → General → YouTube:
- * Local Google OAuth 2.0 (PKCE) connection card stored in private local storage on this machine.
+ * Settings → General → YouTube. Connecting is one press: Connect YouTube opens Google's sign-in in the browser, with
+ * the Google app built into the build (the engine's `youtubeClient.ts`). The sign-in is kept on this computer only.
+ * A build with no app of its own asks for the editor's own Google app there instead, and a build that has one keeps
+ * that form behind a quiet link.
  */
 export function YouTubeSettings() {
   const { hash } = useLocation();
@@ -40,6 +42,8 @@ export function YouTubeSettings() {
   const [clientIdDraft, setClientIdDraft] = useState("");
   const [clientSecretDraft, setClientSecretDraft] = useState("");
   const [configSavedNote, setConfigSavedNote] = useState("");
+  // Disconnect and Remove saved client forget something saved, so each asks first.
+  const [asking, setAsking] = useState<"disconnect" | "remove-client">();
 
   useEffect(() => {
     void loadStatus();
@@ -62,6 +66,8 @@ export function YouTubeSettings() {
   const connecting = status?.state === "connecting";
   const needsReconnect = !!status?.needsReconnect;
   const configured = !!status?.configured;
+  /** The editor's own Google app is the one in use, in place of the one built into Scarlet. */
+  const ownApp = status?.configSource === "custom";
 
   const connect = async () => {
     setBusy(true);
@@ -110,7 +116,7 @@ export function YouTubeSettings() {
     const id = clientIdDraft.trim();
     const secret = clientSecretDraft.trim();
     if (!id) {
-      setActionError("Enter your Google OAuth Client ID.");
+      setActionError("Paste your Google app’s Client ID.");
       return;
     }
     setBusy(true);
@@ -125,7 +131,7 @@ export function YouTubeSettings() {
       setClientIdDraft("");
       setClientSecretDraft("");
       setConfigOpen(false);
-      setConfigSavedNote("OAuth client saved privately on this computer.");
+      setConfigSavedNote("Saved on this computer. Press Connect YouTube to sign in.");
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
@@ -167,7 +173,7 @@ export function YouTubeSettings() {
           <span className="transcription-glyph"><YouTubeMark size={20} /></span>
           <div>
             <h2 id="youtube-heading">YouTube</h2>
-            <p>Connect your channel to upload finished videos with final-cut chapters straight to YouTube Studio.</p>
+            <p>Connect your channel to upload finished videos with their chapters straight to YouTube Studio.</p>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -187,31 +193,32 @@ export function YouTubeSettings() {
               </button>
             </>
           ) : connected ? (
-            <button type="button" className="btn-ghost" disabled={busy} onClick={() => void disconnect()}>
+            <button type="button" className="btn-ghost" disabled={busy} onClick={() => setAsking("disconnect")}>
               Disconnect
             </button>
           ) : needsReconnect ? (
             <>
-              <button type="button" className="btn-quiet text-[12px]" disabled={busy} onClick={() => void disconnect()}>
+              <button type="button" className="btn-quiet text-[12px]" disabled={busy} onClick={() => setAsking("disconnect")}>
                 Disconnect
               </button>
               <button type="button" className="btn-primary" disabled={busy || !configured} onClick={() => void connect()}>
                 Reconnect
               </button>
             </>
-          ) : configured ? (
-            <button type="button" className="btn-primary" disabled={busy} onClick={() => void connect()}>
-              Connect YouTube
-            </button>
           ) : (
+            // The one button: it opens Google's sign-in. A build with no Google app of its own asks for the editor's first.
             <button
               type="button"
-              className="btn-ghost"
+              className="btn-primary"
               disabled={busy}
-              aria-expanded={configOpen}
-              onClick={() => { setConfigOpen(o => !o); setActionError(""); }}
+              aria-expanded={configured ? undefined : configOpen}
+              onClick={() => {
+                if (configured) return void connect();
+                setConfigOpen(true);
+                setActionError("");
+              }}
             >
-              {configOpen ? "Close setup" : "Set up OAuth"}
+              Connect YouTube
             </button>
           )}
         </div>
@@ -241,53 +248,42 @@ export function YouTubeSettings() {
               <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
               <span className="text-fg font-medium truncate">{channel.title}</span>
               {channel.handle && <span className="text-dim truncate">{channel.handle}</span>}
-              <span className="text-dim">· Tokens stay on this computer</span>
+              <span className="text-dim">· Your sign-in stays on this computer</span>
             </>
           ) : needsReconnect ? (
             <>
               <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
               <span className="text-warn">Sign-in expired{channel ? ` for ${channel.title}` : ""}. Reconnect to upload.</span>
             </>
-          ) : configured ? (
-            <>
-              <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
-              <span>
-                Not connected · Ready to sign in
-                {status?.configSource === "custom" && status.clientIdHint ? ` (${status.clientIdHint})` : ""}
-              </span>
-            </>
           ) : (
             <>
               <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
-              <span>No Google OAuth Client ID is set yet. Add a Desktop App Client ID to enable direct uploads.</span>
+              <span>Not connected</span>
             </>
           )}
         </div>
 
-        {!connecting && (
+        {/* The editor's own Google app is out of the way while Scarlet's signs in: a quiet link, never shown open. */}
+        {!connecting && configured && (ownApp || !connected) && (
           <div className="flex items-center gap-2 shrink-0">
-            {status?.configSource === "env" ? (
-              <span className="text-[11.5px] text-dim">Built-in Google OAuth</span>
-            ) : (
-              <button
-                type="button"
-                className="btn-quiet text-[12px] py-1 px-2"
-                aria-expanded={configOpen}
-                onClick={() => { setConfigOpen(o => !o); setActionError(""); }}
-              >
-                {status?.hasCustomClientId || connected ? "OAuth client" : "Add Client ID"}
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn-quiet text-[12px] py-1 px-2"
+              aria-expanded={configOpen}
+              onClick={() => { setConfigOpen(o => !o); setActionError(""); }}
+            >
+              {ownApp ? "Your own Google app" : "Use your own Google app"}
+            </button>
           </div>
         )}
       </div>
 
-      {/* Optional custom Google OAuth Client ID fallback (when no built-in env client ID is configured) */}
-      {configOpen && status?.configSource !== "env" && (
+      {/* The editor's own Google app: all there is while the build has none of its own, and an option when it has. */}
+      {configOpen && (
         <div
           className="mt-3 rounded-lg border border-line bg-bg/60 p-3.5 space-y-3"
           role="group"
-          aria-label="Google OAuth client settings"
+          aria-label="Your own Google app"
           onKeyDown={e => {
             if (e.key === "Enter" && !busy && clientIdDraft.trim()) {
               e.preventDefault();
@@ -296,30 +292,33 @@ export function YouTubeSettings() {
           }}
         >
           <p className="text-[12px] text-muted leading-relaxed">
-            Create a <strong className="text-fg font-medium">Desktop app</strong> OAuth Client in Google Cloud Console with the YouTube Data API v3 enabled. Scarlet signs in locally using loopback PKCE and stores tokens encrypted on this computer.
+            {configured
+              ? "Sign in with your own Google app instead: paste its Client ID below."
+              : "This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID below."}
+            {" "}In Google Cloud Console, make a <strong className="text-fg font-medium">Desktop app</strong> client with the YouTube Data API turned on. It is saved on this computer only.
           </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <div className="label">Google OAuth Client ID</div>
+              <div className="label">Client ID</div>
               <input
-                aria-label="Google OAuth Client ID"
-                className="field border border-line font-mono text-[12px]"
+                aria-label="Client ID"
+                className="field font-mono text-[12px]"
                 value={clientIdDraft}
                 onChange={e => setClientIdDraft(e.target.value)}
-                placeholder={status?.clientIdHint || "123456789-abc.apps.googleusercontent.com"}
+                placeholder={(ownApp && status?.clientIdHint) || "123456789-abc.apps.googleusercontent.com"}
                 autoComplete="off"
                 spellCheck={false}
               />
             </div>
             <div>
-              <div className="label">Client Secret (optional)</div>
+              <div className="label">Client secret (optional)</div>
               <input
-                aria-label="Google OAuth Client Secret"
+                aria-label="Client secret"
                 type="password"
-                className="field border border-line font-mono text-[12px]"
+                className="field font-mono text-[12px]"
                 value={clientSecretDraft}
                 onChange={e => setClientSecretDraft(e.target.value)}
-                placeholder={status?.hasCustomClientSecret ? "Saved (leave blank to keep)" : "Optional for Desktop clients"}
+                placeholder={status?.hasCustomClientSecret ? "Saved (leave blank to keep)" : "Optional"}
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -327,7 +326,7 @@ export function YouTubeSettings() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {status?.hasCustomClientId && (
-              <button type="button" className="btn-quiet text-[12px] mr-auto" disabled={busy} onClick={() => void clearOAuthConfig()}>
+              <button type="button" className="btn-quiet text-[12px] mr-auto" disabled={busy} onClick={() => setAsking("remove-client")}>
                 Remove saved client
               </button>
             )}
@@ -340,7 +339,7 @@ export function YouTubeSettings() {
               disabled={busy || !clientIdDraft.trim()}
               onClick={() => void saveOAuthConfig()}
             >
-              {busy && <Spinner className="size-3" />} Save Client ID
+              {busy && <Spinner className="size-3" />} Save
             </button>
           </div>
         </div>
@@ -348,6 +347,12 @@ export function YouTubeSettings() {
 
       {configSavedNote && <p className="mt-2 text-[12px] text-ok" role="status">{configSavedNote}</p>}
       <InlineError>{shownError}</InlineError>
+      <ConfirmDialog open={asking === "disconnect"} onClose={() => setAsking(undefined)} onConfirm={disconnect}
+        title="Disconnect YouTube?" confirmLabel="Disconnect" danger
+        body={`Scarlet signs out of ${channel?.title ?? "your channel"} on this computer. Videos already on YouTube stay there, and you can connect again at any time.`} />
+      <ConfirmDialog open={asking === "remove-client"} onClose={() => setAsking(undefined)} onConfirm={clearOAuthConfig}
+        title="Remove your Google app?" confirmLabel="Remove" danger
+        body="Scarlet forgets the Client ID and secret saved on this computer. You can paste them again later." />
     </section>
   );
 }

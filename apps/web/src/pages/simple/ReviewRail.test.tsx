@@ -63,7 +63,7 @@ it("asks again for a group's title after the request for it failed, once the col
   const store = new RailStore();
   report(store);
   await show(store);
-  expect(groupName()).toBe("3 Graphics: Haiku title, Sonnet title, Hydrogen title");
+  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
   await settle(200);
   expect(summarize).toHaveBeenCalledTimes(1);
   // It failed: the group keeps the name it had. Nothing asks again by itself, however long it waits or however often
@@ -72,7 +72,7 @@ it("asks again for a group's title after the request for it failed, once the col
   await show(store);
   await settle(10_000);
   expect(summarize).toHaveBeenCalledTimes(1);
-  expect(groupName()).toBe("3 Graphics: Haiku title, Sonnet title, Hydrogen title");
+  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
   // The column changes (the editor opens one of the group's edits): the title is asked for again, and this time it comes.
   await act(async () => { report(store, 1); });
   await settle(200);
@@ -95,5 +95,31 @@ it("asks once more for each change of the column while the request keeps failing
   await act(async () => { report(store, 2); });
   await settle(60_000);
   expect(summarize).toHaveBeenCalledTimes(3);
+  store.dispose();
+});
+
+it("ends a group's words with how many edits it holds when its name doesn't begin with the count", async () => {
+  vi.spyOn(api, "summarizeBatches").mockImplementation(async (_projectId, body) =>
+    ({ summaries: Object.fromEntries(body.batches.map(b => [b.key, "Model title cards"])), pending: [] }));
+  const store = new RailStore();
+  report(store);
+  await show(store);
+  const count = () => container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-more.is-count')?.textContent;
+  // Its fallback name leads with the count, so nothing repeats it.
+  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
+  expect(count()).toBeUndefined();
+  await settle(200);
+  expect(groupName()).toBe("Model title cards");
+  expect(count()).toBe("3 edits");
+  store.dispose();
+});
+
+it("says what the empty column is for, and draws no arrow on a section with nothing in it", async () => {
+  const store = new RailStore();
+  await show(store);
+  expect(container.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
+  const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
+  expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
+  expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
   store.dispose();
 });

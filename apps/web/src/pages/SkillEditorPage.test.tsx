@@ -9,6 +9,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { SkillEditorPage } from "./SkillEditorPage";
+import { chatFailure } from "./skills/chatFailure";
 
 it("shows the name as it was saved once a renamed skill is saved", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -89,7 +90,7 @@ it.each(["\n", "\r\n"])("says unsaved only while the page differs from what was 
     await act(async () => enabled.click());
     expect([unsaved(), button("Save").disabled, draft()]).toEqual([false, true, null]);
     // Leaving doesn't ask about a change that isn't there.
-    await act(async () => button("← Skill library").click());
+    await act(async () => button("← Skills").click());
     expect(el.querySelector("dialog")).toBeNull();
     expect(el.textContent).toBe("Skill library");
   } finally {
@@ -217,13 +218,13 @@ it("gives a skill that can't be read the way back to the library, and reads it a
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     expect(el.querySelector('[role="alert"]')?.textContent).toContain("Engine unreachable");
-    expect(button("← Skill library")).toBeTruthy();
+    expect(button("← Skills")).toBeTruthy();
     // Retry reads the skill again in place and the failure leaves the page.
     await act(async () => button("Retry").click());
     expect(read).toHaveBeenCalledTimes(2);
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(el.querySelector<HTMLInputElement>("#sk-name")!.value).toBe(skill.name);
-    await act(async () => button("← Skill library").click());
+    await act(async () => button("← Skills").click());
     expect(el.textContent).toBe("Skill library");
   } finally {
     await act(async () => root.unmount());
@@ -233,6 +234,48 @@ it("gives a skill that can't be read the way back to the library, and reads it a
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps the way back, on a row that moves the window, while a skill is still being read, and in a project's dialog doesn't move the window", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const db = buildDb();
+  const skill = db.skills[0]!;
+  let arrive!: () => void;
+  vi.spyOn(api, "skill").mockImplementation(() => new Promise(resolve => { arrive = () => resolve({ skill, versions: [] }); }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([{ path: "/settings/skills/:skillId", element: <SkillEditorPage /> }, { path: "/settings/skills", element: <p>Skill library</p> }],
+    { initialEntries: [`/settings/skills/${skill.id}`] });
+  const toolbar = () => el.querySelector<HTMLElement>(".skill-editor-toolbar")!;
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    expect(el.textContent).toContain("Loading skill…");
+    expect(toolbar().getAttribute("data-tauri-drag-region")).toBe("deep");
+    expect(toolbar().querySelector("button")!.textContent?.trim()).toBe("← Skills");
+    await act(async () => arrive());
+    expect(toolbar().getAttribute("data-tauri-drag-region")).toBe("deep");
+    // Create a skill, inside a project, is a dialog: its top row is not the window's, and doesn't move it.
+    await act(async () => root.render(<RouterProvider router={createMemoryRouter(
+      [{ path: "*", element: <SkillEditorPage onReturnToEdit={() => {}} /> }], { initialEntries: ["/projects/p/skills/new"] })} />));
+    expect(toolbar().hasAttribute("data-tauri-drag-region")).toBe(false);
+    expect(toolbar().querySelector("button")!.textContent?.trim()).toBe("← Back to edit");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useSkillsStore.setState(useSkillsStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("says why a request in the chat failed in plain words, never a host's raw line", () => {
+  expect(chatFailure("stalled: no output for 1 minute")).toBe("Scarlet went quiet for 1 minute, so it was stopped.");
+  expect(chatFailure("timed out after 45 minutes")).toBe("Scarlet ran out of time.");
+  expect(chatFailure("claude exited with code 1: You've hit your usage limit")).toBe("You've hit your usage limit.");
+  expect(chatFailure("ENOENT: no such file or directory, open '/Users/me/.scarlet/skills/a.md'")).toBe("Scarlet couldn’t finish this.");
+  expect(chatFailure(undefined)).toBe("Scarlet couldn’t finish this.");
 });
 
 /** The page at an address, with the library behind it. */
@@ -306,13 +349,13 @@ it("replaces the active match or every match in the draft", async () => {
     const oneChanged = "First CUT [HERE].\nThen $& beat.\nLast Cut [here].\nLeave the cut here.";
     expect(editor.value).toBe(oneChanged);
     expect(el.querySelector("mark[data-active]")?.textContent).toBe("Cut [here]");
-    await click("Replace All");
+    await click("Replace all");
     const final = "First $& beat.\nThen $& beat.\nLast $& beat.\nLeave the cut here.";
     expect(editor.value).toBe(final);
-    expect(button("Replace All").disabled).toBe(true);
+    expect(button("Replace all").disabled).toBe(true);
     await click("Undo");
     expect(editor.value).toBe(oneChanged);
-    await click("Replace All");
+    await click("Replace all");
     expect(editor.value).toBe(final);
     expect(button("Save").disabled).toBe(false);
     expect(update).not.toHaveBeenCalled();
@@ -670,7 +713,7 @@ it("draws each request as a project's chat does: its words in a band with where 
     expect(words().className).toBe("said is-clipped");
     tooLong.mockRestore();
     // Under the heading: Scarlet's reply, nothing for a request that was stopped, why one couldn't finish, what Scarlet is doing.
-    expect(units().map(u => u.querySelector(".req")?.textContent)).toEqual(["Added a rule for the cold open.", undefined, "stalled: no output for 10 minutes", "Revising the skill…"]);
+    expect(units().map(u => u.querySelector(".req")?.textContent)).toEqual(["Added a rule for the cold open.", undefined, "Scarlet went quiet for 10 minutes, so it was stopped.", "Revising the skill…"]);
     expect(units()[2]!.querySelector(".req-say")!.className).toBe("req-say is-note is-bad");
     // Stop is in the heading of the request Scarlet has, and no row under it has another.
     expect([...view.el.querySelectorAll(".skill-chat button")].filter(b => b.textContent === "Stop")).toHaveLength(1);
@@ -789,7 +832,7 @@ it("goes back to the library on Esc when nothing is unsaved, and to Save while s
   let view = await open(`/settings/skills/${skill.id}`);
   try {
     // The back link names the key on hover, as the one out of Settings does.
-    expect(named(view.el, "← Skill library")!.title).toBe("Skill library (Esc)");
+    expect(named(view.el, "← Skills")!.title).toBe("Skills (Esc)");
     expect(view.el.querySelector(".skill-editor-toolbar[data-unsaved]")).toBeNull();
     // An open version list takes the first Esc for itself.
     await act(async () => view.el.querySelector<HTMLElement>('[aria-label="Version history"]')!.click());

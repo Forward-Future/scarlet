@@ -59,7 +59,8 @@ it("says Before is opening until the earlier version is in, and offers to ask ag
   const retry = vi.fn();
   await show(before({ error: "The engine is restarting.", retry }));
   const again = container.querySelector("button")!;
-  expect(again.textContent).toBe("Retry Before");
+  expect(again.textContent).toBe("Retry");
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn’t open Before.Retry");
   await act(async () => again.click());
   expect(retry).toHaveBeenCalledTimes(1);
   expect(requestRender).not.toHaveBeenCalled();

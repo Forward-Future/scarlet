@@ -4,7 +4,7 @@ import type { Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
-import { beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, useUndoStore } from "./undo";
+import { beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, undoPhrases, useUndoStore } from "./undo";
 
 beforeEach(() => {
   vi.spyOn(api, "cancelTask").mockImplementation(async id => ({ task: { id } as Task }));
@@ -67,8 +67,8 @@ it("keeps Scarlet's capital in the reason an undo failed, and starts any other r
     await undoLast("prj", { changes: [], tasks: [] }, async () => { throw error; });
     return useUndoStore.getState().error?.text;
   };
-  expect(await said(new TypeError("Failed to fetch"))).toBe("Couldn’t undo Reject: Scarlet can’t reach its engine right now.");
-  expect(await said(new Error("The video changed since."))).toBe("Couldn’t undo Reject: the video changed since.");
+  expect(await said(new TypeError("Failed to fetch"))).toBe("Couldn’t undo reject: Scarlet isn’t responding right now.");
+  expect(await said(new Error("The video changed since."))).toBe("Couldn’t undo reject: the video changed since.");
 });
 
 it("says why a revision can't be taken back once the pass it made went in, and moves on to the step before", async () => {
@@ -76,7 +76,7 @@ it("says why a revision can't be taken back once the pass it made went in, and m
   recordUndo({ kind: "revision", projectId: "prj", taskId: "task_call" });
   const changes = [change("pass", "rejected", { replacedBy: "pass_v2" }), change("pass_v2", "approved", { taskId: "task_call" })];
   expect(await undoLast("prj", { changes, tasks: [task("task_call", "done", { changeId: "pass", cutIndex: 3 })] }, noRevert)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo the revision: the version it made has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t take back the revision: the version it made has been applied since." });
   expect(api.rejectChange).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
   // The next press takes back the Keep, and the reason goes.
@@ -88,7 +88,7 @@ it("leaves a revision still at work running when its version has been applied si
   recordUndo({ kind: "revision", projectId: "prj", taskId: "task_call" });
   const changes = [change("pass", "rejected", { replacedBy: "pass_v2" }), change("pass_v2", "approved", { taskId: "task_call" })];
   expect(await undoLast("prj", { changes, tasks: [task("task_call", "running", { changeId: "pass", cutIndex: 3 })] }, noRevert)).toBeUndefined();
-  expect(useUndoStore.getState().error?.text).toBe("Couldn’t undo the revision: the version it made has been applied since.");
+  expect(useUndoStore.getState().error?.text).toBe("Couldn’t take back the revision: the version it made has been applied since.");
   expect(api.cancelTask).not.toHaveBeenCalled();
 });
 
@@ -103,7 +103,7 @@ it("takes a call's Keep back through the page that holds its pass, not the Keep 
   recordUndo({ kind: "call", word: "Reject", projectId: "prj", changeId: "pass", index: 1, was: "cut" });
   uncall.mockImplementation(() => { throw new Error("Its pass has been applied since."); });
   expect(await undoLast("prj", { changes: [], tasks: [] }, noRevert, uncall)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo Reject: its pass has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo reject: its pass has been applied since." });
   expect(api.unkeepEdits).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
   // Once no pass waits, the calls made on it go from the list together, in this project only.
@@ -124,7 +124,7 @@ it("takes back a direct cut-edge adjustment on a waiting call by rejecting the n
   // Once the adjusted pass has been applied, ⌘Z explains why and leaves the pass alone.
   recordUndo({ kind: "callAdjust", word: "Adjust", projectId: "prj", changeId: "pass_v3", replacedId: "pass_v2", index: 1 });
   expect(await undoLast("prj", { changes: [change("pass_v3", "approved")], tasks: [] }, noRevert)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo Adjust: its pass has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t put the edge back: its pass has been applied since." });
   // forgetCalls drops pending callAdjust entries too.
   recordUndo({ kind: "callAdjust", word: "Adjust", projectId: "prj", changeId: "pass_v4", replacedId: "pass_v3", index: 0 });
   forgetCalls("prj");
@@ -199,4 +199,22 @@ it("shows a request ⌘Z stopped as stopped at once, and takes out what it saved
     { getProject: () => ({ changes, tasks: [] }), onTaskUpdated });
   expect(onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: "task_r", state: "cancelled" }));
   expect(revert).toHaveBeenCalledExactlyOnceWith("ver_late");
+});
+
+it("says each kind of step in its own words, while it is taken back and once it has been", () => {
+  const said = (word: string) => [undoPhrases(word).doing, undoPhrases(word).done];
+  expect(said("Keep")).toEqual(["Undoing keep…", "Undid keep"]);
+  expect(said("Reject")).toEqual(["Undoing reject…", "Undid reject"]);
+  expect(said("Unkeep")).toEqual(["Keeping again…", "Kept again"]);
+  expect(said("Done")).toEqual(["Undoing done…", "Undid done"]);
+  expect(said("Adjust")).toEqual(["Putting the edge back…", "Put the edge back"]);
+  expect(said("Add")).toEqual(["Taking back Add…", "Took back Add"]);
+  expect(said("revision")).toEqual(["Taking back the revision…", "Took back the revision"]);
+  expect(said("Keep all")).toEqual(["Undoing keep all…", "Undid keep all"]);
+});
+
+it("leaves out a reason that is a command, a path or a code when an undo fails", async () => {
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_9" });
+  await undoLast("prj", { changes: [], tasks: [] }, async () => { throw new Error("ENOENT: no such file or directory, open '/Users/x/lib.db'"); });
+  expect(useUndoStore.getState().error?.text).toBe("Couldn’t undo reject.");
 });

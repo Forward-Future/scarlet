@@ -143,10 +143,15 @@ it("keeps Add another plan open while it reads the models again", async () => {
 it("opens the sample project from signing in, and offers to look around until FFmpeg is there", async () => {
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("claude")]));
   const project = { ...buildDb().projects[0]!, id: "prj_sample", name: "Sample: Scott Kelly on bullying" };
-  const opened = vi.spyOn(api, "createSampleProject").mockResolvedValue({ project });
+  let made!: (value: { project: typeof project }) => void;
+  const opened = vi.spyOn(api, "createSampleProject").mockReturnValue(new Promise(resolve => { made = resolve; }));
   await show();
   await act(async () => button("Try a sample project")!.click());
   expect(opened).toHaveBeenCalledTimes(1);
+  // While the sample is being made the button says so beside a spinner, as the empty library's does, and can't be pressed twice.
+  const making = button("Creating sample…")!;
+  expect([making.disabled, making.querySelector('[role="status"]') !== null, button("Try a sample project")]).toEqual([true, true, undefined]);
+  await act(async () => made({ project }));
   expect(container.querySelector(".opened")?.textContent).toBe("prj_sample");
   expect(localStorage.getItem("scarlet.signInLater")).toBe("1");
 

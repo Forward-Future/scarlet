@@ -82,6 +82,8 @@ const mount = () => act(async () => root.render(
   </MemoryRouter>,
 ));
 const buttonByText = (text: string) => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+/** The sheet's main button, which is named as its tab is. */
+const publishButton = () => [...el.querySelectorAll<HTMLButtonElement>("button:not([role='tab'])")].find(b => b.textContent?.trim() === "Publish to YouTube");
 const tabByText = (text: string) => [...el.querySelectorAll('[role="tab"]')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 describe("ExportSheet — Publish to YouTube", () => {
@@ -123,6 +125,12 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(el.querySelector<HTMLTextAreaElement>("#yt-description")!.value).toBe(sampleChapters.chaptersText);
     expect(el.querySelector<HTMLButtonElement>("#yt-visibility")!.textContent).toBe("Private (draft)");
     expect(el.textContent).toContain("Uploads as a Private draft in YouTube Studio");
+    // One name for the action, the video is "the video", and the fields are plain as on Save to computer.
+    expect(el.textContent).toMatch(/\d+ chapters? from the video/);
+    expect(el.textContent).not.toContain("final cut");
+    expect(el.textContent).not.toContain("Export & Upload");
+    expect(el.querySelector("#yt-title")!.className).not.toContain("border");
+    expect(el.querySelector("#yt-description")!.className).not.toContain("border");
 
     // No packaging suggestions (no tags, no thumbnail picker, no Redraft)
     expect(el.querySelector("#yt-tags")).toBeNull();
@@ -134,8 +142,8 @@ describe("ExportSheet — Publish to YouTube", () => {
     await selectOption(el.querySelector<HTMLButtonElement>("#yt-visibility")!, "Unlisted");
     expect(el.querySelector<HTMLButtonElement>("#yt-visibility")!.textContent).toBe("Unlisted");
 
-    // Submit Export & Upload to YouTube
-    await act(async () => buttonByText("Export & Upload to YouTube")!.click());
+    // Submit Publish to YouTube
+    await act(async () => publishButton()!.click());
     expect(publishSpy).toHaveBeenCalledWith(current.id, {
       version: current.project.head,
       title: current.project.name,
@@ -144,7 +152,7 @@ describe("ExportSheet — Publish to YouTube", () => {
       quality: "delivery",
     });
     expect(el.textContent).toContain("Uploading to YouTube… · 50%");
-    expect(el.textContent).toContain("Reused your existing export");
+    expect(el.textContent).toContain("Reused your last export.");
     expect(buttonByText("Cancel upload")).toBeDefined();
 
     // Live WebSocket completion shows Studio link
@@ -174,11 +182,11 @@ describe("ExportSheet — Publish to YouTube", () => {
     await mount();
     await act(async () => tabByText("Publish to YouTube")!.click());
 
-    // Disconnected user still gets their chapters, with Set up in Settings CTA and disabled Upload button
-    expect(el.textContent).toContain("Set up in Settings");
+    // Disconnected user still gets their chapters, with Connect in Settings CTA and disabled Upload button
+    expect(el.textContent).toContain("Connect in Settings");
     expect(el.querySelector<HTMLInputElement>("#yt-title")!.value).toBe(current.project.name);
     expect(el.querySelector<HTMLTextAreaElement>("#yt-description")!.value).toBe(sampleChapters.chaptersText);
-    expect(buttonByText("Export & Upload to YouTube")!.disabled).toBe(true);
+    expect(publishButton()!.disabled).toBe(true);
 
     // Failed upload error displays clearly with Reconnect in Settings
     const failedJob: YouTubeUploadJob = {
@@ -262,12 +270,12 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(el.textContent).toContain("Uploaded to YouTube");
     await act(async () => buttonByText("Upload again")!.click());
     expect(el.textContent).not.toContain("Uploaded to YouTube");
-    expect(buttonByText("Export & Upload to YouTube")).toBeDefined();
+    expect(publishButton()).toBeDefined();
 
     await act(async () => tabByText("Save to computer")!.click());
     await act(async () => tabByText("Publish to YouTube")!.click());
     expect(el.textContent).not.toContain("Uploaded to YouTube");
     expect(el.querySelector<HTMLInputElement>("#yt-title")).not.toBeNull();
-    expect(buttonByText("Export & Upload to YouTube")).toBeDefined();
+    expect(publishButton()).toBeDefined();
   });
 });

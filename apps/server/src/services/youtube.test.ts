@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Project, Timeline, Transcript } from "@scarlet/timeline";
 import type { WsEvent, YouTubeChaptersResponse, YouTubeConnectionStatus, YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -17,6 +17,9 @@ import {
   normalizeYouTubeChapters,
 } from "./youtubeKit.js";
 import { getValidYouTubeAccessToken } from "./youtubeAuth.js";
+
+// These tests cover the env and Settings apps, so the app built into the release is left out.
+vi.mock("./youtubeClient.js", () => ({ DEFAULT_YOUTUBE_CLIENT_ID: "", DEFAULT_YOUTUBE_CLIENT_SECRET: "" }));
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 

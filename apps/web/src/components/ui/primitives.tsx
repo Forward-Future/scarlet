@@ -211,8 +211,9 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
 export function Drawer({ open, onClose, title, children, width = 380, wrapContents }: { open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode }) {
   if (!open) return null;
   const contents = <>
-    <div className="flex items-center justify-between px-5 py-3 min-h-[57px] border-b border-line">
-      <h2 className="font-semibold text-[14px]">{title}</h2>
+    {/* Headed as the workspace's columns are: 54px tall over the faint seam, its title in their 13px semibold (studio.css). */}
+    <div className="drawer-head flex items-center justify-between px-5 py-2.5 min-h-[54px]">
+      <h2>{title}</h2>
       <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
         <CloseIcon />
       </button>
@@ -254,10 +255,12 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
   );
 }
 
-export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
+/** `back`: the way back, which leads the row, before the title, as on every other page. */
+export function PageHeading({ title, back, children }: { title: string; back?: ReactNode; children?: ReactNode }) {
   return (
     <header className="page-heading" data-tauri-drag-region="deep">
-      <div>
+      <div className="page-heading-lead">
+        {back}
         <h1>{title}</h1>
       </div>
       {children && <div className="heading-actions">{children}</div>}
@@ -268,7 +271,7 @@ export function PageHeading({ title, children }: { title: string; children?: Rea
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
   return (
     <div className="flex items-center justify-between mb-3 mt-1">
-      <h3 className="text-[14px] font-semibold text-fg">{children}</h3>
+      <h3 className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">{children}</h3>
       {right}
     </div>
   );

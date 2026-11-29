@@ -97,15 +97,16 @@ function prefersReducedMotion(): boolean {
 }
 
 function waitCopy(stage: WaitStage, progress?: WaitProgress): { label: string; meta?: string } {
-  if (stage === "preparing") return { label: "Preparing cut\u2026" };
+  // Not every edit that opens is a cut, so the wait is named for the edit.
+  if (stage === "preparing") return { label: "Preparing this edit\u2026" };
   if (stage === "rendering") {
     if (progress && progress.total > 1) {
       const current = Math.min(progress.done + 1, progress.total);
-      return { label: "Rendering clip", meta: `${current} of ${progress.total}` };
+      return { label: "Rendering", meta: `${current} of ${progress.total}` };
     }
-    return { label: "Rendering clip\u2026" };
+    return { label: "Rendering\u2026" };
   }
-  return { label: "Loading clip\u2026" };
+  return { label: "Loading the video\u2026" };
 }
 
 interface MonitorLoadOverlayProps {
@@ -122,7 +123,7 @@ interface MonitorLoadOverlayProps {
  * Escalating monitor curtain for slow cut switches and cold renders under heavy CPU load:
  * - 0–180ms: stays invisible on instant switches; briefly holds the outgoing frame during `openingJoin` so cuts don't flash black.
  * - 180ms–1.5s: shows a dimmed lead-in still of the target moment and a bottom hairline bar.
- * - > 1.5s: fades in a frosted centered status pill naming the active stage (`Preparing cut…`, `Rendering clip · X of Y`).
+ * - > 1.5s: fades in a frosted centered status pill naming the active stage (`Preparing this edit…`, `Rendering · X of Y`).
  * - > 2.5s on After of a review cut: adds a quiet hint that `\` switches to Before while After renders.
  * - On ready: lifts cleanly over 280ms directly into playback (instant with reduced motion).
  */

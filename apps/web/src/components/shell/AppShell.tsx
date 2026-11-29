@@ -19,6 +19,8 @@ import { captureProjectPlace } from "../../lib/updatePlace";
 
 /** How long the startup screen may stay before we admit something is wrong and offer logs. */
 const SLOW_START_MS = 45_000;
+// What the session check says while Scarlet is only on its way up, with nothing wrong to report (stores/auth.ts).
+const STILL_STARTING = /Waiting for the local engine/;
 // Survives remounts: once the engine has answered, later outages show the reconnect screen, not the startup screen.
 let connectedOnce = false;
 
@@ -145,8 +147,9 @@ export function AppShell() {
   if (status === "offline" && (connectedOnce || slowStart || failed)) return (
     <StartupRecovery
       title={failed ? "Scarlet couldn’t start" : connectedOnce ? "Reconnecting to Scarlet…" : "Scarlet is taking longer than usual to start…"}
-      detail={error ?? "Waiting for the local engine."}
+      detail={!error || STILL_STARTING.test(error) ? (connectedOnce ? "Waiting for Scarlet to come back." : "Scarlet is still opening.") : error}
       showLogs
+      waiting={!failed}
     />
   );
   // On startup the engine is still booting, so "offline" is expected: the startup screen stays instead of an error.

@@ -40,7 +40,8 @@ export function TaskModelPicker({ id, label, value, choices, agents, missing, on
   const providers = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
   const active: ModelScope = scope === "all" || scope === "favorites" ? scope : providers.find(p => p === scope) ?? providers[0] ?? "all";
   const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active);
-  const shown = value === "same" ? "Same as chat" : chosen?.label ?? (missing ? `${missing.name} (not signed in)` : value);
+  // While the models are still being read, a saved model has no name to show yet: "…" stands in, never its internal key.
+  const shown = value === "same" ? "Same as chat" : chosen?.label ?? (missing ? `${missing.name} (not signed in)` : "…");
   const shownAgent = value === "same" ? undefined : (chosen?.agent ?? missing?.agent) as AgentId | undefined;
 
   useLayoutEffect(() => {

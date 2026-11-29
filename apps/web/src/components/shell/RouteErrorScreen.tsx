@@ -22,7 +22,9 @@ export function RouteErrorScreen() {
   }, [error, message]);
 
   return (
-    <main className="h-full grid place-items-center p-6">
+    <main className="relative h-full grid place-items-center p-6">
+      {/* The window has no title bar of its own on the Mac: this strip moves it. */}
+      <div className="absolute inset-x-0 top-0 h-[54px]" data-tauri-drag-region="deep" aria-hidden />
       <section className="max-w-lg space-y-3">
         <h1 className="text-lg font-semibold">Something went wrong</h1>
         <p className="text-muted">Scarlet hit a problem showing this page. Reloading usually fixes it, and a report helps us fix it for good.</p>

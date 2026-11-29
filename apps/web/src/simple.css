@@ -79,7 +79,7 @@
 /* The Transcript: a column on the right of the player, the chat's twin, so the chat stays in view while it is open.
    A fixed monospace time gutter anchors each turn on the left while spoken text flows cleanly in the reading column. */
 .simple-transcript-rail { position: relative; display: flex; flex-direction: column; flex: none; min-height: 0;
-  border-left: 1px solid var(--color-line); background: var(--color-panel); }
+  border-left: 1px solid var(--color-seam); background: var(--color-panel); }
 .simple-transcript { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .transcript-words { --transcript-gutter: 42px; padding: 8px 10px 24px; }
 .transcript-words[data-hours] { --transcript-gutter: 54px; }
@@ -146,7 +146,7 @@
   font-size: 10.5px; line-height: 14px; color: var(--color-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* An edit that keeps its footage (a sound fix, a zoom, a title): outlined, not hatched red, since After plays it.
    Footage an edit put back is green. */
-.simple-timeline-band.is-kept { background: rgba(244, 241, 233, .06); border: 1.5px solid rgba(244, 241, 233, .55); }
+.simple-timeline-band.is-kept { background: color-mix(in srgb, var(--color-fg) 6%, transparent); border: 1.5px solid color-mix(in srgb, var(--color-fg) 55%, transparent); }
 /* The passage Scarlet asks the editor to look at or hear: amber, as everything that waits on them is. */
 .simple-timeline-band.is-check { background: rgba(237, 194, 133, .10); border: 1.5px solid rgba(237, 194, 133, .75); }
 .simple-timeline-band.is-check span { color: var(--color-warn); }
@@ -156,7 +156,7 @@
 .simple-timeline-band.is-proposed { border-style: dashed; }
 .simple-timeline-band.is-trimming { border-color: rgba(255, 160, 156, .95); }
 .simple-timeline-band.is-proposed.is-trimming { border-color: var(--color-warn); }
-.simple-timeline-band.is-kept.is-trimming { border-color: rgba(244, 241, 233, .95); }
+.simple-timeline-band.is-kept.is-trimming { border-color: color-mix(in srgb, var(--color-fg) 95%, transparent); }
 /* Hover-only edge handles on an open cut's or timed edit's band: invisible at rest so the timeline stays clutter-free. */
 .timeline-cut-handle { position: absolute; z-index: 6; top: var(--ruler-height); bottom: 0; width: 14px; margin-left: -7px; padding: 0; border: 0;
   background: transparent; cursor: ew-resize; touch-action: none; }
@@ -166,20 +166,20 @@
   transform: translateY(-50%) scaleY(.85); border-radius: 999px; background: var(--color-bad);
   box-shadow: 0 1px 6px rgb(0 0 0 / 65%); opacity: 0; transition: opacity 120ms ease, transform 120ms ease; }
 .timeline-cut-handle.is-call::before, .timeline-cut-handle.is-call::after { background: var(--color-warn); }
-.timeline-cut-handle.is-edit::before, .timeline-cut-handle.is-edit::after { background: rgba(244, 241, 233, .95); }
+.timeline-cut-handle.is-edit::before, .timeline-cut-handle.is-edit::after { background: color-mix(in srgb, var(--color-fg) 95%, transparent); }
 .timeline-cut-handle:hover::before, .timeline-cut-handle:focus-visible::before, .timeline-cut-handle.is-held::before { opacity: 1; }
 .timeline-cut-handle:hover::after, .timeline-cut-handle:focus-visible::after, .timeline-cut-handle.is-held::after {
   opacity: 1; transform: translateY(-50%) scaleY(1); }
 .timeline-cut-handle.is-held::after { box-shadow: 0 0 0 3px rgba(255, 160, 156, .32), 0 1px 6px rgb(0 0 0 / 65%); }
 .timeline-cut-handle.is-call.is-held::after { box-shadow: 0 0 0 3px rgba(237, 194, 133, .34), 0 1px 6px rgb(0 0 0 / 65%); }
-.timeline-cut-handle.is-edit.is-held::after { box-shadow: 0 0 0 3px rgba(244, 241, 233, .26), 0 1px 6px rgb(0 0 0 / 65%); }
+.timeline-cut-handle.is-edit.is-held::after { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-fg) 26%, transparent), 0 1px 6px rgb(0 0 0 / 65%); }
 .timeline-cut-handle:focus-visible { outline: none; }
-.timeline-cut-origin { position: absolute; z-index: 2; top: var(--ruler-height); bottom: 0; width: 0; border-left: 1px dashed rgba(244, 241, 233, .38); pointer-events: none; }
+.timeline-cut-origin { position: absolute; z-index: 2; top: var(--ruler-height); bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--color-fg) 38%, transparent); pointer-events: none; }
 .timeline-cut-readout { position: absolute; z-index: 12; bottom: calc(100% + 6px);
   display: inline-flex; align-items: center; gap: 7px; max-width: min(360px, 100%); padding: 4px 8px; border-radius: 6px;
-  background: #141312; border: 1px solid #55524e; box-shadow: 0 6px 18px rgb(0 0 0 / 50%);
+  background: var(--color-panel); border: 1px solid var(--color-line); box-shadow: 0 6px 18px rgb(0 0 0 / 50%);
   font-size: 11.5px; line-height: 1.3; white-space: nowrap; pointer-events: none; }
-.timeline-cut-readout-time { flex: none; padding: 2px 5px; border-radius: 3px; background: #f4f1e9; color: #1a1918;
+.timeline-cut-readout-time { flex: none; padding: 2px 5px; border-radius: 3px; background: var(--color-fg); color: var(--color-bg);
   font: 600 11px/1 var(--font-time); font-variant-numeric: tabular-nums; }
 .timeline-cut-readout-text { overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--color-fg); }
 .timeline-cut-readout-text.is-put-back { color: var(--color-ok); }
@@ -193,15 +193,15 @@
    playable, and a click hears it in Before. On Before it plays, so it's only outlined. Hovered, it lifts over the
    playhead and the markers so its note isn't struck through. */
 .simple-timeline-gap { position: absolute; z-index: 1; top: var(--ruler-height); bottom: 0; min-width: 2px; pointer-events: none; border-radius: 3px;
-  border: 1.5px dashed rgba(244, 241, 233, .5); }
+  border: 1.5px dashed color-mix(in srgb, var(--color-fg) 50%, transparent); }
 .simple-timeline-gap.is-clickable { pointer-events: auto; cursor: pointer; }
 .simple-timeline-gap.is-clickable:hover,
-.simple-timeline-gap.is-clickable.is-hot { z-index: 4; border-color: rgba(244, 241, 233, .95); background: rgba(244, 241, 233, .12); }
-.simple-timeline-gap.is-skipped { pointer-events: auto; cursor: pointer; border: 1px solid #4d4b48;
+.simple-timeline-gap.is-clickable.is-hot { z-index: 4; border-color: color-mix(in srgb, var(--color-fg) 95%, transparent); background: color-mix(in srgb, var(--color-fg) 12%, transparent); }
+.simple-timeline-gap.is-skipped { pointer-events: auto; cursor: pointer; border: 1px solid var(--color-line);
   background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .07) 0 5px, transparent 5px 10px);
   -webkit-backdrop-filter: grayscale(1) brightness(.42); backdrop-filter: grayscale(1) brightness(.42); }
 .simple-timeline-gap.is-skipped:hover,
-.simple-timeline-gap.is-skipped.is-hot { z-index: 4; border-color: #9b9893; -webkit-backdrop-filter: grayscale(1) brightness(.55); backdrop-filter: grayscale(1) brightness(.55); }
+.simple-timeline-gap.is-skipped.is-hot { z-index: 4; border-color: var(--color-dim); -webkit-backdrop-filter: grayscale(1) brightness(.55); backdrop-filter: grayscale(1) brightness(.55); }
 .timeline-slider.is-gap-aimed { cursor: pointer; }
 .simple-timeline-gap-label { display: block; box-sizing: border-box; width: max-content; max-width: calc(100% - 6px); margin: 3px; padding: 1px 6px;
   border-radius: 4px; background: rgba(12, 12, 12, .8); font-size: 10.5px; line-height: 14px; color: var(--color-fg);
@@ -216,13 +216,13 @@
 .simple-timeline-cut span { position: absolute; left: 6px; top: 3px; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255, 160, 156, .55);
   background: rgba(40, 22, 21, .9); font-size: 10.5px; line-height: 14px; color: var(--color-fg); white-space: nowrap; }
 /* A point that took nothing out, such as a marker left for the editor, is outlined like kept footage, not red. */
-.simple-timeline-cut.is-kept { background: rgba(244, 241, 233, .55); }
-.simple-timeline-cut.is-kept span { border-color: rgba(244, 241, 233, .35); background: rgba(12, 12, 12, .78); }
+.simple-timeline-cut.is-kept { background: color-mix(in srgb, var(--color-fg) 55%, transparent); }
+.simple-timeline-cut.is-kept span { border-color: color-mix(in srgb, var(--color-fg) 35%, transparent); background: rgba(12, 12, 12, .78); }
 .simple-timeline-mark { position: absolute; z-index: 1; pointer-events: none; }
 /* An edit's or a call's marker is a plain dot, with no number or time on it: hovering it says when it is. Filled once
    kept, amber while it asks for a look. Dots that would touch share one pill, which a press zooms into. */
 .simple-timeline-mark.is-dot { top: calc(var(--ruler-height) - 4.5px); width: 9px; height: 9px; margin-left: -4.5px; box-sizing: border-box;
-  border: 1.2px solid var(--color-muted); border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px #1a1918; }
+  border: 1.2px solid var(--color-muted); border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--color-bg); }
 .simple-timeline-mark.is-dot.is-pill { width: 15px; margin-left: -7.5px; border-radius: 4.5px; }
 .simple-timeline-mark.is-dot[data-state="check"] { border-color: var(--color-warn); background: var(--color-warn); }
 .simple-timeline-mark.is-dot[data-state="kept"] { border-color: var(--color-fg); background: var(--color-fg); }
@@ -278,13 +278,6 @@
    word a row, on the row's own line. Amber once it is back and waits on the editor. */
 .simple-edit-check, .simple-pass-check { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-warn); white-space: nowrap; }
 .simple-edit-check.is-kept, .simple-pass-check.is-kept { color: var(--color-muted); }
-/* The edit's number; amber while it asks for a look. Kept: filled, widened to a pill with a check beside the number. */
-.edit-badge { justify-self: start; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; border: 1.2px solid var(--color-muted);
-  background: var(--color-raised); color: var(--color-fg); font-size: 10px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
-.edit-badge.is-check { border-color: var(--color-warn); color: var(--color-warn); }
-.edit-badge.is-kept { display: inline-flex; align-items: center; gap: 1.5px; width: auto; padding: 0 4px 0 5px; border-radius: 9px;
-  border-color: var(--color-fg); background: var(--color-fg); color: var(--color-bg); }
-.edit-badge.is-kept svg { stroke-width: 2.6; }
 /* Which version a revised edit or call is on ("v2"): plain small text, quieter than the row's tag. The same after a
    row's words in either kind of list, aligned into one vertical column against the shared right-hand tag column, and
    before the note on a call's card, where hovering it shows the earlier version and the note that sent it back. */
@@ -318,7 +311,7 @@
    red first closes up where the footage came out. With motion reduced, the marker is simply there. */
 .simple-timeline-mark[data-landed] { animation: timeline-land .42s cubic-bezier(.2, .9, .3, 1.35) both; }
 .simple-timeline-mark[data-landed="cut"] { animation-delay: .26s; }
-.simple-timeline-mark[data-landed]::after { content: ""; position: absolute; inset: -1.5px; border: 1.5px solid rgba(244, 241, 233, .75);
+.simple-timeline-mark[data-landed]::after { content: ""; position: absolute; inset: -1.5px; border: 1.5px solid color-mix(in srgb, var(--color-fg) 75%, transparent);
   border-radius: inherit; pointer-events: none; animation: timeline-land-ring .7s ease-out both; animation-delay: inherit; }
 .simple-timeline-mark.is-dot[data-landed]::after { border-radius: 50%; }
 .simple-timeline-closing { position: absolute; z-index: 1; top: var(--ruler-height); bottom: 0; width: 44px; margin-left: -22px; pointer-events: none;
@@ -539,16 +532,17 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .learn-item[aria-current="true"] { margin: 0 -14px; padding-left: 14px; padding-right: 14px; background: rgb(255 255 255 / 4%); }
 /* The line under a request that taught Scarlet a rule: the skill, the rule in quotes, Review in amber, which opens
    Learnings at it, and Decline, muted as the chat's other links rest. It goes once the editor decides. */
-.simple-learned { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; margin: 6px 0 2px; font-size: 12.5px; line-height: 1.45;
-  color: var(--color-muted); overflow-wrap: anywhere; }
-/* One line: a long rule is cut short with an ellipsis and reads whole on hover and in Learnings. Review and Decline
-   stay at its end. Why a decline failed goes on the line under it. */
-.simple-learned-line { flex: 1; display: flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; }
-.simple-learned-lead, .simple-learned-line > button { flex: none; }
-.simple-learned-rule { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.simple-learned-failed { flex-basis: 100%; padding-left: 20px; }
-.simple-learned > svg { flex: none; position: relative; top: 2px; color: var(--color-warn); }
-.simple-learned-rule { color: var(--color-fg); }
+.simple-learned { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: baseline; column-gap: 7px; margin: 6px 0 2px;
+  font-size: 12.5px; line-height: 1.45; color: var(--color-muted); }
+/* Two lines, so the rule has the chat's width to itself: first the skill, which gives way with an ellipsis, with Review
+   and Decline at the right; under it the rule on one line, cut short with an ellipsis when long and whole on hover and
+   in Learnings. Nothing runs past the chat's edge. Why a decline failed goes on the line under the rule. */
+.simple-learned-lead, .simple-learned-rule { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simple-learned-rule { grid-row: 2; grid-column: 2 / -1; color: var(--color-fg); }
+.simple-learned-failed { grid-row: 3; grid-column: 2 / -1; overflow-wrap: anywhere; }
+.simple-learned > svg { position: relative; top: 2px; color: var(--color-warn); }
+.simple-learned-review { grid-row: 1; grid-column: 3; }
+.simple-learned-decline { grid-row: 1; grid-column: 4; }
 .simple-learned-review { margin-left: 2px; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--color-warn); white-space: nowrap; cursor: pointer;
   text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color .12s ease; }
 .simple-learned-review:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
@@ -668,16 +662,16 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 /* The card rises a few pixels into place as it opens. */
 .edit-card { animation: edit-card-rise .2s cubic-bezier(.2, .8, .3, 1) both; }
 @keyframes edit-card-rise { from { opacity: 0; transform: translateY(6px); } }
-.edit-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #44423f; border-radius: 10px; background: #1f1e1c;
+.edit-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-panel);
   max-height: 45vh; overflow: auto; }
 /* The card ⌘Z just put back lights for the moment "Undid …" shows on the picture, then settles. */
-.edit-card.is-restored { border-color: rgb(244 241 233 / 45%); box-shadow: 0 0 0 1px rgb(244 241 233 / 16%); }
+.edit-card.is-restored { border-color: color-mix(in srgb, var(--color-fg) 45%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-fg) 16%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .edit-card.is-restored { animation: edit-card-rise .2s cubic-bezier(.2, .8, .3, 1) both, edit-card-restored 1.6s ease-out both; }
 }
 @keyframes edit-card-restored {
-  0%, 30% { border-color: rgb(244 241 233 / 60%); box-shadow: 0 0 0 2px rgb(244 241 233 / 22%); }
-  100% { border-color: #44423f; box-shadow: none; }
+  0%, 30% { border-color: color-mix(in srgb, var(--color-fg) 60%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-fg) 22%, transparent); }
+  100% { border-color: var(--color-line); box-shadow: none; }
 }
 .edit-card-title { margin: 0; min-width: 0; font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--color-dim); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -696,18 +690,18 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .edit-card-side { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--color-muted); }
 /* The card's controls are a row of their own under the note: Before/After and the transcript at the left, the
    decisions at the right. */
-.edit-card-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid #2e2c29;
+.edit-card-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--color-raised);
   font-size: 12px; color: var(--color-dim); }
 .edit-card-controls > .review-actions, .edit-card-controls > .edit-card-status { margin-left: auto; }
 /* The decisions are soft grey pills, as Before/After is, Keep (or Done, or Apply) a shade lighter. Each shows its key. */
-.edit-card .review-actions button[data-key] { min-height: 0; gap: 6px; padding: 4px 6px 4px 10px; border: 0; border-radius: 999px; background: #2a2826;
+.edit-card .review-actions button[data-key] { min-height: 0; gap: 6px; padding: 4px 6px 4px 10px; border: 0; border-radius: 999px; background: var(--color-raised);
   box-shadow: none; color: var(--color-muted); font-size: 12px; font-weight: 500; }
-.edit-card .review-actions button[data-key]:enabled:hover { background: #34322f; color: var(--color-fg); }
-.edit-card .review-actions .btn-primary[data-key] { background: #3a3835; color: var(--color-fg); }
-.edit-card .review-actions .btn-primary[data-key]:enabled:hover { background: #45423e; }
+.edit-card .review-actions button[data-key]:enabled:hover { background: var(--color-line); color: var(--color-fg); }
+.edit-card .review-actions .btn-primary[data-key] { background: color-mix(in srgb, var(--color-fg) 10%, var(--color-raised)); color: var(--color-fg); }
+.edit-card .review-actions .btn-primary[data-key]:enabled:hover { background: color-mix(in srgb, var(--color-fg) 15%, var(--color-raised)); }
 .edit-card .review-actions button[data-key]:disabled { opacity: .45; }
 .edit-card .review-actions button[data-key]::after { content: attr(data-key); content: attr(data-key) / ""; opacity: 1;
-  font: 600 10px/1 var(--font-mono, ui-monospace, monospace); padding: 2px 4px; border: 1px solid #55524c; border-radius: 4px; color: var(--color-dim); }
+  font: 600 10px/1 var(--font-mono, ui-monospace, monospace); padding: 2px 4px; border: 1px solid color-mix(in srgb, var(--color-dim) 45%, transparent); border-radius: 4px; color: var(--color-dim); }
 .edit-card-bar .review-actions { margin-left: auto; }
 /* An applied edit's decisions are at the row's end, after any small icon. */
 .edit-card-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
@@ -721,7 +715,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .edit-source { display: flex; align-items: center; gap: 14px; }
 .edit-source-capture { position: relative; flex: none; width: 84px; max-height: 104px; overflow: hidden; border: 1px solid var(--color-line); border-radius: 4px; }
 .edit-source-capture img { display: block; width: 100%; }
-.edit-source-capture i { position: absolute; border: 1.5px solid rgba(244, 241, 233, .9); border-radius: 2px; box-shadow: 0 0 0 999px rgba(0, 0, 0, .6); }
+.edit-source-capture i { position: absolute; border: 1.5px solid color-mix(in srgb, var(--color-fg) 90%, transparent); border-radius: 2px; box-shadow: 0 0 0 999px rgba(0, 0, 0, .6); }
 .edit-source-text { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .edit-source-url { max-width: 100%; overflow: hidden; color: var(--color-muted); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; }
 button.edit-source-url { display: block; text-align: left; }
@@ -730,19 +724,20 @@ button.edit-source-url { display: block; text-align: left; }
 .edit-card-length { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 17px; white-space: nowrap; }
 /* A click into another cut's footage on the timeline switched to Before: the card says whose footage it is. The way
    back is the lit icon in the card's row. */
-.edit-card-switched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; padding: 6px 10px; border: 1px solid #5b5852;
-  border-radius: 8px; background: #2a2826; font-size: 12.5px; }
+.edit-card-switched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; padding: 6px 10px; border: 1px solid var(--color-line);
+  border-radius: 8px; background: var(--color-raised); font-size: 12.5px; }
 .edit-card-switched-side { padding: 0 7px; border-radius: 999px; background: var(--color-hi); color: var(--color-bg); font-size: 11px; font-weight: 600; line-height: 18px; }
 .edit-card-switched-text { flex: 1 1 14rem; min-width: 0; }
 .edit-card-side:has(> .edit-card-icon) { gap: 4px; }
 .edit-card-controls .edit-card-side { gap: 8px; }
 /* Before/After is one soft pill: the side playing is lit, and its key closes it. */
-.edit-card-before { display: inline-flex; align-items: center; flex: none; padding: 2px; border: 0; border-radius: 999px; background: #2a2826; font: inherit; }
-.edit-card-before:disabled { opacity: .4; cursor: default; }
+.edit-card-before { display: inline-flex; align-items: center; flex: none; padding: 2px; border: 0; border-radius: 999px; background: var(--color-raised); font: inherit; }
+/* An edit with no Before keeps the pill, dimmed: it can still be pointed at, and its hover says why. */
+.edit-card-before:disabled, .edit-card-before[aria-disabled="true"] { opacity: .4; cursor: default; }
 .edit-card-side-word { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; line-height: 15px; color: var(--color-dim); }
-.edit-card-side-word.is-on { background: #45423e; color: var(--color-fg); font-weight: 600; }
-.edit-card-before:enabled:hover .edit-card-side-word:not(.is-on) { color: var(--color-muted); }
-.edit-card-before kbd { margin: 0 5px 0 6px; font: 600 10px/1 var(--font-mono, ui-monospace, monospace); padding: 2px 4px; border: 1px solid #55524c;
+.edit-card-side-word.is-on { background: color-mix(in srgb, var(--color-fg) 15%, var(--color-raised)); color: var(--color-fg); font-weight: 600; }
+.edit-card-before:enabled:not([aria-disabled="true"]):hover .edit-card-side-word:not(.is-on) { color: var(--color-muted); }
+.edit-card-before kbd { margin: 0 5px 0 6px; font: 600 10px/1 var(--font-mono, ui-monospace, monospace); padding: 2px 4px; border: 1px solid color-mix(in srgb, var(--color-dim) 45%, transparent);
   border-radius: 4px; color: var(--color-dim); }
 /* The passage leads: the words as they'll play, at reading size. */
 .edit-passage .review-spoken { margin: 0; font-size: 15px; line-height: 1.6; color: var(--color-fg); overflow-wrap: anywhere; }
@@ -765,7 +760,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .edit-passage .edit-passage-cut .review-removed { padding: 0; background: none; }
 /* Which task model made an edit the chat's model handed off: quieter than the kind's pill, dim words with no fill. */
 .edit-card-by { flex: none; max-width: 40%; overflow: hidden; color: var(--color-dim); font-size: 11.5px; line-height: 17px; white-space: nowrap; text-overflow: ellipsis; }
-.edit-card-length.is-kind { background: rgba(244, 241, 233, .08); color: var(--color-muted); }
+.edit-card-length.is-kind { background: color-mix(in srgb, var(--color-fg) 8%, transparent); color: var(--color-muted); }
 .edit-card-length.is-added { background: color-mix(in srgb, var(--color-ok) 15%, transparent); color: var(--color-ok); }
 /* Where Scarlet asks for a look: the same pill, amber, and a press plays that part. */
 .edit-card-length.is-check { flex: none; border: 0; background: rgba(237, 194, 133, .14); color: var(--color-warn); font-family: inherit; cursor: pointer; }
@@ -843,11 +838,13 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 :is(.unit-stop-edit, .unit-pause-edit) { display: inline-grid; place-items: center; width: 20px; height: 19px; padding: 0; border: 0; background: none; color: var(--color-muted);
   cursor: pointer; }
 :is(.unit-stop-edit, .unit-pause-edit):is(:hover, :focus-visible) { color: var(--color-fg); }
-/* An icon's name, over it with no delay, fixed to the window so the pinned request's scrolling box doesn't clip it. */
+/* A control's name, over it with no delay, fixed to the window so the pinned request's scrolling box doesn't clip it.
+   Every hover note is drawn on this one surface: the panel's colour, a line round it, 6px corners and this shadow
+   (.tokens-tip, .review-rail-tip, .picture-mark-tip, .media-transcription-tip, .update-hint). A short name keeps to one
+   line; a longer hover wraps at the note's width, on the lines it was written in. */
 .button-tip { position: fixed; z-index: 40; width: max-content; max-width: min(240px, calc(100vw - 16px)); padding: 5px 9px;
-  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 35%);
-  font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: nowrap; pointer-events: none; }
-.button-tip.is-wrapping { white-space: normal; }
+  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
+  font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; }
 .unit-tokens { flex: none; align-self: baseline; font-size: 12.5px; line-height: 19px; white-space: nowrap; }
 .unit-metrics-dot { color: var(--color-dim); }
 /* A finished request's time and tokens aren't drawn in its heading: they show in the note above when the pointer rests
@@ -863,7 +860,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .run-tokens:hover, .run-tokens:focus-visible { color: var(--color-muted); }
 .tokens-tip { position: fixed; z-index: 40; display: flex; flex-direction: column; gap: 3px; width: max-content; min-width: 11rem;
   max-width: min(320px, calc(100vw - 16px));
-  padding: 7px 10px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 35%);
+  padding: 7px 10px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
   font-size: 12px; line-height: 1.35; font-weight: 400; color: var(--color-muted); text-align: left; white-space: nowrap; pointer-events: none; }
 .tokens-tip > span { display: flex; justify-content: space-between; gap: 16px; }
 .tokens-tip b { font-weight: 500; color: var(--color-fg); font-variant-numeric: tabular-nums; text-align: right;
@@ -1128,6 +1125,8 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req .simple-pass-label > .simple-pass-more { flex: none; }
 .simple-pass-more { margin-left: 7px; font-size: 11.5px; color: var(--color-dim); cursor: pointer; font-variant-numeric: tabular-nums; }
 .simple-pass-more:hover, .simple-pass-more[aria-expanded="true"] { color: var(--color-muted); text-decoration: underline; text-underline-offset: 3px; }
+/* How many edits a grouped row holds, when its name doesn't say: the same small dim words, with nothing to press. */
+.simple-pass-more.is-count, .simple-pass-more.is-count:hover { color: var(--color-dim); text-decoration: none; cursor: inherit; }
 /* The moment's own edits, under its row: no times, since they all play in its stretch, their words in line with the
    moment's, and a rule at their left as a request under its row has. */
 .simple-pass-list.is-moment, .req .simple-pass-list.is-moment { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: start; max-height: none; overflow: visible; margin: 0 0 2px 46px; padding-left: 4px; border-top: 0; border-left: 1px solid var(--color-line); contain: inline-size; }
@@ -1162,13 +1161,13 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
   padding-right: 62px;
 }
 .simple-unkeep {
-  padding: 2px 7px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 5px;
-  background: #272726; color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 500;
+  padding: 3px 9px; border: 0; border-radius: 999px;
+  background: rgb(255 255 255 / 7%); color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 500;
   line-height: 16px; white-space: nowrap; cursor: pointer;
-  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+  transition: background-color .12s ease, color .12s ease;
 }
 .simple-unkeep:is(:hover, :focus-visible) {
-  background: #333331; border-color: rgba(255, 255, 255, .24); color: var(--color-fg);
+  background: rgb(255 255 255 / 12%); color: var(--color-fg);
 }
 .simple-unkeep:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
@@ -1208,16 +1207,10 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .simple-pass-tick.is-rejected { color: var(--color-dim); }
 .simple-pass-list > li > button.is-rejected :is(.simple-pass-label, .simple-pass-time, .simple-pass-value),
 .simple-edit.is-rejected :is(.simple-edit-title, .edit-row-time, .simple-edit-value) { color: var(--color-dim); }
-.edit-badge.is-rejected { border-color: var(--color-line); color: var(--color-dim); }
-.simple-pass-list > li > button:is(.is-decided, .is-rejected, :disabled) .edit-badge,
-.simple-edit.is-decided .edit-badge { border-color: var(--color-line); color: var(--color-dim); }
-.simple-pass-list > li > button.is-decided .edit-badge.is-kept,
-.simple-edit.is-decided .edit-badge.is-kept { background: rgba(255, 255, 255, .06); border-color: var(--color-line); color: var(--color-dim); }
 /* A cut or edit sent back whose request stopped to ask the editor something waits on them again: its row is as bright
    as one that waits, its number amber, and its word says so in amber and holds still. A call's row can't be pressed
    while it is sent back, and isn't dimmed for that here. */
 .simple-pass-list > li > button.is-asking:disabled { color: var(--color-fg); }
-.simple-pass-list > li > button.is-asking:disabled .edit-badge.is-check { border-color: var(--color-warn); color: var(--color-warn); }
 .simple-pass-value.is-need { color: var(--color-warn); }
 .req .simple-edits { margin: 0 0 6px; padding-top: 0; border-top: 0; }
 .simple-action.is-menu { margin: 0; gap: 6px; font-size: 12px; color: var(--color-dim); }
@@ -1281,12 +1274,43 @@ button.queue-head:hover { color: var(--color-fg); }
    name's room to the project's: the model still reads on hover and to screen readers. A button with no dial is saying
    something the editor has to read ("Offline", "Set up a model"), and keeps its words. */
 .simple-rail[data-narrow] .simple-model:has(> svg) > .truncate { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* macOS: the window's buttons take the header's first 100px (index.css), so the project's name ran out of room at the
+   chat's everyday widths ("W."). There the header measures the room it has (its own, after that padding) and keeps
+   the name about 80px, a step at a time: the model button keeps its dial alone; then the room left for the window's
+   buttons, which end near 70px, comes down by 20px; and last Media and Export are icons, named on hover, with their
+   mark and progress line as before. */
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .simple-rail .simple-header { container: simple-header / inline-size; }
+@container simple-header (max-width: 336px) {
+  .simple-header .simple-model:has(> svg) > .truncate { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container simple-header (max-width: 284px) {
+  .simple-header .simple-back { margin-left: -28px; }
+}
+@container simple-header (max-width: 262px) {
+  .simple-header .simple-tools .btn-quiet { padding-inline: 6px; }
+  .simple-header :is(.simple-media, .simple-export) { gap: 0; font-size: 0; }
+  .simple-header :is(.simple-media, .simple-export)::before { content: ""; flex: none; width: 14px; height: 14px; background: currentColor;
+    -webkit-mask: var(--tool-icon) center / contain no-repeat; mask: var(--tool-icon) center / contain no-repeat; }
+  .simple-header .simple-media { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='1.5' y='2.5' width='13' height='11' rx='1.7'/%3E%3Cpath d='M4.5 3v10m7-10v10M2 6h2m-2 4h2m8-4h2m-2 4h2'/%3E%3C/svg%3E"); }
+  .simple-header .simple-export { --tool-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 8v5.5h11V8M8 10V2M4.8 5.2 8 2l3.2 3.2'/%3E%3C/svg%3E"); }
+  .simple-header :is(.simple-media, .simple-export) .menu-dot { margin-left: 5px; }
+  .simple-header :is(.simple-media, .simple-export) .progress-line { left: 4px; right: 4px; }
+  /* The icon's name, the moment the pointer or the keyboard is on it, in the look of every instant note (.button-tip).
+     Media's own hover card and Export's status say it when they show. */
+  .simple-header .media-hover:not(:has(.media-hover-card)) .simple-media:is(:hover, :focus-visible)::after,
+  .simple-header .simple-export:not([title]):is(:hover, :focus-visible)::after { position: absolute; z-index: 40; top: calc(100% + 4px); left: 50%;
+    transform: translateX(-50%); padding: 5px 9px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel);
+    box-shadow: 0 3px 12px rgb(0 0 0 / 40%); font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: nowrap;
+    pointer-events: none; }
+  .simple-header .media-hover:not(:has(.media-hover-card)) .simple-media:is(:hover, :focus-visible)::after { content: "Media"; }
+  .simple-header .simple-export:not([title]):is(:hover, :focus-visible)::after { content: "Export"; }
+}
 @media (max-width: 767px) {
   .simple-transcript-rail { order: 2; width: 100%; max-height: 45%; border-left: 0; border-top: 1px solid var(--color-line); }
 }
 /* The search under the Transcript's heading: a recessed field with match navigation and clear controls. */
 .transcript-search { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, .07); }
+  border-bottom: 1px solid var(--color-seam); }
 .transcript-search-field { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 8px 0 10px;
   border: 1px solid rgba(255, 255, 255, .08); border-radius: 8px; background: rgba(255, 255, 255, .035); color: var(--color-dim);
   transition: border-color .14s ease, background-color .14s ease; }

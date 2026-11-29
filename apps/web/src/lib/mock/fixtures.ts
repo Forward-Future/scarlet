@@ -451,7 +451,7 @@ export function buildDb(chatLayouts = false): MockDb {
       ranges: [{ start: 0, end: 16 }],
       state: "failed",
       renders: [],
-      error: "Scarlet couldn’t render this part of the video: try once more, or export the logs from Settings → Advanced to report it.",
+      error: "Scarlet couldn’t render this part of the video. Try once more.",
       createdAt: minutesAgo(30),
       updatedAt: minutesAgo(29),
     },

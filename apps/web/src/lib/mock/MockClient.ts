@@ -1160,10 +1160,11 @@ export class MockClient implements ScarletApi {
   }
 
   // --- YouTube demo stand-in -----------------------------------------------------------
+  // The demo stands in for a build with its own Google app: Connect YouTube is one press.
   private ytStatus: import("@scarlet/shared").YouTubeConnectionStatus = {
     state: "disconnected",
-    configured: false,
-    configSource: "none",
+    configured: true,
+    configSource: "env",
     hasCustomClientId: false,
     hasCustomClientSecret: false,
   };
@@ -1179,8 +1180,8 @@ export class MockClient implements ScarletApi {
     const hasSecret = body.clientSecret === undefined ? !!this.ytStatus.hasCustomClientSecret : !!body.clientSecret?.trim();
     this.ytStatus = {
       ...this.ytStatus,
-      configured: !!id,
-      configSource: id ? "custom" : "none",
+      configured: true,
+      configSource: id ? "custom" : "env",
       hasCustomClientId: !!id,
       hasCustomClientSecret: hasSecret,
       clientIdHint: id ? `${id.slice(0, 8)}…` : undefined,
@@ -1191,7 +1192,7 @@ export class MockClient implements ScarletApi {
   async youtubeConnect() {
     this.requireAuth();
     if (!this.ytStatus.configured) {
-      throw new ScarletApiError(400, "youtube_not_configured", "Add a Google OAuth Client ID in Settings before connecting YouTube.");
+      throw new ScarletApiError(400, "youtube_not_configured", "This build can’t sign in to YouTube by itself yet. Add your own Google app in Settings first.");
     }
     this.ytStatus = {
       ...this.ytStatus,

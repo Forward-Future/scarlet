@@ -897,7 +897,18 @@ it("says the cut or edit a message was aimed at has gone, and what to do, when i
   await type("Fade the caption out sooner");
   await submit();
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("That cut or edit isn’t there any more. Open it again and resend.");
+  // Why it couldn't be sent reads right under the box it was written in, after any question, tag and files over it.
+  expect(container.querySelector('[role="alert"]')?.previousElementSibling?.className).toBe("composer-input");
   expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+});
+
+it("names the empty box for a new edit to a screen reader, and says so when no skill is turned on", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [] });
+  await show();
+  expect(container.querySelector(".composer-destination")?.textContent).toBe("New edit");
+  await act(async () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.focus());
+  await type("/");
+  expect(container.querySelector('.composer-skills [role="status"]')?.textContent).toBe("No skills turned on.");
 });
 
 it("sends a revision of an edit another request made from the request that flagged it, in that request", async () => {

@@ -82,3 +82,19 @@ it("tells its owner each time the list is put away from the field, whether or no
   expect(onChange).toHaveBeenCalledWith(2);
   expect(onClose).toHaveBeenCalledTimes(4);
 });
+
+it("opens the list on the match for a letter typed on the closed field, and changes nothing", async () => {
+  const onChange = vi.fn();
+  const models = [{ value: "local", label: "Local" }, { value: "openai", label: "OpenAI" }];
+  await act(async () => root.render(<PreferenceSelect label="Preferred model" options={models} value="local" onChange={onChange} />));
+  const field = el.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  field.focus();
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true })); });
+  expect(onChange).not.toHaveBeenCalled();
+  expect(field.getAttribute("aria-expanded")).toBe("true");
+  const lit = document.querySelector<HTMLElement>('[role="option"][data-active="true"]');
+  expect(lit?.textContent).toBe("OpenAI");
+  // Enter then picks the lit row, as from any open list.
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(onChange).toHaveBeenCalledWith("openai");
+});

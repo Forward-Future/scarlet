@@ -78,7 +78,7 @@ it("says Scarlet can't reach its engine, not \"Service Unavailable\", when a con
   const onConfirm = vi.fn().mockRejectedValue(new ScarletApiError(503, "http_error", "Service Unavailable"));
   await act(async () => root.render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Empty Trash?" confirmLabel="Delete permanently" danger />));
   await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete permanently")!.click());
-  expect(el.querySelector('[role="alert"]')?.textContent).toBe("Scarlet can’t reach its engine right now.");
+  expect(el.querySelector('[role="alert"]')?.textContent).toBe("Scarlet isn’t responding right now.");
 });
 
 it("names the × of a dialog and of a drawer on hover, with the key that closes it", async () => {

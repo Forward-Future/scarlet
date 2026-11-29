@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { PictureMark, PictureMarkKind } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
+import { clock } from "../../lib/format";
 import { blurOnPointerClick, isInEditableElement } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
@@ -295,12 +296,14 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
 
 /**
  * The marking tools, always in a row above the picture. A tool pressed while the video plays pauses it and marks
- * the frame under the playhead; the lit tool pressed again ends the marking.
+ * the frame under the playhead; the lit tool pressed again ends the marking. After Clear the bar says which frame is
+ * marked and how many marks it has ("0:07 · 2 marks").
  */
 export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: string; enabled: boolean; onStart: () => void }) {
   const marking = usePictureMarksStore(s => s.marking === projectId);
   const tool = usePictureMarksStore(s => s.tool);
   const count = usePictureMarksStore(s => s.byProject[projectId]?.marks.length ?? 0);
+  const frameTime = usePictureMarksStore(s => s.byProject[projectId]?.time);
   const [hovered, setHovered] = useState<MarkToolTip>();
   const [focused, setFocused] = useState<MarkToolTip>();
   const tipId = useId();
@@ -350,6 +353,9 @@ export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: s
           aria-describedby={tip?.id === ACTIONS.clear.id ? tipId : undefined} {...focusProps(ACTIONS.clear)}
           onClick={e => { blurOnPointerClick(e); store.clear(projectId); }}><Icon name="x" size={15} /></button>
       </span>
+      {/* Which frame is marked and how many marks it has, while it is being marked or holds any. */}
+      {frameTime !== undefined && (marking || count > 0) && <span className="picture-mark-status" aria-live="polite">
+        <span className="picture-mark-time">{clock(frameTime)}</span>{count > 0 && ` · ${count} ${count === 1 ? "mark" : "marks"}`}</span>}
     </div>
     {tip && <div id={tipId} role="tooltip" className="picture-mark-tip">
       <span className="picture-mark-tip-head">

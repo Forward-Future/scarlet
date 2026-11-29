@@ -78,21 +78,25 @@ async function reopened() {
     opens: (history: "loading" | "read" = "read") => becomes({ status: "ready", current: { ...data, reviewStatus: history === "loading" ? "loading" : undefined } }) };
 }
 
-/** Any of the startup screen's own lines. */
-const starting = /^(Warming up the engine|Scanning frames|Listening to the audio|Finding the best takes|Lining up the timeline)…$/;
+/** The startup screen's own line: the one thing Scarlet is doing. */
+const starting = /^Opening Scarlet…$/;
 
-it("plays the editing animation under one line read out, and carries it on when a later wait draws it again", async () => {
+it("plays the editing animation under one honest line read out, and carries it on when a later wait draws it again", async () => {
   vi.useFakeTimers();
   const { BootSplash } = await import("./BootSplash");
   root = createRoot(host);
   await act(async () => root!.render(<BootSplash />));
-  expect(startupLine()).toBe("Warming up the engine…");
+  expect(startupLine()).toBe("Opening Scarlet…");
+  // The screen can move the window, which has no title bar of its own on the Mac.
+  expect(host.querySelector('.boot-splash > [data-tauri-drag-region="deep"]')).not.toBeNull();
   // The line is the only thing read out: the wordmark and the timeline are decoration.
   const stage = host.querySelector(".boot-stage")!;
   expect([...stage.children].map(child => child.getAttribute("aria-hidden") ?? child.getAttribute("role"))).toEqual(["true", "true", "status"]);
   expect(host.querySelectorAll(".boot-clip.is-cut")).toHaveLength(2);
+  // It says nothing Scarlet isn't doing: the line stays as it is however long the window takes.
+  expect(vi.getTimerCount()).toBe(0);
   await act(async () => { vi.advanceTimersByTime(1800); });
-  expect(startupLine()).toBe("Scanning frames…");
+  expect(startupLine()).toBe("Opening Scarlet…");
   // The next part of the window that waits draws the screen again: it picks up where it was, with no fade-in.
   await act(async () => root!.render(<p />));
   await act(async () => { vi.advanceTimersByTime(2000); });
@@ -100,7 +104,7 @@ it("plays the editing animation under one line read out, and carries it on when 
   const screen = host.querySelector<HTMLElement>(".boot-splash")!;
   expect(screen.classList.contains("is-continued")).toBe(true);
   expect(screen.style.getPropertyValue("--since")).toBe("-3.800s");
-  expect(startupLine()).toBe("Listening to the audio…");
+  expect(startupLine()).toBe("Opening Scarlet…");
   expect(host.querySelector(".boot-line-text.is-held")).not.toBeNull();
 });
 
@@ -139,6 +143,13 @@ it("stays as it is while the engine starts and the library's projects load, and 
   expect(startupLine()).toBe("Reconnecting to Scarlet…");
   await becomes("ready");
   expect(host.textContent).toBe("Project library");
+  // Away with nothing wrong to say, the window waits in the editor's words, with no "engine".
+  const { useAuthStore } = await import("../../stores/auth");
+  await act(async () => useAuthStore.setState({ status: "offline", error: "Error: Waiting for the local engine…", failed: false }));
+  expect(host.querySelector("h1")?.textContent).toBe("Reconnecting to Scarlet…");
+  expect(host.querySelector('main [role="status"]')?.textContent).toBe("Waiting for Scarlet to come back.");
+  await becomes("ready");
+  expect(host.textContent).toBe("Project library");
 });
 
 it("gives way at once to what went wrong when the engine can't start, and goes on when it comes up", async () => {
@@ -153,7 +164,7 @@ it("gives way at once to what went wrong when the engine can't start, and goes o
   expect(host.querySelector('main[aria-busy="true"]')).toBeNull();
   expect(host.querySelector("h1")?.textContent).toBe("Scarlet couldn’t start");
   expect(host.textContent).toContain("Error: scarlet-engine sidecar not found");
-  expect([...host.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Open logs", "Copy diagnostics"]); // Report a problem shows only in the desktop shell (ReportProblem.test.tsx).
+  expect([...host.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Open logs", "Copy error details"]); // Report a problem shows only in the desktop shell (ReportProblem.test.tsx).
   // An engine started again later, by a rebuild or a fix, still brings the window up.
   await becomes("ready");
   await answer();
@@ -182,10 +193,11 @@ it("says Scarlet lost its engine when it crashes, that it couldn't start when it
   await vi.waitFor(() => expect(host.textContent).toBe("Project library"));
 
   // The engine crashes. The window says Scarlet is reconnecting, and why, rather than failing each action without a word.
-  await engine({ state: "starting", url: null, token: undefined, restarts: 1, error: "Scarlet’s engine stopped unexpectedly (exit code 1). Starting it again…" });
+  await engine({ state: "starting", url: null, token: undefined, restarts: 1, error: "Scarlet stopped unexpectedly (exit code 1). Starting it again…" });
   await vi.waitFor(() => expect(host.querySelector("h1")?.textContent).toBe("Reconnecting to Scarlet…"));
-  expect(host.textContent).toContain("Scarlet’s engine stopped unexpectedly (exit code 1). Starting it again…");
-  expect([...host.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Open logs", "Copy diagnostics"]); // Report a problem shows only in the desktop shell (ReportProblem.test.tsx).
+  expect(host.textContent).toContain("Scarlet stopped unexpectedly (exit code 1). Starting it again…");
+  expect(host.querySelector('main > [data-tauri-drag-region="deep"]')).not.toBeNull();
+  expect([...host.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Open logs", "Copy error details"]); // Report a problem shows only in the desktop shell (ReportProblem.test.tsx).
   // It fails to start again and again: Scarlet couldn't start, and why.
   await engine({ state: "error", url: null, token: undefined, restarts: 4, error: "engine exited before reporting ready (see log for its output)" });
   await vi.waitFor(() => expect(host.querySelector("h1")?.textContent).toBe("Scarlet couldn’t start"));
