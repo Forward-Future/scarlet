@@ -483,6 +483,42 @@ it("resumes from the byte YouTube reports after a temporary server error", async
   expect(events.some(e => e.id === job.id && e.bytesUploaded === CHUNK + 10)).toBe(true);
 });
 
+it("finishes as uploaded when the reply to the last chunk is lost but YouTube already has the video", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const size = renderBytes;
+  const last = `bytes ${2 * CHUNK}-${size - 1}/${size}`;
+  let lastSent = 0;
+  onChunk = call => {
+    if (rangeOf(call) !== last) return youtubeChunk(call);
+    // YouTube takes the last bytes and makes the video, but its reply never arrives. The session is finished after that.
+    if (lastSent++ === 0) throw new TypeError("fetch failed");
+    return json(404, { error: { message: "Upload session has finished" } });
+  };
+  onProbe = () => json(200, { id: "vid_123", status: { uploadStatus: "uploaded" } });
+  const job = await runOut(publish().id);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_123", bytesUploaded: size, progress: 1, watchUrl: "https://www.youtube.com/watch?v=vid_123" });
+  expect(job.error).toBeUndefined();
+  expect(lastSent).toBe(1);
+  expect(probes().map(rangeOf)).toEqual([`bytes */${size}`]);
+});
+
+it("finishes as uploaded when the last chunk gets a server error but YouTube's session says the video is there", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const size = renderBytes;
+  const last = `bytes ${2 * CHUNK}-${size - 1}/${size}`;
+  let lastSent = 0;
+  onChunk = call => {
+    if (rangeOf(call) !== last) return youtubeChunk(call);
+    return lastSent++ === 0 ? json(503, {}) : json(404, { error: { message: "Upload session has finished" } });
+  };
+  onProbe = () => json(201, { id: "vid_201" });
+  const job = await runOut(publish().id);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_201" });
+  expect(lastSent).toBe(1);
+});
+
 it("gives up with an offline message when the connection keeps dropping", async () => {
   await prerender();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

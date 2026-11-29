@@ -56,8 +56,10 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
       .filter(s => s.name.includes(query) || s.description.toLowerCase().includes(query))
       .sort((a, b) =>
         Number(!!query && b.name === query) - Number(!!query && a.name === query) ||
-        Number(!!b.favorite) - Number(!!a.favorite) ||
+        // A name that starts with what was typed comes before a favorite that only mentions it: Enter picks the one typed.
+        // A bare / starts every name, so the favorites stay on top.
         Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) ||
+        Number(!!b.favorite) - Number(!!a.favorite) ||
         a.name.localeCompare(b.name)
       )
     : [];

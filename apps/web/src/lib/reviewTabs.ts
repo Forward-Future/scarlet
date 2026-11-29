@@ -102,7 +102,9 @@ export const LINGER_MS = 2500;
 export const LINGER_FADE_MS = 300;
 
 export type HeldFrom = "you" | "optional" | "done";
-type Held = { key: string; from: HeldFrom; leaving: boolean; busy: boolean; timers: ReturnType<typeof setTimeout>[] };
+/** The rows one draw began to hold. They share one timer, so they fade and leave together and the list changes once for them all. */
+type HeldTogether = { rows: Set<Held>; timer?: ReturnType<typeof setTimeout> };
+type Held = { key: string; from: HeldFrom; leaving: boolean; busy: boolean; together: HeldTogether };
 
 /**
  * The rows the editor has just acted on. Kept, rejected or sent back, a row of Needs review belongs to Done or Working at
@@ -114,6 +116,8 @@ export class ReviewLinger {
   /** Where each row was at the last draw; "unseen" (with `bySeen`) for a low risk row while those weren't on screen. */
   private places = new Map<string, RowPlace | "unseen">();
   private held = new Map<string, Held>();
+  /** The rows the draw under way has begun to hold. */
+  private starting: HeldTogether = { rows: new Set() };
   private listeners = new Set<() => void>();
   private version = 0;
   /**
@@ -135,8 +139,9 @@ export class ReviewLinger {
   private drop(key: string) {
     const held = this.held.get(key);
     if (!held) return;
-    held.timers.forEach(clearTimeout);
     this.held.delete(key);
+    held.together.rows.delete(held);
+    if (!held.together.rows.size) clearTimeout(held.together.timer);
   }
 
   /**
@@ -153,6 +158,7 @@ export class ReviewLinger {
     preserve?: (key: string) => boolean,
   ) {
     const next = new Map<string, RowPlace | "unseen">();
+    const together: HeldTogether = this.starting = { rows: new Set() };
     for (const { key, place, was = [], busy = false } of rows) {
       // A row seen among the low risk ones stays seen while they are off screen a moment, as while the list loads again.
       const unseen = this.bySeen && place === "optional" && !optionalShown && this.places.get(key) !== "optional";
@@ -191,18 +197,25 @@ export class ReviewLinger {
     }
     for (const key of [...this.held.keys()]) if (!next.has(key)) this.drop(key);
     this.places = next;
+    if (!together.rows.size) return;
+    // One timer for every row this draw began to hold: a batch kept at once fades and leaves as one.
+    const leave = () => {
+      for (const held of together.rows) if (this.held.get(held.key) === held) this.held.delete(held.key);
+      together.rows.clear();
+      this.changed();
+    };
+    together.timer = setTimeout(() => {
+      // With motion reduced they leave at once, with no fade.
+      if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return leave();
+      for (const held of together.rows) held.leaving = true;
+      this.changed();
+      together.timer = setTimeout(leave, LINGER_FADE_MS);
+    }, LINGER_MS);
   }
 
   private hold(key: string, from: HeldFrom, busy = false) {
-    const held: Held = { key, from, leaving: false, busy, timers: [] };
-    const leave = () => { if (this.held.get(held.key) === held) { this.held.delete(held.key); this.changed(); } };
-    held.timers.push(setTimeout(() => {
-      // With motion reduced it leaves at once, with no fade.
-      if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return leave();
-      held.leaving = true;
-      this.changed();
-      held.timers.push(setTimeout(leave, LINGER_FADE_MS));
-    }, LINGER_MS));
+    const held: Held = { key, from, leaving: false, busy, together: this.starting };
+    this.starting.rows.add(held);
     this.held.set(key, held);
   }
 
@@ -210,7 +223,7 @@ export class ReviewLinger {
   of(key: string): { from: HeldFrom; leaving: boolean } | undefined { return this.held.get(key); }
 
   dispose() {
-    for (const held of this.held.values()) held.timers.forEach(clearTimeout);
+    for (const held of this.held.values()) clearTimeout(held.together.timer);
     this.held.clear();
     this.places.clear();
   }

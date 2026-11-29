@@ -16,6 +16,7 @@ import {
   cubicBezier,
   hasChrome,
   planCaptionCueStates,
+  renderChromeCaptions,
   renderFullCached,
   renderRange,
   renderTimelineFrame,
@@ -207,6 +208,94 @@ describe("Chrome caption helpers", () => {
     expect(segmentKey(project, plain, { start: 0, end: 2 }, { quality: "preview", captionRenderer: "chrome" }))
       .toBe(segmentKey(project, plain, { start: 0, end: 2 }, { quality: "preview", captionRenderer: "drawtext" }));
   });
+});
+
+/**
+ * A stand-in for Chrome that speaks just enough of its protocol to open the caption page, and then, asked to draw
+ * a caption, exits ("dies") or never answers ("stalls"). "broken" exits before it answers anything. Each start
+ * adds a line to the file beside it.
+ */
+async function standInChrome(dir: string, mode: "broken" | "dies" | "stalls"): Promise<{ chrome: string; starts: () => Promise<number> }> {
+  const script = path.join(dir, `chrome-${mode}.cjs`);
+  await fs.writeFile(script, `
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(script + ".starts")}, "started\\n");
+if (${JSON.stringify(mode)} === "broken") process.exit(1);
+const reply = message => fs.writeSync(4, JSON.stringify(message) + "\\0");
+let waiting = Buffer.alloc(0);
+const asked = fs.createReadStream(null, { fd: 3 });
+asked.on("end", () => process.exit(0));
+asked.on("data", chunk => {
+  waiting = Buffer.concat([waiting, chunk]);
+  for (let end = waiting.indexOf(0); end >= 0; end = waiting.indexOf(0)) {
+    const m = JSON.parse(waiting.subarray(0, end).toString("utf8"));
+    waiting = waiting.subarray(end + 1);
+    const done = (result = {}) => reply({ id: m.id, result });
+    if (m.method === "Target.createTarget") done({ targetId: "target" });
+    else if (m.method === "Target.attachToTarget") done({ sessionId: "session" });
+    else if (m.method === "Page.navigate") { done({ loaderId: "loader" }); reply({ method: "Page.lifecycleEvent", params: { name: "load", loaderId: "loader" }, sessionId: "session" }); }
+    else if (m.method === "Runtime.evaluate") { if (${JSON.stringify(mode)} === "dies") process.exit(1); }
+    else done();
+  }
+});
+`);
+  const chrome = path.join(dir, `chrome-${mode}`);
+  await fs.writeFile(chrome, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return { chrome, starts: () => fs.readFile(script + ".starts", "utf8").then(text => text.split("\n").filter(Boolean).length, () => 0) };
+}
+
+describe.skipIf(process.platform === "win32")("captions when Chrome is there but fails", () => {
+  const project = createProject("Fallback", { width: 320, height: 180, fps: 30, aspect: "16:9" });
+  const captioned: Timeline = {
+    ...emptyTimeline(project.id),
+    tracks: [{ id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+      clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 1, text: "Still here", enabled: true }] }],
+  };
+  const range = { start: 0, end: 1 };
+  /** `work`, or "still waiting" when it hasn't settled in `ms`. */
+  const settled = <T>(work: Promise<T>, ms: number) => {
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([work.finally(() => clearTimeout(timer)), new Promise<"still waiting">(resolve => { timer = setTimeout(() => resolve("still waiting"), ms); })]);
+  };
+
+  it("draws them with FFmpeg's text instead, and says so, unless Chrome was asked for by name", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-fails-");
+    for (const mode of ["broken", "dies"] as const) {
+      const { chrome } = await standInChrome(dir, mode);
+      const graph = await buildFilterGraph(project, captioned, range, { mediaRoot: dir, pictureOnly: true, captionRenderer: "auto", chromePath: chrome });
+      try {
+        expect(graph.graph, mode).toContain("drawtext=");
+        // (FFmpeg's text may add its own note, on the font it found for the caption.)
+        expect(graph.warnings[0], mode).toMatch(/^Chrome could not draw the captions \(.*Chrome exited.*\); drew them with FFmpeg's text instead\.$/);
+        // The fallback is a whole render: the frame comes out with its caption on it.
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+        expect(stdout.reduce((brightest, value) => Math.max(brightest, value), 0), mode).toBeGreaterThan(200);
+      } finally { await graph.cleanup(); }
+      // Asked for by name, its failure is the render's.
+      await expect(buildFilterGraph(project, captioned, range, { mediaRoot: dir, pictureOnly: true, captionRenderer: "chrome", chromePath: chrome }))
+        .rejects.toThrow(/Chrome exited/);
+    }
+  }, 30_000);
+
+  it("stops waiting on a Chrome that has stalled when the render is stopped, and when it has not answered in time", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-stalls-");
+    const { chrome, starts } = await standInChrome(dir, "stalls");
+    const tmp = makeTempDir("scarlet-chrome-cap-stalls-out-");
+    const draw = (extra: { signal?: AbortSignal; callTimeoutMs?: number }) => renderChromeCaptions({
+      timeline: captioned, range, settings: project.settings, width: 320, height: 180, fps: 30, sampleRate: 48000, tmp, fontOpts: {}, chromePath: chrome, warn: () => {}, ...extra,
+    });
+    // Stopped: the wait ends at once, as a stop and not as a failure.
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 400);
+    await expect(settled(draw({ signal: stop.signal }), 8_000)).rejects.toMatchObject({ name: "AbortError" });
+    // A stop leaves the shared Chrome running for the renders beside this one.
+    expect(await starts()).toBe(1);
+    // Not answered in time: a failure that says so, and that Chrome is closed, so the next render starts another.
+    await expect(settled(draw({ callTimeoutMs: 300 }), 8_000)).rejects.toThrow(/^Chrome didn't answer within .* while it drew the captions\.$/);
+    expect(await starts()).toBe(1);
+    await expect(settled(draw({ callTimeoutMs: 300 }), 8_000)).rejects.toThrow(/Chrome didn't answer/);
+    expect(await starts()).toBe(2);
+  }, 40_000);
 });
 
 describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {

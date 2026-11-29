@@ -12,6 +12,7 @@ import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity } from "../services/activity.js";
 import { applyChoicesWhenDone } from "../services/changes.js";
+import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
 import { buildHandoff } from "../services/handoff.js";
 import { recordExportFinished } from "../telemetry/events.js";
 
@@ -113,6 +114,21 @@ export function timelineRoutes(ctx: Ctx) {
     ).get(projectId, branchName, branchName));
   }
 
+  /**
+   * What a version can't be deleted under: a request still waiting its turn or for the editor's answer, and an edit
+   * still waiting on the editor, such as a pass with calls open. Each goes into the version it was made for, so with
+   * that gone it could never go in. A rename carries them along, so only a delete asks.
+   */
+  function waitingWorkOnBranch(projectId: string, branchName: string): boolean {
+    return Boolean(ctx.db.prepare(
+      `SELECT 1 FROM tasks t WHERE t.project_id = ?
+       AND (json_extract(t.json, '$.context.branch') = ? OR (? = 'main' AND json_extract(t.json, '$.context.branch') IS NULL))
+       AND ((t.state IN ('queued', 'waiting_for_user') AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS})
+         OR EXISTS (SELECT 1 FROM changes c WHERE c.project_id = t.project_id AND c.state = 'ready' AND json_extract(c.json, '$.taskId') = t.id))
+       LIMIT 1`,
+    ).get(projectId, branchName, branchName));
+  }
+
   r.patch("/projects/:id/branches/:name", async c => {
     const oldName = c.req.param("name");
     const body = await jsonBody(c, z.object({ name: z.string().trim().min(1).max(80) }));
@@ -154,7 +170,7 @@ export function timelineRoutes(ctx: Ctx) {
       if (!rows.some(row => row.name === name)) throw notFound("branch");
       const remaining = rows.filter(row => row.name !== name);
       if (!remaining.length) throw badRequest("last_branch", "A project needs at least one version.");
-      if (activeTaskOnBranch(project.id, name)) {
+      if (activeTaskOnBranch(project.id, name) || waitingWorkOnBranch(project.id, name)) {
         throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
       }
       ctx.db.prepare("DELETE FROM cut_branches WHERE project_id = ? AND name = ?").run(project.id, name);

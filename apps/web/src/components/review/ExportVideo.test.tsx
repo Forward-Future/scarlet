@@ -1,0 +1,76 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { fullRenderContext } from "@scarlet/shared";
+import { api } from "../../lib/client";
+import { desktop } from "../../lib/desktop";
+import { exportFile, useExports } from "../../lib/exportJobs";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { forgetOnScreenErrors } from "../../lib/problemReportStore";
+import { useProjectStore, type ProjectData } from "../../stores/project";
+import { ExportSheet } from "./ExportVideo";
+
+let root: Root;
+let container: HTMLDivElement;
+let data: ProjectData;
+const initialStore = useProjectStore.getState();
+const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.includes(text));
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  data = { id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], tasks: [], renders: [], taskEvents: {} };
+  useProjectStore.setState({ current: data, status: "ready" });
+  useExports.setState({ jobs: {} });
+  forgetOnScreenErrors();
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  useProjectStore.setState(initialStore, true);
+  useExports.setState({ jobs: {} });
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("reports a failed export without the file's name, its folder or the engine's address, and still shows the editor the whole reason", async () => {
+  const picked = { ticket: 4, path: "/Users/ana/Client work/Renamed secret.mp4" };
+  const raw = `Permission denied (os error 13) at path /Users/ana/Client work/.tmpAbC123 for Renamed secret.mp4 from http://127.0.0.1:4100/api/renders/rnd_export/file?token=s3cret`;
+  const render = { ...buildDb().renders[0]!, id: "rnd_export", projectId: PRJ, version: data.project.head!, kind: "export" as const, quality: "delivery" as const, range: null, state: "done" as const, progress: 1, projectSettings: data.project.settings };
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(picked);
+  vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "finishVideoExport").mockRejectedValue(raw);
+  vi.spyOn(api, "requestRender").mockResolvedValue({ render });
+  vi.spyOn(api, "render").mockResolvedValue({ render });
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
+  const send = vi.spyOn(desktop, "sendProblemReport").mockResolvedValue({ id: "3f2a91bc-0000-4000-8000-000000000000", reference: "3F2A-91BC" });
+  await act(() => exportFile(data, { name: "Interview.mp4", format: "mp4", video: { kind: "export", quality: "delivery" } }));
+  expect(useExports.getState().jobs[PRJ]).toMatchObject({ phase: "failed", error: raw, context: fullRenderContext(data.project) });
+
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  // The sheet tells the editor all of it: the file and the folder are theirs.
+  expect(container.textContent).toContain(raw);
+  await act(async () => button("Report this problem")!.click());
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![0].about).toBe("Export failed: Permission denied (os error 13) at path …/.tmpAbC123 for … from …");
+  expect(container.textContent).toContain("Report sent");
+});
+
+it("never falls back to the reason as it came: a failure with nothing prepared for a report says only that the export failed", async () => {
+  const send = vi.spyOn(desktop, "sendProblemReport").mockResolvedValue({ id: "3f2a91bc-0000-4000-8000-000000000000", reference: "3F2A-91BC" });
+  const raw = "Could not write /Users/ana/Client work/Renamed secret.mp4: disk full";
+  await act(async () => useExports.setState({ jobs: { [PRJ]: { phase: "failed", error: raw, file: { name: "Interview.mp4", format: "mp4", video: { kind: "export", quality: "delivery" } }, context: fullRenderContext(data.project) } } }));
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  expect(container.textContent).toContain(raw);
+  await act(async () => button("Report this problem")!.click());
+  expect(send.mock.calls[0]![0].about).toBe("Export failed");
+});

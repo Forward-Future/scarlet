@@ -1088,7 +1088,8 @@ export class RailStore {
   private lowShown = false;
   private doneShown = false;
   private prevHeldKeys = new Set<string>();
-  private arrived = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
+  private arrived = new Map<string, { keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
   private batchSummaries: Readonly<Record<string, string>> = {};
   private cachedView?: RailView;
   private listeners = new Set<() => void>();
@@ -1118,18 +1119,23 @@ export class RailStore {
   }
 
   private clearArrived(key: string) {
-    const timer = this.arrived.get(key);
-    if (timer !== undefined) clearTimeout(timer);
+    const together = this.arrived.get(key);
+    if (!together) return;
     this.arrived.delete(key);
+    together.keys.delete(key);
+    if (!together.keys.size) clearTimeout(together.timer);
   }
 
-  private markArrived(key: string) {
+  private markArrived(keys: readonly string[]) {
+    if (!keys.length) return;
     if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    this.clearArrived(key);
-    this.arrived.set(key, setTimeout(() => {
-      this.arrived.delete(key);
+    for (const key of keys) this.clearArrived(key);
+    const together: { keys: Set<string>; timer?: ReturnType<typeof setTimeout> } = { keys: new Set(keys) };
+    together.timer = setTimeout(() => {
+      for (const key of together.keys) this.arrived.delete(key);
       this.changed();
-    }, ARRIVE_MS));
+    }, ARRIVE_MS);
+    for (const key of keys) this.arrived.set(key, together);
   }
 
   private syncLinger() {
@@ -1159,17 +1165,19 @@ export class RailStore {
 
   private onLingerChange() {
     const nextHeld = new Set<string>();
+    const left: string[] = [];
     for (const key of this.prevHeldKeys) {
       if (this.linger.of(key)) nextHeld.add(key);
-      else this.markArrived(key);
+      else left.push(key);
     }
+    this.markArrived(left);
     this.prevHeldKeys = nextHeld;
     this.changed();
   }
 
   resetLinger() {
     this.linger.dispose();
-    for (const timer of this.arrived.values()) clearTimeout(timer);
+    for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
     this.prevHeldKeys.clear();
     this.changed();
@@ -1177,7 +1185,7 @@ export class RailStore {
 
   dispose() {
     this.linger.dispose();
-    for (const timer of this.arrived.values()) clearTimeout(timer);
+    for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
     this.prevHeldKeys.clear();
   }

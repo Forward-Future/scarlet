@@ -2,7 +2,7 @@ import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import { splitJoinOps } from "./splitJoin.js";
-import { clipDuration, clipEnd, timelineDuration } from "./time.js";
+import { clipDuration, clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
 import type { Clip, MediaClip, Timeline, Track, TransformKeyframe } from "./timelineSchema.js";
 
 /** Everything about a media clip except its placement, source slice, and edge fades (matches `putBack.ts`). */
@@ -228,13 +228,35 @@ interface OverlayMatch {
   bounds: EditAdjustBounds;
 }
 
+/**
+ * How far a laid-over clip's start can go earlier and its end later on the footage its recording has, in timeline
+ * seconds. A clip played backward runs towards its recording's start, so its start has what comes after `sourceOut`
+ * and its end what comes before `sourceIn`; a ramped clip's seconds are counted along its own speeds.
+ */
+function spareFootage(clip: MediaClip, duration: number | undefined): { earlier: number; later: number } {
+  if (!clip.reverse && !clip.speedKeyframes?.length) {
+    return { earlier: clip.sourceIn / clip.speed, later: duration !== undefined ? Math.max(0, (duration - clip.sourceOut) / clip.speed) : 0 };
+  }
+  const first = sourceToTimeline(clip, 0);
+  const last = duration !== undefined ? sourceToTimeline(clip, duration) : undefined;
+  const [before, after] = clip.reverse ? [last, first] : [first, last];
+  return {
+    earlier: before !== undefined ? Math.max(0, clip.timelineIn - before) : 0,
+    later: after !== undefined ? Math.max(0, after - clipEnd(clip)) : 0,
+  };
+}
+
 function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?: readonly MediaAsset[], opts?: AdjustEditOptions): OverlayMatch | undefined {
   const near = 1.5 / fps;
   const baseVideo = head.tracks.find(t => t.kind === "video")?.id;
   const preferred = opts?.clipIds?.length ? new Set(opts.clipIds) : undefined;
+  // A zoom or reframe is the look of a picture on screen: never a hidden camera angle, a sound or a caption that only
+  // shares its range, as every track cut at the same points does.
+  const pictureOnly = opts?.kind === "zoom" || opts?.kind === "reframe";
   const allMatches: { track: Track; clips: Clip[] }[] = [];
   for (const track of head.tracks) {
     if (track.id === baseVideo) continue;
+    if (pictureOnly && (track.kind !== "video" || track.hidden)) continue;
     const sorted = [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn);
     for (let startIdx = 0; startIdx < sorted.length; startIdx++) {
       const first = sorted[startIdx]!;
@@ -269,9 +291,14 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
       const visuals = allMatches.filter(m => m.track.kind === "video");
       const visualMedia = new Set(visuals.flatMap(v => v.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
       const pairedAudio = allMatches.filter(m => m.track.kind === "audio" && m.clips.some(c => c.kind === "media" && visualMedia.has(c.mediaId)));
-      items = visuals.length ? [...visuals, ...pairedAudio] : allMatches;
+      items = [...visuals, ...pairedAudio];
     }
-    if (!items.length) items = allMatches;
+    if (!items.length) {
+      // The change's clips are known, none of them is here and nothing here is the edit's kind of clip: what shares the
+      // range is some other clip, not this edit.
+      if (preferred) return undefined;
+      items = allMatches;
+    }
   }
 
   const assets = new Map((media ?? []).map(a => [a.id, a]));
@@ -295,10 +322,10 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
       minStart = Math.max(minStart, prevEnd);
     } else {
       const asset = assets.get(first.mediaId);
-      if (asset?.kind === "image") {
+      if (asset?.kind === "image" || first.freezeFrame) {
         minStart = Math.max(minStart, prevEnd);
       } else {
-        const earlier = first.sourceIn / first.speed;
+        const { earlier } = spareFootage(first, asset?.duration);
         minStart = Math.max(minStart, prevEnd, first.timelineIn - earlier);
       }
     }
@@ -306,10 +333,10 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
       maxEnd = Math.min(maxEnd, nextStart);
     } else {
       const asset = assets.get(last.mediaId);
-      if (asset?.kind === "image") {
+      if (asset?.kind === "image" || last.freezeFrame) {
         maxEnd = Math.min(maxEnd, nextStart);
       } else {
-        const later = asset?.duration !== undefined ? Math.max(0, (asset.duration - last.sourceOut) / last.speed) : 0;
+        const { later } = spareFootage(last, asset?.duration);
         maxEnd = Math.min(maxEnd, nextStart, clipEnd(last) + later);
       }
     }
@@ -549,11 +576,15 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
         return { op: "updateClip", clipId: clip.id, patch: { timelineIn: clipStart, timelineOut: clipOut } };
       }
       const asset = assets.get(clip.mediaId);
-      const isImage = asset?.kind === "image";
+      // A freeze frame holds the frame at `sourceIn` for any length, as a still does.
+      const isImage = asset?.kind === "image" || !!clip.freezeFrame;
       const clipDeltaStart = clipStart - clip.timelineIn;
       const clipDeltaEnd = clipOut - clipEnd(clip);
-      const nextSourceIn = isImage ? clip.sourceIn : Math.max(0, clip.sourceIn + clipDeltaStart * clip.speed);
-      const nextSourceOut = isImage ? clip.sourceIn + newDur * clip.speed : clip.sourceOut + clipDeltaEnd * clip.speed;
+      // A clip played backward or at changing speeds has its new edges read on its own clock, as `trimHead` and
+      // `trimTail` read them: counted forwards at one speed, the footage would slide or end at another time than asked.
+      const mapped = !isImage && (clip.reverse || clip.speedKeyframes?.length) ? [sourceAt(clip, clipStart), sourceAt(clip, clipOut)] : undefined;
+      const nextSourceIn = isImage ? clip.sourceIn : Math.max(0, mapped ? Math.min(...mapped) : clip.sourceIn + clipDeltaStart * clip.speed);
+      const nextSourceOut = isImage ? clip.sourceIn + newDur * clip.speed : mapped ? Math.max(...mapped) : clip.sourceOut + clipDeltaEnd * clip.speed;
       if (nextSourceOut <= nextSourceIn + EPS) return undefined;
       const patch: Record<string, unknown> = {
         timelineIn: clipStart,
@@ -565,6 +596,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
         }),
         ...(clip.volumeKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           volumeKeyframes: clip.volumeKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
+        }),
+        ...(clip.speedKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
+          speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
       };
       return { op: "updateClip", clipId: clip.id, patch };

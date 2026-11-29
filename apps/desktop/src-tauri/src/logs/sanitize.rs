@@ -5,14 +5,37 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// Replace the engine token and anything shaped like one, in case a log line ever carried it.
+/// Replace the engine token and anything shaped like one, in case a log line ever carried it: a provider's key
+/// (`sk-…`, `ghp_…`, Google's `AIza…`), a Google access token (`ya29.…`), a signed token (`eyJ….eyJ….…`) and the value
+/// after `Bearer`. A home folder, which is named after its user, reads as `~`.
 pub(super) fn redact(text: &str, token: Option<&str>) -> String {
     let mut out = text.to_string();
     if let Some(t) = token.filter(|t| t.len() >= 8) {
         out = out.replace(t, "[redacted]");
     }
-    static PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(sct|sk|sk-ant|ghp|gho)[_-][A-Za-z0-9_\-]{8,}").expect("valid regex"));
-    PATTERN.replace_all(&out, "[redacted]").into_owned()
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+        r"\b(?:(?:sct|sk|sk-ant|ghp|gho)[_-][A-Za-z0-9_\-]{8,}",
+        r"|AIza[A-Za-z0-9_\-]{30,}",
+        r"|ya29\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]+)*",
+        r"|eyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*",
+        r"|(?i:bearer)\s+[A-Za-z0-9._~+/\-]{16,}=*)",
+    )).expect("valid regex"));
+    without_home(&PATTERN.replace_all(&out, "[redacted]"), dirs::home_dir().as_deref())
+}
+
+/// `text` with `~` for a home folder: this user's, wherever it is, and anyone's where a system keeps them
+/// (`/Users/ana`, `/home/ana`, `C:\Users\ana`, also as JSON writes its backslashes).
+fn without_home(text: &str, home: Option<&std::path::Path>) -> String {
+    let mut out = text.to_string();
+    // Whole, so `/Users/ana` leaves `/Users/anabel` to the rule after it. A name with a space in it is only known here.
+    let own = home.filter(|h| h.parent().is_some()).and_then(|h| h.to_str()).and_then(|h| Regex::new(&format!(r"{}\b", regex::escape(h))).ok());
+    if let Some(own) = own {
+        out = own.replace_all(&out, "~").into_owned();
+    }
+    static HOMES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:\b(?i:[a-z]:[\\/]+users[\\/]+)|/(?:Users|home)/)[^\\/\s"'`<>|:,;()\[\]{}]+"#).expect("valid regex")
+    });
+    HOMES.replace_all(&out, "~").into_owned()
 }
 
 /// Private values are quoted by the renderer. Tokenize whole fields so a field-looking word inside
@@ -303,6 +326,44 @@ mod tests {
         assert!(!out.contains("sct_zzzzzzzzzzzz"));
         assert!(out.contains("url ok"));
         assert_eq!(redact("task tsk_01abcdefghijk failed", None), "task tsk_01abcdefghijk failed");
+    }
+
+    /// A report carried a Google key, a sign-in token or a `Bearer` value whole: only keys that start `sk-` and the like were looked for.
+    #[test]
+    fn redacts_google_keys_sign_in_tokens_and_bearer_values() {
+        assert_eq!(redact("400 from ?key=AIzaSyD-1234567890abcdefghijklmnopqrstu: rejected", None), "400 from ?key=[redacted]: rejected");
+        assert_eq!(redact("token ya29.a0AfB_byC-1234567890abcdef.ghij expired.", None), "token [redacted] expired.");
+        assert_eq!(redact("id_token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpM_x-y expired", None), "id_token [redacted] expired");
+        assert_eq!(redact("Authorization: Bearer abcdefghijklmnop1234 was refused", None), "Authorization: [redacted] was refused");
+        assert_eq!(redact("authorization: bearer 0123456789abcdef0123456789abcdef==", None), "authorization: [redacted]");
+        // Words that only read like one stay.
+        for plain in ["the bearer of bad news", "Bearer authentication failed", "AIza is how a Google key starts", "ya29 and eyJ are prefixes", "an eyJhbGciOiJ header alone"] {
+            assert_eq!(redact(plain, None), plain);
+        }
+    }
+
+    /// A CLI's last words name files in the editor's home folder, which is named after them.
+    #[test]
+    fn a_home_folder_reads_as_a_tilde() {
+        assert_eq!(redact("ENOENT: no such file or directory, open '/Users/ana/.claude/settings.json'", None), "ENOENT: no such file or directory, open '~/.claude/settings.json'");
+        assert_eq!(redact("/home/ana/.config/scarlet/agent.json: denied (see /home/ben)", None), "~/.config/scarlet/agent.json: denied (see ~)");
+        assert_eq!(redact(r"C:\Users\Ana\AppData\Local\scarlet\agy.exe exited", None), r"~\AppData\Local\scarlet\agy.exe exited");
+        assert_eq!(redact("c:/users/ana/Videos and file:///Users/ana/Movies/cut.mp4", None), "~/Videos and file://~/Movies/cut.mp4");
+        // As a report's JSON has it, with each backslash doubled.
+        assert_eq!(redact(r#"{"exe":"C:\\Users\\Ana\\scarlet.exe"}"#, None), r#"{"exe":"~\\scarlet.exe"}"#);
+        // A path outside anyone's home folder stays whole.
+        for plain in ["/usr/local/bin/ffmpeg -version", "/api/projects/prj_01abcdefghijk/renders", r"C:\Program Files\Scarlet\scarlet.exe", "/p/prj_demo?thread"] {
+            assert_eq!(redact(plain, None), plain);
+        }
+        // This user's own, wherever it is and with a space in its name; a folder that only starts like it is another's.
+        let own = |home: &str, text: &str| without_home(text, Some(std::path::Path::new(home)));
+        assert_eq!(own("/Volumes/Work/ana maria", "open '/Volumes/Work/ana maria/Movies/cut.mp4'"), "open '~/Movies/cut.mp4'");
+        assert_eq!(own("/Users/ana maria", "open /Users/ana maria/Movies/cut.mp4"), "open ~/Movies/cut.mp4");
+        assert_eq!(own(r"C:\Users\Ana Maria", r"C:\Users\Ana Maria\Videos\cut.mp4 is open"), r"~\Videos\cut.mp4 is open");
+        assert_eq!(own("/home/ana", "/home/anabel/notes and /home/ana"), "~/notes and ~");
+        // A home that is the whole disk, or none, changes nothing else.
+        assert_eq!(own("/", "/usr/local/bin/ffmpeg"), "/usr/local/bin/ffmpeg");
+        assert_eq!(without_home("/usr/local/bin/ffmpeg", None), "/usr/local/bin/ffmpeg");
     }
 
     #[test]

@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, fstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TransitionPack } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
+import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { deleteTransitionPack, importTransitionPack, listTransitionPacks } from "../services/transitions.js";
 
 describe("transition packs API", () => {
   let fixtureDir: string;
@@ -97,5 +99,91 @@ describe("transition packs API", () => {
       headers: { Authorization: `Bearer ${token}` },
     })).json()) as { packs: TransitionPack[] };
     expect(after.packs.map(p => p.id)).toEqual([mattePack.id]);
+  });
+});
+
+// The probe is a stand-in that waits until it is let go, so imports can be lined up to finish together. No FFmpeg runs.
+describe("the saved list of transition packs", () => {
+  let directory: string;
+  let scarlet: ScarletApp;
+  let waiting: Array<() => void>;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), "scarlet-tx-list-"));
+    waiting = [];
+    scarlet = createApp({
+      dataDir: join(directory, "library"), env: {}, log: () => {},
+      render: {
+        ...scarletRenderAdapter,
+        async probeMedia() {
+          await new Promise<void>(resolve => { waiting.push(resolve); });
+          return { kind: "video", duration: 0.6, width: 160, height: 90, fps: 30, hasAudio: false, hasAlpha: false };
+        },
+      },
+    });
+  });
+
+  afterEach(async () => {
+    await scarlet.ctx.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  async function* bytes() { yield new Uint8Array([1, 2, 3]); }
+  const start = (name: string) => importTransitionPack(scarlet.ctx, { filename: `${name}.mp4`, stream: bytes() });
+  const probing = async (count: number) => {
+    for (let i = 0; i < 400 && waiting.length < count; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    expect(waiting).toHaveLength(count);
+  };
+  const letGo = () => { for (const resolve of waiting.splice(0)) resolve(); };
+
+  it("keeps every pack when several are imported at once", async () => {
+    const imports = Array.from({ length: 6 }, (_, i) => start(`burn-${i}`));
+    await probing(6);
+    letGo();
+    const results = await Promise.allSettled(imports);
+    expect(results.map(r => r.status)).toEqual(Array(6).fill("fulfilled"));
+    const ids = results.map(r => (r as PromiseFulfilledResult<TransitionPack>).value.id);
+    expect(listTransitionPacks(scarlet.ctx).map(p => p.id).sort()).toEqual([...ids].sort());
+    // Nothing half-written is left beside the list.
+    expect(readdirSync(scarlet.ctx.paths.transitions).filter(name => name.startsWith("index.json.")).sort()).toEqual([]);
+  });
+
+  it("keeps a pack that finishes importing while another is deleted", async () => {
+    const first = start("old-wipe");
+    await probing(1);
+    letGo();
+    const old = await first;
+
+    const second = start("new-wipe");
+    await probing(1);
+    letGo();
+    const [added] = await Promise.all([second, deleteTransitionPack(scarlet.ctx, old.id)]);
+    expect(listTransitionPacks(scarlet.ctx).map(p => p.id)).toEqual([added.id]);
+  });
+
+  it.skipIf(process.platform === "win32")("doesn't leave a file open when it turns down a file that isn't a video", async () => {
+    const notes = join(directory, "notes.txt");
+    writeFileSync(notes, "not a transition");
+    const { ino, dev } = statSync(notes);
+    const openHandles = () => readdirSync("/dev/fd").filter(fd => {
+      try {
+        const info = fstatSync(Number(fd));
+        return info.ino === ino && info.dev === dev;
+      } catch {
+        return false;
+      }
+    }).length;
+    expect(openHandles()).toBe(0);
+
+    const res = await scarlet.app.request("/api/transitions/import", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken(scarlet.ctx, localUser(scarlet.ctx))}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ path: notes }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("unsupported_transition_file");
+    // A stream opens its file a moment after it is made.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(openHandles()).toBe(0);
   });
 });

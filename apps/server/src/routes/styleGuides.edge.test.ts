@@ -220,6 +220,14 @@ describe("a style_guide_edit task saving its guide", () => {
     expect(workspace.ctx.repos.styleGuides.get(guide.id)!.sounds).toHaveLength(1);
   });
 
+  it("saves the caption style alone", async () => {
+    const { save, guide } = await runningEdit("caption-save");
+    const res = await save({ captionStyle: { fontFamily: "Inter", uppercase: true } });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { styleGuide: StyleGuideRecord }).styleGuide.captionStyle).toEqual({ fontFamily: "Inter", uppercase: true });
+    expect(workspace.ctx.repos.styleGuides.get(guide.id)!.captionStyle).toEqual({ fontFamily: "Inter", uppercase: true });
+  });
+
   it("refuses a task that isn't there, belongs to another project, or isn't editing a style guide", async () => {
     const { save, task } = await runningEdit("refused-save");
     expect((await save({ description: "x" }, "tsk_missing")).status).toBe(404);

@@ -277,7 +277,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       <button className="btn-quiet shrink-0" data-log-control="reveal-export" onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>Show in folder</button>
     </p>}
     <InlineError>{(failed || revealError) && <span data-log-private>{failed ? job.error : revealError}</span>}</InlineError>
-    {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.error ? `: ${job.error}` : ""}`} />}
+    {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
     </>}
   </Modal>;
 }

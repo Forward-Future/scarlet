@@ -65,6 +65,7 @@ async function typeInto(input: HTMLInputElement, text: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+const alert = () => container.querySelector('[role="alert"]')?.textContent;
 const nameField = () => editor()!.querySelector<HTMLInputElement>('input[placeholder="Section push"]')!;
 const ruleField = () => editor()!.querySelector<HTMLInputElement>('input[placeholder="Default between sections"]')!;
 
@@ -232,6 +233,43 @@ it("keeps the actions still while a save is out", async () => {
   expect(button("Add transition")!.disabled).toBe(true);
   await act(async () => finish());
   expect(byLabel("Edit Whip").disabled).toBe(false);
+});
+
+it("says why a transition wasn't saved, and keeps what was written", async () => {
+  onSave.mockRejectedValueOnce(new Error("Scarlet can’t reach its engine right now."));
+  await show();
+  await act(async () => byLabel("Edit Soft fade").click());
+  await typeInto(nameField(), "Softer fade");
+  await act(async () => button("Save transition")!.click());
+  expect(alert()).toBe("Scarlet can’t reach its engine right now.");
+  // The editor is still open on the words, and Save can be pressed again.
+  expect(nameField().value).toBe("Softer fade");
+  expect(button("Save transition")!.disabled).toBe(false);
+  await act(async () => button("Save transition")!.click());
+  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(alert()).toBeUndefined();
+  expect(editor()).toBeNull();
+});
+
+it("says why a default or a removal wasn't saved", async () => {
+  onSave.mockRejectedValueOnce(new Error("Disk full")).mockRejectedValueOnce(new Error("Style guide is read-only"));
+  await show();
+  await act(async () => row("Soft fade").querySelector<HTMLButtonElement>(".sg-item-actions button")!.click());
+  expect(alert()).toBe("Disk full");
+  expect(byLabel("Edit Whip").disabled).toBe(false);
+  await act(async () => byLabel("Remove Dip").click());
+  expect(alert()).toBe("Style guide is read-only");
+  expect(byLabel("Edit Whip").disabled).toBe(false);
+  // The next save that works clears it.
+  await act(async () => byLabel("Remove Dip").click());
+  expect(alert()).toBeUndefined();
+});
+
+it("keeps a name and a usage rule to the lengths a style guide saves", async () => {
+  await show();
+  await act(async () => byLabel("Edit Soft fade").click());
+  expect(nameField().maxLength).toBe(80);
+  expect(ruleField().maxLength).toBe(240);
 });
 
 it("edits a transition's name, type, length, direction, sound and rule, previewing each change", async () => {

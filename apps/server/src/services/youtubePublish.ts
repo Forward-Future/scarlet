@@ -564,6 +564,10 @@ async function uploadVideoResumable(
             opts.onRetry?.();
             await sleepWithSignal(400 * (retry + 1), opts.signal);
             const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
+            if (typeof resumed === "object" && resumed) {
+              opts.onProgress(opts.fileSize, opts.fileSize);
+              return resumed;
+            }
             if (resumed !== null && resumed > offset) {
               offset = resumed;
               putRes = undefined;
@@ -578,6 +582,10 @@ async function uploadVideoResumable(
           opts.onRetry?.();
           await sleepWithSignal(400 * (retry + 1), opts.signal);
           const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
+          if (typeof resumed === "object" && resumed) {
+            opts.onProgress(opts.fileSize, opts.fileSize);
+            return resumed;
+          }
           if (resumed !== null && resumed > offset) {
             offset = resumed;
             putRes = undefined;
@@ -622,7 +630,11 @@ async function uploadVideoResumable(
   throw new HttpError(502, "youtube_upload_incomplete", "The upload ended before YouTube confirmed the video.");
 }
 
-async function queryUploadOffset(ctx: Ctx, sessionUri: string, totalSize: number, signal: AbortSignal): Promise<number | null> {
+/**
+ * Ask the session how far it got: the byte it holds up to, or the video itself when the upload already finished and
+ * only the reply to its last chunk was lost. Sending that chunk again would fail an upload that is on the channel.
+ */
+async function queryUploadOffset(ctx: Ctx, sessionUri: string, totalSize: number, signal: AbortSignal): Promise<number | { videoId: string } | null> {
   try {
     const res = await fetchImpl(ctx)(sessionUri, {
       method: "PUT",
@@ -633,6 +645,10 @@ async function queryUploadOffset(ctx: Ctx, sessionUri: string, totalSize: number
       signal,
     });
     if (res.status === 308) return parseCommittedOffset(res.headers.get("range"));
+    if (res.status === 200 || res.status === 201) {
+      const json = (await res.json().catch(() => ({}))) as { id?: string } | null;
+      if (json?.id) return { videoId: json.id };
+    }
   } catch {
     // Ignore probe errors; main loop will retry or fail cleanly.
   }

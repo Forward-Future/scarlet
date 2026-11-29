@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { mediaSourceWindow, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind, resolveLutFile } from "./effects.js";
+import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
@@ -18,7 +18,7 @@ import { motionsIn, planTransitions, type TransitionMotion } from "./transitions
 export const RENDER_REVISION = 5;
 export const PROXY_CLOCK_REVISION = 3;
 export const DELIVERY_AUDIO_REVISION = 4;
-export const TRANSITION_RENDER_REVISION = 2;
+export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
 export const MOTION_TRANSFORM_REVISION = 2;
@@ -54,7 +54,7 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
     if (!asset || asset.hasAlpha !== false || !asset.fps || !asset.height || !isMovingAsset(asset)) return false;
     const placement = clipPlacement(clip, range, 0.5 / project.settings.fps);
     if (!placement) return false;
-    const needed = proxyHeightForClip(clip, asset, size.width, size.height);
+    const needed = proxyHeightForClip(clip, asset, size.width, size.height, track.effects);
     if (needed === undefined || needed > Math.min(720, asset.height)) return false;
     // Stored absolute PTS alone cannot rule out leading audio in an older file.
     if (asset.previewClock?.videoStart !== 0) return true;
@@ -119,8 +119,14 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // cached before it was, and leaves every other clip's part of the key as it has been.
   const frameFill = (track.kind === "video" && !track.hidden && !!asset && fillsFrames(rest, asset, settings.fps)) || undefined;
   // A sound an effect plays late used to end that much early in each section. Saying so sets these sections apart
-  // from the ones cached then, and leaves every other clip's part of the key as it has been.
-  const lateTail = (heard && audioEffectDelay(mergedEffects) > 0) || undefined;
+  // from the ones cached then, and leaves every other clip's part of the key as it has been. Played backwards or at
+  // a ramped speed it then ran that much past its clip's end, so those sections are set apart once more.
+  const lateTail = heard && audioEffectDelay(mergedEffects) > 0 ? (rest.reverse || rest.speedKeyframes?.length ? 2 : true) : undefined;
+  // A limiter and a pan (`hasRevisedSound`), on the clip or its track.
+  const revisedSound = (heard && hasRevisedSound(mergedEffects)) || undefined;
+  // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
+  // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
+  const fullPicture = (format.allowProxy && track.kind === "video" && !track.hidden && hasPixelSizedEffect(track.effects)) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
@@ -129,7 +135,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     : undefined;
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, motion, smoothTransform };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, motion, smoothTransform };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
@@ -141,7 +147,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, motion, smoothTransform };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, motion, smoothTransform };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -187,6 +193,8 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     background: timeline.background,
     captionStyle: timeline.captionStyle ?? null,
     ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects } : {}),
+    // A limiter on the whole mix opened every section with a gap as long as its attack (`hasRevisedSound`).
+    ...(hasRevisedSound(masterAudioEffects) ? { revisedSound: true } : {}),
     quality: o.quality,
     height: o.height ?? null,
     encoder: o.encoder ?? null,

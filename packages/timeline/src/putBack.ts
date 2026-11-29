@@ -78,6 +78,8 @@ export interface CutAdjustBounds {
 }
 
 const FADE_MEET = 1e-3;
+/** A piece of a clip shorter than this is never wanted (as in `ops.ts`): a clip this near a cut's edge ends on it. */
+const SLIVER = 1e-3;
 
 interface AsymmetricJoinFade {
   leftOverhang: number;
@@ -304,6 +306,8 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
   const assets = media ? new Map(media.map(a => [a.id, a])) : undefined;
   const shift = deltaStart - deltaEnd;
   const newJoin = Math.max(0, at + deltaStart);
+  // Where the footage newly cut from the clip after the join ends, on the timeline as it is now.
+  const cutEnd = at + deltaEnd;
   const fadesToReplay: JoinFade[] = [];
 
   for (const { track, left, right, fade, asymFade, tailFade } of infos) {
@@ -371,11 +375,18 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         audioFadeOut: Math.min(tailFade.fadeOut, Math.max(0, nextLeftDur - nextLeft.audioFadeIn - 1e-4)),
       };
     }
-    track.clips = track.clips.map(clip => {
-      if (clip === left && nextLeft) return nextLeft;
-      if (clip === right && nextRight) return nextRight;
-      if (clip.timelineIn < at - near) return clip;
-      return shiftClip(clip, shift);
+    // An edge dragged to cut more takes what plays over the newly cut footage with it, as a ripple delete does: any
+    // other clip is cut where it runs into that stretch and goes where it lies wholly inside it. No clip runs across
+    // the join itself (`inspectCutJoin`), so each is before it or after it.
+    track.clips = track.clips.flatMap(clip => {
+      if (clip === left && nextLeft) return [nextLeft];
+      if (clip === right && nextRight) return [nextRight];
+      if (clip.timelineIn < at - near) {
+        if (deltaStart >= 0 || clipEnd(clip) <= newJoin + SLIVER) return [clip];
+        return clip.timelineIn >= newJoin - SLIVER ? [] : [trimTail(clip, newJoin)];
+      }
+      if (deltaEnd <= 0 || clip.timelineIn >= cutEnd - SLIVER) return [shiftClip(clip, shift)];
+      return clipEnd(clip) <= cutEnd + SLIVER ? [] : [shiftClip(trimHead(clip, cutEnd), shift)];
     });
   }
 

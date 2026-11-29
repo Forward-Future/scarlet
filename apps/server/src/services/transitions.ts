@@ -2,6 +2,7 @@
  * Global custom video transition packs: transparent alpha swipes (.mov/.webm), light leaks / film burns (.mp4),
  * and black-and-white luma wipe masks. Stored once under `paths.transitions` so every project and skill can use them.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createWriteStream } from "node:fs";
 import { rename, rm, stat } from "node:fs/promises";
@@ -44,9 +45,34 @@ function readManifest(ctx: Pick<Ctx, "paths">): TransitionPack[] {
 function writeManifest(ctx: Pick<Ctx, "paths">, packs: TransitionPack[]) {
   mkdirSync(ctx.paths.transitions, { recursive: true, mode: 0o700 });
   const file = manifestPath(ctx);
-  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${file}.tmp.${randomUUID()}`;
   writeFileSync(tmp, JSON.stringify(packs, null, 2), { mode: 0o600 });
   return rename(tmp, file);
+}
+
+const manifestUpdates = new Map<string, Promise<void>>();
+
+/**
+ * Change the saved list of packs. Changes to one list wait their turn, so each starts from the list the one before
+ * left: two imports finishing together, or an import and a delete, each used to write a list without the other's change.
+ */
+function updateManifest(ctx: Pick<Ctx, "paths">, change: (packs: TransitionPack[]) => TransitionPack[]): Promise<void> {
+  const file = manifestPath(ctx);
+  const run = (manifestUpdates.get(file) ?? Promise.resolve()).then(() => writeManifest(ctx, change(readManifest(ctx))));
+  const settled = run.catch(() => undefined).then(() => {
+    if (manifestUpdates.get(file) === settled) manifestUpdates.delete(file);
+  });
+  manifestUpdates.set(file, settled);
+  return run;
+}
+
+/** The file's extension, or a refusal when it isn't a video Scarlet takes as a transition. Asked before a file is opened for it. */
+export function transitionPackExtension(filename: string): string {
+  const ext = extname(filename).toLowerCase();
+  if (!ALLOWED_EXT.has(ext)) {
+    throw badRequest("unsupported_transition_file", "Choose a video file (.mov, .mp4, .webm, or .mkv) for a transition pack.");
+  }
+  return ext;
 }
 
 /** Friendly pack display name from a filename ("35mm-film_burn.mp4" → "35mm film burn"). */
@@ -104,10 +130,7 @@ export async function importTransitionPack(
   input: { filename: string; stream: NodeJS.ReadableStream | AsyncIterable<Uint8Array>; name?: string; mode?: TransitionPackMode },
   signal?: AbortSignal,
 ): Promise<TransitionPack> {
-  const ext = extname(input.filename).toLowerCase();
-  if (!ALLOWED_EXT.has(ext)) {
-    throw badRequest("unsupported_transition_file", "Choose a video file (.mov, .mp4, .webm, or .mkv) for a transition pack.");
-  }
+  const ext = transitionPackExtension(input.filename);
   mkdirSync(ctx.paths.transitions, { recursive: true, mode: 0o700 });
   const id = newId("txp");
   const relPath = `${id}${ext}`;
@@ -148,8 +171,7 @@ export async function importTransitionPack(
       size: info.size,
       createdAt: now(),
     };
-    const next = [pack, ...readManifest(ctx).filter(p => p.id !== id)];
-    await writeManifest(ctx, next);
+    await updateManifest(ctx, packs => [pack, ...packs.filter(p => p.id !== id)]);
     ctx.log(`[transitions] imported pack ${pack.id} “${pack.name}” (${pack.mode}, ${pack.duration}s)`);
     return pack;
   } catch (err) {
@@ -161,10 +183,9 @@ export async function importTransitionPack(
 
 export async function deleteTransitionPack(ctx: Pick<Ctx, "paths" | "log">, packId: string): Promise<void> {
   if (!PACK_ID_RE.test(packId)) throw notFound("transition pack");
-  const packs = readManifest(ctx);
-  const existing = packs.find(p => p.id === packId);
+  const existing = readManifest(ctx).find(p => p.id === packId);
   if (!existing) throw notFound("transition pack");
   await rm(join(ctx.paths.transitions, existing.path), { force: true });
-  await writeManifest(ctx, packs.filter(p => p.id !== packId));
+  await updateManifest(ctx, packs => packs.filter(p => p.id !== packId));
   ctx.log(`[transitions] deleted pack ${packId}`);
 }

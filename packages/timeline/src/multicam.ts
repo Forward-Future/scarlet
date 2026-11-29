@@ -18,7 +18,7 @@
  *   never interrupt, clip, or double sound.
  */
 import { detachedAudioClip, makeMediaClip, makeTrack } from "./builders.js";
-import { newId } from "./ids.js";
+import { newId, sameJson } from "./ids.js";
 import { applyOps, splitClip, trimHead, trimTail, type TimelineOp } from "./ops.js";
 import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
@@ -28,6 +28,21 @@ import { carriesAudio, clipEnd, snapToFrame, sourceAt, timelineDuration, uniqueI
 
 const EPS = 1e-6;
 const MEET = 1e-3;
+
+/**
+ * Everything about a clip but where it sits, what footage it plays, its name, the fades at its ends and the transition
+ * into it (as `look` in putBack.ts). Compared with `sameJson`: a new piece and a stored clip list their fields in
+ * different orders. The speed is compared apart, to a tolerance.
+ */
+const look = (clip: MediaClip) => ({ ...clip, id: "", label: "", timelineIn: 0, sourceIn: 0, sourceOut: 0, speed: 1,
+  audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, transitionIn: undefined });
+/**
+ * Footage played forward at one speed with nothing timed from the clip's start: only two such pieces that meet on the
+ * recording are one clip's worth. A freeze frame holds a frame, a clip played backward runs the other way, and a ramp
+ * or keyframes would start again at the second piece.
+ */
+const playsStraight = (clip: MediaClip) => !clip.freezeFrame && !clip.reverse && !clip.speedKeyframes?.length &&
+  !clip.keyframes?.length && !clip.volumeKeyframes?.length;
 
 export interface SyncSegment {
   /** Source start in this recording (seconds; defaults to 0). */
@@ -690,23 +705,23 @@ export function switchCameraOps(
     workingClips = nextClips;
   }
 
-  // Coalesce adjacent seamless pieces of the same camera on Program when their framing/effects match,
-  // so re-switching back to an adjacent camera leaves one clean continuous clip.
+  // Coalesce adjacent seamless pieces of the same camera on Program when the two play the same way,
+  // so re-switching back to an adjacent camera leaves one clean continuous clip. Only a piece this switch
+  // made or trimmed joins its neighbour: two clips it left alone stay two, however alike.
+  const reworked = (clip: (typeof workingClips)[number]) => touchedOriginalIds.has(clip.id) || !originalById.has(clip.id);
   const coalesced: typeof workingClips = [];
   for (const clip of workingClips) {
     const prev = coalesced.at(-1);
     if (
       prev && prev.kind === "media" && clip.kind === "media" &&
-      prev.mediaId === clip.mediaId &&
-      prev.enabled === clip.enabled &&
+      (reworked(prev) || reworked(clip)) &&
       Math.abs((prev.speed ?? 1) - (clip.speed ?? 1)) < 1e-9 &&
       Math.abs(clipEnd(prev) - clip.timelineIn) <= MEET &&
       Math.abs(prev.sourceOut - clip.sourceIn) <= MEET * (prev.speed ?? 1) &&
       !clip.transitionIn &&
       !prev.videoFadeOut && !clip.videoFadeIn &&
-      JSON.stringify(prev.transform ?? null) === JSON.stringify(clip.transform ?? null) &&
-      !prev.keyframes?.length && !clip.keyframes?.length &&
-      JSON.stringify(prev.effects) === JSON.stringify(clip.effects)
+      playsStraight(prev) && playsStraight(clip) &&
+      sameJson(look(prev), look(clip))
     ) {
       touchedOriginalIds.add(prev.id);
       touchedOriginalIds.add(clip.id);

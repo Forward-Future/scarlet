@@ -50,6 +50,18 @@ function inflightMap(ctx: Ctx): Map<string, Promise<string | null>> {
   return map;
 }
 
+/** When a direct call last came back with no title for a batch, so the same batch isn't asked about again on every draw of the edits list. */
+const directMisses = new WeakMap<Ctx, Map<string, number>>();
+
+function directMissMap(ctx: Ctx): Map<string, number> {
+  let map = directMisses.get(ctx);
+  if (!map) {
+    map = new Map();
+    directMisses.set(ctx, map);
+  }
+  return map;
+}
+
 /** Clean up a model's one-line batch title and reject empty, multi-sentence, or refusal outputs. */
 export function sanitizeBatchTitle(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
@@ -302,15 +314,24 @@ export async function summarizeBatches(
 
   if (direct) {
     const flights = inflightMap(ctx);
+    const misses = directMissMap(ctx);
     const runs: Array<{ key: string; promise: Promise<string | null> }> = [];
     for (const item of missing) {
       const flightKey = `${projectId}:${item.key}`;
       let run = flights.get(flightKey);
       if (!run) {
+        // A call that failed, or answered with words that can't be a title, waits as a failed side check does.
+        const missedAt = misses.get(flightKey);
+        if (missedAt !== undefined && Date.now() - missedAt < FAILED_COOLDOWN_MS) continue;
         const prompt = buildBatchSummaryPrompt(item);
         const started = Date.now();
         run = callDirectAi(ctx, direct.provider, direct.model, prompt).then(title => {
-          if (title) saveBatchSummary(ctx, projectId, item.key, title);
+          if (title) {
+            misses.delete(flightKey);
+            saveBatchSummary(ctx, projectId, item.key, title);
+          } else {
+            misses.set(flightKey, Date.now());
+          }
           // The title is the model's words, so only whether there was one is logged.
           ctx.log(`[batch-summary] direct ${direct.provider} ${direct.model} for ${projectId}: ${title ? "title saved" : "no usable title"} in ${humanDuration(Date.now() - started)}`);
           return title;
@@ -366,7 +387,9 @@ export async function summarizeBatches(
           continue;
         }
       }
-      if (prior.state === "failed" && prior.finishedAt && Date.now() - Date.parse(prior.finishedAt) < FAILED_COOLDOWN_MS) {
+      // A run that finished with words that can't be a title waits as a failed one does: the edits list asks every
+      // time it draws, and each new run is a model call.
+      if ((prior.state === "failed" || prior.state === "done") && prior.finishedAt && Date.now() - Date.parse(prior.finishedAt) < FAILED_COOLDOWN_MS) {
         continue;
       }
     }

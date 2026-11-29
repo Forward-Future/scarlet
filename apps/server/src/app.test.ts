@@ -2,7 +2,7 @@ import { OpenAIProvider } from "./transcribe/openai.js";
 import { WAVEFORM_CACHE_VERSION } from "@scarlet/render";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1470,7 +1470,8 @@ describe("scarlet server", () => {
     const paths = r.json.files.map((f) => f.path);
     expect(paths).toEqual(expect.arrayContaining(["Test Cut.fcpxml", "Test Cut.otio", "Read me.txt", "Media/test.mp4"]));
     const copy = r.json.files.find((f) => f.path === "Media/test.mp4") as { source: string; size: number };
-    expect(copy.source).toBe(join(dataDir, "projects", project.id, "media", media.path));
+    // The file's real path: on a Mac the temporary folder is reached through a link.
+    expect(copy.source).toBe(realpathSync(join(dataDir, "projects", project.id, "media", media.path)));
     expect(copy.size).toBe(testMp4.length);
     expect(r.json.mediaBytes).toBe(testMp4.length);
     const fcpxml = (r.json.files.find((f) => f.path === "Test Cut.fcpxml") as { text: string }).text;
