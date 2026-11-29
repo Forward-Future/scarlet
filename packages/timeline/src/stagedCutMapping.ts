@@ -5,6 +5,7 @@ import { clipEnd, mergeRanges, sourceToTimeline, timelineDuration, timelineToSou
 import { shiftClip, trimHead, trimTail } from "./ops.js";
 import { stableStringify } from "./ids.js";
 import { sameContent } from "./rebase.js";
+import { bySound } from "./pictureSync.js";
 
 export type StagedCutMapping =
   | { kind: "exact"; range: TimeRange }
@@ -78,8 +79,33 @@ function passageReader(timeline: Timeline) {
   };
 }
 
-/** Share source and interval indexes when mapping several calls from one immutable proposal. */
+/**
+ * Which reading of a passage stands: as the versions were saved, or as they are heard (`bySound`). Heard, a passage is
+ * in place when its sound is and its picture is the recording's own within a picture sync's reach, so that reading
+ * stands when it finds the passage whole, or finds it at all where the saved one found a conflict.
+ */
+export function preferStagedCutMapping(saved: StagedCutMapping, heard: StagedCutMapping): StagedCutMapping {
+  return heard.kind === "exact" || saved.kind === "conflict" && heard.kind !== "conflict" ? heard : saved;
+}
+
+/**
+ * Share source and interval indexes when mapping several calls from one immutable proposal. A passage the saved
+ * versions don't place whole is read again as it is heard: putting a recording's picture in time with its sound moves
+ * every picture clip's source and hands sound to a dialogue track, and a pass that did it while nine cuts waited on the
+ * editor was refused for taking their footage, left a to-do and shipped with the lips out of time (2026-11-28).
+ */
 export function makeStagedCutMapper(from: Timeline, head: Timeline, fps: number): (range: TimeRange) => StagedCutMapping {
+  const saved = savedCutMapper(from, head, fps);
+  let heard: ReturnType<typeof savedCutMapper> | undefined;
+  return range => {
+    const found = saved(range);
+    if (found.kind === "exact") return found;
+    heard ??= savedCutMapper(bySound(from), bySound(head), fps);
+    return preferStagedCutMapping(found, heard(range));
+  };
+}
+
+function savedCutMapper(from: Timeline, head: Timeline, fps: number): (range: TimeRange) => StagedCutMapping {
   const duration = timelineDuration(head), originalDuration = timelineDuration(from);
   const unchanged = sameContent(from, head);
   const clocks = from.tracks.map(track => {

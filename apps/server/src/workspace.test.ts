@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
 import { partedIt } from "../../../test/parts";
+import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
 import { buildThreads, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
@@ -7247,6 +7248,57 @@ it("keeps a pass's own later save from changing footage under a cut that waits f
     ops: [{ op: "addClip", trackId: "v_screen", clip: screen("s1", 5, 5, 20) }] }).change;
   expect(laid.state).toBe("approved");
   expect(ctx.repos.changes.get(staged.id)!.state).toBe("ready");
+});
+
+it("lets a pass put the camera in time with its sound while cuts wait for the editor, as one edit, and the calls still apply", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
+  const host = (await (await api("POST", "/hosts/register", { name: "Test", platform: "test", agents: [{ id: "codex", installed: true }] })).json()).host;
+  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  await api("POST", `/hosts/${host.id}/claim`, {});
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam", path: "mic.wav", kind: "video", duration: 20, hasAudio: true }, "ready");
+  const save = (body: object) => proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, ...body } as never).change;
+  // The camera plays its own sound in one clip and has handed it to a dialogue track in the other, as after a crossfade.
+  const base = save({ description: "Assemble", ops: [
+    { op: "addClip", trackId: "v1", clip: { id: "one", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 8 } },
+    { op: "addClip", trackId: "v1", clip: { id: "two", kind: "media", mediaId: "cam", timelineIn: 8, sourceIn: 10, sourceOut: 18, volume: 0 } },
+    { op: "addTrack", track: { id: "v1_dialogue", kind: "audio", name: "V1 dialogue", clips: [{ id: "two_audio", kind: "media", mediaId: "cam", timelineIn: 8, sourceIn: 10, sourceOut: 18 }] } },
+  ] }).toVersion;
+  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: pass.id, fromVersion: base, description: "Part",
+    cuts: [{ start: 3, end: 4, review: true, reason: "First retake." }, { start: 10, end: 11.5, review: true, reason: "Second retake." }] });
+  const staged = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
+  const head = () => resolveTimeline(ctx, ctx.repos.projects.get(project.id)!, ctx.repos.projects.get(project.id)!.head!);
+  const media = ctx.repos.projects.get(project.id)!.media;
+  const frames = () => [...new Set(pictureOffsets(head()).map(o => Math.round(o.soundLeads * 30)))];
+
+  // A pass that measured the voice four frames early was refused for "taking away" nine waiting cuts whose footage it
+  // left where it was, wrote a to-do instead, and the editor got a video with the lips out of time (2026-11-28).
+  const synced = save({ description: "Put your camera in time with your voice", reason: "Your voice came in before your mouth moved.",
+    ops: pictureSyncOps(head(), media, "cam", 4 / 30).ops });
+  expect(synced.state).toBe("approved");
+  expect(ctx.repos.changes.get(staged.id)!.state).toBe("ready");
+  expect(frames()).toEqual([4]);
+  // Every clip of the recording moved, and it is one edit for the editor.
+  expect(synced.timelineEdits).toEqual([{ label: "Put your camera in time with your voice", range: { start: 0, end: 16 }, reason: "Your voice came in before your mouth moved." }]);
+
+  // Moved again by hand and named clip by clip, as a follow-up did in 117 rows, it is one edit all the same; taking
+  // the footage of a waiting cut is still refused.
+  const byHand = save({ description: "Matched your camera to your voice", reason: "Six frames puts your mouth with your voice.", ops: [
+    { op: "updateClip", clipId: "one", patch: { sourceIn: 0.2, sourceOut: 8.2 } }, { op: "updateClip", clipId: "two", patch: { sourceIn: 10.2, sourceOut: 18.2 } }],
+    timelineEdits: [{ label: "Lip sync on the opening line", range: { start: 0, end: 8 }, reason: "Six frames." }, { label: "Lip sync on the next line", range: { start: 8, end: 16 }, reason: "Six frames." }] });
+  expect(byHand.state).toBe("approved");
+  expect(byHand.timelineEdits).toEqual([{ label: "Matched your camera to your voice", range: { start: 0, end: 16 }, reason: "Six frames puts your mouth with your voice." }]);
+  expect(frames()).toEqual([6]);
+  expect(() => save({ description: "Complete the pass", ops: [{ op: "rippleDelete", start: 2.5, end: 4.5 }] })).toThrow(/takes away the footage of a staged cut/);
+
+  // The editor's calls go in on the video as it is now: the footage comes out and the picture stays in time.
+  expect((await api("PUT", `/changes/${staged.id}/cut-choices`, { fromVersion: staged.fromVersion, toVersion: staged.toVersion,
+    choices: [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }], applyWhenDone: true })).status).toBe(200);
+  await checkPassAudio(pass.id);
+  expect((await api("POST", `/tasks/${pass.id}/complete`, { state: "done" })).status).toBe(200);
+  expect(ctx.repos.changes.get(staged.id)!.state).toBe("approved");
+  expect(timelineDuration(head())).toBeCloseTo(13.5, 3);
+  expect(frames()).toEqual([6]);
 });
 
 it("puts away a save the video had moved on from once its run has saved the work again", async () => {

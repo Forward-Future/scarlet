@@ -1,5 +1,5 @@
 import { taskDialogueOperation, type Task } from "@scarlet/shared";
-import { isPublishedCall, makeStagedCutMapper, type Change, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { bySound, isPublishedCall, makeStagedCutMapper, preferStagedCutMapping, type Change, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { badRequest, conflict, HttpError } from "../../errors.js";
 import { logId } from "../../logText.js";
@@ -160,6 +160,16 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
     AND json_array_length(json, '$.cutReasons') > 0 AND id IN (${parts.ids})`, parts.args);
   if (!waiting.length) return;
   const place = makeStagedCutMapper(footageOf(base, base), footageOf(next, base), project.settings.fps);
+  // Read as heard, the sound a picture handed to a track of its own is on a track the base has too, so it isn't left
+  // out as a new one: a save that put a picture in time with its sound keeps every staged cut's footage.
+  let heard: ReturnType<typeof makeStagedCutMapper> | undefined;
+  const placeHeard = (range: TimeRange) => {
+    if (!heard) {
+      const was = bySound(base);
+      heard = makeStagedCutMapper(footageOf(was, was), footageOf(bySound(next), was), project.settings.fps);
+    }
+    return heard(range);
+  };
   for (const change of waiting) {
     const review = prepareCutReview(ctx, change).review;
     if (!review) continue;
@@ -171,7 +181,8 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
     for (const index of review.cuts.keys()) {
       const earlier = before(index);
       if (earlier.kind === "gone" || earlier.kind === "conflict") continue;
-      const moved = place(earlier.range);
+      const saved = place(earlier.range);
+      const moved = saved.kind === "exact" ? saved : preferStagedCutMapping(saved, placeHeard(earlier.range));
       // A few remaining frames give the editor nothing to judge, even for a cut the pass has yet to check.
       const least = Math.max(3 / project.settings.fps, (earlier.range.end - earlier.range.start) / 10);
       if (moved.kind !== "exact" && (moved.kind !== "shortened" || moved.range.end - moved.range.start < least)) {

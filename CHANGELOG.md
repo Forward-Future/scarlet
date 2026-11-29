@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- Scarlet can now fix lip sync while cuts are still waiting for your review, a lip-sync fix shows as one edit instead of a row for every clip, and Scarlet is told when a fix it made by hand left the picture shifted by different amounts in different places.
 - When Working is folded and an edit moves into it, Working stays folded and its count ticks up subtly instead of opening on its own.
 - The Needs review heading now shows only the count of edits that need review, without the total number of edits beside it.
 - The buttons on the review card above the timeline (Before/After, the transcript, Revise, Keep and the ×) now show their name and key the moment you point at them, instead of after a pause.

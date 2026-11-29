@@ -1905,6 +1905,25 @@ describe("lip_sync and timeline_picture_sync", () => {
       expect(body.ops.find(o => o.op === "addClip")!.clip).toMatchObject({ mediaId: "m1", sourceIn: 10, sourceOut: 20, timelineIn: 0, volume: 1 });
       expect(body.ops.find(o => o.op === "updateClip" && o.clipId === talk.id)!.patch).toMatchObject({ volume: 0, sourceIn: 10.65, sourceOut: 20.65, timelineIn: 0 });
       expect(textOf(await call(c, "timeline_picture_sync", { mediaId: "m2", soundLeads: 0.2 }))).toContain("only a video");
+      expect(textOf(result)).not.toContain("pictureFromSound");
+    } finally { await c.close(); }
+  });
+
+  it("says when a save moved pictures by hand to more than one distance from their sound", async () => {
+    // A follow-up moved the opening seven frames, then every clip six more: thirteen in the opening, where six was meant.
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    const opening = makeMediaClip("m1", 10.234, 20.234, 0, { volume: 0 }), rest = makeMediaClip("m1", 30, 40, 10, { volume: 0 });
+    tl.tracks[0]!.clips = [opening, rest];
+    tl.tracks.push({ id: "v1_dialogue", kind: "audio", name: "V1 dialogue", muted: false, hidden: false, clips: [makeMediaClip("m1", 10, 20, 0), makeMediaClip("m1", 30, 40, 10)] });
+    mock.state.timeline = tl;
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Matched your camera to your voice", reason: "Your voice was ahead of your mouth.", ops: [
+        { op: "updateClip", clipId: opening.id, patch: { sourceIn: 10.434, sourceOut: 20.434 } }, { op: "updateClip", clipId: rest.id, patch: { sourceIn: 30.2, sourceOut: 40.2 } }] })));
+      expect(saved.pictureFromSound).toEqual([{ mediaId: "m1", moved: [{ soundLeads: 0.434, clips: 1, from: 0, to: 10 }, { soundLeads: 0.2, clips: 1, from: 10, to: 20 }] }]);
+      expect(saved.pictureFromSoundNext).toContain("timeline_picture_sync sets that for every clip");
     } finally { await c.close(); }
   });
 });

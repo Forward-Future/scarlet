@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, timelineFromKeepRanges } from "./index.js";
+import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset } from "./index.js";
 
 const range = { start: 5, end: 10 };
 const original = () => timelineFromKeepRanges("project", "camera", [{ start: 0, end: 20 }], { audioMediaId: "mic" });
@@ -103,4 +103,26 @@ it("keeps a unique passage on a recording whose other frames were reused", () =>
   const before = applyOps(from, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 15, 18, 21) }]);
   const after = applyOps(before, [remove(1, 2)]);
   expect(mapStagedCut(before, after, range, 30)).toEqual({ kind: "exact", range: { start: 4, end: 9 } });
+});
+
+it("keeps a staged cut in place when the recording's picture is put in time with its sound", () => {
+  const camera: MediaAsset[] = [{ id: "camera", kind: "video", name: "Camera", path: "camera", duration: 60, hasAudio: true }];
+  // The camera plays its own sound in one clip and has handed it to a dialogue track in the next.
+  const from = emptyTimeline("project");
+  from.tracks[0]!.clips.push(makeMediaClip("camera", 0, 12, 0, { id: "a" }), makeMediaClip("camera", 20, 32, 12, { id: "b", volume: 0 }));
+  from.tracks.push({ id: "v1_dialogue", kind: "audio", name: "V1 dialogue", muted: false, hidden: false, clips: [makeMediaClip("camera", 20, 32, 12, { id: "b_audio" })] });
+  const head = applyOps(from, pictureSyncOps(from, camera, "camera", 4 / 30).ops);
+  const map = makeStagedCutMapper(from, head, 30);
+  expect(map(range)).toEqual({ kind: "exact", range });
+  expect(map({ start: 15, end: 18 })).toEqual({ kind: "exact", range: { start: 15, end: 18 } });
+  // The engine reads a save without the tracks it added: the sound handed over is then missing, and the cut isn't whole.
+  const kept = { ...head, tracks: head.tracks.filter(t => from.tracks.some(f => f.id === t.id)) };
+  expect(makeStagedCutMapper(from, kept, 30)({ start: 15, end: 18 })).toEqual({ kind: "exact", range: { start: 15, end: 18 } });
+  // Footage a later save takes out is still gone, and still found shortened, with the picture in time.
+  const cut = applyOps(head, [remove(6, 9)]);
+  expect(mapStagedCut(from, cut, range, 30)).toEqual({ kind: "shortened", range: { start: 5, end: 7 } });
+  expect(mapStagedCut(from, cut, { start: 6.5, end: 8 }, 30)).toEqual({ kind: "gone", at: 6 });
+  // Other footage in its place is a conflict, as before.
+  const replaced = applyOps(head, [{ op: "updateClip", clipId: "a", patch: { sourceIn: 40, sourceOut: 52 } }]);
+  expect(mapStagedCut(from, replaced, range, 30).kind).toBe("conflict");
 });
