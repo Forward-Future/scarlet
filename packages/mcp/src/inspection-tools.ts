@@ -89,9 +89,9 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const audioOption = createAudioOption(!!listen, defaultAudio);
 
   /** One frame of a source recording, or of `area` of it in percent, `width` pixels wide. */
-  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean) {
+  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string) {
     const res = await client.withResource("media", mediaId, async path => {
-      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}`);
+      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`);
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
       const response = await fetchImpl(url, { headers });

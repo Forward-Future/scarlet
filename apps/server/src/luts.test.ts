@@ -47,3 +47,17 @@ it("says what is wrong with a file FFmpeg couldn't apply, and keeps nothing", as
   expect(notLut.status).toBe(400);
   expect(existsSync(join(workspace.ctx.paths.media(project.id), "luts"))).toBe(false);
 });
+
+it("builds a look from plain settings, kept apart from LUTs that convert Log", async () => {
+  const look = await post({ name: "Warm soft", look: { warmth: 0.25, contrast: -0.2 } });
+  expect(look.status).toBe(201);
+  const { file } = await look.json() as { file: string };
+  expect(file).toMatch(/^looks\/Warm soft-[0-9a-f]{10}\.cube$/);
+  expect(readFileSync(join(workspace.ctx.paths.media(project.id), file), "utf8")).toContain('TITLE "Warm soft"');
+
+  const baked = await post({ name: "Sony warm", look: { warmth: 0.25 }, fromLog: { curve: "S-Log3" } });
+  expect((await baked.json() as { file: string }).file).toMatch(/^luts\/Sony warm-/);
+  const unknown = await post({ name: "Mystery", look: {}, fromLog: { curve: "Mystery Log" } });
+  expect(unknown.status).toBe(400);
+  expect((await post({ name: "Too much", look: { contrast: 4 } })).status).toBe(400);
+});

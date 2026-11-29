@@ -18,7 +18,13 @@ Good grading disappears: cuts between cameras feel like one room and one lens, s
 
 - A file that names its camera Log curve (the media list says "camera Log (S-Log3, …), converted") is already converted to normal colour everywhere: grade it like any other footage, and don't add a LUT to convert it again.
 - Footage that looks flat and grey, with no Log curve in the media list, was shot in Log by a camera that didn't say so. Ask the editor which camera and picture profile it was, unless the request or a skill already says, then put `fromLog` with that curve (and gamut, when it isn't the curve's usual one) first on each of its clips: for example `{ "type": "fromLog", "params": { "curve": "S-Log3", "gamut": "S-Gamut3.Cine" } }`.
-- A LUT that converts Log itself goes on a clip on its own; the clip is then left to it. A look LUT made for normal footage goes after `fromLog`. A LUT you build goes into the project with `asset_add`.
+- A LUT that converts Log itself goes on a clip on its own; the clip is then left to it. A look LUT from a file goes after `fromLog`. A LUT you write yourself goes into the project with `asset_add`.
+
+## A look the editor describes
+
+- When the editor asks for a look in their own words ("warmer and softer", "teal and orange", "faded film", "moody", "black and white"), make it with `lut_create`: turn their words into its settings, keep the moves small (0.1–0.3 is a gentle look), and leave out what they didn't ask for. Look at a representative frame with its `preview` and make it again until it reads as asked, then put its `effect` on every clip it is for in one `timeline_propose`.
+- Its looks are made for normal colour, so Log footage Scarlet recognises is converted before them; for Log footage it doesn't, ask which camera, then give `fromLog` to `lut_create` (or put `fromLog` first on the clips).
+- Matching cameras, fixing exposure or white balance on one shot stays with the `color` effects; a look is for the whole edit or a scene.
 
 ## Order of adjustments
 
@@ -32,4 +38,4 @@ Good grading disappears: cuts between cameras feel like one room and one lens, s
 - Apply the same grade to every clip from the same camera source across the edit so a shot never shifts color mid-scene, unless the lighting itself changed in that room.
 - After proposing the grade, inspect frames on either side of a camera cut (or before and after the look) to confirm skin tones, contrast, and brightness match.
 
-`media_frame`, `frame_contact_sheet`, and `timeline_propose` (`updateClip` with `color`, `whiteBalance`, `shadowsHighlights`, `exposure`, `colorBalance`, `fromLog`, or `lut` effects) cover what this needs.
+`media_frame`, `frame_contact_sheet`, and `timeline_propose` (`updateClip` with `color`, `whiteBalance`, `shadowsHighlights`, `exposure`, `colorBalance`, `fromLog`, or `lut` effects) and `lut_create` cover what this needs.

@@ -169,15 +169,23 @@ export function logConversionFromParams(params: Record<string, unknown>, file?: 
 }
 
 /**
+ * Whether a LUT is one of Scarlet's looks for ordinary colour (`lookLut.ts`, kept under `looks/`). A clip of Log
+ * footage carrying one is still converted from Log first.
+ */
+export function isLookLut(file: unknown): boolean {
+  return typeof file === "string" && /^looks[\\/]/.test(file.replace(/^\.[\\/]/, ""));
+}
+
+/**
  * What a clip of a file is converted with. A clip's own `fromLog` effect decides: switched off, the clip stays as shot;
  * on, it converts with its curve and gamut (for a camera the file doesn't name). Without one, a clip that carries its
- * own `lut` is left to that LUT, which is taken to convert from Log itself, as a camera maker's LUT does; any other
- * clip of a file that names a curve Scarlet knows is converted.
+ * own `lut` is left to that LUT, which is taken to convert from Log itself, as a camera maker's LUT does, unless it is
+ * one of Scarlet's looks (`isLookLut`); any other clip of a file that names a curve Scarlet knows is converted.
  */
 export function clipLogConversion(color: PictureColor | undefined, effects: readonly Effect[]): LogConversion | undefined {
   const own = effects.find(e => e.type === "fromLog");
   if (own) return own.enabled === false ? undefined : logConversionFromParams(own.params, logConversionOf(color));
-  if (effects.some(e => e.type === "lut" && e.enabled !== false)) return undefined;
+  if (effects.some(e => e.type === "lut" && e.enabled !== false && !isLookLut(e.params.file ?? e.params.path))) return undefined;
   return logConversionOf(color);
 }
 

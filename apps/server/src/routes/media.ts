@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionOf, lutProblem, resolveMediaFileAsync } from "@scarlet/render";
+import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -265,16 +265,35 @@ export function mediaRoutes(ctx: Ctx) {
     return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
   });
 
-  // A LUT the agent made or the editor attached, kept in the project's media folder for `lut` effects (`luts/`). It is
-  // checked first, as a file FFmpeg can't read would fail every picture of the clips it is on, and named by its
+  // A LUT the agent made or the editor attached, kept in the project's media folder for `lut` effects (`luts/`), or a
+  // look Scarlet builds from plain settings the model chose from the editor's words (`looks/`, `lookLut.ts`). A file is
+  // checked first, as one FFmpeg can't read would fail every picture of the clips it is on, and each is named by its
   // contents, so adding it again changes nothing. It isn't footage to place, so it isn't in the media list.
   r.post("/projects/:id/luts", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);
     const most = 64 * 1024 * 1024;
-    const body = await jsonBody(c, z.object({ name: z.string().min(1).max(255).optional(), text: z.string().optional(), attachmentId: z.string().optional() })
-      .refine(b => (b.text === undefined) !== (b.attachmentId === undefined), { message: "provide `text` or `attachmentId`" }), most + 65536);
+    const tint = z.object({ hue: z.number().finite(), amount: z.number().min(0).max(1) });
+    const look = z.object({
+      exposure: z.number().min(-2).max(2).optional(), contrast: z.number().min(-1).max(1).optional(), saturation: z.number().min(0).max(2).optional(),
+      warmth: z.number().min(-1).max(1).optional(), tint: z.number().min(-1).max(1).optional(), shadows: z.number().min(-1).max(1).optional(),
+      highlights: z.number().min(-1).max(1).optional(), fade: z.number().min(0).max(0.3).optional(), shadowTint: tint.optional(), highlightTint: tint.optional(),
+    }).strict();
+    const body = await jsonBody(c, z.object({ name: z.string().min(1).max(255).optional(), text: z.string().optional(), attachmentId: z.string().optional(),
+      look: look.optional(), fromLog: z.object({ curve: z.string(), gamut: z.string().optional() }).optional() })
+      .refine(b => [b.text, b.attachmentId, b.look].filter(v => v !== undefined).length === 1, { message: "provide `text`, `attachmentId` or `look`" })
+      .refine(b => !b.fromLog || b.look, { message: "`fromLog` goes with a `look`" }), most + 65536);
     let { name, text } = body;
+    let folder = "luts";
+    if (body.look) {
+      const fromLog = body.fromLog && logConversionFromParams(body.fromLog);
+      if (body.fromLog && !fromLog) throw badRequest("bad_lut", `Scarlet has no conversion for ${body.fromLog.curve}${body.fromLog.gamut ? ` in ${body.fromLog.gamut}` : ""}.`);
+      const title = (name ?? "Look").replace(/\.(cube|3dl)$/i, "");
+      name = `${title}.cube`;
+      text = lookLutText(body.look, title, fromLog);
+      // A look for ordinary colour goes on Log footage after its conversion; one with the conversion in it replaces it.
+      if (!fromLog) folder = "looks";
+    }
     if (body.attachmentId) {
       const found = await findAttachment(ctx, project.id, body.attachmentId);
       if (!found) throw notFound("attachment");
@@ -287,11 +306,11 @@ export function mediaRoutes(ctx: Ctx) {
     const problem = lutProblem(text!, extension);
     if (problem) throw badRequest("bad_lut", problem);
     const stem = basename(name, extname(name)).replace(/[^\w. -]+/g, "-").replace(/^[\s.-]+/, "").slice(0, 80) || "lut";
-    const file = `luts/${stem}-${createHash("sha256").update(text!).digest("hex").slice(0, 10)}${extension}`;
+    const file = `${folder}/${stem}-${createHash("sha256").update(text!).digest("hex").slice(0, 10)}${extension}`;
     ctx.paths.ensureProject(project.id);
     const target = join(ctx.paths.media(project.id), file);
     if (!existsSync(target)) {
-      await mkdir(join(ctx.paths.media(project.id), "luts"), { recursive: true });
+      await mkdir(join(ctx.paths.media(project.id), folder), { recursive: true });
       const part = `${target}.${randomUUID()}.part`;
       await writeFile(part, text!);
       await rename(part, target);
@@ -614,15 +633,19 @@ export function mediaRoutes(ctx: Ctx) {
     }))?.color;
     const hdr = color?.hdr;
     const log = still ? undefined : logConversionOf(color);
+    // A LUT of the project's drawn on the frame, to see a look before it goes on the clips. Its name says its contents.
+    const lutName = c.req.query("lut");
+    const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName) : undefined;
+    if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's, as lut_create or asset_add gave it.");
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, w, preview, area, !!grid, hdr,
-      ...log ? [log, LOG_CONVERSION_REVISION] : []]);
+      ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
     const frame = async (demand: AbortSignal) => {
       const signal = AbortSignal.any([demand, ctx.projectSignal(media.projectId)]);
       if (preview && !area && !grid && media.fps && media.width && media.height) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
         const picture = await previewPictures(ctx.paths.media(media.projectId), { signal })(media, t, t + 1 / media.fps, minimumHeight);
         if (picture) {
-          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log }); }
+          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log, lut }); }
           catch (error) {
             signal.throwIfAborted();
             frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);
@@ -633,14 +656,14 @@ export function mediaRoutes(ctx: Ctx) {
       const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, still });
+      return ctx.render.extractFrame(file, t, { width: w, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     const priority = framePriority(c.req.query("priority"));
     // The editor is looking at a source's pictures: background work yields meanwhile (editorFirst.ts), as for a cut's.
     if (priority === true) editorFirst.touch();
     // An HDR frame is tone-mapped on the CPU, as a Log one is converted, and a still has no video to hand to a Mac's media engine.
-    const cpuOnly = !!hdr || !!log || still;
+    const cpuOnly = !!hdr || !!log || !!lut || still;
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {

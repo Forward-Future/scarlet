@@ -93,6 +93,8 @@ export interface RenderAdapter {
     hdr?: "hlg" | "pq";
     /** The file's camera Log conversion: the frame is shown in ordinary colour. The fallback adapter leaves it as decoded. */
     log?: LogConversion;
+    /** A LUT file drawn on the frame after its colour is made ordinary. The fallback adapter leaves it out. */
+    lut?: string;
     /** True when the asset is known to be a still image regardless of filename extension. */
     still?: boolean;
     /** Only this area of the picture, as fractions of it, and labelled percent lines over it. */

@@ -7,7 +7,7 @@ import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, failureReason, 
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer } from "./hdr.js";
-import { logConversionFilters } from "./effects.js";
+import { escapeFilterPath, logConversionFilters } from "./effects.js";
 import type { LogConversion } from "./logConversion.js";
 import { drawtextFontArg } from "./fonts.js";
 
@@ -32,6 +32,8 @@ export interface FrameOptions {
   hdr?: HdrTransfer;
   /** The file's camera Log conversion (`logConversionOf`): the frame is shown in ordinary colour, as its clips are. */
   log?: LogConversion;
+  /** A LUT file (absolute path) drawn on the frame after that, to see a look on it. */
+  lut?: string;
   /** Hears why the frame came the slower way: the GPU could not decode it, or the movie's index could not be used. */
   onFallback?: (reason: string) => void;
   /** Only this area of the picture, as fractions of it: left, top, right, bottom. */
@@ -102,8 +104,9 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const width = Math.max(2, Math.round(opts.width ?? 320));
   // An area or a grid is drawn on the CPU, where the picture is in memory.
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
-  const gpu = opts.decoder === "cuda" && !opts.area && !opts.grid && !opts.hdr && !opts.log;
-  const toneMap = [...await toneMapFilters(opts.hdr, opts.ffmpegPath), ...logConversionFilters(opts.log)].map(f => "," + f).join("");
+  const gpu = opts.decoder === "cuda" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
+  const toneMap = [...await toneMapFilters(opts.hdr, opts.ffmpegPath), ...logConversionFilters(opts.log),
+    ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []].map(f => "," + f).join("");
   const area = opts.area ?? [0, 0, 1, 1];
   const crop = opts.area ? `crop=iw*${area[2] - area[0]}:ih*${area[3] - area[1]}:iw*${area[0]}:ih*${area[1]},` : "";
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;

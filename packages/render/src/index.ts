@@ -5,6 +5,7 @@ export * from "./probe.js";
 export * from "./hdr.js";
 export * from "./logConversion.js";
 export * from "./lutFile.js";
+export * from "./lookLut.js";
 export { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 export * from "./waveform.js";
 export * from "./frame.js";
