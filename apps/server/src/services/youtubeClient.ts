@@ -10,5 +10,5 @@
  * YouTube Data API v3 enabled). While the ID is empty this build has no app of its own: `SCARLET_YOUTUBE_CLIENT_ID`
  * or the editor's own Google app, saved in Settings, is used instead, and those two still come first when set.
  */
-export const DEFAULT_YOUTUBE_CLIENT_ID = "";
+export const DEFAULT_YOUTUBE_CLIENT_ID = "875651898644-gg3gf3hpuou1chbt3l95eujchiul2h3j.apps.googleusercontent.com";
 export const DEFAULT_YOUTUBE_CLIENT_SECRET = "";
