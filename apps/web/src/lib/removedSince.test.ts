@@ -47,6 +47,16 @@ describe("removedSince", () => {
   });
 });
 
+describe("removedSince with footage in another order", () => {
+  it("reads only what each join left out when a later take was moved to the front, not everything before it", () => {
+    // The first cut opened at 10 and skipped 160–170; a later save played the second opening (170–177) first.
+    const recording = timelineFromKeepRanges("prj", "med_a", [{ start: 0, end: 300 }]);
+    const now = timelineFromKeepRanges("prj", "med_a", [{ start: 170, end: 177 }, { start: 30, end: 160 }, { start: 180, end: 300 }]);
+    expect(removedSince(recording, now, 30).map(r => [r.removed.start, r.removed.end, r.at])).toEqual([
+      [0, 30, 0], [160, 170, 137]]);
+  });
+});
+
 describe("besides", () => {
   it("leaves out the passages already shown, and the slivers they leave", () => {
     const removals = [{ removed: { start: 10, end: 20 }, at: 10 }, { removed: { start: 30, end: 31 }, at: 20 }];

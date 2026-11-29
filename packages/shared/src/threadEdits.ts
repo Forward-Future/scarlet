@@ -2,7 +2,7 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { appliedReviewChange, cutKindRow, intervalCandidates, removedJoins, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, touchedMarkerIds, type ClipMutations, type EditKind, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
@@ -380,7 +380,13 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     // A save of the whole video has no steps to read. What it took out and put back is read from the versions either side.
     const saved = (named || unnamed) && !rippled && !built && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
     const sides = saved?.before && saved.after ? { before: saved.before, after: saved.after } : undefined;
-    const lost = sides && removedJoins(sides.before, sides.after, fps);
+    // A take swapped for another took nothing out to join: the new take is where the old one was. A sliver read at its
+    // edge is the swap. Matt's “Used your Claude opening” put his second opening in place of the first, and read as a
+    // cut of “deal.” that opened on the whole recording with 19 minutes shaded and played 3 s (2026-11-29).
+    const swaps = sides ? replacedStretches(sides.before, sides.after, fps) : [];
+    const inSwap = (at: number, removed: TimeRange) => swaps.some(s => at >= s.after.start - NAMED_SLACK && at <= s.after.end + NAMED_SLACK &&
+      removed.start >= s.before.start - NAMED_SLACK && removed.end <= s.before.end + NAMED_SLACK);
+    const lost = sides && removedJoins(sides.before, sides.after, fps).filter(join => !inSwap(join.at, join.removed));
     // A save made of steps is read so only when they took footage out and left the video shorter: its edits are
     // otherwise read from the steps. Steps that slide a picture a few frames to sit with its sound took nothing out.
     const shorter = sides && timelineDuration(sides.after) < timelineDuration(sides.before) - 0.5 / fps;
@@ -420,8 +426,12 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     const placedClipsBySpot = !rippleJoins && change.ops?.length ? editPlacedClips(change, ranges, clocks, joinsForClassify) : undefined;
     const fromSteps = classified.kinds;
     // What a built change's steps say is that footage was placed. An edit named on a join where footage was left out is a cut.
-    const kinds = built && taken ? fromSteps.map((kind, spot) => taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
-      cut.range.start <= ranges[spot]!.end + NAMED_SLACK) ? "cut" : kind) : fromSteps;
+    // An edit named over a swapped take is that swap: it took nothing out to join, and Before plays the take it replaced.
+    const swapped = (range: TimeRange) => found && swaps.some(s => range.end > range.start
+      ? Math.min(range.end, s.after.end) - Math.max(range.start, s.after.start) > NAMED_SLACK
+      : range.start > s.after.start + NAMED_SLACK && range.start < s.after.end - NAMED_SLACK);
+    const kinds = (built && taken ? fromSteps.map((kind, spot) => taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
+      cut.range.start <= ranges[spot]!.end + NAMED_SLACK) ? "cut" : kind) : fromSteps).map((kind, spot) => swapped(ranges[spot]!) ? "other" : kind);
     const joins = named && cuts ? rangedJoins(ranges, kinds, cuts) : undefined;
     // A spot read as a cut took footage out there, whatever markers it also left.
     const marked = named ? classified.markers.map((marker, spot) => marker && kinds[spot] === "other") : [];

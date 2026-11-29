@@ -12,6 +12,7 @@ import {
   emptyTimeline,
   makeTimeMap,
   removedJoins,
+  replacedStretches,
   makeMediaClip,
   makeTrack,
   crossfadeJoins,
@@ -140,6 +141,24 @@ describe("removedJoins", () => {
     expect(removedJoins(refined, cut)).toEqual([{ at: 10, removed: { start: 10, end: 10.5 } }]);
     // The join itself stayed, half a second shorter.
     expect(removedJoins(cut, refined)).toEqual([]);
+  });
+});
+
+describe("replacedStretches", () => {
+  it("finds a take put in place of another, with the stretch it replaced, and not footage put back or trimmed", () => {
+    const first = timelineFromKeepRanges("p", "m", [{ start: 10, end: 18 }, { start: 30, end: 100 }]);
+    const swapped = timelineFromKeepRanges("p", "m", [{ start: 200, end: 207 }, { start: 30, end: 100 }]);
+    expect(replacedStretches(first, swapped)).toEqual([{ after: { start: 0, end: 7 }, before: { start: 0, end: 8 } }]);
+    // Between two kept passages too.
+    const middle = timelineFromKeepRanges("p", "m", [{ start: 10, end: 18 }, { start: 200, end: 203 }, { start: 30, end: 100 }]);
+    const tl = timelineFromKeepRanges("p", "m", [{ start: 10, end: 18 }, { start: 20, end: 24 }, { start: 30, end: 100 }]);
+    expect(replacedStretches(tl, middle)).toEqual([{ after: { start: 8, end: 11 }, before: { start: 8, end: 12 } }]);
+    // Put back where the earlier version joined its neighbours, or a join rolled, replaced nothing.
+    const cut = timelineFromKeepRanges("p", "m", [{ start: 0, end: 10 }, { start: 12, end: 100 }]);
+    expect(replacedStretches(cut, timelineFromKeepRanges("p", "m", [{ start: 0, end: 10.5 }, { start: 12, end: 100 }]))).toEqual([]);
+    expect(replacedStretches(cut, timelineFromKeepRanges("p", "m", [{ start: 0, end: 10.5 }, { start: 11.5, end: 100 }]))).toEqual([]);
+    expect(replacedStretches(cut, timelineFromKeepRanges("p", "m", [{ start: 0, end: 100 }]))).toEqual([]);
+    expect(replacedStretches(cut, cut)).toEqual([]);
   });
 });
 

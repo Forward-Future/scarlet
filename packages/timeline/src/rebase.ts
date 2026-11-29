@@ -13,7 +13,7 @@
  *    (parallel threads), and refuse when the edits overlap,
  *  - apply only some spots of a batch ("keep 5 of these 6 cuts").
  */
-export { makeTimeMap, removedJoins, sameContent, type TimeMap } from "./timeMap.js";
+export { makeTimeMap, removedJoins, replacedStretches, sameContent, type TimeMap } from "./timeMap.js";
 export { changedSpots, indexClipsAt, rangesOverlapWithin, type ChangedSpot } from "./changedSpots.js";
 export { RebaseConflict, rebaseOp, replayOps } from "./replayOps.js";
 export { assignSpots, canApproveSpots, independentClipSpots, independentCutSpots, planApply, type ApplyPlan } from "./spotAssign.js";

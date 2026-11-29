@@ -39,7 +39,8 @@ export class TimelinePlanningError extends RangeError {}
 const durationLimit = "A Scarlet timeline can be up to 24 hours long.";
 const planLimit = "This timeline needs too many playback sections. Split it into shorter timelines.";
 const hasFootage = (track: Track) => track.clips.some(c => c.kind === "media" && c.enabled !== false);
-function mainFootage(timeline: Timeline) {
+/** The main picture: the first video track with footage, else the first audio track. */
+export function mainFootage(timeline: Timeline): Track | undefined {
   return timeline.tracks.find(t => t.kind === "video" && hasFootage(t)) ?? timeline.tracks.find(t => t.kind === "audio" && hasFootage(t));
 }
 

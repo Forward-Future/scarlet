@@ -213,6 +213,21 @@ describe("reviewing one thread on the working interview timeline", () => {
     expect(flagged).toHaveLength(1);
   });
 
+  it("reads a save that swapped the opening for a later take as that edit, with nothing at its edges read as a cut", () => {
+    // The first cut opened on the first take (10–18) and left the second (1134–1141) out. A save of the whole video put
+    // the second take first. The screen laid over the opening moved with it, so the old opening's end reads half a
+    // second off its join: on Matt's video that sliver made the swap a cut of “deal.” (2026-11-29).
+    const screen = (at: number) => ({ ...makeTrack("video", "Screen", "v_screen"), clips: [makeMediaClip("screen", 500, 504.5, at, { id: "shot" })] });
+    const first = timelineFromKeepRanges("project", "interview", [{ start: 10, end: 18 }, { start: 30, end: 1100 }, { start: 1144, end: 3468 }]);
+    const swapped = timelineFromKeepRanges("project", "interview", [{ start: 1134, end: 1141 }, { start: 30, end: 1100 }, { start: 1144, end: 3468 }]);
+    const versions: Record<string, typeof first> = { v1: { ...first, version: "v1", tracks: [...first.tracks, screen(3)] },
+      v2: { ...swapped, version: "v2", tracks: [...swapped.tracks, screen(2.5)] } };
+    const swap = { ...change, id: "swap", fromVersion: "v1", toVersion: "v2", timelineEdits: [{ label: "Used your second opening",
+      range: { start: 0, end: 7 }, check: "There are two finished openings." }] };
+    const edits = threadTimeline(thread([swap]), versions.v2!, links, v => versions[v], 30);
+    expect(edits.map(e => [e.label, e.kind, e.range, e.at, e.beforeCut])).toEqual([["Used your second opening", "other", { start: 0, end: 7 }, undefined, undefined]]);
+  });
+
   it("reads a later save made of steps that rolled a cut's join as that cut, on one track or on all", () => {
     // A pass cut a false start, then listened back and saved again with steps that rolled the join 0.3 s on: its row
     // “Extend end of ‘subscription.’” showed beside the cut, which stayed flagged and played its old clipped join (2026-11-20).
