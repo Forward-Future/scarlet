@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::catalog::describe_agents;
 use super::task_runner::{drain_events, log_completion, outcome, stalled_reason, timed_out_reason, Outcome};
-use super::types::{CompleteTaskRequest, RunResult, RunnerEvent};
+use super::types::{CompleteTaskRequest, QuotaBucket, RunResult, RunnerEvent, SubscriptionQuota};
 use super::workspace::{claude_config_dir, claude_project_dir, real_path, remove_claude_sessions, remove_control_files};
 use super::*;
 use super::manager::{remember_host_id, run_limits, runs_on, DEFAULT_STALL_MINUTES};
@@ -27,6 +27,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         detecting: Mutex::new(()),
         quota_refreshing: Mutex::new(()),
         last_quota_at: StdMutex::new(None),
+        live_quota: StdMutex::default(),
         running: StdMutex::new(HashMap::new()),
         host_id: StdMutex::new(Some("host_1".into())),
         connected: AtomicBool::new(false),
@@ -903,6 +904,217 @@ async fn keeps_asking_for_a_missing_model_list_until_it_is_read_or_the_host_stop
     rt.cancel.cancel();
     run(&NEVER).await.expect("the loop outlived the host");
     assert_eq!(tries(), 4);
+}
+
+/// What a launch finds: Claude Code and Codex in `dir`, signed in with their plans, and the engine as a script
+/// whose `model-catalog` gives each its list in `<script>.<assistant>.json`. A list waits while `<script>.hold` is
+/// there, and then for the seconds in `<script>.delay`; each one given is noted in `<script>.asked`. Anything else
+/// the engine is asked (the plans' limits) it can't answer. Gives the environment to look in and the script.
+#[cfg(unix)]
+fn launch_clis(rt: &mut Arc<HostRuntime>, dir: &Path) -> (HashMap<String, String>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    for id in ["claude", "codex"] {
+        put(id, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else /bin/cat \"$0.status\"; fi\n");
+        std::fs::set_permissions(dir.join(id), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The newest published version is the one installed, so no registry is asked.
+        update::remember_latest(id, Some("1.2.3"));
+    }
+    put("claude.status", r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+    put("codex.status", "Logged in using ChatGPT");
+    let script = dir.join("engine.sh");
+    put("engine.sh", "[ \"$1\" = model-catalog ] || exit 1\nwhile [ -e \"$0.hold\" ]; do /bin/sleep 0.02; done\n\
+        [ -e \"$0.delay\" ] && /bin/sleep \"$(/bin/cat \"$0.delay\")\"\necho \"$2\" >> \"$0.asked\"\nexec /bin/cat \"$0.$2.json\"\n");
+    for id in ["claude", "codex"] {
+        put(&format!("engine.sh.{id}.json"), r#"{"models":["example"],"model":"example","modelLabels":{"example":"Example"},"modelOptions":{"example":{"efforts":[],"speeds":[]}}}"#);
+    }
+    let rt = Arc::get_mut(rt).unwrap();
+    rt.mcp = McpLauncher { program: "/bin/sh".into(), prefix_args: vec![script.to_string_lossy().into_owned()] };
+    *rt.host_id.lock().unwrap() = None;
+    (HashMap::from([("PATH".to_string(), dir.to_string_lossy().into_owned())]), script)
+}
+
+/// A claim that offers both of `launch_clis`' assistants (and whatever model server the machine running the test has).
+fn offers_both(claim: &Value) -> bool {
+    let offered = claim["agents"].as_array().cloned().unwrap_or_default();
+    offered.contains(&json!("claude")) && offered.contains(&json!("codex"))
+}
+
+/// An engine for a launch: it registers the host as host_2 and has no task for it. `on_register` runs before it
+/// answers the registration.
+async fn launch_engine(on_register: impl Fn() + Send + Sync + 'static) -> api::fake::Engine {
+    api::fake::engine(move |route, _| match route {
+        "POST /api/hosts/register" => {
+            on_register();
+            (200, r#"{"host":{"id":"host_2","name":"test (desktop)"}}"#.into())
+        }
+        r if r.contains("/claim?") => (200, r#"{"task":null}"#.into()),
+        _ => (200, r#"{"cancelled":[]}"#.into()),
+    }).await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registers_before_the_model_lists_are_read_and_takes_work_once_they_are() {
+    let engine = launch_engine(|| {}).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, sent) = runtime(&engine.url, dir.path());
+    let (env, script) = launch_clis(&mut rt, dir.path());
+    let beside = |name: &str| PathBuf::from(format!("{}.{name}", script.display()));
+    std::fs::write(beside("hold"), "").unwrap();
+    let running = tokio::spawn(rt.clone().run_with(env));
+
+    // The CLIs have answered and their lists are still being read: the host is registered, and offers nothing yet.
+    until("the host to register", || rt.host_id.lock().unwrap().as_deref() == Some("host_2")).await;
+    assert_eq!(engine.bodies("POST /api/hosts/register")[0]["agents"], json!([]));
+    let status = rt.full_status().await;
+    assert!(status.connected && status.agents.is_empty(), "{status:?}");
+    // Nothing is claimed for an assistant whose models can't be checked, and the engine isn't sent a list without them.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let claims = || engine.seen.lock().unwrap().iter().filter(|(r, _)| r.contains("/claim?")).count();
+    let heartbeats = || engine.bodies("POST /api/hosts/host_2/heartbeat");
+    assert_eq!((claims(), heartbeats().len()), (0, 0));
+    assert!(sent.lock().unwrap().iter().all(|(_, s)| s["agents"] == json!([])), "the window was shown assistants without their models");
+
+    // The lists come in: one heartbeat takes them to the engine, the window is told, and work is taken.
+    std::fs::remove_file(beside("hold")).unwrap();
+    until("the model lists to reach the engine", || !heartbeats().is_empty()).await;
+    let beat = &heartbeats()[0]["agents"];
+    assert_eq!((&beat[0]["id"], &beat[0]["models"], &beat[1]["id"], &beat[1]["models"]), (&json!("claude"), &json!(["example"]), &json!("codex"), &json!(["example"])));
+    until("a claim for both assistants", || engine.bodies("POST /api/hosts/host_2/claim?wait=25").iter().any(offers_both)).await;
+    let (event, status) = sent.lock().unwrap().iter().rev().find(|(_, s)| s["agents"] != json!([])).cloned().unwrap();
+    assert_eq!((event.as_str(), &status["agents"][1]["models"]), ("host://status", &json!(["example"])));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(heartbeats().len(), 1, "the model lists were sent more than once");
+    rt.cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(10), running).await.expect("the host did not stop").unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_lists_read_while_the_registration_is_on_its_way_follow_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("engine.sh");
+    let (hold, asked) = (PathBuf::from(format!("{}.hold", script.display())), PathBuf::from(format!("{}.asked", script.display())));
+    // The engine lets the lists be read while it registers the host, and answers only once both are in.
+    let engine = launch_engine(move || {
+        let _ = std::fs::remove_file(&hold);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::fs::read_to_string(&asked).unwrap_or_default().lines().count() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }).await;
+    let (mut rt, _) = runtime(&engine.url, dir.path());
+    let (env, _) = launch_clis(&mut rt, dir.path());
+    std::fs::write(format!("{}.hold", script.display()), "").unwrap();
+    let running = tokio::spawn(rt.clone().run_with(env));
+    let heartbeats = || engine.bodies("POST /api/hosts/host_2/heartbeat");
+    until("the model lists to reach the engine", || !heartbeats().is_empty()).await;
+    assert_eq!(engine.bodies("POST /api/hosts/register")[0]["agents"], json!([]));
+    assert_eq!(heartbeats()[0]["agents"][0]["models"], json!(["example"]));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(heartbeats().len(), 1);
+    rt.cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(10), running).await.expect("the host did not stop").unwrap();
+}
+
+/// How long a launch takes to register and to take work with model lists that take 1.5 s to read, the way the host
+/// launched before (every list read, then the registration) and as it does now. `cargo test launch_timings --
+/// --ignored --nocapture` prints them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn launch_timings() {
+    const RUNS: usize = 5;
+    let mut before = Vec::new();
+    let mut now = Vec::new();
+    for _ in 0..RUNS {
+        // Before: detect everything, then register.
+        let engine = launch_engine(|| {}).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = runtime(&engine.url, dir.path());
+        let (env, script) = launch_clis(&mut rt, dir.path());
+        std::fs::write(format!("{}.delay", script.display()), "1.5").unwrap();
+        let started = std::time::Instant::now();
+        let _ = rt.detect_agents(&env).await;
+        rt.register().await.unwrap();
+        before.push(started.elapsed());
+
+        // Now: register once the CLIs have answered; the lists follow.
+        let engine = launch_engine(|| {}).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _) = runtime(&engine.url, dir.path());
+        let (env, script) = launch_clis(&mut rt, dir.path());
+        std::fs::write(format!("{}.delay", script.display()), "1.5").unwrap();
+        let started = std::time::Instant::now();
+        let running = tokio::spawn(rt.clone().run_with(env));
+        until("the host to register", || rt.host_id.lock().unwrap().is_some()).await;
+        let registered = started.elapsed();
+        until("a claim for both assistants", || engine.bodies("POST /api/hosts/host_2/claim?wait=25").iter().any(offers_both)).await;
+        now.push((registered, started.elapsed()));
+        rt.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), running).await;
+    }
+    let ms = |d: &Duration| d.as_millis();
+    println!("before: registered (and could claim) after {:?} ms", before.iter().map(ms).collect::<Vec<_>>());
+    println!("now:    registered after {:?} ms", now.iter().map(|(r, _)| ms(r)).collect::<Vec<_>>());
+    println!("now:    first claim with both assistants after {:?} ms", now.iter().map(|(_, c)| ms(c)).collect::<Vec<_>>());
+}
+
+fn codex_quota(remaining: f64, fetched_at: &str) -> SubscriptionQuota {
+    SubscriptionQuota {
+        plan: Some("Plus".into()),
+        buckets: vec![QuotaBucket { id: "5h".into(), label: "5 hours".into(), window: None, remaining_percent: remaining, resets_at: None }],
+        unlimited: None,
+        fetched_at: fetched_at.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_limits_read_again_tell_nobody_and_changes_reach_the_engine_at_most_every_few_seconds() {
+    const EVERY: Duration = Duration::from_millis(400);
+    let times = Arc::new(StdMutex::new(Vec::<std::time::Instant>::new()));
+    let record = times.clone();
+    let engine = api::fake::engine(move |route, _| {
+        if route == "POST /api/hosts/host_1/heartbeat" {
+            record.lock().unwrap().push(std::time::Instant::now());
+        }
+        (200, r#"{"cancelled":[]}"#.into())
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sent) = runtime(&engine.url, dir.path());
+    *rt.agents.write().await = vec![AgentAvailability {
+        id: "codex".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), plan: Some("Plus".into()),
+        quota: Some(codex_quota(80.0, "2026-11-29T10:00:00.000Z")), ..Default::default()
+    }];
+    let heartbeats = || engine.bodies("POST /api/hosts/host_1/heartbeat");
+    let quota = |rt: &HostRuntime| rt.agents.try_read().unwrap()[0].quota.clone().unwrap();
+
+    // The same limits, read a moment later: kept, with the time they were read, and nobody is told.
+    rt.take_live_quota("codex", codex_quota(80.0, "2026-11-29T10:00:05.000Z"), EVERY).await;
+    assert_eq!(quota(&rt).fetched_at, "2026-11-29T10:00:05.000Z");
+    assert_eq!((heartbeats().len(), sent.lock().unwrap().len()), (0, 0));
+
+    // A change goes to the engine and the window at once.
+    rt.take_live_quota("codex", codex_quota(70.0, "2026-11-29T10:00:10.000Z"), EVERY).await;
+    assert_eq!(heartbeats().len(), 1);
+    assert_eq!(heartbeats()[0]["agents"][0]["quota"]["buckets"][0]["remainingPercent"], json!(70.0));
+    assert_eq!(sent.lock().unwrap().last().unwrap().0, "host://status");
+
+    // Two more soon after: one word, once the few seconds are up, with the latest.
+    let later = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.take_live_quota("codex", codex_quota(60.0, "2026-11-29T10:00:11.000Z"), EVERY).await }
+    });
+    until("the second change to be kept", || quota(&rt).buckets[0].remaining_percent == 60.0).await;
+    rt.take_live_quota("codex", codex_quota(50.0, "2026-11-29T10:00:12.000Z"), EVERY).await;
+    assert_eq!(heartbeats().len(), 1, "a change reached the engine less than the few seconds after the last");
+    later.await.unwrap();
+    assert_eq!(heartbeats().len(), 2);
+    assert_eq!(heartbeats()[1]["agents"][0]["quota"]["buckets"][0]["remainingPercent"], json!(50.0));
+    let times = times.lock().unwrap();
+    assert!(times[1].duration_since(times[0]) >= Duration::from_millis(350), "{:?}", times[1].duration_since(times[0]));
 }
 
 #[test]
