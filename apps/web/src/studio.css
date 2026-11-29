@@ -325,6 +325,19 @@
 .skill-list { overflow: hidden; }
 .skill-row, .media-row { display: flex; align-items: center; gap: 12px; padding: 14px; }
 .skill-row:hover { background: #ffffff04; }
+.skill-star {
+  flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 6px; color: var(--color-dim); opacity: 0; cursor: pointer;
+}
+.skill-row:is(:hover, :focus-within) .skill-star,
+.skill-editor-star,
+.skill-star:focus-visible,
+.skill-star.is-favorite { opacity: 1; }
+.skill-star:hover:not(:disabled) { background: var(--color-raised); color: var(--color-fg); }
+.skill-star.is-favorite,
+.skill-star.is-favorite:hover:not(:disabled) { color: var(--color-warn); }
+.skill-star:disabled { opacity: .4; cursor: default; }
+@media (hover: none) { .skill-star { opacity: .55; } }
 .skill-date { flex: none; width: 62px; text-align: right; font-size: 11.5px; color: var(--color-dim); }
 /* A row is the file at the left, its name and under it its length, and its jobs at the right: reading the file, then
    its cache, then its transcript. A job is one line: a word or two, a bar and a percent while it runs, a gray tick and
@@ -2231,7 +2244,7 @@
 @media (max-width: 540px) {
   .media-row { gap: 7px 10px; }
   .media-jobs { flex-basis: 100%; }
-  .skill-row { display: grid; grid-template-columns: auto minmax(0,1fr); padding: 12px; gap: 7px 12px; }
+  .skill-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; padding: 12px; gap: 7px 12px; }
   .skill-date { display: none; }
   .skill-row a > .truncate { overflow: visible; white-space: normal; }
   .skill-search input { width: 100%; }

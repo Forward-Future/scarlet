@@ -159,3 +159,45 @@ it("shows a change to a skill at once and puts it back if the engine refuses", a
   await useSkillsStore.getState().update("skl_new-one", { description: "x" });
   expect(names()).toEqual(["captions", "new-one"]);
 });
+
+it("lists favorited skills first in enabledSkills without marking built-in command aliases", async () => {
+  const dialogue = guide("dialogue-pass", { favorite: true });
+  const punch = skill("punch-in", { favorite: true });
+  const captions = skill("add-captions");
+  const listed = enabledSkills([captions, punch, dialogue]);
+  expect(listed.map(s => [s.name, !!s.favorite, !!s.alias])).toEqual([
+    ["dialogue-pass", true, false],
+    ["punch-in", true, false],
+    ["add-captions", false, false],
+    ["tighten-pauses-here", false, true],
+  ]);
+
+  // A user's own skill named tighten-pauses-here is not a virtual alias and can be favorited.
+  const customPauses = skill("tighten-pauses-here", { favorite: true });
+  expect(enabledSkills([captions, customPauses]).map(s => [s.name, !!s.favorite, !!s.alias])).toEqual([
+    ["tighten-pauses-here", true, false],
+    ["add-captions", false, false],
+  ]);
+});
+
+it("toggles favorite optimistically and reverts when the engine refuses", async () => {
+  const punch = skill("punch-in");
+  useSkillsStore.setState({ skills: [punch] });
+  let refuse!: (error: Error) => void;
+  const send = vi.spyOn(api, "updateSkill").mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  const pending = useSkillsStore.getState().update(punch.id, { favorite: true });
+  expect(useSkillsStore.getState().skills[0]?.favorite).toBe(true);
+  refuse(new Error("read-only"));
+  await expect(pending).rejects.toThrow("read-only");
+  expect(useSkillsStore.getState().skills[0]?.favorite).toBeUndefined();
+
+  send.mockResolvedValueOnce({ skill: { ...punch, favorite: true } });
+  await useSkillsStore.getState().update(punch.id, { favorite: true });
+  expect(useSkillsStore.getState().skills[0]?.favorite).toBe(true);
+
+  send.mockResolvedValueOnce({ skill: punch });
+  const clearing = useSkillsStore.getState().update(punch.id, { favorite: false });
+  expect(useSkillsStore.getState().skills[0]?.favorite).toBeUndefined();
+  await clearing;
+  expect(useSkillsStore.getState().skills[0]?.favorite).toBeUndefined();
+});

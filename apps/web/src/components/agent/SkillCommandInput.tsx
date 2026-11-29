@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import type { Skill, StyleGuideRecord } from "@scarlet/shared";
+import type { StyleGuideRecord } from "@scarlet/shared";
 import type { MessageTimestamp } from "../../lib/messageTimestamps";
+import { errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
-import { skillCommands, useSkillsStore } from "../../stores/skills";
+import { skillCommands, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { styleGuideCommands, useStyleGuidesStore } from "../../stores/styleGuides";
 import { Icon } from "../ui/primitives";
 import { useTokenList } from "./useTokenList";
@@ -11,7 +12,7 @@ import { useTokenList } from "./useTokenList";
 interface Props {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
-  skills: Skill[];
+  skills: SkillCommand[];
   id: string;
   placeholder: string;
   timestamps?: MessageTimestamp[];
@@ -37,6 +38,8 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   const activeRow = useRef<HTMLButtonElement>(null);
   const status = useSkillsStore(s => s.status);
   const load = useSkillsStore(s => s.load);
+  const updateSkill = useSkillsStore(s => s.update);
+  const [favError, setFavError] = useState("");
   const styleGuides = useStyleGuidesStore(s => s.styleGuides);
   const styleStatus = useStyleGuidesStore(s => s.status);
   const loadStyleGuides = useStyleGuidesStore(s => s.load);
@@ -49,8 +52,14 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   const query = token && caret !== null ? value.slice(token.start + 1, caret).toLowerCase() : "";
 
   const skillMatches = open && mode === "skill"
-    ? skills.filter(s => s.name.includes(query) || s.description.toLowerCase().includes(query))
-      .sort((a, b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)))
+    ? skills
+      .filter(s => s.name.includes(query) || s.description.toLowerCase().includes(query))
+      .sort((a, b) =>
+        Number(!!query && b.name === query) - Number(!!query && a.name === query) ||
+        Number(!!b.favorite) - Number(!!a.favorite) ||
+        Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) ||
+        a.name.localeCompare(b.name)
+      )
     : [];
   const styleMatches = open && mode === "style"
     ? styleGuides.filter(g => g.name.includes(query) || g.description.toLowerCase().includes(query))
@@ -58,7 +67,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
     : [];
   const matchCount = mode === "style" ? styleMatches.length : skillMatches.length;
   const activeIndex = list.activeIndex(matchCount);
-  const activeSkill: Skill | undefined = mode === "skill" ? skillMatches[activeIndex] : undefined;
+  const activeSkill: SkillCommand | undefined = mode === "skill" ? skillMatches[activeIndex] : undefined;
   const activeStyle: StyleGuideRecord | undefined = mode === "style" ? styleMatches[activeIndex] : undefined;
   const activeName = activeStyle?.name ?? activeSkill?.name;
   // When no style guides exist yet and the editor types bare "@", pre-highlight "+ Create a style guide"
@@ -74,10 +83,17 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
     if (mode === "style" && styleStatus === "idle") void loadStyleGuides();
   }, [mode, status, load, styleStatus, loadStyleGuides]);
   useEffect(() => {
+    if (!open || mode !== "skill") setFavError("");
+  }, [open, mode]);
+  useEffect(() => {
     activeRow.current?.scrollIntoView?.({ block: "nearest" });
   }, [activeId]);
 
-  const chooseSkill = (row: Skill) => list.replaceToken(token, "/" + row.name);
+  const chooseSkill = (row: SkillCommand) => list.replaceToken(token, "/" + row.name);
+  const toggleFavorite = (skill: SkillCommand) => {
+    setFavError("");
+    void updateSkill(skill.id, { favorite: !skill.favorite }).catch(err => setFavError(`${skill.name}: ${errorMessage(err)}`));
+  };
   const chooseStyle = (row: StyleGuideRecord) => list.replaceToken(token, "@" + row.name);
 
   function createAction() {
@@ -164,17 +180,37 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         </button>
       </div>
       <div className="composer-skill-list">
-        {skillMatches.map(skill => <button key={skill.name} type="button" role="option" tabIndex={-1}
-          id={`${listId}-skill-${skill.name}`} aria-selected={skill === activeSkill} ref={skill === activeSkill ? activeRow : undefined}
-          onMouseDown={e => e.preventDefault()} onClick={() => chooseSkill(skill)}>
-          <span className="font-mono text-[12px]">/{skill.name}</span>
-          {skill.description && <span className="block truncate text-muted text-[12px]" title={skill.description}>{skill.description}</span>}
-        </button>)}
+        {skillMatches.map((skill, i) => {
+          const prev = skillMatches[i - 1];
+          const divider = !!prev?.favorite && !skill.favorite;
+          return <Fragment key={skill.name}>
+            {divider && <div className="composer-skill-divider" role="separator" />}
+            <div className={`composer-skill-row${skill === activeSkill ? " is-active" : ""}`}>
+              <button type="button" role="option" tabIndex={-1}
+                id={`${listId}-skill-${skill.name}`} aria-selected={skill === activeSkill} ref={skill === activeSkill ? activeRow : undefined}
+                className="composer-skill-pick"
+                onMouseDown={e => e.preventDefault()} onClick={() => chooseSkill(skill)}>
+                <span className="font-mono text-[12px]">/{skill.name}</span>
+                {skill.description && <span className="block truncate text-muted text-[12px]" title={skill.description}>{skill.description}</span>}
+              </button>
+              {!skill.alias && <button type="button" tabIndex={-1}
+                className={`composer-skill-star${skill.favorite ? " is-favorite" : ""}`}
+                aria-label={skill.favorite ? `Unfavorite ${skill.name}` : `Favorite ${skill.name}`}
+                aria-pressed={!!skill.favorite}
+                title={skill.favorite ? "Remove from favorites" : "Favorite skill"}
+                onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+                onClick={e => { e.stopPropagation(); toggleFavorite(skill); }}>
+                <Icon name={skill.favorite ? "star-filled" : "star"} size={13} />
+              </button>}
+            </div>
+          </Fragment>;
+        })}
       </div>
       {!skillMatches.length && <div role="status" className="px-2 py-1 text-muted text-[12px]">
         {status === "error" ? <>Couldn’t load skills. <button type="button" className="underline" onMouseDown={e => e.preventDefault()} onClick={() => void load()} title="Press Enter to retry">Retry</button></>
           : status !== "ready" ? "Loading skills…" : query ? "No matching skills." : "No enabled skills in this project."}
       </div>}
+      {favError && <div role="alert" className="px-2 py-1 text-bad text-[12px]">{favError}</div>}
       <div className="composer-skill-footer">
         <button type="button" role="option" tabIndex={-1} id={`${listId}-create-action`} aria-selected={index === "create"}
           onMouseDown={e => e.preventDefault()} onClick={createAction}>

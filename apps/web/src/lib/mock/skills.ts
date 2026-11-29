@@ -7,7 +7,7 @@ import { isFinished, notFound, now, sleep } from "./util";
 
 export function createSkill(store: MockStore, body: UpsertSkillRequest) {
   if (store.db.skills.some(s => s.name === body.name)) throw new ScarletApiError(409, "skill_exists", "A skill with that name already exists");
-  const skill: Skill = { id: newId("skl"), name: body.name, description: body.description ?? "", content: body.content, scope: "team", ownerId: null, projectId: null, agents: [], enabled: body.enabled ?? true, version: 1, createdAt: now(), updatedAt: now() };
+  const skill: Skill = { id: newId("skl"), name: body.name, description: body.description ?? "", content: body.content, scope: "team", ownerId: null, projectId: null, agents: [], enabled: body.enabled ?? true, ...(body.favorite ? { favorite: true } : {}), version: 1, createdAt: now(), updatedAt: now() };
   store.db.skills.push(skill);
   store.db.skillVersions[skill.id] = [{ version: 1, content: skill.content, author: store.human(), createdAt: now() }];
   store.emit({ type: "skill.updated", skill });
@@ -52,7 +52,13 @@ export function updateSkill(store: MockStore, skillId: string, body: Partial<Ups
   const skill = store.skillById(skillId);
   if (store.db.skills.some(s => s.name === body.name && s.id !== skillId)) throw new ScarletApiError(409, "skill_exists", "A skill with that name already exists");
   const contentChanged = body.content !== undefined && body.content !== skill.content;
-  Object.assign(skill, body, { scope: "team", projectId: null, ownerId: null, agents: [], updatedAt: now() });
+  const onlyFavoriteChanged = body.favorite !== undefined
+    && (body.name === undefined || body.name === skill.name)
+    && (body.description === undefined || body.description === skill.description)
+    && (body.content === undefined || body.content === skill.content)
+    && (body.enabled === undefined || body.enabled === skill.enabled);
+  Object.assign(skill, body, { scope: "team", projectId: null, ownerId: null, agents: [], ...(onlyFavoriteChanged ? {} : { updatedAt: now() }) });
+  if (body.favorite === false) delete skill.favorite;
   if (contentChanged) {
     skill.version += 1;
     // The engine names a save by the parts it changed; the demo says only that the editor changed it.
