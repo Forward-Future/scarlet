@@ -110,6 +110,7 @@ afterEach(async () => {
   container.remove();
   useProjectStore.setState(initialStore, true);
   useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
+  useExports.setState({ jobs: {} });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -7522,37 +7523,44 @@ const openMenu = () => click(container.querySelector('[aria-label="More"]')!);
 const moreButton = () => container.querySelector<HTMLElement>('[aria-label="More"]')!;
 /** A row of the menu by its name, whatever status or mark follows the name. */
 const menuRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => i.textContent?.trim().startsWith(name))!;
-/** The line under the Media button's word while videos cache, and how much of it is filled, out of 100, or 0 while unmeasured. */
-const cachingLine = () => mediaButton().querySelector<HTMLElement>(".progress-line");
-const lineDrawn = (line = cachingLine()) => Math.round(parseFloat(line?.querySelector<HTMLElement>("span")?.style.width || "0"));
-const exportButton = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-export")!;
-/** The header's Media button, whatever mark follows its name. */
-const mediaButton = () => container.querySelector<HTMLElement>(".simple-tools .simple-media")!;
+/** Open Media or Export from the ⋯ menu. */
+const openMedia = async () => { await openMenu(); await click(menuRow("Media")); };
+const openExport = async () => { await openMenu(); await click(menuRow("Export")); };
+/** The thin progress line at the foot of ⋯ while videos cache or export, and how much of it is filled (0–100). */
+const moreLine = () => moreButton().querySelector<HTMLElement>(".progress-line");
+const lineDrawn = (line = moreLine()) => Math.round(parseFloat(line?.querySelector<HTMLElement>("span")?.style.width || "0"));
 /** The header's model selector button. */
 const modelButton = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-model")!;
 /** What hovering the menu's button says. */
 const moreTitle = () => moreButton().querySelector<HTMLElement>(".simple-more")!.title;
 
-it("opens Media, Export and the model selector from the header and keeps project tools in the menu", async () => {
+it("keeps only Back, the model selector and ⋯ in the chat header, and holds the project name, Media, Export and project tools in ⋯", async () => {
   await show();
-  const back = container.querySelector<HTMLAnchorElement>('a[href="/"]');
+  const header = container.querySelector<HTMLElement>(".simple-rail .simple-header")!;
+  const back = header.querySelector<HTMLAnchorElement>('a[href="/"]');
   expect(back?.getAttribute("aria-label")).toBe("Projects");
-  const tools = container.querySelector(".simple-tools")!;
-  expect([...tools.querySelectorAll(":scope > button, :scope > .media-hover > button, :scope > div > .simple-model")].map(b => b.textContent?.trim()))
-    .toEqual(["Media", "Export", modelButton().textContent?.trim()]);
+  expect(header.querySelector("h1")).toBeNull();
+  const tools = header.querySelector(".simple-tools")!;
+  expect([...tools.querySelectorAll(":scope > button, :scope > div > button")].map(b => b.getAttribute("aria-label") || b.textContent?.trim()))
+    .toEqual([modelButton().getAttribute("aria-label") || modelButton().textContent?.trim(), "More"]);
+  expect(buttonIn(tools, "Media")).toBeUndefined();
+  expect(buttonIn(tools, "Export")).toBeUndefined();
   expect(buttonIn(tools, "History")).toBeUndefined();
-  for (const [name, field] of [["Media", "#media-file-types"], ["Export", "#export-range"]] as const) {
-    await click(buttonIn(tools, name)!);
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBeNull();
+  await openMenu();
+  expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
+  expect(menuItems()).toEqual(["Media", "Export", "Learnings", "Transcript", "Project settings", "App settings"]);
+  expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
+  await openMenu();
+  for (const [open, field] of [[openMedia, "#media-file-types"], [openExport, "#export-range"]] as const) {
+    await open();
     await act(async () => { await vi.dynamicImportSettled(); });
     const dialog = container.querySelector("dialog[open]")!;
     expect(dialog.querySelector(field)).not.toBeNull();
     await click(dialog.querySelector('button[aria-label="Close"]')!);
   }
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
-  expect(menuItems()).toEqual(["Learnings", "Transcript", "Project settings", "App settings"]);
-  expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
   await click(menuItem("Project settings"));
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   useUiStore.getState().setProjectSettingsOpen(false);
@@ -7679,54 +7687,57 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("caches the edit without a ring on the picture or a word on the Media button, which is about the videos", async () => {
+it("caches the edit without a ring on the picture or a line on ⋯, which is about the videos", async () => {
   const caching = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.42 };
   vi.spyOn(api, "renders").mockResolvedValue({ renders: [caching], fullRenderKeys: data.fullRenderKeys });
   await show();
   await act(async () => {});
   expect(container.querySelector(".simple-cache")).toBeNull();
-  expect(cachingLine()).toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBeNull();
+  expect(moreLine()).toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
-  expect(menuItems()).not.toContain("Media");
-  expect(menuItems()).not.toContain("Pause");
+  expect(menuRow("Media").getAttribute("aria-description")).toBeNull();
+  expect(menuItems()).not.toContain("Pause media processing");
 });
 
-it("marks the Media button, not the menu, when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
+it("marks ⋯ and its Media row when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
   await show();
   await act(async () => {});
-  expect(mediaButton().querySelector(".menu-dot")).toBeNull();
-  // A file that couldn't be read is explained only in Media, so the button that leads there says so.
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
+  // A file that couldn't be read is explained only in Media, so ⋯ and its Media row say so.
   const [broken, silent] = data.media.filter(m => m.kind === "video" || m.kind === "audio");
   data = { ...data, media: data.media.map(m => m.id === broken!.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) };
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(mediaButton().querySelector(".menu-dot")?.getAttribute("aria-label")).toBe(`Couldn’t read ${broken!.name}`);
-  expect(mediaButton().getAttribute("aria-description")).toContain(`Couldn’t read ${broken!.name}`);
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken!.name}`);
   await openMenu();
-  expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
+  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe(`Couldn’t read ${broken!.name}`);
+  expect(menuRow("Media").getAttribute("aria-description")).toContain(`Couldn’t read ${broken!.name}`);
   // So is a recording whose transcription stopped before it had a transcript.
   const stopped = { ...data.tasks[0]!, id: "task_transcribe_stopped", kind: "transcribe" as const, agent: "api" as const, state: "failed" as const, interrupted: true,
     error: "Transcription was interrupted.", instruction: `Transcribe ${silent!.name}`, context: { mediaId: silent!.id }, changeIds: [], createdAt: new Date().toISOString() };
   data = { ...data, media: data.media.map(m => m.id === silent!.id ? { ...m, transcriptId: undefined } : m), tasks: [...data.tasks, stopped] };
   await act(async () => useProjectStore.setState({ current: data }));
-  expect(mediaButton().querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 files need attention");
+  expect(moreButton().getAttribute("aria-description")).toBe("2 files need attention");
+  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 files need attention");
 });
 
-it("marks the Media button when a file failed to import, until Media's list of imports lets it go", async () => {
+it("marks ⋯ and its Media row when a file failed to import, until Media's list of imports lets it go", async () => {
   vi.spyOn(api, "importMedia").mockRejectedValue(new Error("Scarlet couldn’t read this file."));
   await show();
   await act(async () => { await enqueueImports(PRJ, ["/Users/me/Movies/drone.mov"]); });
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(mediaButton().querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("Some files need attention");
-  expect(mediaButton().getAttribute("aria-description")).toBe("Some files need attention");
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBe("Some files need attention");
+  await openMenu();
+  expect(menuRow("Media").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("Some files need attention");
+  expect(menuRow("Media").getAttribute("aria-description")).toBe("Some files need attention");
   // Media lists the file with why it failed. Dismissed there, nothing is marked.
-  await click(mediaButton());
+  await click(menuRow("Media"));
   await act(async () => { await vi.dynamicImportSettled(); });
   await vi.waitFor(() => expect(document.querySelector('dialog[open] [aria-label="Dismiss"]')).not.toBeNull());
   expect(document.querySelector("dialog[open]")?.textContent).toContain("Scarlet couldn’t read this file.");
   await click(document.querySelector('dialog[open] [aria-label="Dismiss"]')!);
-  expect(mediaButton().querySelector(".menu-dot")).toBeNull();
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(container.querySelector(".simple-banner")).toBeNull();
 });
 
@@ -7807,7 +7818,7 @@ it("keeps the header's model button while no model is ready, and marks it only o
   }
 });
 
-it("shows cache progress on the Media button and offers Pause from More", async () => {
+it("shows cache progress on ⋯ and its Media row, and offers Pause from More", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [
     { mediaId: first!.id, state: "caching", progress: 0.3 }, ...rest.map(m => ({ mediaId: m.id, state: "ready" as const })),
@@ -7816,16 +7827,14 @@ it("shows cache progress on the Media button and offers Pause from More", async 
   useProjectStore.setState({ updateProject });
   await show();
   await act(async () => {});
-  // Caching needs nothing from the editor, so nothing is marked for it. The Media button shows it: a line under its
-  // word filled as far as the cache has got, named on hover. The menu's button shows nothing.
+  // Caching needs nothing from the editor, so nothing gets an amber dot. ⋯ shows a thin progress line and names it on hover.
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(moreButton().querySelector(".progress-line")).toBeNull();
-  expect(moreTitle()).toBe("More");
   expect(lineDrawn()).toBe(30);
-  expect(cachingLine()!.classList.contains("is-unknown")).toBe(false);
-  expect(mediaButton().getAttribute("aria-description")).toBe("Caching 30%");
-  expect(mediaButton().textContent).toBe("Media");
+  expect(moreLine()!.classList.contains("is-unknown")).toBe(false);
+  expect(moreTitle()).toBe("Caching 30%");
+  expect(moreButton().getAttribute("aria-description")).toBe("Caching 30%");
   await openMenu();
+  expect(menuRow("Media").querySelector(".menu-value")?.textContent).toBe("Caching 30%");
   // The menu's row says what it pauses: the chat's own Pause, on a request's band, is for editing.
   expect(menuItem("Pause")).toBeUndefined();
   await click(menuItem("Pause media processing"));
@@ -7851,7 +7860,7 @@ it("says in an empty chat that editing can start while the video caches, and sto
   expect(said()).toBe("Describe an edit below, or type / to pick a skill.");
 });
 
-it("draws a line under the Media button's word only while videos cache, and never on the menu's button", async () => {
+it("draws a line at the foot of ⋯ only while videos cache, and shows its status on hover", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   const others = rest.map(m => ({ mediaId: m.id, state: "ready" as const }));
   const caches = vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: first!.id, state: "ready" }, ...others] });
@@ -7864,40 +7873,39 @@ it("draws a line under the Media button's word only while videos cache, and neve
   };
   await show();
   await act(async () => {});
-  // Every video cached: the button is as it always is.
-  expect(cachingLine()).toBeNull();
+  // Every video cached: ⋯ is quiet.
+  expect(moreLine()).toBeNull();
   expect(moreTitle()).toBe("More");
-  expect(mediaButton().getAttribute("aria-description")).not.toMatch(/^Caching/);
+  expect(moreButton().getAttribute("aria-description")).toBeNull();
   // A cache starts and the engine has no figure yet: a short stretch of the line, which slides.
   await cachesBecome({ state: "caching" });
-  expect(cachingLine()!.classList.contains("is-unknown")).toBe(true);
+  expect(moreLine()!.classList.contains("is-unknown")).toBe(true);
   expect(lineDrawn()).toBe(0);
-  expect(mediaButton().getAttribute("aria-description")).toBe("Caching");
-  expect(moreButton().querySelector(".progress-line")).toBeNull();
+  expect(moreTitle()).toBe("Caching");
   await cachesBecome({ state: "caching", progress: 0.71 });
-  expect(cachingLine()!.classList.contains("is-unknown")).toBe(false);
+  expect(moreLine()!.classList.contains("is-unknown")).toBe(false);
   expect(lineDrawn()).toBe(71);
-  expect(mediaButton().getAttribute("aria-description")).toBe("Caching 71%");
-  // A file that needs the editor marks the Media button, which says it first, and not the menu.
+  expect(moreTitle()).toBe("Caching 71%");
+  // A file that needs the editor marks ⋯, puts the warning first, and keeps the caching line.
   const broken = rest[0] ?? first!;
   await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(cachingLine()).not.toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(moreLine()).not.toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
   await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "ready" as const, error: undefined } : m) });
-  // Paused, nothing is caching: the ring is gone, and nothing under the header says so. The menu's Resume row does.
+  // Paused, nothing is caching: the line is gone, and nothing under the header says so. The menu's Resume row does.
   await cachesBecome({ state: "uncached", queued: true }, { project: { ...data.project, mediaPaused: true } });
-  expect(cachingLine()).toBeNull();
+  expect(moreLine()).toBeNull();
   expect(container.querySelector(".simple-banner")).toBeNull();
-  // Cached: the ring goes.
+  // Cached: the line goes.
   await cachesBecome({ state: "caching", progress: 0.9 }, { project: { ...data.project, mediaPaused: false } });
   expect(lineDrawn()).toBe(90);
   await cachesBecome({ state: "ready" });
-  expect(cachingLine()).toBeNull();
+  expect(moreLine()).toBeNull();
   expect(moreTitle()).toBe("More");
 });
 
-it("offers Resume from the Media hover card and More while media processing is paused", async () => {
+it("shows Paused on Media and offers Resume from More while media processing is paused", async () => {
   data = { ...data, project: { ...data.project, mediaPaused: true } };
   const [video] = data.media.filter(m => m.kind === "video");
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: video!.id, state: "uncached", queued: true }] });
@@ -7909,15 +7917,15 @@ it("offers Resume from the Media hover card and More while media processing is p
   expect(container.querySelector(".simple-banner")).toBeNull();
   expect(container.querySelector(".simple-thread")!.textContent).not.toMatch(/paused|Resume/i);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBe("Media processing is paused");
-  expect(buttonIn(container.querySelector(".media-hover-card")!, "Resume")).toBeTruthy();
   await openMenu();
+  expect(menuRow("Media").querySelector(".menu-value")?.textContent).toBe("Paused");
+  expect(menuRow("Media").getAttribute("aria-description")).toBe("Media processing is paused");
   expect(menuItem("Resume")).toBeUndefined();
   await click(menuItem("Resume media processing"));
   expect(updateProject).toHaveBeenCalledExactlyOnceWith({ mediaPaused: false }, PRJ);
 });
 
-it("turns the header's Export white, with no mark, once the video has edits and nothing waits, until this version is exported", async () => {
+it("marks Export ready inside ⋯, with no amber dot, once the video has edits and nothing waits, until this version is exported", async () => {
   appliedEdits();
   // Nothing of Scarlet's runs or waits its turn, and no pass or question waits on the editor.
   const settled = data.tasks.filter(t => t.state === "done" || t.state === "failed" || t.state === "cancelled");
@@ -7928,101 +7936,108 @@ it("turns the header's Export white, with no mark, once the video has edits and 
   const exports = (job: ReturnType<typeof useExports.getState>["jobs"][string]) => act(async () => useExports.setState({ jobs: { [PRJ]: job } }));
   await show();
   await act(async () => {});
-  const ready = () => exportButton().classList.contains("ready");
-  const says = () => [ready(), exportButton().getAttribute("aria-description"), exportButton().querySelector(".menu-dot")?.getAttribute("aria-label") ?? null];
+  const exportState = async () => {
+    await openMenu();
+    const row = menuRow("Export");
+    const state = [row.classList.contains("ready"), row.getAttribute("aria-description"), row.querySelector(".menu-dot")?.getAttribute("aria-label") ?? null] as const;
+    await openMenu();
+    return state;
+  };
   // A flagged edit waits on the editor in Needs review: Export stays quiet.
   const turn = turnFor("chg_approved_2");
   const need = () => forYouTab(turn);
   expect(need()?.getAttribute("title")).toBe("3 unreviewed (1 needs you)");
-  expect(says()).toEqual([false, null, null]);
-  // Kept, nothing waits: Export is white, as ⋯ is when it needs the editor, with no dot and no count.
+  expect(await exportState()).toEqual([false, null, null]);
+  // Kept, nothing waits: Export is ready inside ⋯, with no dot on ⋯ or Export.
   await click(need()!);
   await act(async () => {});
   expect(openTitle()).toBe("wrap");
   await press("k");
   expect(need()?.getAttribute("title")).toBe("2 safe edits");
   expect(need()?.querySelector(".simple-review-tab-count")).toBeNull();
-  expect(says()).toEqual([true, "Not exported since your last edit", null]);
-  expect(exportButton().title).toBe("Not exported since your last edit");
-  expect(exportButton().textContent).toBe("Export");
-  expect(exportButton().classList.contains("needs-you")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  // While it exports, and once this version is exported, Export says so as before and is quiet.
+  expect(await exportState()).toEqual([true, "Not exported since your last edit", null]);
+  // While it exports, and once this version is exported, Export says so and is no longer marked unexported.
   await exports({ file, context, version: data.project.head!, phase: "rendering", progress: 0.42, cancel: () => {} });
-  expect(says()).toEqual([false, "Exporting 42%", null]);
+  expect(await exportState()).toEqual([false, "Exporting 42%", null]);
   await exports({ file, context, version: data.project.head!, phase: "choosing", progress: 0, cancel: () => {} });
-  expect(ready()).toBe(false);
+  expect((await exportState())[0]).toBe(false);
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context });
-  expect(says()).toEqual([false, "Exported · Interview.mp4", null]);
+  expect(await exportState()).toEqual([false, "Exported · Interview.mp4", null]);
   // Captions saved since leave the video exported; captions alone don't make it so.
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: true, video: { path: "/Users/me/Movies/Interview.mp4", context } });
-  expect(says()).toEqual([false, "Exported · Interview.mp4", null]);
+  expect(await exportState()).toEqual([false, "Exported · Interview.mp4", null]);
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: true });
-  expect(says()).toEqual([true, "Not exported since your last edit", null]);
+  expect(await exportState()).toEqual([true, "Not exported since your last edit", null]);
   // A file exported from an earlier version of the video isn't this one's.
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context: "an earlier video" });
-  expect(says()).toEqual([true, "Not exported since your last edit", null]);
-  // One that stopped is marked as before, amber, not white.
+  expect(await exportState()).toEqual([true, "Not exported since your last edit", null]);
+  // One that stopped marks both ⋯ and Export, amber, not ready.
   await exports({ phase: "failed", error: "Disk full", file, context });
-  expect(says()).toEqual([false, "The export didn’t finish", "The export didn’t finish"]);
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(await exportState()).toEqual([false, "The export didn’t finish", "The export didn’t finish"]);
   await exports(undefined);
-  expect(ready()).toBe(true);
+  expect((await exportState())[0]).toBe(true);
   // While Scarlet works on a request the video is still changing: Export is quiet again.
   const asked = settled.find(t => t.kind !== "transcribe")!;
   await act(async () => useProjectStore.setState({ current: { ...data, tasks: [...settled, { ...asked, id: "tsk_busy", state: "running" }] } }));
-  expect(says()).toEqual([false, null, null]);
+  expect(await exportState()).toEqual([false, null, null]);
 });
 
-it("says how an export is going on the header's Export button, and marks it for one that stopped until Export has shown why", async () => {
+it("says how an export is going on ⋯ and its Export row, and marks them for one that stopped until Export has shown why", async () => {
   const file = { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } };
   const context = fullRenderContext(data.project);
   const running: ExportJob = { file, context, version: data.project.head!, phase: "rendering", progress: 0.42, cancel: () => {} };
   const exports = (job: ReturnType<typeof useExports.getState>["jobs"][string]) => act(async () => useExports.setState({ jobs: { [PRJ]: job } }));
   await show();
-  const says = () => [exportButton().getAttribute("aria-description"), exportButton().querySelector(".menu-dot")?.getAttribute("aria-label") ?? null];
-  expect(exportButton().textContent).toBe("Export");
-  expect(says()).toEqual([null, null]);
+  await openMenu();
+  const rowSays = () => [menuRow("Export").getAttribute("aria-description"), menuRow("Export").querySelector(".menu-dot")?.getAttribute("aria-label") ?? null];
+  expect(menuRow("Export").textContent).toBe("Export");
+  expect(rowSays()).toEqual([null, null]);
   // A percent while its count moves, and the word alone while it waits to start or finishes: no figure that sits still.
   await exports(running);
-  expect(says()).toEqual(["Exporting 42%", null]);
+  expect(rowSays()).toEqual(["Exporting 42%", null]);
+  expect(menuRow("Export").querySelector(".menu-value")?.textContent).toBe("Exporting 42%");
+  expect(moreButton().getAttribute("aria-description")).toBe("Exporting 42%");
   await exports({ ...running, waiting: true, progress: 0 });
-  expect(says()).toEqual(["Exporting", null]);
+  expect(rowSays()).toEqual(["Exporting", null]);
   await exports({ ...running, progress: 0.97 });
-  expect(says()).toEqual(["Exporting", null]);
+  expect(rowSays()).toEqual(["Exporting", null]);
   await exports({ ...running, phase: "saving", progress: 1 });
-  expect(says()).toEqual(["Exporting", null]);
-  // An export under way needs nothing from the editor, so nothing is marked.
-  expect(exportButton().classList.contains("needs-you")).toBe(false);
+  expect(rowSays()).toEqual(["Exporting", null]);
+  // An export under way needs nothing from the editor, so nothing gets an amber dot.
   expect(moreButton().querySelector(".needs-you")).toBeNull();
-  await click(exportButton());
+  await click(menuRow("Export"));
   const saving = container.querySelector("dialog[open]")!;
   expect(saving.textContent).toContain("Saving file…");
   expect(buttonIn(saving, "Cancel export")).toBeUndefined();
   await click(buttonIn(saving, "Continue editing")!);
   expect(container.querySelector("dialog[open]")).toBeNull();
-  // Done: hover says so with the file's name, for as long as the video is the one that was exported.
+  // Done: Export row says so with the file's name on hover, for as long as the video is the one that was exported.
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context });
-  expect([...says(), exportButton().title]).toEqual(["Exported · Interview.mp4", null, "Exported · Interview.mp4"]);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
+  await openMenu();
+  expect([...rowSays(), menuRow("Export").title, menuRow("Export").querySelector(".menu-value")?.textContent])
+    .toEqual(["Exported · Interview.mp4", null, "Exported · Interview.mp4", "Exported"]);
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context: "an earlier video" });
-  expect(says()).toEqual([null, null]);
-  // One that stopped marks the header's Export button, not the menu, with no count.
+  expect(rowSays()).toEqual([null, null]);
+  // One that stopped marks both ⋯ and the Export row, with no count.
   await exports({ phase: "failed", error: "Disk full", file, context });
-  expect(says()).toEqual(["The export didn’t finish", "The export didn’t finish"]);
-  expect(exportButton().classList.contains("needs-you")).toBe(true);
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  // The button opens Export, which says why and offers Retry. With that in front of the editor the mark goes.
-  await click(exportButton());
+  expect(rowSays()).toEqual(["The export didn’t finish", "The export didn’t finish"]);
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBe("The export didn’t finish");
+  // Opening Export says why and offers Retry. With that in front of the editor the mark goes.
+  await click(menuRow("Export"));
   const sheet = document.querySelector("dialog[open]")!;
   expect(sheet.textContent).toContain("Disk full");
   expect(buttonIn(sheet, "Retry")).toBeDefined();
-  expect(exportButton().classList.contains("needs-you")).toBe(false);
-  expect(exportButton().querySelector(".menu-dot")).toBeNull();
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
   await click(buttonIn(sheet, "Cancel")!);
-  expect(says()).toEqual([null, null]);
+  await openMenu();
+  expect(rowSays()).toEqual([null, null]);
 });
 
-it("continues editing during an export and reopens the original range, quality and resolution from the header", async () => {
+it("continues editing during an export and reopens the original range, quality and resolution from the menu", async () => {
   const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 9, path: "/chosen/cut.mp4" });
   vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
   vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
@@ -8034,7 +8049,7 @@ it("continues editing during an export and reopens the original range, quality a
   await show();
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
   const field = (id: string) => sheet().querySelector<HTMLButtonElement>(id)!;
-  await click(exportButton());
+  await openExport();
   await selectOption(field("#export-range"), "Custom range");
   await click(sheet().querySelector("summary")!);
   expect(field("#export-captions")).toBeNull();
@@ -8049,14 +8064,14 @@ it("continues editing during an export and reopens the original range, quality a
   expect(sheet()).toBeNull();
   expect(release).not.toHaveBeenCalled();
 
-  await click(buttonIn(container.querySelector(".simple-tools")!, "Media")!);
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(sheet().querySelector("#media-file-types")).not.toBeNull();
   await click(sheet().querySelector('button[aria-label="Close"]')!);
   const edited = buildDb().timelines.ver_4!;
   const settings = { ...data.project.settings, width: 1080, height: 1920, fps: 24 };
   await act(async () => useProjectStore.setState({ current: { ...data, project: { ...data.project, head: edited.version, settings }, timeline: edited } }));
-  await click(exportButton());
+  await openExport();
   expect(sheet().textContent).toContain("Exporting an earlier version · 42%");
   expect(sheet().querySelector<HTMLProgressElement>("progress")?.position).toBe(0.42);
   expect(field("#export-resolution").textContent).toBe(resolution);
@@ -8072,7 +8087,7 @@ it("continues editing during an export and reopens the original range, quality a
   await click(buttonIn(sheet(), "Cancel export")!);
   expect(sheet().querySelector("progress")).toBeNull();
   expect(release).toHaveBeenCalledWith("custom-export", exportRequests[0]![1].owner);
-  expect(exportButton().querySelector("svg")).toBeNull();
+  expect(moreLine()).toBeNull();
 });
 
 it("exports at Original quality as a software encode, and reopens on it", async () => {
@@ -8087,7 +8102,7 @@ it("exports at Original quality as a software encode, and reopens on it", async 
   await show();
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
   const field = (id: string) => sheet().querySelector<HTMLButtonElement>(id)!;
-  await click(exportButton());
+  await openExport();
   await click(sheet().querySelector("summary")!);
   // High is the default, and each level says what it trades.
   expect(field("#export-quality").textContent).toBe("High");
@@ -8099,11 +8114,11 @@ it("exports at Original quality as a software encode, and reopens on it", async 
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "export", quality: "delivery",
     exportOptions: { bestQuality: true } }));
   await click(buttonIn(sheet(), "Continue editing")!);
-  await click(exportButton());
+  await openExport();
   expect(field("#export-quality").textContent).toBe("Original quality");
 });
 
-it("updates the Export button as the job advances without drawing the player or chat again", async () => {
+it("updates ⋯ as an export job advances without drawing the player or chat again", async () => {
   const file = { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } };
   const context = fullRenderContext(data.project);
   const running: ExportJob = { file, context, version: data.project.head!, phase: "rendering", progress: 0.42, cancel: () => {} };
@@ -8114,32 +8129,30 @@ it("updates the Export button as the job advances without drawing the player or 
   preview.mockClear();
   const chat = composer.props;
   expect(chat).toBeDefined();
-  const ring = () => exportButton().querySelector<HTMLElement>(".progress-line");
-  const status = () => [exportButton().title, exportButton().getAttribute("aria-description")];
-  expect(ring()).toBeNull();
+  const status = () => [moreTitle(), moreButton().getAttribute("aria-description")];
+  expect(moreLine()).toBeNull();
   await exports({ ...running, phase: "choosing" });
-  expect(ring()).toBeNull();
+  expect(moreLine()).toBeNull();
   await exports(running);
-  expect(ring()?.getAttribute("aria-hidden")).toBe("true");
-  expect(lineDrawn(ring())).toBe(42);
+  expect(moreLine()?.getAttribute("aria-hidden")).toBe("true");
+  expect(lineDrawn()).toBe(42);
   expect(status()).toEqual(["Exporting 42%", "Exporting 42%"]);
   await exports({ ...running, progress: 0.5 });
-  expect(lineDrawn(ring())).toBe(50);
+  expect(lineDrawn()).toBe(50);
   for (const job of [{ ...running, progress: 0 }, { ...running, progress: 0, waiting: true },
     { ...running, progress: 0.97 }, { ...running, phase: "saving" as const, progress: 1 }]) {
     await exports(job);
-    expect(ring()?.classList.contains("is-unknown")).toBe(true);
+    expect(moreLine()?.classList.contains("is-unknown")).toBe(true);
     expect(status()).toEqual(["Exporting", "Exporting"]);
   }
   await exports({ phase: "done", path: file.name, context });
-  expect(ring()).toBeNull();
+  expect(moreLine()).toBeNull();
   expect(preview).not.toHaveBeenCalled();
   expect(composer.props).toBe(chat);
   await exports({ phase: "failed", error: "Disk full", file, context });
-  expect(ring()).toBeNull();
-  expect(exportButton().classList.contains("needs-you")).toBe(true);
-  expect(exportButton().querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("The export didn’t finish");
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
+  expect(moreLine()).toBeNull();
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  expect(moreButton().getAttribute("aria-description")).toBe("The export didn’t finish");
   expect(preview).not.toHaveBeenCalled();
   expect(composer.props).toBe(chat);
 });
@@ -10793,7 +10806,7 @@ it("opens a clip from Media at its start, without the cut's marks, and returns t
   await act(async () => {});
   expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThan(0);
   usePlayerStore.setState({ time: 12.5 });
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
   await click(play);
@@ -10821,7 +10834,7 @@ it("returns the cut to an open cut's join when a clip from Media was played over
   expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing “Keep the image test” · After");
   // The editor is inside the cut's passage, on that earlier version's clock.
   await act(async () => usePlayerStore.setState({ time: 11 }));
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
   await click(play);
@@ -10881,7 +10894,7 @@ it("bookmarks a place in the video itself while a suggestion, an open cut or a c
   expect(editPanel()).toBeNull();
   // Behind a clip from Media, it is where the video was left.
   await act(async () => usePlayerStore.setState({ time: 12.5 }));
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
   await click(play);
@@ -10899,7 +10912,7 @@ const transcriptHeading = () => {
 it("names a clip from Media once on the Transcript's heading, and keeps Mark unused words on a row under it", async () => {
   await show();
   await act(async () => {});
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
   await click(play);
@@ -12585,7 +12598,7 @@ it("leaves a clip the editor started from Media playing when a suggestion's appl
   await click(buttonIn(container.querySelector('[aria-label="Suggestion"]')!, "Apply")!);
   expect(container.querySelector('[aria-label="Suggestion"]')).toBeNull();
   // While the engine works, the editor plays a clip from Media. Nothing they review is on screen then.
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   await click(await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; }));
   expect(container.querySelector('[aria-label="Source preview"]')).not.toBeNull();
@@ -13447,7 +13460,7 @@ it("plays a suggestion only on the editor's press on its line: its card comes ba
 it("starts a clip played from Media once: once it plays, nothing tells its player to start again", async () => {
   await show();
   await act(async () => {});
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   const row = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
   await click(row);
@@ -13462,7 +13475,7 @@ it("starts a clip played from Media once: once it plays, nothing tells its playe
   await act(async () => usePlayerStore.setState({ playing: false }));
   expect(clip().autoplay).toBe(false);
   // Played again from Media, it starts again.
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   await click(await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; }));
   expect(clip().autoplay).toBe(true);
@@ -14431,7 +14444,7 @@ it("ignores hidden call card Keep, Reject edit and arrow stepping while full scr
 it("takes a clip that's already showing back to its start, and plays it, when it is played from Media again", async () => {
   await show();
   const fromMedia = async () => {
-    await click(mediaButton());
+    await openMedia();
     await act(async () => { await vi.dynamicImportSettled(); });
     await click(await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; }));
   };
@@ -15409,7 +15422,7 @@ it("shows Scarlet is editing under the timeline while it edits the video shown, 
   await event(d => ({ ...d, project: { ...d.project, editingPaused: false } }));
   expect(status()).not.toBeNull();
   // Previewing a raw source clip from Media is not the edited video, so it goes while that is open.
-  await click(mediaButton());
+  await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   await click(await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; }));
   expect(status()).toBeNull();

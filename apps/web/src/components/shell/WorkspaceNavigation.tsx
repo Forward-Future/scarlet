@@ -120,16 +120,16 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
 /** A row of a menu. A control that isn't a MenuItem, such as the model selector's row, takes the same shape from it. */
 export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-sm text-left px-2.5 py-1.5 text-[12.5px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5";
 
-export function MenuItem({ onClick, children, to, danger, disabled, title }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string }) {
-  const cls = `${MENU_ITEM_CLASS} ${danger ? "text-bad" : "text-fg"}`;
+export function MenuItem({ onClick, children, to, danger, disabled, title, description, className }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string; description?: string; className?: string }) {
+  const cls = `${MENU_ITEM_CLASS} ${danger ? "text-bad" : "text-fg"}${className ? ` ${className}` : ""}`;
   if (to)
     return (
-      <Link role="menuitem" to={to} className={cls + " hover:bg-raised"} title={title} onClick={onClick}>
+      <Link role="menuitem" to={to} className={cls + " hover:bg-raised"} title={title} aria-description={description} onClick={onClick}>
         {children}
       </Link>
     );
   return (
-    <button type="button" role="menuitem" className={cls} disabled={disabled} title={title} onClick={onClick}>
+    <button type="button" role="menuitem" className={cls} disabled={disabled} title={title} aria-description={description} onClick={onClick}>
       {children}
     </button>
   );

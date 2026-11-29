@@ -14,7 +14,7 @@ import { useHostsStore } from "../../stores/hosts";
 import { editNote } from "../../lib/editKind";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
-import { ariaKeyShortcut, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
+import { ariaKeyShortcut, matchesBinding, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
 import { isRecheck, type Thread } from "../../lib/threads";
@@ -176,6 +176,22 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
   </section>;
 }
 
+/** A group's Keep all N, beside its Keep: Shift with the Keep key keeps every edit of the group at once. */
+function KeepAll({ count, keep, active }: { count: number; keep(): void; active: boolean }) {
+  const keepBinding = useShortcutsStore(s => s.bindings.keep);
+  const binding = keepBinding && !keepBinding.includes("Shift") ? `Shift+${keepBinding}` : undefined;
+  const shown = shortKeyLabel(binding);
+  const label = `Keep all ${count}`;
+  useHotkeys(event => {
+    if (!active || !binding || event.repeat || inFullScreen() || !matchesBinding(event, binding)) return;
+    event.preventDefault();
+    keep();
+  });
+  return <button type="button" className="btn-ghost" data-key={shown || undefined} data-log-control="keep-all-edits"
+    aria-keyshortcuts={ariaKeyShortcut(binding)} title={shown ? `${label} (${shown})` : label}
+    onClick={e => { blurOnPointerClick(e); keep(); }}>{label}</button>;
+}
+
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
@@ -229,10 +245,13 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   onSentReject(sent: { task?: Task; version?: string }): void;
   /** The task model that made it, when the chat's model handed it off. */
   madeBy?: Change["handedOff"];
-  /** When this edit was opened from a collapsed +N batch in the beta edits column, step through its edits and keep them together. */
-  batch?: { index: number; count: number; kept?: boolean; onPrev(): void; onNext(): void };
+  /** When this edit was opened from a collapsed +N batch in the beta edits column, step through its edits. Keep (K)
+   * keeps just the one shown (`onKeepOne`) and Keep all N (Shift+K) keeps the whole group (`onKeep`). */
+  batch?: { index: number; count: number; kept?: boolean; onPrev(): void; onNext(): void; onKeepOne?(): void };
 }) {
   const inBatch = !!batch && batch.count > 1;
+  // A group still to keep offers both: Keep (K) for just the edit shown, Keep all N (Shift+K) for every one.
+  const keepsOne = inBatch && !batch.kept && !shownMarker && !!batch.onKeepOne;
   const restored = useRestored(projectId, editKey(reviewingEdit));
   useHotkeys(event => {
     if (!workspaceActive || !inBatch || inFullScreen() || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -293,8 +312,9 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         <ReviewActions lead={shownMarker && onSentAdd && rejectTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} ask={reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
-          approve={onKeep}
-          approveLabel={shownMarker ? "Done" : inBatch && !batch.kept ? `Keep all ${batch.count}` : "Keep"} approveKey={shownMarker ? "D" : "K"} />
+          beside={!shownMarker && keepsOne && <KeepAll count={batch.count} keep={onKeep} active={workspaceActive} />}
+          approve={shownMarker ? onKeep : keepsOne ? batch.onKeepOne : onKeep}
+          approveLabel={shownMarker ? "Done" : inBatch && !batch.kept && !keepsOne ? `Keep all ${batch.count}` : "Keep"} approveKey={shownMarker ? "D" : "K"} />
         {/* Reject edit is a small × after Keep, as on a call's card: it puts back just this edit, also on
             a moment's card, and moves straight to the next edit in line. A to-do marked for the editor has it too:
             its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}

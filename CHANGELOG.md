@@ -7,7 +7,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## November 29, 2026
 
 - A To do now has Done (D) beside Add and Revise, for a good callout you'll handle yourself, later or outside Scarlet (like an end screen you add on YouTube). It moves to Done without counting as a rejection, so Scarlet doesn't learn that it was a bad suggestion, and ⌘Z takes it back.
+- The chat column's top bar now holds only Back, the model selector (with room to show its name even when the chat is narrow), and ⋯. Media, Export, and the project's name now live inside ⋯, with caching/export progress and any warnings still surfaced on ⋯ while it is closed.
+- Pressing an image thumbnail in chat or the message box opens a larger preview of the picture.
 - While you drag along the timeline, the preview now says “Drag up for frame by frame”. Stepping by frames shows one small card with the frame and its time, without the strip of frames behind it or the “audio zoom” label.
+- A group of edits can now be kept one at a time: Keep (K) keeps just the edit the card shows and moves on to the next one in the group, and Keep all (Shift+K) keeps the whole group at once.
+- Stepping through a group of edits now zooms the timeline in on the one the card shows, and glides to the next as you press ‹ › or [ ]. Before, the timeline stayed zoomed out over the whole group, so a single cut was hard to see.
 - When Scarlet has asked you something, a queued message now says “Answer Scarlet first” (it said “Waits for your answer”), and pressing it takes you to the question. With an edit open the question was hidden, so nothing could be answered and every new message queued behind it.
 - A style guide no longer has separate Graphics, Transitions, Sounds and Color look tabs: its picture sits over one list, grouped into its transitions, sounds and color look. Press a row to play or see it in the picture, and its × to remove it. To add or change one, ask Scarlet in the style's chat or drop a file.
 - A style guide with a long list keeps its picture in view while the list scrolls under it, and has a little search box to find a transition, sound or color look by name.

@@ -7,7 +7,7 @@ import type { MediaAsset } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore } from "../../stores/project";
-import { CachingMenuItem, MediaButton, useVideoCaching } from "./MediaMenuItems";
+import { CachingMenuItem, MediaMenuItem, useVideoCaching } from "./MediaMenuItems";
 import { cachePercent, useSourceCaches } from "./sourceCaches";
 
 const initial = useProjectStore.getState();
@@ -35,26 +35,28 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importFailed = false) {
+async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importFailed = false, close = vi.fn()) {
   // Inside act, so a test can show the rows again with other files or tasks.
   await act(async () => useProjectStore.setState({ current: {
     id: PRJ, project: { ...project, mediaPaused }, timeline: null, media, changes: [], notes: [], renders: [], tasks, taskEvents: {}, versions: [],
   } }));
   await act(async () => root.render(<>
-    <MediaButton importing={importing} importFailed={importFailed} onOpen={onOpen} />
+    <MediaMenuItem importing={importing} importFailed={importFailed} onOpen={onOpen} close={close} />
     <CachingFigure />
-    <CachingMenuItem close={vi.fn()} />
+    <CachingMenuItem close={close} />
   </>));
   await act(async () => {});
-  return container.querySelector<HTMLButtonElement>(".simple-media")!;
+  return container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[0]!;
 }
-/** What the ring around the menu's button says on hover while videos cache. */
+/** What the menu's Media row says while videos cache. */
 function CachingFigure() {
   const { label } = useVideoCaching();
   return label ? <span className="caching-figure">{label}</span> : null;
 }
 /** What the row's mark says, for someone who can't see it. */
 const mark = (row: Element) => row.querySelector(".menu-dot")?.getAttribute("aria-label") ?? null;
+/** All menu rows after Media (Pause / Resume media processing). */
+const extraMenuRows = () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].slice(1);
 
 it("shares cache reads between views and leaves both idle when a poll returns the same statuses", async () => {
   await show([video("cam")]);
@@ -89,24 +91,24 @@ it("is only the word Media, with no mark, while every file was read and has its 
   expect(row.textContent).toBe("Media");
   expect(mark(row)).toBeNull();
   expect(row.getAttribute("aria-description")).toBeNull();
-  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
+  expect(extraMenuRows()).toHaveLength(0);
 });
 
-it("marks the Media button when a file couldn't be read, and names the file", async () => {
+it("marks the Media row when a file couldn't be read, and names the file", async () => {
   const row = await show([video("cam"), video("broken", { status: "failed" })]);
   expect(row.textContent).toBe("Media");
   expect(mark(row)).toBe("Couldn’t read broken.mov");
   expect(row.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
 });
 
-it("marks the Media button when a linked source file is missing", async () => {
+it("marks the Media row when a linked source file is missing", async () => {
   const row = await show([video("cam"), video("external", { storage: "linked", missing: true })]);
   expect(row.textContent).toBe("Media");
   expect(mark(row)).toBe("Missing file: external.mov");
   expect(row.getAttribute("aria-description")).toBe("Missing file: external.mov");
 });
 
-it("marks the Media button when a transcription stopped and the recording still has no transcript", async () => {
+it("marks the Media row when a transcription stopped and the recording still has no transcript", async () => {
   const row = await show([video("cam", { transcriptId: undefined }), video("mic")], [transcription("cam", "failed")]);
   expect(mark(row)).toBe("Transcription stopped for cam.mov");
 });
@@ -117,7 +119,7 @@ it("counts the files instead of naming one when several have a problem", async (
   expect(mark(row)).toBe("2 files need attention");
 });
 
-it("marks the Media button when a file failed to import, and names a file the project couldn't read ahead of that", async () => {
+it("marks the Media row when a file failed to import, and names a file the project couldn't read ahead of that", async () => {
   // A failed import never became one of the project's files: Media's list of imports is all that says why.
   const row = await show([video("cam")], [], vi.fn(), false, 0, true);
   expect(row.textContent).toBe("Media");
@@ -128,10 +130,11 @@ it("marks the Media button when a file failed to import, and names a file the pr
 
 it("puts the problem ahead of the caching line on hover, and opens Media on a click", async () => {
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
-  const onOpen = vi.fn();
-  const row = await show([video("cam"), video("broken", { status: "failed" })], [], onOpen);
+  const onOpen = vi.fn(), close = vi.fn();
+  const row = await show([video("cam"), video("broken", { status: "failed" })], [], onOpen, false, 0, false, close);
   expect(row.getAttribute("aria-description")).toBe("Couldn’t read broken.mov. Video cached for playback");
   await act(async () => row.click());
+  expect(close).toHaveBeenCalledOnce();
   expect(onOpen).toHaveBeenCalledOnce();
 });
 
@@ -148,13 +151,14 @@ it("leaves a transcription the pause stopped unmarked while the project is pause
 it("says Paused and offers Resume for as long as the project is paused, whatever its videos are doing", async () => {
   const updateProject = vi.fn().mockResolvedValue(undefined);
   useProjectStore.setState({ updateProject });
-  const rows = () => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map(row => row.textContent);
+  const rows = () => extraMenuRows().map(row => row.textContent);
   // Resume stays available while the project is paused, even after every video finishes caching.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
   const row = await show([video("cam")], [], vi.fn(), true);
   // The menu's row says what it resumes: the chat's own Pause and Resume are for editing.
-  expect([rows(), row.getAttribute("aria-description")]).toEqual([["Resume media processing"], "Media processing is paused"]);
-  await act(async () => container.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  expect([rows(), row.querySelector(".menu-value")?.textContent, row.getAttribute("aria-description")])
+    .toEqual([["Resume media processing"], "Paused", "Media processing is paused"]);
+  await act(async () => extraMenuRows()[0]!.click());
   expect(updateProject).toHaveBeenCalledExactlyOnceWith({ mediaPaused: false }, PRJ);
   // A project with no video is the same, and so is one whose video waits to cache.
   await show([], [], vi.fn(), true);
@@ -218,111 +222,67 @@ it("leaves out a video that failed or isn't to be cached, as the project list do
   expect(figure()).toBe("Caching 99%");
 });
 
-it("says on hover that editing can go on while videos cache, and only then", async () => {
-  const card = () => container.querySelector(".media-hover-card")!.textContent;
-  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", progress: 0.4 }] });
-  await show([video("cam")]);
-  expect(card()).toContain("You can edit during caching.");
-  // A pause holds the cache: the hover says so, and nothing is under way to edit beside.
-  await show([video("cam")], [], vi.fn(), true);
-  expect(card()).not.toContain("You can edit");
-  // Once the video is cached there is nothing to wait for.
-  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
-  await show([video("cam")]);
-  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { cam: 1 } } })));
-  await act(async () => {});
-  expect(card()).not.toContain("You can edit");
-});
-
 it("counts a single video as one video, and says how many files are being added", async () => {
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "uncached" }] });
   expect((await show([video("cam")])).getAttribute("aria-description")).toBe("0 of 1 video cached");
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }, { mediaId: "mic", state: "uncached" }] });
   expect((await show([video("cam"), video("mic")])).getAttribute("aria-description")).toBe("1 of 2 videos cached");
-  expect((await show([video("cam")], [], vi.fn(), false, 2)).getAttribute("aria-description")).toBe("Adding 2 files");
+  const adding = await show([video("cam")], [], vi.fn(), false, 2);
+  expect(adding.getAttribute("aria-description")).toBe("Adding 2 files");
+  expect(adding.querySelector(".menu-value")?.textContent).toBe("Adding 2 files");
 });
 
-it("pauses and resumes processing from the Media hover card during audio-only transcription", async () => {
+it("pauses and resumes processing from the More menu during audio-only transcription", async () => {
   const mic = { ...video("mic", { transcriptId: undefined }), kind: "audio" as const };
   const update = vi.spyOn(api, "updateProject").mockImplementation(async (_id, body) => ({
     project: { ...project, mediaPaused: body.mediaPaused === true },
   }));
-  const button = await show([mic], [transcription(mic.id, "running")]);
-  const pause = container.querySelector<HTMLButtonElement>(".media-hover-card button")!;
-  expect(button.getAttribute("aria-description")).toBe("Transcription in progress");
-  expect(pause.textContent).toBe("Pause");
-  await act(async () => pause.click());
+  const row = await show([mic], [transcription(mic.id, "running")]);
+  const toggle = () => extraMenuRows()[0]!;
+  expect(row.getAttribute("aria-description")).toBe("Transcription in progress");
+  expect(row.querySelector(".menu-value")?.textContent).toBe("Transcribing");
+  expect(toggle().textContent).toBe("Pause media processing");
+  await act(async () => toggle().click());
   expect(update).toHaveBeenNthCalledWith(1, PRJ, { mediaPaused: true });
-  expect(pause.textContent).toBe("Resume");
-  await act(async () => pause.click());
+  expect(toggle().textContent).toBe("Resume media processing");
+  await act(async () => toggle().click());
   expect(update).toHaveBeenNthCalledWith(2, PRJ, { mediaPaused: false });
 });
 
-it("omits Pause from the Media hover card and More menu until media processing is working or paused", async () => {
-  // Empty project: no hover card and no Pause menu item.
+it("omits Pause from the More menu until media processing is working or paused", async () => {
+  // Empty project: no Pause menu item.
   await show([]);
-  expect(container.querySelector(".media-hover-card")).toBeNull();
-  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
-  // Cached video with nothing running: hover card shows status without Pause.
+  expect(extraMenuRows()).toHaveLength(0);
+  // Cached video with nothing running: no Pause menu item.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
-  await show([video("cam")]);
-  expect(container.querySelector(".media-hover-card")?.textContent).toContain("Video cached for playback");
-  expect(container.querySelector(".media-hover-card button")).toBeNull();
-  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
-  // A file being read shows Pause in both places, with a status label in the hover card.
+  const ready = await show([video("cam")]);
+  expect(ready.getAttribute("aria-description")).toBe("Video cached for playback");
+  expect(ready.querySelector(".menu-value")).toBeNull();
+  expect(extraMenuRows()).toHaveLength(0);
+  // A file being read shows Pause media processing in the menu.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [] });
   await show([video("cam", { status: "ingesting", preparation: { stage: "waveform", fraction: 0.2 } })]);
-  expect(container.querySelector(".media-hover-card strong")?.textContent).toBe("Preparing media");
-  expect(container.querySelector(".media-hover-card button")?.textContent).toBe("Pause");
-  // Media's own card says Pause; the menu's row, away from Media, says what it pauses.
-  expect([...container.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(["Pause media processing"]);
+  expect(extraMenuRows().map(item => item.textContent)).toEqual(["Pause media processing"]);
 });
 
-it("shows one progress row per active job in the hover card without listing individual files", async () => {
+it("shows caching and transcription progress values on the Media menu row", async () => {
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", progress: 0.03 }] });
   const running = { ...transcription("cam", "running"), progress: { stage: "transcribing" as const, fraction: 0.45 } };
-  await show([video("cam", { name: "Screen 2026-11-19.mp4", transcriptId: undefined })], [running]);
-  const card = container.querySelector(".media-hover-card")!;
-  const jobs = [...card.querySelectorAll(".media-hover-job")];
-  expect(jobs.map(job => job.querySelector(".media-hover-row")?.textContent)).toEqual(["Caching3%", "Transcribing45%"]);
-  expect(card.querySelectorAll("progress")).toHaveLength(2);
-  expect(card.querySelector(".media-hover-foot button")?.textContent).toBe("Pause");
-  expect(card.textContent).toContain("You can edit during caching.");
-  expect(card.textContent).not.toContain("Screen 2026-11-19.mp4");
-  expect(card.textContent).not.toContain("Caching for playback");
+  const cachingRow = await show([video("cam", { name: "Screen 2026-11-19.mp4", transcriptId: undefined })], [running]);
+  expect(cachingRow.querySelector(".menu-value")?.textContent).toBe("Caching 3%");
+  expect(cachingRow.getAttribute("aria-description")).toBe("Caching 3%. Transcription in progress");
 
-  // Queued transcription omits its bar and shows Queued beside Caching.
-  const queued = { ...transcription("cam", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
-  await show([video("cam", { transcriptId: undefined })], [queued]);
-  expect(container.querySelectorAll(".media-hover-card progress")).toHaveLength(1);
-  expect(container.querySelector(".media-hover-card")?.textContent).toContain("TranscribingQueued");
-
-  // Audio-only transcription shows its percent, progress bar, and inline Pause.
+  // Queued transcription alone shows Queued on the Media row.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [] });
+  const queued = { ...transcription("clip", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
+  const queuedRow = await show([video("clip", { transcriptId: undefined })], [queued]);
+  expect(queuedRow.querySelector(".menu-value")?.textContent).toBe("Queued");
+
+  // Audio-only transcription shows its percent on the Media row.
   const mic = { ...video("mic", { transcriptId: undefined }), kind: "audio" as const };
   const micRunning = { ...transcription(mic.id, "running"), progress: { stage: "transcribing" as const, fraction: 0.62 } };
-  await show([mic], [micRunning]);
-  expect(container.querySelector(".media-hover-card strong")?.textContent).toBe("Transcribing 62%");
-  expect(container.querySelector(".media-hover-card button")?.textContent).toBe("Pause");
-  expect(container.querySelector<HTMLProgressElement>(".media-hover-card progress")?.value).toBeCloseTo(0.62);
-});
-
-it("lets a keyboard user dismiss the Media hover card with Escape", async () => {
-  document.body.append(container);
-  try {
-    vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", progress: 0.4 }] });
-    const media = await show([video("cam")]);
-    const card = container.querySelector(".media-hover")!;
-    const pause = card.querySelector<HTMLButtonElement>(".media-hover-card button")!;
-    await act(async () => pause.focus());
-    expect(card.hasAttribute("data-escape-owner")).toBe(true);
-    await act(async () => pause.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    expect(document.activeElement).toBe(media);
-    expect(card.hasAttribute("data-dismissed")).toBe(true);
-    expect(card.hasAttribute("data-escape-owner")).toBe(false);
-  } finally {
-    container.remove();
-  }
+  const micRow = await show([mic], [micRunning]);
+  expect(micRow.querySelector(".menu-value")?.textContent).toBe("Transcribing 62%");
 });
 
 it("reads the caches once at a time, and once more for a change that came meanwhile", async () => {

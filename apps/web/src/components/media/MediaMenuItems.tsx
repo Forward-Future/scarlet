@@ -1,21 +1,20 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { cachedShare } from "@scarlet/shared";
 import { plural } from "../../lib/format";
 import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcriptionProgressLabel } from "../../lib/transcriptionProgress";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
-import { ProgressLine } from "../ui/ProgressLine";
 import { cachePercent, useSourceCaches } from "./sourceCaches";
 import { useMediaProcessing } from "./useMediaProcessing";
 
 /**
  * What's wrong with the project's media, in a few words, or nothing. A file Scarlet couldn't read or a transcription
- * that stopped is explained only in Media, so the header's Media button is marked until it's dealt with.
+ * that stopped is explained only in Media, so the menu and its Media row are marked until it's dealt with.
  * A transcription the pause stopped isn't one: it starts again on resume. A file that failed to import never became
- * the project's, so only Media's list of imports says why: `importFailed` marks the button for it the same way.
+ * the project's, so only Media's list of imports says why: `importFailed` marks them the same way.
  */
-function useMediaWarning(importFailed = false): string | undefined {
+export function useMediaWarning(importFailed = false): string | undefined {
   const media = useProjectStore(s => s.current?.media);
   const tasks = useProjectStore(s => s.current?.tasks);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
@@ -25,8 +24,8 @@ function useMediaWarning(importFailed = false): string | undefined {
 
 /**
  * What the project's videos are doing with their playback caches: caching and how far, or waiting their turn, and
- * whether the project is paused. It is about the videos only: the edit's own playback cache isn't counted. The header's
- * Media button reads it for its line and hover, and the menu uses it to show when there is work to pause.
+ * whether the project is paused. It is about the videos only: the edit's own playback cache isn't counted. The More
+ * menu's button and Media row read it for progress and status, and the menu uses it to show when there is work to pause.
  * How far is counted across the videos being cached by their length, so the figure only goes up as one video
  * finishes and the next starts.
  */
@@ -57,91 +56,7 @@ export function useVideoCaching() {
   };
 }
 
-/** The header's Media button opens the library. Its hover card summarizes active work and offers Pause or Resume. */
-export function MediaButton({ importing, importFailed, onOpen }: { importing: number; importFailed?: boolean; onOpen(): void }) {
-  const warning = useMediaWarning(importFailed);
-  const { paused, active, progress, percent, label, headline } = useVideoCaching();
-  const transcribing = useTranscriptionStatus();
-  const processing = useMediaProcessing();
-  const button = useRef<HTMLButtonElement>(null);
-  const [dismissed, setDismissed] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
-  const transcription = transcribing.active ? "Transcription in progress" : undefined;
-  const description = [warning, adding ?? label ?? headline, transcription].filter(Boolean).join(". ") || undefined;
-  const showTranscription = !paused && transcribing.active;
-  const primary = paused ? "Paused"
-    : active ? undefined
-    : adding ?? (!showTranscription ? headline : undefined) ?? (!showTranscription && processing.available ? "Preparing media" : undefined);
-  const hasCard = !!(warning || active || showTranscription || primary || processing.available || processing.error);
-  const toggleButton = processing.available && <button type="button" className="btn-quiet aria-disabled:opacity-60" aria-disabled={processing.busy}
-    title={processing.description} onClick={() => void processing.toggle()}>
-    <Icon name={processing.icon} size={11} />{processing.label}
-  </button>;
-  const transcriptionLabel = transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
-  const transcriptionBlock = showTranscription && (transcribing.queued ? <div className="media-hover-row">
-    <span className="text-muted" role="status">Transcribing</span>
-    <span className="text-dim">Queued</span>
-  </div> : <HoverJob verb="Transcribing" percent={transcribing.percent} progress={transcribing.progress} />);
-
-  return <div className="media-hover" data-dismissed={dismissed || undefined} data-escape-owner={(hasCard && focused && !dismissed) || undefined}
-    onPointerEnter={() => setDismissed(false)} onFocus={() => { setFocused(true); setDismissed(false); }}
-    onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-    }}
-    onKeyDown={event => {
-      if (!hasCard || event.key !== "Escape" || dismissed) return;
-      event.stopPropagation();
-      button.current?.focus();
-      setDismissed(true);
-    }}>
-    <button ref={button} type="button" className={`btn-quiet simple-media${warning ? " needs-you" : ""}`} aria-haspopup="dialog"
-      aria-description={description} onClick={() => { setDismissed(true); onOpen(); }}>
-      Media{warning && <span className="menu-dot" role="img" aria-label={warning} />}
-      {active && <ProgressLine progress={progress} />}
-    </button>
-    {hasCard && <div className="media-hover-card">
-      <div className="card" role="group" aria-label="Media processing">
-        {warning && <span className="text-warn">{warning}</span>}
-        {active ? <>
-          <HoverJob verb="Caching" percent={percent} progress={progress} />
-          {transcriptionBlock}
-          {adding && <span className="text-muted" role="status">{adding}</span>}
-          <div className="media-hover-foot">
-            <span className="text-dim">You can edit during caching.</span>
-            {toggleButton}
-          </div>
-        </> : (showTranscription || primary || toggleButton) && <>
-          <div className="media-hover-row">
-            {showTranscription && !primary ? <strong role="status">
-              {transcribing.queued ? "Waiting to transcribe"
-                : transcribing.percent ? <>Transcribing<span className="text-muted font-normal tnum"> {transcribing.percent}</span></>
-                : "Transcribing…"}
-            </strong> : primary && <strong role="status">{primary}</strong>}
-            {toggleButton}
-          </div>
-          {showTranscription && !primary && !transcribing.queued && <progress className="activity-progress" aria-label={transcriptionLabel} max={1} value={transcribing.progress} />}
-          {primary && transcriptionBlock}
-          {paused && adding && <span className="text-muted" role="status">{adding}</span>}
-        </>}
-        {processing.error && <span className="simple-error" role="alert">{processing.error}</span>}
-      </div>
-    </div>}
-  </div>;
-}
-
-/** A job under way in the hover card: its word, how far it has got once that's known, and a bar. */
-function HoverJob({ verb, percent, progress }: { verb: string; percent?: string; progress?: number }) {
-  return <div className="media-hover-job">
-    <div className="media-hover-row">
-      <strong role="status">{percent ? verb : `${verb}…`}</strong>
-      {percent && <span className="text-muted tnum">{percent}</span>}
-    </div>
-    <progress className="activity-progress" aria-label={percent ? `${verb} ${percent}` : verb} max={1} value={progress} />
-  </div>;
-}
-
-function useTranscriptionStatus(): { active: boolean; queued: boolean; progress?: number; percent?: string } {
+export function useTranscriptionStatus(): { active: boolean; queued: boolean; progress?: number; percent?: string } {
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
   return useMemo(() => {
@@ -164,9 +79,41 @@ function useTranscriptionStatus(): { active: boolean; queued: boolean; progress?
   }, [tasks, media]);
 }
 
+/** Shared summary for the More button and its Media row: active work, progress, and anything needing the editor. */
+export function useMediaSummary(importing: number, importFailed = false) {
+  const warning = useMediaWarning(importFailed);
+  const caching = useVideoCaching();
+  const transcribing = useTranscriptionStatus();
+  const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
+  const showTranscription = !caching.paused && transcribing.active;
+  const transcription = showTranscription ? "Transcription in progress" : undefined;
+  const transcriptionValue = !showTranscription ? undefined
+    : transcribing.queued ? "Queued"
+    : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
+  const status = caching.paused ? "Paused" : adding ?? caching.label ?? transcriptionValue;
+  const description = [warning, adding ?? caching.label ?? caching.headline, transcription].filter(Boolean).join(". ") || undefined;
+  return { warning, caching, transcribing, adding, status, description, active: caching.active, progress: caching.progress };
+}
+
+/** The More menu's Media row opens the library and shows active processing or warnings. */
+export function MediaMenuItem({ importing, importFailed, onOpen, close }: {
+  importing: number;
+  importFailed?: boolean;
+  onOpen(): void;
+  close(): void;
+}) {
+  const { warning, status, description } = useMediaSummary(importing, importFailed);
+  return <MenuItem onClick={() => { close(); onOpen(); }} title={description} description={description}
+    className={warning ? "needs-you" : undefined}>
+    <Icon name="film" />Media
+    {status && <span className="menu-value">{status}</span>}
+    {warning && <span className="menu-dot" role="img" aria-label={warning} />}
+  </MenuItem>;
+}
+
 /**
  * Keep the same action in the workspace's More menu while there is work to pause, or while it is paused. The row says
- * what it pauses: the chat's own Pause holds editing, and this one is two rows from it.
+ * what it pauses: the chat's own Pause holds editing, and this one sits directly under Media.
  */
 export function CachingMenuItem({ close }: { close(): void }) {
   const processing = useMediaProcessing();

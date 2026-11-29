@@ -131,6 +131,33 @@ describe("[ and ] with the Video editor (J/K/L) keys", () => {
     expect([place(), rate()]).toEqual(["1 of 4", 1]);
   });
 
+  const pressShift = (key: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true, cancelable: true })); });
+  const keepButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".edit-card .review-actions button")].map(b => b.textContent);
+  const shownTitle = () => container.querySelector(".edit-card")?.textContent ?? "";
+
+  it("keep just the edit shown with Keep, and every one with Keep all", async () => {
+    await open();
+    await act(async () => safeRows()[0]!.click());
+    await act(async () => {});
+    expect(place()).toBe("1 of 4");
+    expect(keepButtons()).toEqual(["Revise", "Keep all 4", "Keep"]);
+    expect(shownTitle()).toContain("Haiku title");
+
+    // Keep (A with these keys) keeps only Haiku: the card goes on to the next of the group, which is one smaller.
+    await press("a");
+    await act(async () => {});
+    expect(place()).toBe("1 of 3");
+    expect(shownTitle()).toContain("Sonnet title");
+    expect(keepButtons()).toEqual(["Revise", "Keep all 3", "Keep"]);
+
+    // Shift with the Keep key keeps the rest of the group at once.
+    await pressShift("A");
+    await act(async () => {});
+    expect(container.querySelector(".edit-card-stepper")).toBeNull();
+    // The group's row says Kept a moment before it leaves for Done.
+    expect(safeRows().map(r => r.textContent?.endsWith("Kept"))).toEqual([true]);
+  });
+
   it("change the playback speed while no grouped card is open", async () => {
     await open();
     expect(container.querySelector(".edit-card-stepper")).toBeNull();
