@@ -107,6 +107,34 @@ it("holds a row that has just left Needs review for a moment, fades it, then let
   linger.dispose();
 });
 
+it("fades and lets go of the rows kept together as one: a batch of them changes the list once, not once a row", () => {
+  const linger = new ReviewLinger();
+  const changed = vi.fn();
+  linger.subscribe(changed);
+  const batch = Array.from({ length: 100 }, (_, i) => `cut ${i}`);
+  linger.track(batch.map(key => ({ key, place: "optional" as const })), true);
+  // Keep all: every row is Done's in one draw.
+  linger.track(batch.map(key => ({ key, place: "done" as const })), true);
+  expect(batch.every(key => linger.of(key)?.leaving === false)).toBe(true);
+  // No reader ever sees some of them fading and the rest not.
+  const mixed = vi.fn();
+  linger.subscribe(() => { if (new Set(batch.map(key => linger.of(key)?.leaving)).size > 1) mixed(); });
+  vi.advanceTimersByTime(LINGER_MS);
+  expect([batch.every(key => linger.of(key)?.leaving === true), changed.mock.calls.length]).toEqual([true, 1]);
+  vi.advanceTimersByTime(LINGER_FADE_MS);
+  expect([batch.some(key => linger.of(key)), changed.mock.calls.length]).toEqual([false, 2]);
+  expect(mixed).not.toHaveBeenCalled();
+  // One of them taken back meanwhile (⌘Z) waits again at once, and the rest still leave together on their own time.
+  linger.track(batch.map(key => ({ key, place: "optional" as const })), true);
+  linger.track(batch.map(key => ({ key, place: "done" as const })), true);
+  linger.track(batch.map((key, i) => ({ key, place: i === 0 ? "optional" as const : "done" as const })), true);
+  expect([linger.of(batch[0]!), linger.of(batch[1]!)?.leaving]).toEqual([undefined, false]);
+  changed.mockClear();
+  vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS);
+  expect([batch.some(key => linger.of(key)), changed.mock.calls.length]).toEqual([false, 2]);
+  linger.dispose();
+});
+
 it("carries a held row over to the row that took its place, and drops it when it waits again", () => {
   const linger = new ReviewLinger();
   linger.track([{ key: "v1", place: "you" }], false);

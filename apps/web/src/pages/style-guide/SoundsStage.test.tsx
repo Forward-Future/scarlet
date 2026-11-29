@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BUILT_IN_STYLE_SOUNDS, type StyleGuideAsset, type StyleGuideRecord, type StyleGuideSound } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, type StyleGuideAsset, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { dropTargets } from "../../lib/dropTargets";
@@ -22,7 +22,7 @@ const base: StyleGuideRecord = {
 };
 
 let player: StyleSoundPlayer;
-let onSave: ReturnType<typeof vi.fn<(next: StyleGuideSound[]) => Promise<void>>>;
+let onSave: ReturnType<typeof vi.fn<(next: StyleGuideSound[], transitions?: StyleGuideTransition[]) => Promise<void>>>;
 let onGuideUpdated: ReturnType<typeof vi.fn<(next: StyleGuideRecord) => void>>;
 const inDesktop = (on: boolean) => {
   if (on) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -157,8 +157,15 @@ it("saves a level when the slider is let go, but not when it ends where it was",
   expect(savedRows()[1]!.textContent).toContain("-20 dB");
   await act(async () => { level.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
   expect(onSave).toHaveBeenLastCalledWith([pop, { ...hit, volumeDb: -20 }, orphan]);
+  // Once saved there is nothing more to save until it is moved again, by the keyboard or by touch.
   await act(async () => { level.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "ArrowLeft" })); });
+  expect(onSave).toHaveBeenCalledTimes(1);
+  await setValue(level, "-21");
+  await act(async () => { level.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "ArrowLeft" })); });
+  expect(onSave).toHaveBeenLastCalledWith([pop, { ...hit, volumeDb: -21 }, orphan]);
+  await setValue(level, "-22");
   await act(async () => { level.dispatchEvent(new TouchEvent("touchend", { bubbles: true })); });
+  expect(onSave).toHaveBeenLastCalledWith([pop, { ...hit, volumeDb: -22 }, orphan]);
   expect(onSave).toHaveBeenCalledTimes(3);
   // Back where it was saved: nothing to save.
   await setValue(level, "-14");
@@ -188,6 +195,36 @@ it("saves a usage rule trimmed when the field is left or Enter is pressed, and o
   expect(onSave).toHaveBeenLastCalledWith([pop, { ...hit, usageRule: "Plays on chapter titles" }, orphan]);
 });
 
+it("shows a level and a rule as saved once they are, so a later change isn't hidden or written over", async () => {
+  await show();
+  await setValue(byLabel<HTMLInputElement>("Big hit level in dB"), "-20");
+  await act(async () => { byLabel("Big hit level in dB").dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  const rule = () => byLabel<HTMLInputElement>("Big hit usage rule");
+  await setValue(rule(), "Plays on chapter titles");
+  await act(async () => { rule().focus(); rule().blur(); });
+  expect(onSave).toHaveBeenCalledTimes(2);
+  // Scarlet changes both from chat afterwards.
+  const changed = { ...base, sounds: [pop, { ...hit, volumeDb: -6, usageRule: "On title cards" }, orphan] };
+  await show({ guide: changed });
+  expect(byLabel<HTMLInputElement>("Big hit level in dB").value).toBe("-6");
+  expect(savedRows()[1]!.textContent).toContain("-6 dB");
+  expect(rule().value).toBe("On title cards");
+  // Looking at them saves nothing back.
+  await act(async () => { byLabel("Big hit level in dB").dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  await act(async () => { rule().focus(); rule().blur(); });
+  expect(onSave).toHaveBeenCalledTimes(2);
+});
+
+it("keeps what was written when its save failed", async () => {
+  onSave.mockRejectedValueOnce(new Error("Disk full"));
+  await show();
+  const rule = byLabel<HTMLInputElement>("Big hit usage rule");
+  await setValue(rule, "New rule");
+  await act(async () => { rule.focus(); rule.blur(); });
+  expect(alert()).toBe("Disk full");
+  expect(rule.value).toBe("New rule");
+});
+
 it("shows why saving a change failed", async () => {
   onSave.mockRejectedValueOnce(new Error("Disk full"));
   await show();
@@ -214,6 +251,15 @@ it("removes a starter by saving the style without it, stopping it if it's playin
   await act(async () => byLabel("Remove Subtle pop").click());
   expect(player.stop).toHaveBeenCalledTimes(1);
   expect(onSave).toHaveBeenCalledWith([hit, orphan]);
+});
+
+it("takes a removed starter off the transitions paired with it, in the same save", async () => {
+  const tr = (id: string, soundId?: string): StyleGuideTransition =>
+    ({ id, name: id, type: "push", duration: 0.4, direction: "left", ...(soundId && { soundId }), usageRule: "", isDefault: false });
+  const transitions = [tr("tr_pop", "sfx_pop"), tr("tr_hit", "sfx_hit"), tr("tr_starter", "builtin:subtle-pop"), tr("tr_quiet")];
+  await show({ guide: { ...base, transitions } });
+  await act(async () => byLabel("Remove Subtle pop").click());
+  expect(onSave).toHaveBeenCalledExactlyOnceWith([hit, orphan], [{ ...tr("tr_pop"), soundId: undefined }, transitions[1], transitions[2], transitions[3]]);
 });
 
 it("removes an uploaded sound by deleting its file, and says why when it can't", async () => {
@@ -247,6 +293,38 @@ it("uploads chosen audio files one after another and saves them as sounds", asyn
     { id: expect.stringMatching(/^sfx/), name: "voice take", source: "asset", assetId: "ast_voice", volumeDb: -14, usageRule: "" },
   ]);
   expect(alert()).toBeUndefined();
+});
+
+it("saves a sound whose name or length is past what a style guide keeps", async () => {
+  const long = `${"a".repeat(90)}.wav`;
+  vi.spyOn(api, "uploadStyleGuideAsset")
+    .mockResolvedValueOnce(uploaded(long, "ast_long", 12))
+    .mockResolvedValueOnce(uploaded("ambience.wav", "ast_bed", 180))
+    .mockResolvedValueOnce(uploaded("_.wav", "ast_mark", 0));
+  await show();
+  await choose([new File(["wav"], long), new File(["wav"], "ambience.wav"), new File(["wav"], "_.wav")]);
+  const next = onSave.mock.calls[0]![0];
+  // The name is kept to 80 characters, and a length over two minutes is left off instead of refusing the save.
+  expect(next.slice(3)).toEqual([
+    { id: expect.stringMatching(/^sfx/), name: "a".repeat(80), source: "asset", assetId: "ast_long", volumeDb: -14, duration: 12, usageRule: "" },
+    { id: expect.stringMatching(/^sfx/), name: "ambience", source: "asset", assetId: "ast_bed", volumeDb: -14, usageRule: "" },
+    // A name of nothing but marks keeps the file's, and no length is no length.
+    { id: expect.stringMatching(/^sfx/), name: "_.wav", source: "asset", assetId: "ast_mark", volumeDb: -14, usageRule: "" },
+  ]);
+  expect(alert()).toBeUndefined();
+});
+
+it("saves the sounds that uploaded when one of several files couldn't be", async () => {
+  const upload = vi.spyOn(api, "uploadStyleGuideAsset")
+    .mockResolvedValueOnce(uploaded("first.wav", "ast_first"))
+    .mockRejectedValueOnce(new Error("That file isn’t audio Scarlet can read."))
+    .mockResolvedValueOnce(uploaded("third.wav", "ast_third"));
+  await show();
+  await choose([new File(["wav"], "first.wav"), new File(["wav"], "second.wav"), new File(["wav"], "third.wav")]);
+  expect(upload).toHaveBeenCalledTimes(3);
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(onSave.mock.calls[0]![0].slice(3).map(s => [s.name, s.assetId])).toEqual([["first", "ast_first"], ["third", "ast_third"]]);
+  expect(alert()).toBe("That file isn’t audio Scarlet can read.");
 });
 
 it("asks for a sound file when what was chosen isn't audio", async () => {
@@ -300,6 +378,45 @@ it("uploads sound files dropped from the desktop by their paths", async () => {
   await act(async () => dropTargets.get(zone())!.drop(["/Users/me/odd.flac/"]));
   expect(upload).toHaveBeenCalledTimes(1);
   expect(alert()).toBe("Drop or choose a .wav, .mp3, .m4a, .aac, .ogg, or .flac sound file.");
+});
+
+it("makes the style guide a new page hasn't saved yet, then adds the sound dropped on it", async () => {
+  const made: StyleGuideRecord = { ...base, id: "sg_new", name: "style-guide", assets: [], sounds: [] };
+  const onCreateGuide = vi.fn(async () => made);
+  const a = asset("ast_new", "whoosh.wav");
+  const upload = vi.spyOn(api, "uploadStyleGuideAsset").mockResolvedValue({ asset: a, styleGuide: { ...made, assets: [a] }, duration: 0.6 });
+  await show({ guide: null, onCreateGuide });
+  await act(async () => dropTargets.get(zone())!.drop(["/Users/me/whoosh.wav"]));
+  expect(onCreateGuide).toHaveBeenCalledTimes(1);
+  expect(upload).toHaveBeenCalledExactlyOnceWith("sg_new", { path: "/Users/me/whoosh.wav" }, "whoosh.wav");
+  expect(onGuideUpdated).toHaveBeenCalledWith({ ...made, assets: [a] });
+  expect(onSave).toHaveBeenCalledExactlyOnceWith([
+    { id: expect.stringMatching(/^sfx/), name: "whoosh", source: "asset", assetId: "ast_new", volumeDb: -14, duration: 0.6, usageRule: "" },
+  ]);
+  expect(alert()).toBeUndefined();
+});
+
+it("says why a new style guide couldn't be made for a dropped sound", async () => {
+  const onCreateGuide = vi.fn(async (): Promise<StyleGuideRecord> => { throw new Error("Scarlet can’t reach its engine right now."); });
+  const upload = vi.spyOn(api, "uploadStyleGuideAsset");
+  await show({ guide: null, onCreateGuide });
+  await act(async () => dropTargets.get(zone())!.drop(["/Users/me/whoosh.wav"]));
+  expect(upload).not.toHaveBeenCalled();
+  expect(onSave).not.toHaveBeenCalled();
+  expect(alert()).toBe("Scarlet can’t reach its engine right now.");
+});
+
+it("hands a file that isn't audio to the style before it has been saved, and makes no style guide for it", async () => {
+  const onDropStyleFiles = vi.fn();
+  const onCreateGuide = vi.fn(async () => base);
+  await show({ guide: null, onDropStyleFiles, onCreateGuide });
+  await act(async () => dropTargets.get(zone())!.drop(["/Users/me/logo.png"]));
+  expect(onDropStyleFiles).toHaveBeenCalledExactlyOnceWith([{ path: "/Users/me/logo.png" }]);
+  expect(onCreateGuide).not.toHaveBeenCalled();
+  // With nothing to make the style guide, the file still reaches the style.
+  await show({ guide: null, onDropStyleFiles });
+  await act(async () => dropTargets.get(zone())!.drop(["/Users/me/font.otf"]));
+  expect(onDropStyleFiles).toHaveBeenLastCalledWith([{ path: "/Users/me/font.otf" }]);
 });
 
 it("highlights the stage while files are dragged over it in the browser, and uploads what's dropped", async () => {

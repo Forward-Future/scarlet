@@ -568,6 +568,42 @@ describe("gemini ACP parser", () => {
     }
   });
 
+  it("reads a path as the system walks it too, so a link then `..` leads nowhere else", () => {
+    const base = mkdtempSync(join(tmpdir(), "scarlet-perm-"));
+    try {
+      const task = join(base, "work", "tsk_1");
+      const data = join(base, "app", "data");
+      mkdirSync(join(task, "sub"), { recursive: true });
+      mkdirSync(join(task, "deep", "inner"), { recursive: true });
+      mkdirSync(data, { recursive: true });
+      writeFileSync(join(data, "desktop-session.json"), "{\"token\":\"secret\"}");
+      writeFileSync(join(task, "file.txt"), "notes");
+      symlinkSync(data, join(task, "d"));
+      symlinkSync(join(task, "sub"), join(task, "in"));
+      symlinkSync(join(task, "deep", "inner"), join(task, "far"));
+      linkSync(join(data, "desktop-session.json"), join(task, "deep", "copy.json"));
+      const allow = (toolCall: Record<string, unknown>) => workspacePermission({ toolCall }, [task]);
+      // Joined as text: `join` would tidy the `..` away before the check ever saw it.
+      const inside = (name: string) => `${task}/${name}`;
+      // Tidied, `d/../data/…` is a file not yet in the task folder. Opened, it is Scarlet's own, through the link.
+      expect(allow({ name: "view_file", rawInput: { path: "d/../data/desktop-session.json" } })).toBe(false);
+      expect(allow({ name: "read_file", kind: "read", rawInput: { absolute_path: inside("d/../data/desktop-session.json") } })).toBe(false);
+      expect(allow({ name: "write_file", kind: "edit", rawInput: { file_path: "d/../data/desktop-session.json", content: "x" } })).toBe(false);
+      expect(allow({ name: "write_file", locations: [{ path: inside("d/../data/new.json") }] })).toBe(false);
+      // The same after a folder that isn't there yet, and onto a second hard link the tidied path never reaches.
+      expect(allow({ name: "read_file", rawInput: { path: "new/../d/../data/desktop-session.json" } })).toBe(false);
+      expect(allow({ name: "read_file", rawInput: { path: "far/../copy.json" } })).toBe(false);
+      // `..` that stays in the task folder is fine: above a real folder, a link to one inside, and one not made yet.
+      expect(allow({ name: "read_file", rawInput: { path: "sub/../file.txt" } })).toBe(true);
+      expect(allow({ name: "read_file", rawInput: { absolute_path: inside("sub/../file.txt") } })).toBe(true);
+      expect(allow({ name: "write_file", rawInput: { file_path: "in/page.html", content: "x" } })).toBe(true);
+      expect(allow({ name: "read_file", rawInput: { path: "in/../file.txt" } })).toBe(true);
+      expect(allow({ name: "write_file", rawInput: { file_path: "new/../page.html", content: "x" } })).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("lets a call only read, never write, the folders a request's programs live in", () => {
     const allow = (toolCall: Record<string, unknown>) => workspacePermission({ toolCall }, ["/w"], ["/opt/scarlet-fixture/bin"]);
     expect(allow({ name: "write_file", kind: "edit", rawInput: { file_path: "/opt/scarlet-fixture/bin/ffmpeg", content: "x" } })).toBe(false);

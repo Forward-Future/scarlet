@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound, type BuiltInStyleSound, type StyleGuideRecord, type StyleGuideSound } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound, type BuiltInStyleSound, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { Icon, InlineError } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
@@ -8,7 +8,17 @@ import { useFileDropTarget } from "../../lib/uiHooks";
 import type { StyleSoundPlayer } from "./stageAudio";
 
 const AUDIO_FILE = /\.(?:wav|mp3|m4a|aac|ogg|flac)$/i;
+/** The longest name and length a style guide keeps for a sound (`StyleGuideSound`). */
+const MAX_SOUND_NAME = 80;
+const MAX_SOUND_SECONDS = 120;
 const DEFAULT_CUSTOM_WAVEFORM = [0.16, 0.34, 0.58, 0.82, 0.96, 0.88, 0.72, 0.64, 0.78, 0.91, 0.8, 0.62, 0.48, 0.55, 0.68, 0.52, 0.38, 0.29, 0.22, 0.17, 0.13, 0.09, 0.06, 0.04];
+
+/** The drafts without the one for this sound. */
+function withoutDraft<T>(drafts: Record<string, T>, id: string): Record<string, T> {
+  const rest = { ...drafts };
+  delete rest[id];
+  return rest;
+}
 
 function WaveformBars({ bars, playing, progress }: { bars: readonly number[]; playing: boolean; progress: number }) {
   const lit = playing ? Math.max(1, Math.ceil(progress * bars.length)) : 0;
@@ -32,13 +42,17 @@ export function SoundsStage({
   onSave,
   onGuideUpdated,
   onDropStyleFiles,
+  onCreateGuide,
 }: {
   guide: StyleGuideRecord | null;
   disabled: boolean;
   player: StyleSoundPlayer;
-  onSave(next: StyleGuideSound[]): Promise<void>;
+  /** `transitions` goes in the same save when removing a sound changes them too. */
+  onSave(next: StyleGuideSound[], transitions?: StyleGuideTransition[]): Promise<void>;
   onGuideUpdated(next: StyleGuideRecord): void;
   onDropStyleFiles?: (items: Array<File | { path: string }>) => void;
+  /** Makes the style guide a new page hasn't saved yet, for a sound dropped on it. */
+  onCreateGuide?: () => Promise<StyleGuideRecord>;
 }) {
   const sounds = guide?.sounds ?? [];
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -48,7 +62,7 @@ export function SoundsStage({
   const [draftDb, setDraftDb] = useState<Record<string, number>>({});
 
   const uploadAudioFiles = async (items: Array<File | { path: string }>) => {
-    if (!guide || disabled || busy) return;
+    if (disabled || busy) return;
     const isAudio = (item: File | { path: string }) => {
       const name = item instanceof File ? item.name : item.path;
       return AUDIO_FILE.test(name) || (item instanceof File && item.type.startsWith("audio/"));
@@ -59,6 +73,7 @@ export function SoundsStage({
       onDropStyleFiles(nonAudio);
       if (!valid.length) return;
     }
+    if (!guide && !onCreateGuide) return;
     if (!valid.length) {
       setErr("Drop or choose a .wav, .mp3, .m4a, .aac, .ogg, or .flac sound file.");
       return;
@@ -66,24 +81,33 @@ export function SoundsStage({
     setErr(null);
     setBusy(true);
     try {
-      let current = guide;
+      let current = guide ?? await onCreateGuide!();
       const added: StyleGuideSound[] = [];
+      // A file that couldn't be uploaded doesn't hold back the ones that could: their sounds are saved, then it says why.
+      let failed: unknown;
       for (const item of valid) {
         const name = item instanceof File ? item.name : item.path.split(/[\\/]/).pop() || "sound.wav";
-        const res = await api.uploadStyleGuideAsset(current.id, item, name);
-        current = res.styleGuide;
-        onGuideUpdated(current);
-        added.push({
-          id: newId("sfx"),
-          name: res.asset.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
-          source: "asset",
-          assetId: res.asset.id,
-          volumeDb: -14,
-          ...(res.duration !== undefined && { duration: res.duration }),
-          usageRule: "",
-        });
+        try {
+          const res = await api.uploadStyleGuideAsset(current.id, item, name);
+          current = res.styleGuide;
+          onGuideUpdated(current);
+          added.push({
+            id: newId("sfx"),
+            // A file named with nothing but marks ("_.wav") keeps its file name, since a sound needs one.
+            name: (res.asset.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || res.asset.name).slice(0, MAX_SOUND_NAME),
+            source: "asset",
+            assetId: res.asset.id,
+            volumeDb: -14,
+            // A sound longer than a style guide keeps a length for is saved without one.
+            ...(res.duration !== undefined && res.duration > 0 && res.duration <= MAX_SOUND_SECONDS && { duration: res.duration }),
+            usageRule: "",
+          });
+        } catch (e) {
+          failed ??= e;
+        }
       }
-      await onSave([...current.sounds, ...added]);
+      if (added.length) await onSave([...current.sounds, ...added]);
+      if (failed !== undefined) setErr(errorMessage(failed));
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -135,6 +159,9 @@ export function SoundsStage({
     setErr(null);
     try {
       await onSave(next);
+      // The saved value shows from here on, so a later change (one Scarlet makes from chat) isn't hidden or written over.
+      if (patch.volumeDb !== undefined) setDraftDb(prev => (prev[id] === patch.volumeDb ? withoutDraft(prev, id) : prev));
+      if (patch.usageRule !== undefined) setDraftRules(prev => (prev[id]?.trim() === patch.usageRule ? withoutDraft(prev, id) : prev));
     } catch (e) {
       setErr(errorMessage(e));
     }
@@ -150,7 +177,13 @@ export function SoundsStage({
         const res = await api.deleteStyleGuideAsset(guide.id, sound.assetId);
         onGuideUpdated(res.styleGuide);
       } else {
-        await onSave(sounds.filter(s => s.id !== sound.id));
+        const next = sounds.filter(s => s.id !== sound.id);
+        // Transitions paired with it lose the pairing in the same save, as they do when an uploaded sound's file is deleted.
+        if (guide.transitions.some(t => t.soundId === sound.id)) {
+          await onSave(next, guide.transitions.map(t => (t.soundId === sound.id ? { ...t, soundId: undefined } : t)));
+        } else {
+          await onSave(next);
+        }
       }
     } catch (e) {
       setErr(errorMessage(e));

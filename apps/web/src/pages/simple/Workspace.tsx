@@ -1198,6 +1198,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const openBatchIndex = openBatchItems && reviewingEdit && focusThread
     ? openBatchItems.findIndex(item => item.members.some(m => m.threadId === focusThread.id && matchesEdit(m.edit, reviewingEdit)))
     : -1;
+  // The edit after the open one in its batch, kept through the open edit's own revision: by the time `onSent` calls
+  // `moveOnFromRevised` the edit is Working's and has no batch to step on in (as `openSectionBeforeWork`).
+  const nextInBatchBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
+  if (openItemRootKey && openBatchItems && openBatchIndex >= 0) {
+    const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
+    nextInBatchBeforeWork.current = { key: openItemRootKey, railKey: nextInBatch?.key, open: nextInBatch?.open };
+  } else if (!openItemRootKey || openItemRootKey !== nextInBatchBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
+    nextInBatchBeforeWork.current = {};
+  }
   const openBatchKeys = useMemo(() => {
     const keys = new Set<string>();
     if (!openBatchItems || !focusThread) return keys;
@@ -2238,9 +2247,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       if (reviewingEdit) {
         const section = openSectionBeforeWork.current.section ?? openRailRow?.section ?? tabShown(focusList);
         if (section === "you" || section === "low") {
-          if (openBatchItems && openBatchIndex >= 0) {
-            const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
-            if (nextInBatch?.open) { nextInBatch.open(); return; }
+          const planned = nextInBatchBeforeWork.current;
+          if (planned.key === openItemRootKey && planned.railKey) {
+            const openNext = findRailRowByKey(rail.view(), planned.railKey)?.open ?? planned.open;
+            if (openNext) { openNext(); return; }
           }
           moveOnFromShown();
           return;
@@ -3135,7 +3145,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return { id: t.id, text: isRedo(t) ? redoWords(t, tasks, changes) : requestText(t), target: shortTag,
       ...(revTarget && { revisionTarget: revTarget }),
       ...(t.context.attachments?.length && { attachments: t.context.attachments, excludeAttachmentId: t.context.pictureMarks?.attachmentId }),
-      fixed: t.createdBy.type !== "human" };
+      // An Add or a Reject edit came from a press on the card: "Add it" and "Reject edit" are no words of the editor's
+      // to change or to hand back to the message box.
+      fixed: t.createdBy.type !== "human" || isAddRequest(t) || isRejectRequest(t) };
   }), [beta, queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueHint = !editingPaused && queued[0] ? waitHint(queued[0]) : undefined;
   const queueWaitsOn = !editingPaused && queued[0] ? waitsOnEditor(queued[0]) : undefined;

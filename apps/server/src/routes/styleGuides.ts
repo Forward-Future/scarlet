@@ -249,6 +249,7 @@ export function styleGuideRoutes(ctx: Ctx) {
     if (
       body.description === undefined &&
       body.instructions === undefined &&
+      body.captionStyle === undefined &&
       body.transitions === undefined &&
       body.sounds === undefined &&
       body.colorLook === undefined

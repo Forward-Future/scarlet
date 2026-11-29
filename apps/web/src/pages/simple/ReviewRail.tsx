@@ -100,9 +100,10 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   const tipId = useId();
   const [tip, setTip] = useState<RowTooltip | null>(null);
   const [tipLeft, setTipLeft] = useState<number | null>(null);
-  const requestedSummaries = useRef<{ projectId: string; keys: Set<string> }>({ projectId, keys: new Set() });
+  // `failures` counts the requests that failed and `failedAt` is the column as it stood at the last one: see below.
+  const requestedSummaries = useRef<{ projectId: string; keys: Set<string>; failures: number; failedAt?: number }>({ projectId, keys: new Set(), failures: 0 });
   if (requestedSummaries.current.projectId !== projectId) {
-    requestedSummaries.current = { projectId, keys: new Set() };
+    requestedSummaries.current = { projectId, keys: new Set(), failures: 0 };
   }
   const view = store.view();
   const { need, optional, pastHour, display } = view;
@@ -159,11 +160,13 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   }, [projectId, nothing, working]);
 
   // Ask the engine for AI-generated titles for any settled collapsed batches that don't have one cached yet.
+  // A request that failed is asked again once the column next changes, and not before: it never asks in a loop of its own.
+  const failedAsItStands = requestedSummaries.current.failedAt === store.snapshot();
   const unsummarized: BatchSummaryItem[] = [];
   const seenKeys = new Set<string>();
   for (const row of [...view.sections.low, ...view.sections.done]) {
     const input = row.batchSummaryInput;
-    if (!input || seenKeys.has(input.key) || batchSummaries?.[input.key] || requestedSummaries.current.keys.has(input.key)) continue;
+    if (failedAsItStands || !input || seenKeys.has(input.key) || batchSummaries?.[input.key] || requestedSummaries.current.keys.has(input.key)) continue;
     seenKeys.add(input.key);
     unsummarized.push(input);
   }
@@ -181,12 +184,19 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
       void api.summarizeBatches(projectId, { batches: batch }).then(res => {
         if (!mounted.current || !res?.summaries) return;
         useProjectStore.getState().mergeBatchSummaries(projectId, res.summaries);
-      }).catch(() => {});
+      }).catch(() => {
+        // Its batches are let go, to be asked for again; `failures` runs this effect again for the same batches.
+        const asked = requestedSummaries.current;
+        if (asked.projectId !== projectId) return;
+        for (const item of batch) asked.keys.delete(item.key);
+        asked.failures++;
+        asked.failedAt = store.snapshot();
+      });
     }, 120);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [projectId, unsummarizedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, unsummarizedKey, requestedSummaries.current.failures]); // eslint-disable-line react-hooks/exhaustive-deps
   // The row of the cut or edit that's open stays in view as Keep or ↑ ↓ reveals it.
   useEffect(() => {
     if (selected) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });

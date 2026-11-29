@@ -14,7 +14,7 @@ import { SettingsPage } from "../../pages/SettingsPage";
 import { useHostsStore } from "../../stores/hosts";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
-import { AgentChip } from "./AgentChip";
+import { AgentChip, useAgentAvailability } from "./AgentChip";
 import { Dropdown } from "../shell/WorkspaceNavigation";
 import { ModelSettings } from "../shell/ModelSettings";
 
@@ -1143,4 +1143,63 @@ it("marks the header's model button when a newer Codex is out and updates it fro
   const after = container.querySelector<HTMLButtonElement>(".simple-model")!;
   expect(after.classList.contains("needs-you")).toBe(false);
   expect(after.querySelector(".menu-dot")).toBeNull();
+});
+
+it("keeps the model the editor already picked though it is off the recommended list, until they pick another or hide it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const oldHosts = useHostsStore.getState();
+  const oldUi = useUiStore.getState();
+  const oldPrefs = useModelPreferences.getState();
+  const savedPick = localStorage.getItem("scarlet.agent");
+  const host = { ...buildDb().hosts[0]!, online: true };
+  useHostsStore.setState({ hosts: [{ ...host, agents: [
+    { id: "claude", installed: true, loggedIn: true, models: ["opus", "sonnet", "haiku"] },
+    { id: "openrouter", installed: true, loggedIn: true, models: ["a/b"] },
+  ] }] });
+  useModelPreferences.setState({ hidden: [], shown: [], favorites: [], tuningByModel: {} });
+  // Picked before only the recommended models were shown.
+  useUiStore.setState({ agent: { agent: "claude", model: "sonnet" } });
+  let availability!: ReturnType<typeof useAgentAvailability>;
+  function Probe() { availability = useAgentAvailability(); return null; }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const row = (name: string) => container.querySelector<HTMLButtonElement>(`[aria-label="Claude Code · ${name}"]`);
+  try {
+    await act(() => root.render(<MemoryRouter><AgentChip /><Probe /></MemoryRouter>));
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    // The next request goes to the model they picked, not to another one.
+    expect(availability.effective).toMatchObject({ agent: "claude", model: "sonnet" });
+    expect(trigger.textContent).toBe("sonnet");
+    await act(() => trigger.click());
+    expect(row("sonnet")?.getAttribute("aria-checked")).toBe("true");
+    expect(row("opus")).not.toBeNull();
+    // The other models off the list stay out.
+    expect(row("haiku")).toBeNull();
+
+    // Once they pick another, it is off the list like the rest.
+    await act(() => row("opus")!.click());
+    expect(availability.effective).toMatchObject({ agent: "claude", model: "opus" });
+    expect(row("sonnet")).toBeNull();
+
+    // One they hid themselves in Settings is hidden though it is picked.
+    await act(() => useUiStore.setState({ agent: { agent: "claude", model: "sonnet" } }));
+    expect(availability.effective).toMatchObject({ agent: "claude", model: "sonnet" });
+    await act(() => useModelPreferences.getState().setVisible(["claude:sonnet"], false));
+    expect(availability.effective).toMatchObject({ agent: "claude", model: "opus" });
+    expect(row("sonnet")).toBeNull();
+
+    // A provider whose models are all opt-in shows only what the editor turned on.
+    await act(() => useUiStore.setState({ agent: { agent: "openrouter", model: "a/b" } }));
+    expect(availability.choices.map(c => c.key)).toEqual(["claude:opus"]);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useUiStore.setState(oldUi, true);
+    useHostsStore.setState(oldHosts, true);
+    useModelPreferences.setState(oldPrefs, true);
+    if (savedPick === null) localStorage.removeItem("scarlet.agent");
+    else localStorage.setItem("scarlet.agent", savedPick);
+    vi.unstubAllGlobals();
+  }
 });

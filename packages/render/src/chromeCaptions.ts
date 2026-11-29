@@ -20,7 +20,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseColor } from "@scarlet/timeline";
 import type { CaptionClip, CaptionStyle, CaptionWord, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
-import { Browser, ChromeNotFound, evaluate, findChrome, openPage, type CdpPage } from "./chromeCdp.js";
+import { Browser, ChromeNotFound, evaluate, findChrome, openPage, within, type CdpPage } from "./chromeCdp.js";
 import { AbortError, fnum } from "./exec.js";
 import { resolveWebFontFile, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle } from "./graphCaptions.js";
@@ -37,10 +37,15 @@ const BROWSER_IDLE_MS = 20_000;
 const MAX_POOLED_TABS = 4;
 /** Hold previous highlighted word across micro-pauses up to this duration (seconds) to avoid flicker. */
 const WORD_GAP_HOLD_S = 0.15;
+/** How long Chrome has to answer one request while it draws captions. A Chrome that has stalled never answers. */
+const CAPTION_CALL_MS = 120_000;
+const didNotAnswer = (ms: number) => `Chrome didn't answer within ${Math.round(ms / 1000)} s while it drew the captions.`;
 
 export interface ResolvedCaptionRenderer {
   renderer: "chrome" | "drawtext";
   chromePath?: string;
+  /** Chrome was chosen, not asked for by name: when it can't draw the captions, drawtext draws them. */
+  orDrawtext?: true;
 }
 
 function envCaptionMode(env: NodeJS.ProcessEnv = process.env): CaptionRendererMode | undefined {
@@ -58,7 +63,7 @@ export function resolveCaptionRenderer(opts?: {
   if (mode === "drawtext") return { renderer: "drawtext" };
   try {
     const chromePath = findChrome(opts?.chromePath, opts?.env);
-    return { renderer: "chrome", chromePath };
+    return { renderer: "chrome", chromePath, ...(mode === "auto" && { orDrawtext: true as const }) };
   } catch (error) {
     if (mode === "chrome" || !(error instanceof ChromeNotFound)) throw error;
     return { renderer: "drawtext" };
@@ -667,7 +672,9 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
     })();
     browserLaunching.set(chromePath, launching);
   }
-  const entry = await launching;
+  // A stop ends this render's wait for Chrome at once. The start carries on for the renders that share it.
+  launching.catch(() => undefined);
+  const entry = await within(launching, CAPTION_CALL_MS, didNotAnswer(CAPTION_CALL_MS), signal);
   signal?.throwIfAborted();
   if (!entry.browser.isAlive()) {
     await destroyEntry(entry);
@@ -696,34 +703,46 @@ function releaseBrowser(entry: PooledBrowser): void {
   }
 }
 
+/** A request to Chrome, waited for until it answers, the render is stopped, or its time is up. */
+type Answered = <R>(request: Promise<R>) => Promise<R>;
+
 async function withCaptionTab<T>(
   chromePath: string,
   width: number,
   height: number,
   signal: AbortSignal | undefined,
-  work: (browser: Browser, tab: PooledTab) => Promise<T>,
+  callMs: number,
+  work: (browser: Browser, tab: PooledTab, answered: Answered) => Promise<T>,
 ): Promise<T> {
   const entry = await acquireBrowser(chromePath, signal);
   let tab: PooledTab | undefined;
   let broken = false;
+  // Chrome answers nothing once it has stalled, and a wait on it alone would never end, whatever stopped the render.
+  let stalled = false;
+  const answered: Answered = request => within(request, callMs, didNotAnswer(callMs), signal).catch((error: unknown) => {
+    if (error instanceof Error && error.message === didNotAnswer(callMs)) stalled = true;
+    throw error;
+  });
   try {
     tab = entry.idleTabs.pop();
     if (!tab) {
-      const page = await openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal);
+      const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal));
       tab = { page, width, height };
     } else if (tab.width !== width || tab.height !== height) {
-      await entry.browser.send("Emulation.setDeviceMetricsOverride", {
+      await answered(entry.browser.send("Emulation.setDeviceMetricsOverride", {
         width, height, deviceScaleFactor: 1, mobile: false,
-      }, tab.page.sessionId);
+      }, tab.page.sessionId));
       tab.width = width;
       tab.height = height;
     }
-    const result = await work(entry.browser, tab);
+    const result = await work(entry.browser, tab, answered);
     signal?.throwIfAborted();
     return result;
   } catch (error) {
     broken = true;
     if (signal?.aborted) throw new AbortError();
+    // A Chrome that stopped answering is closed, so the next render starts another instead of waiting on this one.
+    if (stalled) await destroyEntry(entry);
     throw error;
   } finally {
     if (tab) {
@@ -799,6 +818,8 @@ export interface ChromeCaptionOptions {
   chromePath: string;
   singleFrame?: boolean;
   signal?: AbortSignal;
+  /** How long Chrome has to answer one request (default 120 s). Past it the render fails and that Chrome is closed. */
+  callTimeoutMs?: number;
   warn: (message: string) => void;
 }
 
@@ -940,15 +961,15 @@ function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: num
 }
 
 /** Generate a minimal transparent PNG of size `width x height` via Chrome for concat gaps. */
-async function captureBlankPng(browser: Browser, tab: PooledTab, box: PixelBox): Promise<Buffer> {
-  await evaluate(browser, tab.page, `(() => { const p = document.getElementById("pill"); if (p) { p.textContent = ""; p.style.background = "transparent"; p.style.border = "none"; p.style.boxShadow = "none"; p.style.padding = "0"; } })()`);
-  const { data } = await browser.send("Page.captureScreenshot", {
+async function captureBlankPng(browser: Browser, tab: PooledTab, box: PixelBox, answered: Answered): Promise<Buffer> {
+  await answered(evaluate(browser, tab.page, `(() => { const p = document.getElementById("pill"); if (p) { p.textContent = ""; p.style.background = "transparent"; p.style.border = "none"; p.style.boxShadow = "none"; p.style.padding = "0"; } })()`));
+  const { data } = await answered(browser.send("Page.captureScreenshot", {
     format: "png",
     optimizeForSpeed: true,
     captureBeyondViewport: false,
     fromSurface: true,
     clip: { x: box.x, y: box.y, width: box.width, height: box.height, scale: 1 },
-  }, tab.page.sessionId) as { data: string };
+  }, tab.page.sessionId)) as { data: string };
   return Buffer.from(data, "base64");
 }
 
@@ -986,7 +1007,7 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
   const overlays: CaptionOverlayEntry[] = [];
   const concatTracks: CaptionConcatTrack[] = [];
 
-  await withCaptionTab(chromePath, W, H, signal, async (browser, tab) => {
+  await withCaptionTab(chromePath, W, H, signal, opts.callTimeoutMs ?? CAPTION_CALL_MS, async (browser, tab, answered) => {
     let fileIndex = 0;
     const pngByHash = new Map<string, { file: string; box: PixelBox }>();
     const maskByHash = new Map<string, { file: string; box: PixelBox }>();
@@ -1002,17 +1023,17 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
         blurs.push({ maskFile: cachedMask.file, box: cachedMask.box, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
         return;
       }
-      const maskLayout = await evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
+      const maskLayout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
         browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(maskSpec)})`,
-      );
+      ));
       if (!maskLayout?.pillBox) return;
-      const { data: maskData } = await browser.send("Page.captureScreenshot", {
+      const { data: maskData } = await answered(browser.send("Page.captureScreenshot", {
         format: "png",
         optimizeForSpeed: true,
         captureBeyondViewport: false,
         fromSurface: true,
         clip: { ...maskLayout.pillBox, scale: 1 },
-      }, tab.page.sessionId) as { data: string };
+      }, tab.page.sessionId)) as { data: string };
       const maskFile = path.join(tmp, `caption-mask-${fileIndex++}.png`);
       await fs.writeFile(maskFile, Buffer.from(maskData, "base64"));
       maskByHash.set(maskKey, { file: maskFile, box: maskLayout.pillBox });
@@ -1031,17 +1052,17 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
           if (cached) {
             overlays.push({ file: cached.file, x: cached.box.x, y: cached.box.y, start: state.start, end: state.end, trackIndex: item.trackIndex, box: cached.box });
           } else {
-            const layout = await evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
+            const layout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
               browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`,
-            );
+            ));
             if (!layout?.drawBox) continue;
-            const { data } = await browser.send("Page.captureScreenshot", {
+            const { data } = await answered(browser.send("Page.captureScreenshot", {
               format: "png",
               optimizeForSpeed: true,
               captureBeyondViewport: false,
               fromSurface: true,
               clip: { ...layout.drawBox, scale: 1 },
-            }, tab.page.sessionId) as { data: string };
+            }, tab.page.sessionId)) as { data: string };
             const file = path.join(tmp, `caption-${fileIndex++}.png`);
             await fs.writeFile(file, Buffer.from(data, "base64"));
             pngByHash.set(key, { file, box: layout.drawBox });
@@ -1075,16 +1096,16 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
         const probeState = item.states.find(s => s.opacity > 0.01) ?? item.states[0];
         if (!probeState) continue;
         const spec = buildRenderSpec(item, { ...probeState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, false);
-        const layout = await evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
+        const layout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
           browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`,
-        );
+        ));
         if (layout?.drawBox) cueBoxes.push(layout.drawBox);
         await captureGlassMask(item, probeState);
       }
       if (!cueBoxes.length) continue;
       const box = unionBox(cueBoxes);
       const blankFile = path.join(tmp, `caption-blank-${trackIdx}.png`);
-      await fs.writeFile(blankFile, await captureBlankPng(browser, tab, box));
+      await fs.writeFile(blankFile, await captureBlankPng(browser, tab, box, answered));
 
       // Map each output frame 0..totalFrames-1 to a PNG file (last cue wins if overlapping on same track).
       const frameFiles = new Array<string>(totalFrames).fill(blankFile);
@@ -1099,14 +1120,14 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
           const key = createHash("sha256").update(JSON.stringify([box, spec])).digest("hex");
           let file = pngByHash.get(key)?.file;
           if (!file) {
-            await evaluate(browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`);
-            const { data } = await browser.send("Page.captureScreenshot", {
+            await answered(evaluate(browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`));
+            const { data } = await answered(browser.send("Page.captureScreenshot", {
               format: "png",
               optimizeForSpeed: true,
               captureBeyondViewport: false,
               fromSurface: true,
               clip: { ...box, scale: 1 },
-            }, tab.page.sessionId) as { data: string };
+            }, tab.page.sessionId)) as { data: string };
             file = path.join(tmp, `caption-${fileIndex++}.png`);
             await fs.writeFile(file, Buffer.from(data, "base64"));
             pngByHash.set(key, { file, box });

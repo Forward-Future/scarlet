@@ -211,6 +211,20 @@ it("keeps a place picked in the save dialog out of the log too: the name the edi
   expect(lines[1]!.length).toBeLessThan(360);
 });
 
+it("keeps the file's name, its folder and the engine's address out of what a report of the failure carries, and shows the editor the whole reason", async () => {
+  render = { ...render, state: "done" };
+  const raw = `Permission denied (os error 13) at path /Users/me/Movies/.tmpAbC123 for ${NAME} from http://127.0.0.1:4100/api/renders/rnd_export/file?token=s3cret`;
+  asked.save.mockRejectedValue(raw);
+  await exportFile(project, video);
+  // The sheet shows the reason as it came; a report is sent to someone else.
+  expect(job()).toMatchObject({ phase: "failed", error: raw, reported: "Permission denied (os error 13) at path …/.tmpAbC123 for … from …" });
+  // A reason that names nothing of the editor's is reported as it is.
+  useExports.setState({ jobs: {} });
+  asked.save.mockRejectedValue("Could not write to the chosen folder (permission denied)");
+  await exportFile(project, video);
+  expect(job()).toMatchObject({ error: "Could not write to the chosen folder (permission denied)", reported: "Could not write to the chosen folder (permission denied)" });
+});
+
 it("keeps a left-over export's place out of the log when its save fails", async () => {
   const kept: Render = { ...render, id: "rnd_kept", state: "done", export: { owner: "11111111-1111-4111-8111-111111111111", name: NAME, ticket: 7, path: "/Users/me/Client work/Renamed secret.mp4" } };
   vi.spyOn(api, "exports").mockResolvedValue({ renders: [kept] });
@@ -429,6 +443,19 @@ it("saves the file again when the engine went away under the save, and shows a f
   await exportFile(project, video);
   expect(asked.save).toHaveBeenCalledTimes(1);
   expect(job()).toMatchObject({ phase: "failed", error: "Could not write to the chosen folder (permission denied)" });
+
+  // A file that stopped arriving part-way is read again too, in the app's own words for it. One that never gets
+  // through ends on those words, not the HTTP library's.
+  useExports.setState({ jobs: {} });
+  asked.save.mockReset().mockRejectedValueOnce("The export stopped arriving from the engine.").mockResolvedValue(DESTINATION.path);
+  await exportFile(project, video);
+  expect(asked.save).toHaveBeenCalledTimes(2);
+  expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+  useExports.setState({ jobs: {} });
+  asked.save.mockReset().mockRejectedValue("The export stopped arriving from the engine.");
+  await exportFile(project, video);
+  expect(asked.save).toHaveBeenCalledTimes(4);
+  expect(job()).toMatchObject({ phase: "failed", error: "The export stopped arriving from the engine." });
 
   // An export shown as failed that the engine still owes is picked up when the engine is back.
   asked.save.mockReset().mockResolvedValue(DESTINATION.path);

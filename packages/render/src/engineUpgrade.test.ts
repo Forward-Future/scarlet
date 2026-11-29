@@ -481,4 +481,36 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(progRms.right).toBeGreaterThan(0.15);
     expect(progRms.right).toBeGreaterThan(progRms.left * 10);
   });
+
+  it("previews a track's blur at the strength the export has, from the footage as shot and not its small copy", async () => {
+    // Stripes 16 pixels wide, and the half-size copy a preview reads in their place.
+    const bars = "if(mod(floor(X/16),2),240,20)";
+    await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-y", "-f", "lavfi", "-i",
+      `color=c=black:s=${W}x${H}:r=${FPS}:d=1,format=rgb24,geq=r='${bars}':g='${bars}':b='${bars}'`,
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, "stripes.mp4")]);
+    await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-y", "-i", path.join(dir, "stripes.mp4"), "-vf", `scale=${W / 2}:${H / 2}`,
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, "stripes-small.mp4")]);
+    const project = makeBaseProject();
+    project.media.push({ id: "stripes", kind: "video", name: "stripes.mp4", path: "stripes.mp4", duration: 1, width: W, height: H, fps: FPS, hasAudio: false, hasAlpha: false });
+    /** How far apart the light and dark stripes are across the middle of a half-size preview, and whether it read the small copy. */
+    const preview = async (effects: Timeline["tracks"][number]["effects"], small: boolean) => {
+      let asked = 0;
+      const timeline = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), effects, clips: [makeMediaClip("stripes", 0, 1, 0)] }]);
+      const graph = await buildFilterGraph(project, timeline, { start: 0.4, end: 0.4 + 1 / FPS }, { mediaRoot: dir, pictureOnly: true, width: W / 2, height: H / 2,
+        ...(small ? { pictureSource: async () => { asked++; return { file: path.join(dir, "stripes-small.mp4"), start: 0 }; } } : {}) });
+      try {
+        const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, ...graph.args, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+        const row = Array.from({ length: W / 2 - 40 }, (_, i) => stdout[((H / 4) * (W / 2) + i + 20) * 3]!);
+        return { contrast: Math.max(...row) - Math.min(...row), asked };
+      } finally { await graph.cleanup(); }
+    };
+    const blur = [{ type: "blur", enabled: true, params: { sigma: 6 } }];
+    const fromOriginal = await preview(blur, false), withCopy = await preview(blur, true);
+    // On the original the stripes are softened and still there; on the copy the same blur all but wipes them out.
+    expect(fromOriginal.contrast).toBeGreaterThan(80);
+    expect(withCopy).toEqual({ contrast: fromOriginal.contrast, asked: 0 });
+    // A look that doesn't work in pixels, and a track's sound effects, still preview from the small copy.
+    expect((await preview([{ type: "saturation", enabled: true, params: { value: 1.2 } }, { type: "compressor", enabled: true, params: {} }], true)).asked).toBe(1);
+    expect((await preview([{ type: "blur", enabled: false, params: { sigma: 6 } }], true)).asked).toBe(1);
+  });
 });

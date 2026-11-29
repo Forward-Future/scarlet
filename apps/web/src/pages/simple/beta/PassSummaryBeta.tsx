@@ -234,7 +234,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const combinable = !!singleEdit && !singleEdit.beforeCut && (singleEdit as ThreadEdit).at === undefined
       && singleEdit.kind !== "cut" && !singleEdit.marker && railMembers.length > 0;
     const rowNests = under(entry);
-    const countsAsNeed = isCall ? (row.needs || row.asks) : (row.needs || (row.forYou && row.asks));
+    // A row whose request has stopped to ask the editor counts, flagged or not, as `waitingPassRows` and `ThreadResult` count it.
+    const countsAsNeed = row.needs || row.asks;
     const hasNeedNest = rowNests.some(n => !!n.needs);
     const tipText = row.tip?.tip ?? (momentKey && row.title ? row.title : row.label);
     const tipMeta = row.tip?.meta;

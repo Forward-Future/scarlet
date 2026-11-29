@@ -470,6 +470,15 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_report_names_no_home_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let words = ReportWords { about: Some("Couldn’t finish: ENOENT: no such file or directory, open '/Users/ana/.claude/settings.json'".into()), ..Default::default() };
+        let bundle = build_bundle(&dir.path().join("no-logs-yet"), &serde_json::json!({}), None, Some(&words)).unwrap();
+        let report = entry(&bundle.bytes, "report.txt");
+        assert!(report.contains("open '~/.claude/settings.json'") && !report.contains("ana"), "{report}");
+    }
+
+    #[test]
     fn a_quoted_line_is_cut_on_a_character_boundary() {
         assert_eq!(clip("short", 10), "short");
         assert_eq!(clip("ééééé", 3), "ééé…");

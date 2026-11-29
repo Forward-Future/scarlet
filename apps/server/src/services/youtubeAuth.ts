@@ -298,6 +298,13 @@ function finishCallbackResponse(res: ServerResponse, statusCode: number, html: s
   });
 }
 
+/** What went wrong, for the log: a code or a kind, never a message, which could carry the request's address and its sign-in code. */
+function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "string") return clip(code, 40);
+  return error instanceof Error ? error.name : "unknown";
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -447,10 +454,19 @@ export async function startYouTubeConnect(ctx: Ctx): Promise<{ authUrl: string; 
       closePendingSession(state);
       state.lastError = "Google sign-in timed out. Try connecting again.";
       ctx.log("[youtube] oauth timed out");
-      publishStatus(ctx);
+      // Nothing catches a timer: a status that can't be read must not stop the engine.
+      try {
+        publishStatus(ctx);
+      } catch (error) {
+        ctx.log(`[youtube] oauth timeout couldn’t publish its status: ${failureCode(error)}`);
+      }
     }
   }, timeoutMs);
   timer.unref();
+
+  // A second Connect that started while this one opened its listener is waiting by now: close it, or its listener
+  // stays open until Scarlet quits.
+  closePendingSession(state);
 
   const session: PendingOAuthSession = {
     server,
@@ -466,7 +482,15 @@ export async function startYouTubeConnect(ctx: Ctx): Promise<{ authUrl: string; 
   state.pending = session;
 
   server.on("request", (req, res) => {
-    void handleOAuthCallback(ctx, state, session, req, res);
+    // Nothing else catches this: a request that can't be read, or a status that can't be published, gets an answer
+    // and a line in the log instead of stopping the engine.
+    handleOAuthCallback(ctx, state, session, req, res).catch((error: unknown) => {
+      ctx.log(`[youtube] oauth callback failed: ${failureCode(error)}`);
+      try {
+        if (res.headersSent) res.end();
+        else finishCallbackResponse(res, 400, callbackHtml("Couldn’t connect YouTube", "Return to Scarlet and try connecting again.", false), session.closed ? server : undefined);
+      } catch { /* the connection has gone */ }
+    });
   });
 
   ctx.log("[youtube] oauth sign-in started");
@@ -521,9 +545,19 @@ async function handleOAuthCallback(
     return;
   }
 
+  // Cancel, Disconnect, a newer sign-in or the timeout can land while Google answers: this sign-in is then no longer
+  // the one waiting, and it neither signs in nor reports a failure.
+  const noLongerWaiting = () => {
+    if (state.pending === session) return false;
+    ctx.log("[youtube] oauth callback ignored: sign-in no longer waiting");
+    finishCallbackResponse(res, 400, callbackHtml("Sign-in didn’t match", "This browser tab didn’t match the active sign-in request. Return to Scarlet and try again.", false));
+    return true;
+  };
+
   try {
     const tokenRes = await exchangeCodeForTokens(ctx, session, code);
     const channel = await fetchChannelInfo(ctx, tokenRes.accessToken);
+    if (noLongerWaiting()) return;
     const current = readStore(ctx);
     current.tokens = {
       accessToken: tokenRes.accessToken,
@@ -550,6 +584,7 @@ async function handleOAuthCallback(
       srv,
     );
   } catch (err) {
+    if (noLongerWaiting()) return;
     const message = err instanceof HttpError ? err.message : "Couldn’t finish connecting YouTube. Try again.";
     state.lastError = message;
     const srv = closePendingSession(state, { forceSockets: false });
@@ -715,11 +750,19 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
     }
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // Disconnect or a new sign-in can land while Google answers. What is stored now is what gets updated: a sign-in
+    // that has gone stays gone, and one that replaced it keeps its own tokens.
+    const stored = readStore(ctx);
+    const now = stored.tokens;
+    if (!now?.accessToken) {
+      throw new HttpError(401, "youtube_not_connected", "Connect your YouTube account in Settings before uploading.");
+    }
+    if (now.refreshToken !== cur.refreshToken) return now.accessToken;
     if (!res.ok || typeof json.access_token !== "string") {
       const errCode = typeof json.error === "string" ? json.error : "";
       if (res.status === 400 || res.status === 401 || errCode === "invalid_grant") {
-        cur.needsReconnect = true;
-        writeStore(ctx, latest);
+        now.needsReconnect = true;
+        writeStore(ctx, stored);
         publishStatus(ctx);
         ctx.log(`[youtube] token refresh rejected: reconnect required (HTTP ${res.status}${errCode ? ` ${clip(errCode, 40)}` : ""})`);
         throw new HttpError(401, "youtube_reconnect_required", "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings.");
@@ -729,14 +772,14 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
     }
 
     const expiresIn = typeof json.expires_in === "number" && Number.isFinite(json.expires_in) ? json.expires_in : 3600;
-    cur.accessToken = json.access_token;
-    if (typeof json.refresh_token === "string" && json.refresh_token) cur.refreshToken = json.refresh_token;
-    cur.expiresAt = Date.now() + Math.max(60, expiresIn) * 1000;
-    cur.needsReconnect = false;
-    writeStore(ctx, latest);
+    now.accessToken = json.access_token;
+    if (typeof json.refresh_token === "string" && json.refresh_token) now.refreshToken = json.refresh_token;
+    now.expiresAt = Date.now() + Math.max(60, expiresIn) * 1000;
+    now.needsReconnect = false;
+    writeStore(ctx, stored);
     ctx.log("[youtube] refreshed access token");
     publishStatus(ctx);
-    return cur.accessToken;
+    return now.accessToken;
   })().finally(() => {
     if (state.refreshing === run) state.refreshing = undefined;
   });

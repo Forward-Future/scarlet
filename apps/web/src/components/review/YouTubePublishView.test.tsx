@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import {
   fullRenderContext,
+  ScarletApiError,
   type YouTubeChaptersResponse,
   type YouTubeConnectionStatus,
   type YouTubeUploadJob,
@@ -60,7 +61,7 @@ beforeEach(() => {
     learnings: [],
   };
   useProjectStore.setState({ current });
-  useYouTubeStore.setState({ status: null, loaded: false, uploads: {} });
+  useYouTubeStore.setState({ status: null, loaded: false, uploads: {}, dismissed: {} });
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -70,7 +71,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
   useProjectStore.setState(useProjectStore.getInitialState());
-  useYouTubeStore.setState({ status: null, loaded: false, uploads: {} });
+  useYouTubeStore.setState({ status: null, loaded: false, uploads: {}, dismissed: {} });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -196,5 +197,77 @@ describe("ExportSheet — Publish to YouTube", () => {
     await act(async () => dispatchWsEvent({ type: "youtube.upload.updated", projectId: current.id, upload: failedJob }));
     expect(el.textContent).toContain("Your YouTube sign-in expired or was revoked");
     expect(buttonByText("Reconnect in Settings")).toBeDefined();
+  });
+
+  it("says the upload stopped, and frees Save to computer, when the engine no longer has the job", async () => {
+    const uploadingJob: YouTubeUploadJob = {
+      id: "ytup_lost",
+      projectId: current.id,
+      version: current.project.head!,
+      context: fullRenderContext(current.project),
+      phase: "uploading",
+      progress: 0.5,
+      title: current.project.name,
+      visibility: "private",
+      createdAt: "2026-11-26T18:00:00.000Z",
+    };
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    // The engine has the job when Export opens, then restarts: it lists nothing and has no job by that id.
+    vi.spyOn(api, "youtubeUploads").mockResolvedValueOnce({ uploads: [uploadingJob] }).mockResolvedValue({ uploads: [] });
+    const poll = vi.spyOn(api, "youtubeUpload").mockRejectedValue(new ScarletApiError(404, "not_found", "YouTube upload ytup_lost not found"));
+    useYouTubeStore.getState().applyUpload(uploadingJob);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await mount();
+      // An upload under way opens Export on its tab and holds the other one.
+      expect(tabByText("Publish to YouTube")?.getAttribute("aria-selected")).toBe("true");
+      expect(tabByText("Save to computer")!.disabled).toBe(true);
+      expect(el.textContent).toContain("Uploading to YouTube… · 50%");
+
+      await act(async () => { vi.advanceTimersByTime(1500); });
+      await act(async () => {});
+      expect(poll).toHaveBeenCalledWith("ytup_lost");
+      expect(el.textContent).not.toContain("Uploading to YouTube…");
+      expect(el.querySelector('[role="alert"]')?.textContent).toBe("The upload stopped before it finished.");
+      expect(tabByText("Save to computer")!.disabled).toBe(false);
+      expect(buttonByText("Retry upload")).toBeDefined();
+      expect(buttonByText("Cancel upload")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Upload again's fresh form through a switch to Save to computer and back", async () => {
+    const doneJob: YouTubeUploadJob = {
+      id: "ytup_done",
+      projectId: current.id,
+      version: current.project.head!,
+      context: fullRenderContext(current.project),
+      phase: "done",
+      progress: 1,
+      title: current.project.name,
+      visibility: "private",
+      videoId: "abc123XYZ",
+      studioUrl: "https://studio.youtube.com/video/abc123XYZ/edit",
+      createdAt: "2026-11-26T18:00:00.000Z",
+    };
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    // The engine goes on listing the finished upload.
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [doneJob] });
+
+    await mount();
+    await act(async () => tabByText("Publish to YouTube")!.click());
+    expect(el.textContent).toContain("Uploaded to YouTube");
+    await act(async () => buttonByText("Upload again")!.click());
+    expect(el.textContent).not.toContain("Uploaded to YouTube");
+    expect(buttonByText("Export & Upload to YouTube")).toBeDefined();
+
+    await act(async () => tabByText("Save to computer")!.click());
+    await act(async () => tabByText("Publish to YouTube")!.click());
+    expect(el.textContent).not.toContain("Uploaded to YouTube");
+    expect(el.querySelector<HTMLInputElement>("#yt-title")).not.toBeNull();
+    expect(buttonByText("Export & Upload to YouTube")).toBeDefined();
   });
 });

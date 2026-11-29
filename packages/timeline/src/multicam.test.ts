@@ -259,4 +259,65 @@ describe("switchCameraOps", () => {
     expect(v1).toHaveLength(1);
     expect(v1[0]).toMatchObject({ mediaId: "cam_wide", timelineIn: 0, sourceIn: 0, sourceOut: 30 });
   });
+
+  const twoCameras = () => buildMulticamTimeline(
+    "prj_1",
+    [
+      { mediaId: "cam_wide", duration: 30, offset: 0 },
+      { mediaId: "cam_host", duration: 30, offset: 0 },
+    ],
+    [{ mediaId: "mic_host", duration: 30, offset: 0 }],
+  ).timeline;
+  const program = (tl: ReturnType<typeof twoCameras>) => tl.tracks.find(t => t.id === "v1")!.clips as MediaClip[];
+
+  it("leaves Program clips a switch elsewhere didn't touch as they are, a freeze frame among them", () => {
+    const built = twoCameras();
+    const whole = program(built)[0]!.id;
+    // The wide shot split at 4 s, a freeze frame from 8 s to 10 s, and the rest: all one camera, each where the last ends.
+    const split = applyOps(built, [
+      { op: "splitClip", clipId: whole, at: 4, newClipId: "second" },
+      { op: "splitClip", clipId: "second", at: 8, newClipId: "freeze" },
+      { op: "splitClip", clipId: "freeze", at: 10, newClipId: "rest" },
+      { op: "updateClip", clipId: "freeze", patch: { freezeFrame: true } },
+    ]);
+    const { ops } = switchCameraOps(split, media, 30, [{ from: 20, to: 25, mediaId: "cam_host" }]);
+    expect(ops.filter(op => "clipId" in op && [whole, "second", "freeze"].includes(op.clipId))).toEqual([]);
+    const v1 = program(applyOps(split, ops));
+    expect(v1.slice(0, 3)).toEqual(program(split).slice(0, 3));
+    expect(v1.map(c => [c.mediaId, c.timelineIn, clipEnd(c), c.sourceIn, !!c.freezeFrame])).toEqual([
+      ["cam_wide", 0, 4, 0, false],
+      ["cam_wide", 4, 8, 4, false],
+      ["cam_wide", 8, 10, 8, true],
+      ["cam_wide", 10, 20, 10, false],
+      ["cam_host", 20, 25, 20, false],
+      ["cam_wide", 25, 30, 25, false],
+    ]);
+  });
+
+  it("joins a piece switched back only to a neighbour that plays the same way", () => {
+    const built = twoCameras();
+    const s1 = applyOps(built, switchCameraOps(built, media, 30, [{ from: 10, to: 20, mediaId: "cam_host" }]).ops);
+    const last = program(s1)[2]!.id;
+    // The wide shot after the switch is see-through, backward, held, masked, blended or ramped: not the footage before it carried on.
+    const looks: Record<string, unknown>[] = [
+      { opacity: 0.5 },
+      { reverse: true },
+      { freezeFrame: true },
+      { blendMode: "screen" },
+      { mask: { shape: "circle", radius: 0.5 } },
+      { speedKeyframes: [{ time: 0, speed: 1 }, { time: 10, speed: 1 }] },
+    ];
+    for (const patch of looks) {
+      const tl = applyOps(s1, [{ op: "updateClip", clipId: last, patch }]);
+      const after = program(tl)[2]!;
+      const s2 = applyOps(tl, switchCameraOps(tl, media, 30, [{ from: 10, to: 20, mediaId: "cam_wide" }]).ops);
+      const v1 = program(s2);
+      // The piece switched back joins the plain wide shot before it, and the other stays its own clip, as it was.
+      expect(v1.map(c => [c.mediaId, c.timelineIn, clipEnd(c), c.sourceIn, c.sourceOut]), JSON.stringify(patch)).toEqual([
+        ["cam_wide", 0, 20, 0, 20],
+        ["cam_wide", 20, 30, 20, 30],
+      ]);
+      expect(v1[1], JSON.stringify(patch)).toEqual(after);
+    }
+  });
 });

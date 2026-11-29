@@ -7,6 +7,54 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## November 28, 2026
 
 - When Working is folded and an edit moves into it, Working stays folded and its count ticks up subtly instead of opening on its own.
+- The buttons on the review card above the timeline (Before/After, the transcript, Revise, Keep and the ×) now show their name and key the moment you point at them, instead of after a pause.
+- Keeping a large group of edits at once now fades it out as one row, without flickering or its count ticking down.
+- Sending a revision from one edit of a group now moves on to the next edit in that group.
+- An edit of a dialogue pass that says Needs your answer is now counted in Needs review.
+- Typing after `/` now puts a skill whose name starts with what you typed ahead of a favorite that only mentions it.
+- Taking a queued "Add it" or "Reject edit" out of the queue no longer leaves those words in the message box, and those two no longer show a pencil.
+- A group of edits whose name couldn't be fetched now gets it once Scarlet can be reached again.
+- A group of queued requests you opened with Show each stays open when Scarlet starts the first one.
+- After moving an edit's edge with ← or →, the arrows keep moving that edge instead of skipping the video.
+- Settings › Shortcuts now warns when a shortcut uses Shift with your Back or Forward key, which already steps one frame.
+- An edge grabbed again before its last move was saved no longer undoes or drops that move.
+- Hold to talk on a custom shortcut now stops recording when you let go of ⌘, ⌥ or Shift first.
+- On a Mac, ⌥E, ⌥U, ⌥I, ⌥N and ⌥` can now be set as shortcuts.
+- Resetting one shortcut puts the shortcut it displaces back on its own key when that key is free.
+- Importing several transition files now lists each one as it is added, even when a later one fails, and adding several at once keeps all of them.
+- A YouTube upload that stopped along with Scarlet's engine now says "The upload stopped before it finished." and no longer blocks Save to computer.
+- A YouTube upload whose last confirmation was lost now finishes as uploaded instead of failed.
+- Upload again in the YouTube sheet keeps its fresh form when you switch tabs.
+- Disconnecting YouTube, or cancelling its sign-in, now stays that way, and a stray request to its sign-in page no longer quits Scarlet.
+- A transition in a style guide that couldn't be saved, made the default or removed now says why.
+- A sound dropped on a new style guide's Sounds tab is now added.
+- Removing a starter sound from a style guide also takes it off the transitions that used it.
+- A long sound, or one with a long name, now saves in a style guide, and one file that fails no longer drops the others.
+- A sound's level or rule in a style guide no longer shows an old value after it was changed elsewhere.
+- A style guide's Before picture no longer goes blank after its color look is removed and added again.
+- A sound playing in a style guide stops when you leave its tab.
+- Asking Scarlet to change only a style guide's caption style now saves.
+- The model you picked stays your model when it isn't one of the recommended ones.
+- Add details now opens from the "Scarlet couldn't start" screen.
+- Media now shows why a file couldn't be located instead of an older error.
+- A video version can't be deleted while a request for it is waiting or has edits waiting on you.
+- Scarlet no longer starts another model run for a group's name each time the edits column opens.
+- Dragging a zoom's edge no longer trims the other camera angles or the sound.
+- Dragging a cut's edge to cut more now takes the captions and B-roll over that stretch out with it.
+- Dragging the edge of a frozen, reversed or speed-ramped overlay now lengthens or shortens it on the same footage.
+- A transition into or out of a reversed, frozen or speed-ramped clip now shows the right footage.
+- Switching cameras no longer turns a freeze frame, or a masked, see-through or reversed shot elsewhere, into ordinary footage.
+- A mono microphone panned to one side now plays on both sides.
+- A see-through or rounded-corner clip no longer turns solid during its transition.
+- Zoom transitions now zoom into the middle of the picture, and a punched-in clip keeps its size through a zoom or spin.
+- A limiter no longer leaves a tiny gap at the start of each clip or every few seconds of playback.
+- A blur, grain or sharpen on a whole track now looks the same in the preview as in the export.
+- If captions can't be drawn the usual way, the video still renders, with plainer captions.
+- A cleaned-up voice on a reversed or speed-ramped clip no longer spills over the next clip.
+- An export whose save stalls now says "The export stopped arriving from the engine." and tries again.
+- A problem report no longer includes your home folder's name, Google keys or sign-in tokens, and a failed export's report leaves out the file's name and folder.
+- A user name and password typed into an Ollama or LM Studio address are no longer kept.
+- Gemini can no longer read or change files outside a request's own folder through a link.
 - Scarlet's reply in the chat no longer ends with a line of counts ("Took out 32:44 in 121 cuts, and made…"), since the edits column already lists them, and the reply now shows up to four lines before you need to click it.
 - You can now favorite editing skills with a star from the `/` skills list, Settings › Tools & skills, or a skill's page, pinning your favorites to the top of the list above the message box.
 - Adding local footage now uses an instant zero-space clone when your drive supports it and otherwise leaves files in place without duplicating them, with an Imported footage setting in Settings › General and a Locate file option in Media if a linked file is moved.
