@@ -566,7 +566,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       const row = rail.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
       expect(row.getAttribute("title")).toBeNull();
       expect(row.dataset.rowTip).toBe(longLabel);
-      expect(row.dataset.rowMeta).toBe("Cut · 1.8 s");
+      expect(row.dataset.rowMeta).toBe("Cut · 0:04 – 0:05 · 1.8 s");
       vi.useFakeTimers();
       try {
         await act(async () => {
@@ -576,7 +576,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
         const tip = rail.querySelector<HTMLElement>('[role="tooltip"].review-rail-tip')!;
         expect(tip).not.toBeNull();
         expect(tip.querySelector(".review-rail-tip-title")?.textContent).toBe(longLabel);
-        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut · 1.8 s");
+        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut · 0:04 – 0:05 · 1.8 s");
         expect(tip.querySelector(".review-rail-tip-detail")?.textContent).toBe("Needs graphic from Alex.");
         expect(row.getAttribute("aria-describedby")).toBe(tip.id);
 

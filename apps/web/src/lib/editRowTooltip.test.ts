@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
-import { callRowTooltip, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
+import { callRowTooltip, cutRemovedRange, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
 
 const media = [
   { id: "med_main", name: "Interview.mov" },
@@ -51,7 +51,7 @@ const edit = (over: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"
 const change = (over: Partial<Change> = {}): Change => ({ id: "chg_1", ...over } as Change);
 
 describe("editRowTooltip", () => {
-  it("shows cut amount from beforeCut, and recovers it from rippleDelete ops when beforeCut is absent", () => {
+  it("shows cut timestamp range and amount from beforeCut, and recovers them from rippleDelete ops when beforeCut is absent", () => {
     const withBefore = editRowTooltip(edit({
       label: "Trimmed the wait after “but”",
       kind: "cut",
@@ -60,7 +60,39 @@ describe("editRowTooltip", () => {
     }));
     expect(withBefore).toEqual({
       tip: "Trimmed the wait after “but”",
-      meta: "Cut · 1.8 s",
+      meta: "Cut · 4:13 – 4:14 · 1.8 s",
+    });
+
+    // Long cuts over a minute show the range clearly beside the mm:ss duration.
+    const longCut = editRowTooltip(edit({
+      label: "Removed “I’m going to try one more intro”",
+      kind: "cut",
+      range: { start: 313, end: 313 },
+      beforeCut: { version: "v1", removed: { start: 313, end: 377 } },
+    }));
+    expect(longCut).toEqual({
+      tip: "Removed “I’m going to try one more intro”",
+      meta: "Cut · 5:13 – 6:17 · 1:04",
+    });
+
+    // Same-second cuts show tenths (or milliseconds if inside one tenth) so both ends stay distinct.
+    expect(editRowTooltip(edit({
+      label: "Silence before the first word",
+      kind: "cut",
+      range: { start: 0, end: 0 },
+      beforeCut: { version: "v1", removed: { start: 0, end: 0.9 } },
+    }))).toEqual({
+      tip: "Silence before the first word",
+      meta: "Cut · 0:00.0 – 0:00.9 · 0.9 s",
+    });
+    expect(editRowTooltip(edit({
+      label: "Tiny click",
+      kind: "cut",
+      range: { start: 4.21, end: 4.21 },
+      beforeCut: { version: "v1", removed: { start: 4.21, end: 4.27 } },
+    }))).toEqual({
+      tip: "Tiny click",
+      meta: "Cut · 0:04.210 – 0:04.270 · 0.1 s",
     });
 
     const fromOps = editRowTooltip(
@@ -69,9 +101,10 @@ describe("editRowTooltip", () => {
     );
     expect(fromOps).toEqual({
       tip: "Trimmed the wait after “but”",
-      meta: "Cut · 1.8 s",
+      meta: "Cut · 4:13 – 4:14 · 1.8 s",
     });
     expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))).toBeCloseTo(1.8);
+    expect(cutRemovedRange(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))).toEqual({ start: 253, end: 254.8 });
   });
 
   it("shows concise plain-English details without clip filenames or redundant timestamps across edit kinds", () => {
@@ -261,7 +294,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { version: 2 })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · 1.2 s",
+      meta: "Cut · 0:40 – 0:41 · 1.2 s",
       detail: "Listen for the breath at the join.",
     });
 
@@ -276,7 +309,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Revising…", by: "GPT-6.2-Sol" })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · 1.2 s · Revising with GPT-6.2-Sol",
+      meta: "Cut · 0:40 – 0:41 · 1.2 s · Revising with GPT-6.2-Sol",
     });
 
     expect(editRowTooltip(edit({
@@ -289,7 +322,7 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Kept" })).toEqual({
       tip: "Tightened transition",
-      meta: "Cut · 1.2 s · Kept",
+      meta: "Cut · 0:40 – 0:41 · 1.2 s · Kept",
     });
 
     expect(editRowTooltip(edit({ label: "Need cutaway shot", marker: true, todo: "Drop in product B-roll from Alex.", range: { start: 30, end: 30 } }))).toEqual({
@@ -300,7 +333,7 @@ describe("editRowTooltip", () => {
 
     expect(editRowTooltip(edit({ label: "False start", kind: "cut", rejected: true, range: { start: 2, end: 4.5 } }))).toEqual({
       tip: "False start",
-      meta: "Rejected cut · 2.5 s",
+      meta: "Rejected cut · 0:02 – 0:04 · 2.5 s",
     });
   });
 
@@ -309,12 +342,13 @@ describe("editRowTooltip", () => {
       summary: "Trimmed pause before pricing",
       reason: "1.8 s of dead air before the price reveal.",
       tag: "Cut",
+      range: { start: 253, end: 254.8 },
       length: 1.8,
       state: "open",
       version: 1,
     })).toEqual({
       tip: "Trimmed pause before pricing",
-      meta: "Cut · 1.8 s",
+      meta: "Cut · 4:13 – 4:14 · 1.8 s",
       detail: "1.8 s of dead air before the price reveal.",
     });
 
@@ -322,6 +356,7 @@ describe("editRowTooltip", () => {
       summary: "Trimmed pause before pricing",
       reason: "1.8 s of dead air before the price reveal.",
       tag: "Cut",
+      range: { start: 253, end: 254.8 },
       length: 1.8,
       state: "revising",
       version: 1,
@@ -329,7 +364,7 @@ describe("editRowTooltip", () => {
       by: "GPT-6.2-Sol",
     })).toEqual({
       tip: "Trimmed pause before pricing",
-      meta: "Cut · 1.8 s · Revising with GPT-6.2-Sol",
+      meta: "Cut · 4:13 – 4:14 · 1.8 s · Revising with GPT-6.2-Sol",
     });
 
     expect(callRowTooltip({
@@ -345,9 +380,9 @@ describe("editRowTooltip", () => {
       detail: "Earlier: Cut the laugh\nYou: “Keep laughs in”",
     });
 
-    expect(decidedCallRowTooltip({ label: "Aside about weather", note: "Skipped by editor.", length: 3.2, approved: false })).toEqual({
+    expect(decidedCallRowTooltip({ label: "Aside about weather", note: "Skipped by editor.", at: 10, length: 3.2, approved: false })).toEqual({
       tip: "Aside about weather",
-      meta: "Rejected cut · 3.2 s",
+      meta: "Rejected cut · 0:10 – 0:13 · 3.2 s",
     });
 
     expect(momentRowTooltip(

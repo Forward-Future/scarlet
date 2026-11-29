@@ -1070,9 +1070,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       const history = revisions?.get(a.index) ?? noRevisions;
       const past = revisionInput?.index === a.index ? history.slice(0, -1) : history;
       const edit = overrideForCall(a.index);
+      const placed = edit?.range ?? (placing ? undefined : placeCut(a)) ?? { start: a.start, end: a.end };
       const at = edit ? (edit.version === head ? edit.range.start : undefined) : placeCut(a)?.start;
       return { index: a.index, askOrder: a.askOrder, n: callNo.get(a.index)!, start: listedAt.get(a.index)!, at, summary: a.summary || a.reason,
-        ...beta && { reason: a.reason, length: Math.max(0, (edit?.range.end ?? a.end) - (edit?.range.start ?? a.start)) },
+        ...beta && { reason: a.reason, range: placed, length: Math.max(0, placed.end - placed.start) },
         version: past.length + 1, earlier: past.at(-1),
         tag: approves(a) === "cut" ? "Cut" : "Check",
         run: cutRuns.get(a.index),
