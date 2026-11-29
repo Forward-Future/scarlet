@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset } from "./index.js";
+import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset, type Timeline } from "./index.js";
 
 const range = { start: 5, end: 10 };
 const original = () => timelineFromKeepRanges("project", "camera", [{ start: 0, end: 20 }], { audioMediaId: "mic" });
@@ -125,4 +125,59 @@ it("keeps a staged cut in place when the recording's picture is put in time with
   // Other footage in its place is a conflict, as before.
   const replaced = applyOps(head, [{ op: "updateClip", clipId: "a", patch: { sourceIn: 40, sourceOut: 52 } }]);
   expect(mapStagedCut(from, replaced, range, 30).kind).toBe("conflict");
+});
+
+it("maps staged dialogue cuts cleanly across a lip-sync picture shift, including detached audio and crossfade edges", () => {
+  const fps = 30;
+  const frame = 1 / fps;
+  const media: MediaAsset[] = [{ id: "cam", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 60, hasAudio: true }];
+
+  // Case 1: video already muted with detached dialogue track and 1-frame crossfade overhangs around a standalone cut clip.
+  const staged: Timeline = {
+    ...emptyTimeline("project"),
+    tracks: [
+      {
+        id: "v1", kind: "video", name: "V1", muted: false, hidden: false,
+        clips: [
+          makeMediaClip("cam", 10, 20, 0, { id: "v_a", volume: 0 }),
+          makeMediaClip("cam", 28, 29.7, 10, { id: "v_b", volume: 0 }),
+          makeMediaClip("cam", 31, 41, 11.7, { id: "v_c", volume: 0 }),
+        ],
+      },
+      {
+        id: "v1_dialogue", kind: "audio", name: "V1 dialogue", muted: false, hidden: false,
+        clips: [
+          makeMediaClip("cam", 10, 20 + frame, 0, { id: "a_a", audioFadeOut: 2 * frame }),
+          makeMediaClip("cam", 28 - frame, 29.7 + frame, 10 - frame, { id: "a_b", audioFadeIn: 2 * frame, audioFadeOut: 2 * frame }),
+          makeMediaClip("cam", 31 - frame, 41, 11.7 - frame, { id: "a_c", audioFadeIn: 2 * frame }),
+        ],
+      },
+    ],
+  };
+  const cutEarlier = applyOps(staged, [remove(2, 3)]);
+  const synced = applyOps(cutEarlier, pictureSyncOps(cutEarlier, media, "cam", 0.2).ops);
+  const mapper = makeStagedCutMapper(staged, synced, fps);
+  const standalone = mapper({ start: 10 - frame, end: 11.7 + frame });
+  expect(standalone.kind).toBe("exact");
+  if (standalone.kind === "exact") {
+    expect(standalone.range.start).toBeCloseTo(9 - frame, 6);
+    expect(standalone.range.end).toBeCloseTo(10.7 + frame, 6);
+  }
+  const inside = mapper({ start: 14, end: 16 });
+  expect(inside.kind).toBe("exact");
+  if (inside.kind === "exact") {
+    expect(inside.range.start).toBeCloseTo(13, 6);
+    expect(inside.range.end).toBeCloseTo(15, 6);
+  }
+
+  // Case 2: single-track video whose sound is detached onto v1_dialogue by pictureSyncOps.
+  const fresh = timelineFromKeepRanges("project", "cam", [{ start: 10, end: 30 }]);
+  const freshSynced = applyOps(fresh, pictureSyncOps(fresh, media, "cam", 0.2).ops);
+  expect(mapStagedCut(fresh, freshSynced, range, fps)).toEqual({ kind: "exact", range });
+
+  // Guardrails: muting without detaching sound, or replacing the picture with a distant shot from the same recording, still conflict.
+  const mutedOnly = applyOps(fresh, [{ op: "updateClip", clipId: fresh.tracks[0]!.clips[0]!.id, patch: { volume: 0 } }]);
+  expect(mapStagedCut(fresh, mutedOnly, range, fps)).toMatchObject({ kind: "conflict" });
+  const cutaway = applyOps(staged, [{ op: "updateClip", clipId: "v_c", patch: { sourceIn: 45, sourceOut: 55 } }]);
+  expect(mapStagedCut(staged, cutaway, { start: 14, end: 16 }, fps)).toMatchObject({ kind: "conflict" });
 });
