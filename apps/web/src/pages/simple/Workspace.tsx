@@ -1228,10 +1228,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     return keys;
   }, [openBatchItems, focusThread]);
-  const openBatchEdits = useMemo(
-    () => openBatchKeys.size > 1 ? threadEdits.filter(e => openBatchKeys.has(editKey(e))) : [],
-    [openBatchKeys, threadEdits],
-  );
   // When the open edit belongs to a continuous B-roll section (multiple contiguous B-roll clips treated as one line item),
   // expose its full section range, members, and earliest originating change for timeline highlight, playback, Before, Revise, and Reject.
   const openDockEntry = !beta && reviewingEdit && focusThread
@@ -1428,7 +1424,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         ? editFocus({ ...shownEdit, kind: "broll", range: openContinuousBroll.range }, cutDuration ?? 0, "B-roll", openContinuousBroll.key)
         : editFocus(shownEdit, cutDuration ?? 0, shownTransitionWord, firstKey(shownEdit))
     : undefined;
-  const rawLineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
+  const lineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
     : places.length ? suggestionLine
     : appliedCut ? focusAround(appliedCut, beforeDuration, `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, playbackEnd: afterListen?.end, key: cutKey })
     // Until the earlier version arrives, a line marks the join in the working cut and says how much came out there.
@@ -1441,31 +1437,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : reviewRange ? focusAround(reviewRange, cutDuration ?? 0, "Check", { tone: "check" })
     // A moment is drawn across all of its edits, as it plays.
     : editLine ? editUndecided ? { ...editLine, undecided: true } : editLine : undefined;
-  // When an edit is opened from a collapsed +N batch, frame all edits of the batch steadily on the timeline so every
-  // dot stays visible and stepping 1 of N -> 2 of N doesn't jump the zoom.
-  const batchTimelineView = useMemo((): TimeRange | undefined => {
-    if (!openBatchItems || openBatchItems.length <= 1) return undefined;
-    if (beforeCut) {
-      if (!appliedCut || !beforeDuration) return undefined;
-      const cutRanges = [
-        appliedCut,
-        ...otherEdits.filter(o => o.edit && openBatchKeys.has(editKey(o.edit))).map(o => o.removed),
-      ];
-      if (cutRanges.length <= 1) return undefined;
-      const minStart = Math.min(...cutRanges.map(r => r.start));
-      const maxEnd = Math.max(...cutRanges.map(r => r.end));
-      const pad = Math.max(5, (maxEnd - minStart) * 0.08);
-      return { start: Math.max(0, minStart - pad), end: Math.min(beforeDuration, maxEnd + pad) };
-    }
-    if (!cutDuration || openBatchEdits.length <= 1) return undefined;
-    const minStart = Math.min(...openBatchEdits.map(e => e.at ?? e.range.start));
-    const maxEnd = Math.max(...openBatchEdits.map(e => e.at ?? e.range.end));
-    const pad = Math.max(5, (maxEnd - minStart) * 0.08);
-    return { start: Math.max(0, minStart - pad), end: Math.min(cutDuration, maxEnd + pad) };
-  }, [openBatchItems, beforeCut, appliedCut, beforeDuration, otherEdits, openBatchKeys, cutDuration, openBatchEdits]);
-  const lineFocus = rawLineFocus && batchTimelineView && openRailRow
-    ? { ...rawLineFocus, view: batchTimelineView, key: `batch:${openRailRow.key}` }
-    : rawLineFocus;
+  // An edit opened from a collapsed +N batch is framed on its own, as any edit is: the timeline zooms to the one the
+  // card shows and glides to the next as [ and ] step through the batch (the editor chose this on 2026-11-29, in
+  // place of one steady view of the whole batch). The rest of the batch keeps its dots, so its neighbours still show.
   const playerView = suggestion || appliedCut ? undefined : !listening && focusThread && !source ? threadTimeline : undefined;
   // Each applied edit's dot names it, says where it sits and how long it runs, and quotes the change it came from.
   const editDot = (thread: Thread, e: ThreadEdit, title: string, at: number): TimelineDot => {
