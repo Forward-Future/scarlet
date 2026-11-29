@@ -103,7 +103,6 @@ const FEATURES = [
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
-  ["PUT", "/media/:mediaId/note", "media.note"],
   ["POST", "/media/:mediaId/transcribe", "media.transcribe"],
 
   ["POST", "/skills", "skill.create"],

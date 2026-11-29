@@ -507,3 +507,14 @@ it("returns a retryable shutdown response for an import interrupted during its p
   expect(response.status).toBe(503);
   expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
 });
+
+it("records when a file was added on the row without storing addedAt in the asset JSON", () => {
+  const { ctx } = workspace;
+  const added = ctx.repos.projects.putMedia(project.id, { id: "med_sponsor", kind: "video", name: "Integration.mp4", path: "med_sponsor.mp4", duration: 94 }, "ready");
+  expect(Date.parse(added.addedAt!)).not.toBeNaN();
+  const updated = ctx.repos.projects.putMedia(project.id, { ...added, name: "Integration final.mp4" }, "ready");
+  expect(updated.addedAt).toBe(added.addedAt);
+  const stored = ctx.db.prepare("SELECT json FROM media WHERE id = ?").get("med_sponsor") as { json: string };
+  expect(JSON.parse(stored.json).addedAt).toBeUndefined();
+  expect(ctx.repos.projects.listMedia(project.id)[0]).toMatchObject({ id: "med_sponsor", addedAt: added.addedAt });
+});
