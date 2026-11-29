@@ -18,6 +18,7 @@ import {
   carriesAudio,
   clipEnd,
   newId,
+  timelineDuration,
   timelineFromKeepRanges,
   Transform,
   type CaptionClip,
@@ -405,22 +406,43 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
 
   tool(
     "captions_import_srt",
-    "Import plain SubRip text timed against the current edit into a new caption track. Paste the complete SRT contents. Existing tracks are preserved.",
+    "Import plain SubRip text timed against the current edit into a new caption track. Paste the complete SRT contents. Existing tracks are preserved. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top.",
     {
       srt: z.string().min(1).max(2_000_000),
       trackName: z.string().trim().min(1).default("Imported captions"),
+      style: CaptionStyle.partial().optional(),
       intent: intentInput,
       reason: editReasonInput,
     },
-    async ({ srt, trackName, intent, reason }) => {
+    async ({ srt, trackName, style, intent, reason }) => {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
+      const activeGuides = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
+      const styledGuide = activeGuides.find(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
+      const guideStyle = styledGuide?.captionStyle;
+      const captionStyle = guideStyle || style ? { ...guideStyle, ...style } : undefined;
+      const visibleCaptions = head.tracks.filter(t => t.kind === "caption" && !t.hidden);
+      const editDuration = timelineDuration(head);
+      const pastEnd = editDuration > 0 ? cues.filter(c => c.timelineOut > editDuration + 0.5) : [];
       const track: Track = {
         id: newId("cap"), kind: "caption", name: trackName, hidden: false, muted: false,
+        ...(captionStyle && { captionStyle }),
         clips: cues.map(cue => ({ ...cue, id: newId("cap"), kind: "caption", enabled: true })),
       };
-      return propose({ intent, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
+      const result = await propose({ intent, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
+      const notes: string[] = [];
+      if (styledGuide) {
+        notes.push(`Applied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`);
+      }
+      if (visibleCaptions.length) {
+        notes.push(`Existing visible caption track(s): ${visibleCaptions.map(t => `"${t.name}" (${t.id})`).join(", ")}. Hide one or adjust vertical position (y) if they shouldn't overlap on screen.`);
+      }
+      if (pastEnd.length) {
+        const lastEnd = Math.max(...pastEnd.map(c => c.timelineOut));
+        notes.push(`Note: ${pastEnd.length} imported cue(s) extend past the current edit's ${editDuration.toFixed(2)} s end (last cue ends at ${lastEnd.toFixed(2)} s); check whether the SRT was timed to this cut.`);
+      }
+      return notes.length ? { ...result, content: [...result.content, { type: "text", text: notes.join("\n") }] } : result;
     },
   );
 

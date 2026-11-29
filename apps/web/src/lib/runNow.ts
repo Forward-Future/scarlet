@@ -163,6 +163,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "multicam_analyze": return "Matching speakers to cameras";
     case "timeline_framing": return field(input, "preview") === true ? "Trying a framing" : "Framing the picture";
     case "captions_generate": return "Making captions";
+    case "captions_import_srt": return "Importing captions";
     case "render_request": return "Rendering a preview";
     case "render_status": return "Waiting for the preview";
     case "skills_list": return "Reading the skills";

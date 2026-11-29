@@ -1835,6 +1835,48 @@ describe("timeline_at and captions_generate", () => {
     } finally { mock.state.timeline = original; }
   });
 
+  it("applies the active style guide and reports overlap or overrun notes on SubRip import", async () => {
+    const original = mock.state.timeline;
+    const tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 5, 0)];
+    tl.tracks.push({ id: "en", kind: "caption", name: "English", hidden: false, muted: false, clips: [] });
+    mock.state.timeline = tl;
+    mock.state.extra = (req, res) => {
+      if (req.path !== "/style-guides/active") return false;
+      res.end(JSON.stringify({
+        styleGuides: [{
+          id: "sg_brand", name: "channel-brand", description: "Brand look", instructions: "Bold yellow.",
+          captionStyle: { fontFamily: "Inter", fontWeight: "bold", color: "#FFEE00", y: 0.86 },
+          reason: "default", assets: [],
+        }],
+      }));
+      return true;
+    };
+    try {
+      const before = mock.requests.length;
+      const result = await client.callTool({ name: "captions_import_srt", arguments: {
+        intent: "requested", trackName: "French", style: { y: 0.2 },
+        srt: "1\n00:00:00,500 --> 00:00:07,000\nBonjour tout le monde",
+        reason: "Import translated captions.",
+      } }) as CallToolResult;
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const post = mock.requests.slice(before).find(r => r.method === "POST" && r.path.endsWith("/changes"));
+      expect(post?.body).toMatchObject({
+        ops: [{ op: "addTrack", track: {
+          name: "French",
+          captionStyle: { fontFamily: "Inter", fontWeight: "bold", color: "#FFEE00", y: 0.2 },
+        } }],
+      });
+      const out = textOf(result);
+      expect(out).toContain("Applied caption style from @channel-brand (with explicit style overrides).");
+      expect(out).toContain('Existing visible caption track(s): "English" (en).');
+      expect(out).toContain("extend past the current edit's 5.00 s end");
+    } finally {
+      mock.state.timeline = original;
+      mock.state.extra = undefined;
+    }
+  });
+
   it("prepares source speech when captioning a cut without cached transcripts", async () => {
     const timeline = mock.state.timeline;
     delete mock.state.transcripts.m1;
