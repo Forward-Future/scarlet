@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- The skills and style guides menu above the chat box now matches the full width of the input box.
 - New projects no longer require a name or video upload — click Create project to open a blank workspace right away, and the Quick start button has been removed from Projects.
 - Paste a timed `.srt` subtitle file into chat to import it as a separate editable caption track without changing existing captions.
 
