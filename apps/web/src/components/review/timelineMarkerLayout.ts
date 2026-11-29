@@ -102,11 +102,11 @@ export interface TimelineDot {
   leaving?: boolean;
 }
 
-/** A marker is a plain dot with no number or time on it: hovering it says when it is. One edit is a 9 px dot; edits
- *  that share a marker are a 15 px pill. */
-const DOT = 9;
-const PILL = 15;
-const markWidth = (several: boolean) => several ? PILL : DOT;
+/** A marker is a thin vertical tick with no number or time on it: hovering it says when it is. One edit is a 3 px tick;
+ *  edits that share a marker are a 7 px double-bar cluster. */
+const TICK = 3;
+const CLUSTER = 7;
+const markWidth = (several: boolean) => several ? CLUSTER : TICK;
 export const MARK_GAP = 3;
 /** How finely the zoom slider moves. */
 export const ZOOM_STEPS = 1000;
@@ -174,9 +174,9 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
     let next = marker(key, time, dots);
     const row = circles.get(dots[0]!.group ?? "") ?? [];
     circles.set(dots[0]!.group ?? "", row);
-    // A marker joins the run before it when its first edit's circle would touch that run's last, or the two markers
+    // A marker joins the run before it when its first edit's tick would touch that run's last, or the two markers
     // would touch, as long as the run doesn't reach too far.
-    const crowded = (a: MarkLayout, b: MarkLayout) => px(a.times.at(-1)!, b.times[0]!) < DOT + MARK_GAP
+    const crowded = (a: MarkLayout, b: MarkLayout) => px(a.times.at(-1)!, b.times[0]!) < TICK + MARK_GAP
       || centreGap(a, b) < a.width / 2 + b.width / 2 + MARK_GAP;
     for (let before = row.at(-1); width > 0 && before && crowded(before.layout, next.layout); before = row.at(-1)) {
       // A run that would reach too far stays apart, moved along just clear of the one before if it would touch it. So

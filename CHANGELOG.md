@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Edits on the timeline now show as thin vertical ticks along the ruler instead of round dots — amber when they need you, grey while unreviewed, white once kept, and slim double-bars when crowded edits group together, with a subtle drop line on hover.
 - You can now pick what the player shows, the video or any raw file, from the top right of the player. Picking a raw file opens Notes mode: what you type or say is saved as a note at that moment of the file, nothing gets edited, and Scarlet reads your notes every time you ask for an edit. Esc or Back to the video returns to editing.
 - Scarlet for Ubuntu 24.04 is no longer a preview: it comes with every release beside the Mac and Windows apps, and updates itself the same way. Choose Restart to update, and Ubuntu asks for your password to install it. If you have the Ubuntu Preview, install the new .deb over it once; your projects stay where they are.
 - Dragging up on the timeline to scrub frame by frame now uses the same magnified thumbnail strip as holding on the ruler or an edit’s edge, with the active frame enlarged in the middle and smaller neighboring frames stepping down on each side, scaled cleanly to stay inside the timeline column.

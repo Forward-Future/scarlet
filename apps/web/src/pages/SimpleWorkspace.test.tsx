@@ -780,9 +780,9 @@ it("lists a thread's edits once, by time, and opens one with its decisions under
     expect(mark.classList.contains("is-hot")).toBe(true);
     expect(container.querySelector(".simple-timeline-need, .simple-timeline-tip")).toBeNull();
   }
-  // Each edit has a plain dot, with no number: filled once kept, amber while it asks for a look.
+  // Each edit has a plain vertical tick, with no number: white once kept, amber while it asks for a look.
   const dots = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")];
-  expect(dots.map(d => [d.className.includes("is-dot"), d.textContent])).toEqual([[true, ""], [true, ""], [true, ""]]);
+  expect(dots.map(d => [d.className.includes("is-tick"), d.textContent])).toEqual([[true, ""], [true, ""], [true, ""]]);
   expect(dots.map(d => d.dataset.state)).toEqual([undefined, undefined, "kept"]);
   // A press on a dot opens its edit in the card, as its row in the chat does, instead of scrubbing.
   expect(editPanel()).toBeNull();
@@ -3267,7 +3267,7 @@ it("marks every place a suggestion changes: its band on the one the player is on
   // either side, so 0:00–0:08. The place at 0:07 is in view there, as a plain dot beside the band. The one at 0:12 is
   // past the edge.
   expect(band()).toEqual([25, 12.5]);
-  expect(dots().map(d => [d.className, d.style.left])).toEqual([["simple-timeline-mark is-dot", "87.5%"]]);
+  expect(dots().map(d => [d.className, d.style.left])).toEqual([["simple-timeline-mark is-tick", "87.5%"]]);
   // Zoomed out to the whole video, each of the other places has its dot.
   await press("0");
   expect(band()).toEqual([12.5, 6.3]);

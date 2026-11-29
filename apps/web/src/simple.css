@@ -219,23 +219,37 @@
 .simple-timeline-cut.is-kept { background: color-mix(in srgb, var(--color-fg) 55%, transparent); }
 .simple-timeline-cut.is-kept span { border-color: color-mix(in srgb, var(--color-fg) 35%, transparent); background: rgba(12, 12, 12, .78); }
 .simple-timeline-mark { position: absolute; z-index: 1; pointer-events: none; }
-/* An edit's or a call's marker is a plain dot, with no number or time on it: hovering it says when it is. Filled once
-   kept, amber while it asks for a look. Dots that would touch share one pill, which a press zooms into. */
-.simple-timeline-mark.is-dot { top: calc(var(--ruler-height) - 4.5px); width: 9px; height: 9px; margin-left: -4.5px; box-sizing: border-box;
-  border: 1.2px solid var(--color-muted); border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--color-bg); }
-.simple-timeline-mark.is-dot.is-pill { width: 15px; margin-left: -7.5px; border-radius: 4.5px; }
-.simple-timeline-mark.is-dot[data-state="check"] { border-color: var(--color-warn); background: var(--color-warn); }
-.simple-timeline-mark.is-dot[data-state="kept"] { border-color: var(--color-fg); background: var(--color-fg); }
-.simple-timeline-mark.is-dot.is-hot, .simple-timeline-mark.is-dot.is-on { border-color: var(--color-fg); }
-.simple-timeline-mark.is-dot.is-hot:not([data-state]), .simple-timeline-mark.is-dot.is-on:not([data-state]) { background: #3a3a3a; }
-.simple-timeline-mark.is-dot.is-on { box-shadow: 0 0 0 3px rgba(255, 255, 255, .16); }
+/* An edit's or a call's marker is a thin vertical tick along the ruler's edge, with no number or time on it: hovering
+   it says when it is. Muted grey while unreviewed, white once kept, amber while it asks for a look. Ticks that would
+   touch share a double-bar cluster, which a press zooms into. */
+.simple-timeline-mark.is-tick {
+  --mark-color: var(--color-muted);
+  top: calc(var(--ruler-height) - 9px); width: 2.5px; height: 9px; margin-left: -1.25px; box-sizing: border-box;
+  border-radius: 1.5px; background: var(--mark-color); opacity: .8; box-shadow: 0 0 0 1px rgb(16 16 16 / 80%);
+  transition: top .12s ease, height .12s ease, opacity .12s ease, box-shadow .12s ease, background-color .12s ease;
+}
+.simple-timeline-mark.is-tick[data-state="check"] { --mark-color: var(--color-warn); top: calc(var(--ruler-height) - 11px); height: 11px; opacity: 1; }
+.simple-timeline-mark.is-tick[data-state="kept"] { --mark-color: var(--color-fg); top: calc(var(--ruler-height) - 11px); height: 11px; opacity: 1; }
+.simple-timeline-mark.is-tick.is-cluster { width: 7px; margin-left: -3.5px; border-radius: 1px; background: transparent;
+  border-left: 2px solid var(--mark-color); border-right: 2px solid var(--mark-color); box-shadow: none; z-index: 2; }
+.simple-timeline-mark.is-tick.is-hot, .simple-timeline-mark.is-tick.is-on { top: calc(var(--ruler-height) - 13px); height: 14px; opacity: 1; z-index: 4; }
+.simple-timeline-mark.is-tick.is-hot:not([data-state]), .simple-timeline-mark.is-tick.is-on:not([data-state]) { --mark-color: var(--color-fg); }
+.simple-timeline-mark.is-tick:is(.is-hot, .is-on):not(.is-cluster) { box-shadow: 0 0 8px color-mix(in srgb, var(--mark-color) 65%, transparent), 0 0 0 1px rgb(16 16 16 / 75%); }
+.simple-timeline-mark.is-tick.is-cluster:is(.is-hot, .is-on) { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--mark-color) 65%, transparent)); }
+.simple-timeline-mark.is-tick.is-on { z-index: 5; }
+/* Hovering a tick (or opening an edit with no band of its own) drops a faint hairline through the filmstrip and waveform. */
+.simple-timeline-mark.is-tick.is-hot::before,
+.timeline-slider:not(:has(.simple-timeline-band, .simple-timeline-cut)) .simple-timeline-mark.is-tick.is-on::before {
+  content: ""; position: absolute; left: 50%; top: 13px; width: 1px; height: var(--lane-height); margin-left: -.5px;
+  background: color-mix(in srgb, var(--mark-color) 55%, transparent); pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .simple-timeline-mark.is-tick { transition: none; }
+}
 /* Hovering anywhere along the markers picks the nearest one, and lifts it over the playhead and the others. */
 .simple-timeline-hover { position: absolute; z-index: 2; left: 0; right: 0; top: calc(var(--ruler-height) - 12px); height: 32px; }
 /* Over a marker that opens its edit, the pointer says a press opens it instead of scrubbing. */
 .simple-timeline-hover.is-aimed { cursor: pointer; }
-.simple-timeline-mark.is-pill { z-index: 2; }
-.simple-timeline-mark.is-hot, .simple-timeline-mark.is-on { z-index: 4; }
-.simple-timeline-mark.is-on { z-index: 5; }
 /* Hovering a marker shows only the frame and its time, as anywhere on the timeline. A marker that holds a cut or an
    edit waiting on the editor adds one amber line under the time naming it: "Cut at 2:47 needs you". */
 .simple-timeline-need { display: block; padding: 6px 10px 7px; border-top: 1px solid var(--color-line); text-align: left;
@@ -312,8 +326,7 @@
 .simple-timeline-mark[data-landed] { animation: timeline-land .42s cubic-bezier(.2, .9, .3, 1.35) both; }
 .simple-timeline-mark[data-landed="cut"] { animation-delay: .26s; }
 .simple-timeline-mark[data-landed]::after { content: ""; position: absolute; inset: -1.5px; border: 1.5px solid color-mix(in srgb, var(--color-fg) 75%, transparent);
-  border-radius: inherit; pointer-events: none; animation: timeline-land-ring .7s ease-out both; animation-delay: inherit; }
-.simple-timeline-mark.is-dot[data-landed]::after { border-radius: 50%; }
+  border-radius: 2px; pointer-events: none; animation: timeline-land-ring .7s ease-out both; animation-delay: inherit; }
 .simple-timeline-closing { position: absolute; z-index: 1; top: var(--ruler-height); bottom: 0; width: 44px; margin-left: -22px; pointer-events: none;
   border-radius: 3px; border: 1px solid rgba(255, 160, 156, .7); background: rgba(255, 160, 156, .26);
   transform: scaleX(0); animation: timeline-close .3s cubic-bezier(.5, 0, .75, 0) both; }

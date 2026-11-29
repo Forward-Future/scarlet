@@ -65,7 +65,7 @@ it("takes a newer cut into a pill already there quietly: only that cut's red clo
     { time: 21, title: "Edit 3", landed: "cut", landedAt: now, edit: "c3/0" },
   ]);
   const marks = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")];
-  expect(marks.map(m => [m.classList.contains("is-dot"), m.dataset.landed])).toEqual([[true, undefined]]);
+  expect(marks.map(m => [m.classList.contains("is-tick"), m.dataset.landed])).toEqual([[true, undefined]]);
   const closing = [...container.querySelectorAll<HTMLElement>(".simple-timeline-closing")];
   expect(closing.map(c => c.style.left)).toEqual([`${21 / 120 * 100}%`]);
   vi.restoreAllMocks();
