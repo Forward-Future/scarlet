@@ -20,6 +20,7 @@ import {
   type AgentCapabilities,
   type Listener,
   type AgentId,
+  type ProjectSummary,
   type ScarletClient,
   type ScarletToolName,
   type Task,
@@ -40,18 +41,21 @@ import { registerMediaReadTools } from "./media-read-tools.js";
 import { createMediaSession } from "./media-session.js";
 import { createRevisionTracker, createSessionErrorHelpers } from "./media-state.js";
 import { registerPerception } from "./perception-tools.js";
+import { pickLatestProject, resolveProjectSelection, sortProjectsNewestFirst } from "./project-selection.js";
 import { createProposePipeline } from "./propose-pipeline.js";
 import type { StagedReviewState } from "./staged-review.js";
 import { registerTimelineTools } from "./timeline-tools.js";
 import {
   describeError,
   errorResult,
+  json,
   MediaPreparing,
   text,
   toolDiagnostics,
   toolRefusal,
   unmeasured,
   unmeasuredLine,
+  type ToolRegistrar,
   type ToolResult,
 } from "./tool-result.js";
 import { readArtifact, removeSessionFiles, writeArtifact } from "./workspace-files.js";
@@ -95,7 +99,18 @@ const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timel
 const callDeadline = new AsyncLocalStorage<number>();
 
 export interface ScarletMcpContext {
-  projectId: string;
+  /** Initial project id, or `"latest"` / omitted when `allowProjectSwitch` is true. */
+  projectId?: string;
+  /**
+   * Allow listing and switching projects in standalone MCP sessions (when no Scarlet task is assigned).
+   * Exposes `project_list` and `project_select`. Refused when `taskId` or `task` is set.
+   */
+  allowProjectSwitch?: boolean;
+  /**
+   * Automatically target the most recently updated non-archived project (refreshed on `project_get`
+   * and lazily before the first tool call). Only valid when `allowProjectSwitch` is true.
+   */
+  followLatest?: boolean;
   /** How long a cut or an edge check waits for word alignment to reach it. Tests shorten it. */
   alignmentWaitMs?: number;
   /** Time budget for each collection of slow join measurements. */
@@ -127,12 +142,53 @@ export interface ScarletMcpContext {
   fetch?: typeof fetch;
 }
 
+type ToolOutcome = "ok" | "failed" | "refused" | "preparing" | "degraded";
+type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>;
+interface CapturedTool {
+  name: ScarletToolName;
+  description: string;
+  shape: z.ZodRawShape;
+}
+interface ProjectSession {
+  projectId: string;
+  handlers: Map<ScarletToolName, ToolHandler>;
+  reportResult(name: string, outcome: ToolOutcome, began: number, misses: number, result: ToolResult): Promise<void>;
+  close(): void;
+}
+
+function withJsonFields(result: ToolResult, extra: Record<string, unknown>): ToolResult {
+  if (result.isError) return result;
+  const first = result.content[0];
+  if (first?.type !== "text") return result;
+  try {
+    const body = JSON.parse(first.text) as Record<string, unknown>;
+    return {
+      ...result,
+      content: [{ type: "text", text: JSON.stringify({ ...body, ...extra }) }, ...result.content.slice(1)],
+    };
+  } catch {
+    return result;
+  }
+}
+
 export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcpContext): McpServer {
+  const allowProjectSwitch = Boolean(ctx.allowProjectSwitch);
+  if ((ctx.taskId || ctx.task) && (allowProjectSwitch || ctx.followLatest)) {
+    throw new Error("Task-scoped MCP sessions cannot switch projects.");
+  }
+  const requestedProject = ctx.projectId?.trim();
+  const wantsLatest = !requestedProject || requestedProject.toLowerCase() === "latest";
+  if (!allowProjectSwitch && wantsLatest) {
+    throw new Error("projectId is required unless project switching is enabled.");
+  }
+  let followLatest = allowProjectSwitch && (Boolean(ctx.followLatest) || wantsLatest);
+  let activeProjectId: string | undefined = wantsLatest ? undefined : requestedProject;
+  let selectionEpoch = 0;
+  if (activeProjectId) apiPathId(activeProjectId);
+
   const startedAt = ctx.taskStartedAt ?? ctx.task?.startedAt;
-  const client = workspace.forProject(ctx.projectId, ctx.taskId ? { taskId: ctx.taskId, startedAt } : undefined);
   if (ctx.taskId) apiPathId(ctx.taskId);
-  if (ctx.task && ctx.task.projectId !== ctx.projectId) throw new Error("Task belongs to a different project");
-  const evidence = new DialogueEvidence();
+  if (ctx.task && ctx.task.projectId !== activeProjectId) throw new Error("Task belongs to a different project");
   // A request is launched with its harness's own shell, file and web tools; a run that edits no video (a side check, a
   // skill's revision) with Scarlet's alone, and a client Scarlet didn't launch as it says of itself.
   const harness = ctx.capabilities ?? agentCapabilities(ctx.agent, undefined, ctx.author?.model);
@@ -140,24 +196,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   // hand-off edits the video for its request, with the tools a request has.
   const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "hand_off") ? workspaceCapabilities(harness) : harness;
 
-  type DialogueOperation = ReturnType<typeof taskDialogueOperation>;
-  let legacyOperation: Promise<DialogueOperation> | undefined;
-  const dialogueOperation = () => {
-    if (!ctx.task || ctx.task.context.dialogueOperation !== undefined) return ctx.task?.context.dialogueOperation ?? "none";
-    // Older engines did not persist the chosen operation. Fold their editor answers using the same command grammar.
-    return legacyOperation ??= (async () => {
-      const events = ctx.taskId ? (await client.task(ctx.taskId, "conversation")).events : [];
-      const answers = events.filter(event => event.type === "answer").map(event => event.text);
-      if (taskDialogueOperation(ctx.task!, answers) === "none") return "none";
-      const { skills } = await client.skills();
-      return taskDialogueOperation(ctx.task!, answers, skills);
-    })().catch(error => { legacyOperation = undefined; throw error; });
-  };
-  const localPausesMode = async () => await dialogueOperation() === "local-pauses";
-
-  const revision = createRevisionTracker(client, ctx.task);
-  const scanScopes = new Map<string, number>();
-  const stagedState: StagedReviewState = { stagedReview: undefined, stageWithoutAppliedCuts: undefined };
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(
     { name: "scarlet", version: "0.1.4" },
@@ -176,6 +214,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes the tool for playing one passage of a recording; an empty MCP resource list is normal."
         : ctx.task?.kind === "batch_summary"
         ? "Reply with one short plain-English title summarizing the batch of edits in your prompt. Call no tools."
+        : allowProjectSwitch
+        ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
         : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and the editor’s selection. Transcript and waveform tools prepare missing data on demand.",
     },
   );
@@ -185,8 +225,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const artifactDir = () => ctx.workDir ?? (tempDir ??= mkdtemp(join(tmpdir(), "scarlet-mcp-")));
   /** Files `export_otio` wrote in the session's own temporary folder. The editor was given their paths, so they outlast the session. */
   const keptExports = new Set<string>();
-
-  const errors = createSessionErrorHelpers();
+  const writeFile = async (path: string, data: Uint8Array) => writeArtifact(await artifactDir(), path, data);
 
   /**
    * Seconds a wait inside the tool call under way may take: what is left of the call's time, less `margin` for the work
@@ -198,77 +237,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     return Math.max(0, Math.floor(Math.min(most, (deadline - Date.now()) / 1000 - margin)));
   }
 
-  /** Posts an event to this session's task. `error` is why one didn't arrive; a session without a task has nowhere to post. */
-  async function postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }> {
-    if (!ctx.taskId) return { posted: false };
-    try {
-      await client.postTaskEvent(ctx.taskId, { ...ev, taskId: ctx.taskId });
-      return { posted: true };
-    } catch (err) {
-      const error = describeError(err);
-      console.error(`[scarlet-mcp] failed to post task event: ${error}`);
-      return { posted: false, error };
-    }
-  }
-
-  const session = createMediaSession({
-    client,
-    projectId: ctx.projectId,
-    taskId: ctx.taskId,
-    taskStartedAt: ctx.taskStartedAt,
-    task: ctx.task,
-    alignmentWaitMs: ctx.alignmentWaitMs,
-    evidence,
-    errors,
-    postEvent,
-  });
-
-  type ToolOutcome = "ok" | "failed" | "refused" | "preparing" | "degraded";
-  function logToolResult(toolName: string, outcome: ToolOutcome, elapsedMs: number, evidenceMisses: number, result?: ToolResult) {
-    if (!ctx.taskId || !startedAt || diagnosticSessionClosed) return;
-    const path = `/projects/${apiPathId(ctx.projectId)}/tasks/${apiPathId(ctx.taskId)}/tool-diagnostic`;
-    const signal = AbortSignal.timeout(2000);
-    // How much went back to the model, as sizes: what fills a run's context is the results it reads.
-    const resultChars = result?.content.reduce((sum, item) => sum + (item.type === "text" ? item.text.length : 0), 0);
-    const resultMedia = result?.content.filter(item => item.type !== "text").length;
-    void client.request("POST", path, { tool: toolName, outcome, elapsedMs, evidenceMisses, ...(result && { resultChars }), ...(resultMedia && { resultMedia }) }, { signal })
-      .catch((err: unknown) => {
-        // Let outstanding reports finish when the tool session closes, but quiet failures during teardown.
-        if (!diagnosticSessionClosed && !(err instanceof ScarletApiError && err.status === 404))
-          console.error(`[scarlet-mcp] task ${ctx.taskId}: could not report ${toolName} outcome=${outcome} elapsedMs=${elapsedMs} evidenceMisses=${evidenceMisses}`);
-      });
-  }
-
-  // The editor's Keeps of edits this request flagged, which the run hears of on its next tool call, a few seconds apart at most.
-  const heardKept = new Set<string>();
-  const keptThread = ctx.task && ["edit", "note", "revise"].includes(ctx.task.kind) ? ctx.task.context.threadId ?? ctx.task.id : undefined;
-  let keptAskedAt = 0;
-  let keptFailure: string | undefined;
-  async function keptLine() {
-    if (!keptThread || Date.now() - keptAskedAt < 5000) return undefined;
-    keptAskedAt = Date.now();
-    try {
-      return keptEditsNote((await client.keptEdits(ctx.projectId, keptThread)).kept, heardKept);
-    } catch (err) {
-      // Asked again on the next call: say why once, not every few seconds.
-      const why = describeError(err);
-      if (why !== keptFailure && !diagnosticSessionClosed) console.error(`[scarlet-mcp] task ${ctx.taskId}: failed to read the edits the editor kept: ${why}`);
-      keptFailure = why;
-      return undefined;
-    }
-  }
-
-  /** A call's outcome in the run's diagnostics, and what it refused in the task's history. */
-  async function reportResult(name: string, outcome: ToolOutcome, began: number, misses: number, result: ToolResult) {
-    // Preserve the project's existing refusal receipt separately from the operational log.
-    const refusal = toolRefusal(result);
-    if (refusal && !result.isError) outcome = "refused";
-    logToolResult(name, outcome, Math.round(performance.now() - began), misses, result);
-    if (refusal) await postEvent({ type: "log", text: refusal.text, data: { kind: "tool_refused", tool: `scarlet.${name}`, ...refusal.data } });
-  }
-
-  // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
-  const running = new Map<ScarletToolName, Set<Promise<unknown>>>();
   /** Each tool's parameters, as the SDK checks a call's arguments against them. */
   const toolParameters = new Map<string, z.ZodTypeAny>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
@@ -297,156 +265,447 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     return true;
   }
 
-  function tool<Shape extends z.ZodRawShape>(
-    name: ScarletToolName,
-    description: string,
-    shape: Shape,
-    handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<ToolResult>,
-  ) {
-    if (!offers(name)) return;
-    const inputSchema = unsharedShape(shape);
-    toolParameters.set(name, z.object(inputSchema));
-    const alwaysLoad = ALWAYS_LOADED_TOOLS.has(name) || FEW_TOOL_TASKS.has(ctx.task?.kind ?? "");
-    server.registerTool(name, { description, inputSchema, annotations: toolAnnotations(name), ...(alwaysLoad && { _meta: { [ALWAYS_LOAD]: true } }) }, (async (args: z.infer<z.ZodObject<Shape>>) => {
-      const calls = running.get(name) ?? new Set<Promise<unknown>>();
-      running.set(name, calls);
-      let finish!: () => void;
-      const call = new Promise<void>(resolve => { finish = resolve; });
-      calls.add(call);
-      const began = performance.now();
-      const deadline = Date.now() + toolWait(caps, 0) * 1000;
+  /**
+   * Build a self-contained set of project-scoped tool handlers and caches for one project.
+   * Switching projects closes the old session and builds a fresh one so no timeline, transcript,
+   * waveform or picture-batch state can ever leak across projects.
+   */
+  function buildProjectSession(projectId: string, captureSchema?: (def: CapturedTool) => void): ProjectSession {
+    const client = workspace.forProject(projectId, ctx.taskId ? { taskId: ctx.taskId, startedAt } : undefined);
+    const evidence = new DialogueEvidence();
+
+    type DialogueOperation = ReturnType<typeof taskDialogueOperation>;
+    let legacyOperation: Promise<DialogueOperation> | undefined;
+    const dialogueOperation = () => {
+      if (!ctx.task || ctx.task.context.dialogueOperation !== undefined) return ctx.task?.context.dialogueOperation ?? "none";
+      // Older engines did not persist the chosen operation. Fold their editor answers using the same command grammar.
+      return legacyOperation ??= (async () => {
+        const events = ctx.taskId ? (await client.task(ctx.taskId, "conversation")).events : [];
+        const answers = events.filter(event => event.type === "answer").map(event => event.text);
+        if (taskDialogueOperation(ctx.task!, answers) === "none") return "none";
+        const { skills } = await client.skills();
+        return taskDialogueOperation(ctx.task!, answers, skills);
+      })().catch(error => { legacyOperation = undefined; throw error; });
+    };
+    const localPausesMode = async () => await dialogueOperation() === "local-pauses";
+
+    const revision = createRevisionTracker(client, ctx.task);
+    const scanScopes = new Map<string, number>();
+    const stagedState: StagedReviewState = { stagedReview: undefined, stageWithoutAppliedCuts: undefined };
+    const errors = createSessionErrorHelpers();
+
+    /** Posts an event to this session's task. `error` is why one didn't arrive; a session without a task has nowhere to post. */
+    async function postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }> {
+      if (!ctx.taskId) return { posted: false };
       try {
-        const missed = new Map<string, string>();
-        const diagnostic = { misses: new Set<string>(), preparing: false };
-        let outcome: ToolOutcome;
-        let result: ToolResult;
-        try {
-          if (NOT_FOR_LOCAL_PAUSES.has(name) && await localPausesMode())
-            throw new Error("This request only tightens local pauses. Save classified pauses with dialogue_apply_cuts.");
-          if (PASS_WIDE_TOOLS.has(name)) {
-            const selected = await revision.useStagedCut();
-            if (selected) throw selected;
-          }
-          result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed, () => handler(args))));
-          outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
-        } catch (err) {
-          outcome = err instanceof MediaPreparing ? "preparing" : "failed";
-          result = err instanceof MediaPreparing ? text(err.message) : errorResult(err);
-        }
-        // Count omissions without logging the measurement or the words returned to the model.
-        const misses = new Set([...missed.keys(), ...diagnostic.misses]).size;
-        if (outcome === "ok" && misses) outcome = "degraded";
-        const line = unmeasuredLine(missed);
-        if (line) result = { ...result, content: [...result.content, { type: "text", text: line }] };
-        const kept = await keptLine();
-        if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
-        await reportResult(name, outcome, began, misses, result);
-        return result;
-      } finally {
-        calls.delete(call);
-        finish();
+        await client.postTaskEvent(ctx.taskId, { ...ev, taskId: ctx.taskId });
+        return { posted: true };
+      } catch (err) {
+        const error = describeError(err);
+        console.error(`[scarlet-mcp] failed to post task event: ${error}`);
+        return { posted: false, error };
       }
-    }) as never);
-  }
-
-  /** The calls of these tools under way now, finished. */
-  async function finished(names: readonly ScarletToolName[]) {
-    await Promise.all(names.flatMap(name => [...(running.get(name) ?? [])]));
-  }
-
-  async function readApprovedExample(changeId: string) {
-    if (!authoring?.version || changeId !== authoring.changeId) throw new Error("This skill reads only the change the editor selected.");
-    const { change } = await client.changeRecord(changeId);
-    if (change.projectId !== ctx.projectId || change.state !== "approved" || (change.appliedVersion ?? change.toVersion) !== authoring.version) {
-      throw new Error("The original change is no longer approved at the requested version.");
     }
-    return change;
+
+    const session = createMediaSession({
+      client,
+      projectId,
+      taskId: ctx.taskId,
+      taskStartedAt: ctx.taskStartedAt,
+      task: ctx.task,
+      alignmentWaitMs: ctx.alignmentWaitMs,
+      evidence,
+      errors,
+      postEvent,
+    });
+
+    function logToolResult(toolName: string, outcome: ToolOutcome, elapsedMs: number, evidenceMisses: number, result?: ToolResult) {
+      if (!ctx.taskId || !startedAt || diagnosticSessionClosed) return;
+      const path = `/projects/${apiPathId(projectId)}/tasks/${apiPathId(ctx.taskId)}/tool-diagnostic`;
+      const signal = AbortSignal.timeout(2000);
+      // How much went back to the model, as sizes: what fills a run's context is the results it reads.
+      const resultChars = result?.content.reduce((sum, item) => sum + (item.type === "text" ? item.text.length : 0), 0);
+      const resultMedia = result?.content.filter(item => item.type !== "text").length;
+      void client.request("POST", path, { tool: toolName, outcome, elapsedMs, evidenceMisses, ...(result && { resultChars }), ...(resultMedia && { resultMedia }) }, { signal })
+        .catch((err: unknown) => {
+          // Let outstanding reports finish when the tool session closes, but quiet failures during teardown.
+          if (!diagnosticSessionClosed && !(err instanceof ScarletApiError && err.status === 404))
+            console.error(`[scarlet-mcp] task ${ctx.taskId}: could not report ${toolName} outcome=${outcome} elapsedMs=${elapsedMs} evidenceMisses=${evidenceMisses}`);
+        });
+    }
+
+    // The editor's Keeps of edits this request flagged, which the run hears of on its next tool call, a few seconds apart at most.
+    const heardKept = new Set<string>();
+    const keptThread = ctx.task && ["edit", "note", "revise"].includes(ctx.task.kind) ? ctx.task.context.threadId ?? ctx.task.id : undefined;
+    let keptAskedAt = 0;
+    let keptFailure: string | undefined;
+    async function keptLine() {
+      if (!keptThread || Date.now() - keptAskedAt < 5000) return undefined;
+      keptAskedAt = Date.now();
+      try {
+        return keptEditsNote((await client.keptEdits(projectId, keptThread)).kept, heardKept);
+      } catch (err) {
+        // Asked again on the next call: say why once, not every few seconds.
+        const why = describeError(err);
+        if (why !== keptFailure && !diagnosticSessionClosed) console.error(`[scarlet-mcp] task ${ctx.taskId}: failed to read the edits the editor kept: ${why}`);
+        keptFailure = why;
+        return undefined;
+      }
+    }
+
+    /** A call's outcome in the run's diagnostics, and what it refused in the task's history. */
+    async function reportResult(name: string, outcome: ToolOutcome, began: number, misses: number, result: ToolResult) {
+      // Preserve the project's existing refusal receipt separately from the operational log.
+      const refusal = toolRefusal(result);
+      if (refusal && !result.isError) outcome = "refused";
+      logToolResult(name, outcome, Math.round(performance.now() - began), misses, result);
+      if (refusal) await postEvent({ type: "log", text: refusal.text, data: { kind: "tool_refused", tool: `scarlet.${name}`, ...refusal.data } });
+    }
+
+    // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
+    const running = new Map<ScarletToolName, Set<Promise<unknown>>>();
+    const handlers = new Map<ScarletToolName, ToolHandler>();
+
+    const tool: ToolRegistrar = <Shape extends z.ZodRawShape>(
+      name: ScarletToolName,
+      description: string,
+      shape: Shape,
+      handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<ToolResult>,
+    ) => {
+      if (!offers(name)) return;
+      captureSchema?.({ name, description, shape });
+      handlers.set(name, async (args: Record<string, unknown>) => {
+        const calls = running.get(name) ?? new Set<Promise<unknown>>();
+        running.set(name, calls);
+        let finish!: () => void;
+        const call = new Promise<void>(resolve => { finish = resolve; });
+        calls.add(call);
+        const began = performance.now();
+        const deadline = Date.now() + toolWait(caps, 0) * 1000;
+        try {
+          const missed = new Map<string, string>();
+          const diagnostic = { misses: new Set<string>(), preparing: false };
+          let outcome: ToolOutcome;
+          let result: ToolResult;
+          try {
+            if (NOT_FOR_LOCAL_PAUSES.has(name) && await localPausesMode())
+              throw new Error("This request only tightens local pauses. Save classified pauses with dialogue_apply_cuts.");
+            if (PASS_WIDE_TOOLS.has(name)) {
+              const selected = await revision.useStagedCut();
+              if (selected) throw selected;
+            }
+            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed, () => handler(args as z.infer<z.ZodObject<Shape>>))));
+            outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
+          } catch (err) {
+            outcome = err instanceof MediaPreparing ? "preparing" : "failed";
+            result = err instanceof MediaPreparing ? text(err.message) : errorResult(err);
+          }
+          // Count omissions without logging the measurement or the words returned to the model.
+          const misses = new Set([...missed.keys(), ...diagnostic.misses]).size;
+          if (outcome === "ok" && misses) outcome = "degraded";
+          const line = unmeasuredLine(missed);
+          if (line) result = { ...result, content: [...result.content, { type: "text", text: line }] };
+          const kept = await keptLine();
+          if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
+          await reportResult(name, outcome, began, misses, result);
+          return result;
+        } finally {
+          calls.delete(call);
+          finish();
+        }
+      });
+    };
+
+    /** The calls of these tools under way now, finished. */
+    async function finished(names: readonly ScarletToolName[]) {
+      await Promise.all(names.flatMap(name => [...(running.get(name) ?? [])]));
+    }
+
+    async function readApprovedExample(changeId: string) {
+      if (!authoring?.version || changeId !== authoring.changeId) throw new Error("This skill reads only the change the editor selected.");
+      const { change } = await client.changeRecord(changeId);
+      if (change.projectId !== projectId || change.state !== "approved" || (change.appliedVersion ?? change.toVersion) !== authoring.version) {
+        throw new Error("The original change is no longer approved at the requested version.");
+      }
+      return change;
+    }
+
+    // Register tools in exact canonical order.
+    const inspection = registerInspectionTools({
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, listener: ctx.listener,
+      fetchImpl, session, errors, scanScopes, waitLeft, readPassage: revision.readPassage, postEvent,
+      writeArtifact: writeFile,
+    });
+
+    const proposePipeline = createProposePipeline({
+      client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
+      caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
+      getPerception: () => perception,
+    });
+
+    registerMediaReadTools({
+      tool, client, projectId, caps, task: ctx.task, session, errors,
+    });
+
+    registerDialogueTools({
+      tool, client, projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
+      task: ctx.task, author: ctx.author, caps, joinWaitMs: ctx.joinWaitMs, evidence, session,
+      errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft, finished,
+      readPassage: revision.readPassage, postEvent, prepareReview: id => reviewTools.prepareReview(id),
+      writeArtifact: writeFile, getPerception: () => perception,
+    });
+
+    const reviewTools = registerDialogueReviewTools({
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
+      caps, session, errors, revision, stagedState, localPausesMode,
+      rendersDone: inspection.rendersDone, inspect: inspection.inspect, postEvent,
+      writeArtifact: writeFile, getPerception: () => perception,
+    });
+
+    const perception = registerPerception({
+      tool, client, projectId,
+      otherInputWords: async (mediaId, words) => (await session.otherInput(mediaId, words)).other,
+      seesFrames: caps.images,
+      resultChars: caps.resultChars,
+      peekTimeline: session.peekTimeline,
+      getProject: session.getProject,
+      readPassage: revision.readPassage,
+      transcriptWords: session.transcriptWords,
+      showWords: session.showWords,
+      settledThrough: session.settledThrough,
+      readLevels: session.readLevels,
+      unavailable: errors.unavailableOnce,
+      readWaveform: (mediaId, from, to, points) => session.readPrepared(mediaId, "waveform", () => client.waveform(mediaId, from, to, points, true)),
+    });
+
+    registerTimelineTools({
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, authoring,
+      caps, session, errors, proposePipeline, useStagedCut: revision.useStagedCut, readApprovedExample,
+    });
+
+    registerChangeAndAssetTools({
+      tool, client, projectId, task: ctx.task, author: ctx.author, caps, authoring,
+      artifactDir, localPausesMode, readApprovedExample,
+    });
+
+    registerGraphics({
+      tool, client, projectId, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps,
+      readArtifact: async path => readArtifact(await artifactDir(), path),
+      writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
+    });
+
+    registerExportAndTaskTools({
+      tool, client, projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
+      agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft,
+      exported: path => { if (!ctx.workDir) keptExports.add(path); },
+    });
+
+    return {
+      projectId,
+      handlers,
+      reportResult,
+      close: () => {
+        inspection.close();
+        reviewTools.close();
+      },
+    };
   }
 
-  const writeFile = async (path: string, data: Uint8Array) => writeArtifact(await artifactDir(), path, data);
+  const captured: CapturedTool[] = [];
+  let activeSession: ProjectSession | undefined;
+  if (activeProjectId) {
+    activeSession = buildProjectSession(activeProjectId, def => captured.push(def));
+  } else {
+    const schemaOnly = buildProjectSession("prj_pending", def => captured.push(def));
+    schemaOnly.close();
+  }
 
-  // Register tools in exact canonical order.
-  const inspection = registerInspectionTools({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, task: ctx.task, caps, listener: ctx.listener,
-    fetchImpl, session, errors, scanScopes, waitLeft, readPassage: revision.readPassage, postEvent,
-    writeArtifact: writeFile,
-  });
+  function mountProject(projectId: string): ProjectSession {
+    apiPathId(projectId);
+    if (activeSession?.projectId === projectId) return activeSession;
+    activeSession?.close();
+    activeProjectId = projectId;
+    activeSession = buildProjectSession(projectId);
+    return activeSession;
+  }
 
-  const proposePipeline = createProposePipeline({
-    client, projectId: ctx.projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
-    caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
-    getPerception: () => perception,
-  });
+  async function resolveLatestProject(): Promise<ProjectSummary> {
+    const { projects } = await workspace.projects();
+    const latest = pickLatestProject(projects);
+    if (!latest) throw new Error("No projects found in Scarlet. Create a project in Scarlet first.");
+    return latest;
+  }
 
-  registerMediaReadTools({
-    tool, client, projectId: ctx.projectId, caps, task: ctx.task, session, errors,
-  });
+  let resolvingSession: Promise<ProjectSession> | undefined;
+  async function ensureActiveSession(): Promise<ProjectSession> {
+    if (activeSession) return activeSession;
+    if (activeProjectId) return mountProject(activeProjectId);
+    return resolvingSession ??= resolveLatestProject()
+      .then(latest => activeSession ?? mountProject(activeProjectId ?? latest.id))
+      .finally(() => { resolvingSession = undefined; });
+  }
 
-  registerDialogueTools({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
-    task: ctx.task, author: ctx.author, caps, joinWaitMs: ctx.joinWaitMs, evidence, session,
-    errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft, finished,
-    readPassage: revision.readPassage, postEvent, prepareReview: id => reviewTools.prepareReview(id),
-    writeArtifact: writeFile, getPerception: () => perception,
-  });
+  if (allowProjectSwitch) {
+    const listShape = unsharedShape({
+      includeArchived: z.boolean().optional().describe("Include archived projects (default false)"),
+    });
+    toolParameters.set("project_list", z.object(listShape));
+    server.registerTool(
+      "project_list",
+      {
+        description: "List all projects in Scarlet, most recently updated first, with id, name, updatedAt, mediaCount, duration, head, archived, and which project this MCP session currently targets. Call project_select to switch projects or follow the latest project.",
+        inputSchema: listShape,
+        annotations: toolAnnotations("project_list"),
+        _meta: { [ALWAYS_LOAD]: true },
+      },
+      (async ({ includeArchived }: { includeArchived?: boolean }) => {
+        try {
+          const { projects } = await workspace.projects();
+          const ordered = sortProjectsNewestFirst(projects);
+          const latest = pickLatestProject(ordered);
+          const visible = includeArchived ? ordered : ordered.filter(p => !p.archived);
+          return json({
+            currentProjectId: activeProjectId ?? null,
+            followLatest,
+            latestProjectId: latest?.id ?? null,
+            projects: visible.map(p => ({
+              id: p.id,
+              name: p.name,
+              updatedAt: p.updatedAt,
+              createdAt: p.createdAt,
+              head: p.head,
+              mediaCount: p.mediaCount,
+              duration: p.duration,
+              archived: Boolean(p.archived),
+              current: p.id === activeProjectId,
+            })),
+          });
+        } catch (err) {
+          return errorResult(err);
+        }
+      }) as never,
+    );
 
-  const reviewTools = registerDialogueReviewTools({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
-    caps, session, errors, revision, stagedState, localPausesMode,
-    rendersDone: inspection.rendersDone, inspect: inspection.inspect, postEvent,
-    writeArtifact: writeFile, getPerception: () => perception,
-  });
+    const selectShape = unsharedShape({
+      projectId: z.string().trim().min(1).optional().describe("Project ID or exact name to switch to, or \"latest\" (default) to switch to and follow the most recently updated non-archived project."),
+    });
+    toolParameters.set("project_select", z.object(selectShape));
+    server.registerTool(
+      "project_select",
+      {
+        description: "Switch this MCP session to another Scarlet project by id or exact name, or pass \"latest\" (default) to switch to and automatically follow the most recently updated non-archived project. Subsequent project_get and editing tool calls target the selected project.",
+        inputSchema: selectShape,
+        annotations: toolAnnotations("project_select"),
+        _meta: { [ALWAYS_LOAD]: true },
+      },
+      (async ({ projectId }: { projectId?: string }) => {
+        try {
+          const { projects } = await workspace.projects();
+          const { project, followLatest: nextFollow } = resolveProjectSelection(projects, projectId);
+          const previousProjectId = activeProjectId;
+          selectionEpoch += 1;
+          followLatest = nextFollow;
+          const sess = mountProject(project.id);
+          const res = await sess.handlers.get("project_get")!({});
+          return withJsonFields(res, {
+            switched: previousProjectId !== project.id,
+            ...(previousProjectId && previousProjectId !== project.id && { previousProjectId }),
+            followLatest,
+          });
+        } catch (err) {
+          return errorResult(err);
+        }
+      }) as never,
+    );
+  }
+
+  for (const def of captured) {
+    const inputSchema = unsharedShape(def.shape);
+    toolParameters.set(def.name, z.object(inputSchema));
+    const alwaysLoad = ALWAYS_LOADED_TOOLS.has(def.name) || FEW_TOOL_TASKS.has(ctx.task?.kind ?? "");
+    const description = allowProjectSwitch && def.name === "project_get"
+      ? `${def.description} In standalone MCP sessions, refreshes to the latest project when following latest; use project_list and project_select to view or switch projects.`
+      : def.description;
+    server.registerTool(
+      def.name,
+      { description, inputSchema, annotations: toolAnnotations(def.name), ...(alwaysLoad && { _meta: { [ALWAYS_LOAD]: true } }) },
+      (async (args: Record<string, unknown>) => {
+        try {
+          if (allowProjectSwitch && def.name === "project_get") {
+            if (followLatest) {
+              const epoch = selectionEpoch;
+              const { projects } = await workspace.projects();
+              if (!followLatest || epoch !== selectionEpoch) {
+                const sess = await ensureActiveSession();
+                return await sess.handlers.get("project_get")!(args);
+              }
+              const latest = pickLatestProject(projects);
+              if (!latest) {
+                activeSession?.close();
+                activeSession = undefined;
+                activeProjectId = undefined;
+                throw new Error("No projects found in Scarlet. Create a project in Scarlet first.");
+              }
+              const previousProjectId = activeSession?.projectId;
+              const sess = mountProject(latest.id);
+              const res = await sess.handlers.get("project_get")!(args);
+              if (previousProjectId && previousProjectId !== latest.id) {
+                return withJsonFields(res, {
+                  switchedFrom: { id: previousProjectId, reason: "Automatically switched to the most recently updated project." },
+                });
+              }
+              return res;
+            }
+            const sess = await ensureActiveSession();
+            const [res, listed] = await Promise.all([
+              sess.handlers.get("project_get")!(args),
+              workspace.projects().catch(() => undefined),
+            ]);
+            const latest = listed ? pickLatestProject(listed.projects) : undefined;
+            if (res.isError && latest && latest.id !== sess.projectId) {
+              const firstText = res.content[0]?.type === "text" ? res.content[0].text : "";
+              if (/404|not found/i.test(firstText)) {
+                return errorResult(new Error(
+                  `Project ${sess.projectId} was not found (it may have been deleted). Latest available project: "${latest.name}" (${latest.id}). Call project_select to switch to it or project_list to see all projects.`,
+                ));
+              }
+            }
+            if (!res.isError && latest && latest.id !== sess.projectId) {
+              return withJsonFields(res, {
+                newerProject: {
+                  id: latest.id,
+                  name: latest.name,
+                  updatedAt: latest.updatedAt,
+                  note: `A more recently updated project ("${latest.name}", ${latest.id}) exists in Scarlet. Call project_select to switch to it or project_list to see all projects.`,
+                },
+              });
+            }
+            return res;
+          }
+          const sess = await ensureActiveSession();
+          return await sess.handlers.get(def.name)!(args);
+        } catch (err) {
+          return errorResult(err);
+        }
+      }) as never,
+    );
+  }
 
   // The only close handler: a second assignment would replace this one.
   server.server.onclose = () => {
-    diagnosticSessionClosed = true; inspection.close(); reviewTools.close();
+    diagnosticSessionClosed = true;
+    activeSession?.close();
     // The folder made for this session's files when the harness gave none (listening copies, downloaded videos) is
     // this session's alone: it goes with it, all but a timeline exported for the editor, who was told where it is to
     // import it in Resolve. A folder the harness gave is left as it is.
     if (tempDir) void tempDir.then(dir => removeSessionFiles(dir, keptExports)).catch(err => console.error("[scarlet-mcp] removing the session's temporary files:", err));
   };
 
-  const perception = registerPerception({
-    tool, client, projectId: ctx.projectId,
-    otherInputWords: async (mediaId, words) => (await session.otherInput(mediaId, words)).other,
-    seesFrames: caps.images,
-    resultChars: caps.resultChars,
-    peekTimeline: session.peekTimeline,
-    getProject: session.getProject,
-    readPassage: revision.readPassage,
-    transcriptWords: session.transcriptWords,
-    showWords: session.showWords,
-    settledThrough: session.settledThrough,
-    readLevels: session.readLevels,
-    unavailable: errors.unavailableOnce,
-    readWaveform: (mediaId, from, to, points) => session.readPrepared(mediaId, "waveform", () => client.waveform(mediaId, from, to, points, true)),
-  });
-
-  registerTimelineTools({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, task: ctx.task, authoring,
-    caps, session, errors, proposePipeline, useStagedCut: revision.useStagedCut, readApprovedExample,
-  });
-
-  registerChangeAndAssetTools({
-    tool, client, projectId: ctx.projectId, task: ctx.task, author: ctx.author, caps, authoring,
-    artifactDir, localPausesMode, readApprovedExample,
-  });
-
-  registerGraphics({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps,
-    readArtifact: async path => readArtifact(await artifactDir(), path),
-    writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
-  });
-
-  registerExportAndTaskTools({
-    tool, client, projectId: ctx.projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
-    agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft,
-    exported: path => { if (!ctx.workDir) keptExports.add(path); },
-  });
-
   watchRefusedArguments(server, async (name, args, began, result) => {
     const parameters = toolParameters.get(name);
-    if (parameters && !(await parameters.safeParseAsync(args ?? {})).success) await reportResult(name, "failed", began, 0, result);
+    if (parameters && !(await parameters.safeParseAsync(args ?? {})).success) {
+      await activeSession?.reportResult(name, "failed", began, 0, result);
+    }
   });
   if (caps.briefTools) listToolsBriefly(server, caps.resultChars, caps.toolDescriptionChars);
   return server;
