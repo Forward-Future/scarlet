@@ -18,6 +18,7 @@
     "test:coverage": "pnpm -r --no-bail exec vitest run --passWithNoTests --coverage --coverage.provider=v8 --coverage.reportOnFailure --coverage.reporter=text-summary --coverage.reporter=json-summary --coverage.include=src/** --coverage.exclude=**/*.test.* --coverage.exclude=**/mock/**",
     "mcp": "node packages/mcp/dist/cli.js",
     "agent": "node apps/agent/dist/cli.js",
+    "hear": "node tools/hear.mjs",
     "release:version": "node apps/desktop/scripts/release-version.mjs",
     "desktop:dev": "pnpm -r --parallel --filter \"./packages/*\" --filter @scarlet/server --filter @scarlet/desktop run watch",
     "desktop:build": "pnpm --filter @scarlet/desktop bundle",
