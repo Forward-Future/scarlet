@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * hear: have a model that can hear listen to a clip, with proof that the sound reached it.
  *
