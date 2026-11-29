@@ -2279,7 +2279,7 @@ it("lets go of a paused project's import waiting to be fingerprinted, and keeps 
     expect([row(x.id), row(z.id)]).toMatchObject([{ status: "ready" }, { status: "ready" }]);
     await api("PATCH", `/projects/${other.id}`, { mediaPaused: false });
     await vi.waitFor(() => expect(row(y.id)).toMatchObject({ status: "ready" }));
-    expect(hashed()).toEqual([x.path, z.path, y.path]);
+    expect(hashed()).toEqual([x, z, y].map(m => basename(m.path)));
   } finally { finish(); }
 });
 

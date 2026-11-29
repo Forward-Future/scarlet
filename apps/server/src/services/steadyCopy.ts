@@ -89,6 +89,8 @@ export async function tryCloneFile(source: string, destination: string, signal?:
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "EACCES" || code === "EPERM") throw error;
     await rm(destination, { force: true });
+    // Windows turns a clone down before it looks at the file, so a file that isn't there is said here, as elsewhere.
+    await stat(source);
     return false;
   }
 }

@@ -257,9 +257,9 @@ it("says why a file can't be read without the path of Scarlet's library, and log
   expect([res.status, error.code]).toEqual([400, "probe_failed"]);
   expect(error.message).toMatch(/^ffprobe could not read the file: [\s\S]*Invalid data found/);
   expect(error.message).toContain("Broken interview.mp4");
-  for (const folder of [ctx.paths.media(project.id), realpathSync(directory), directory]) expect(error.message).not.toContain(folder);
+  for (const folder of [ctx.paths.media(project.id), realpathSync.native(directory), directory]) expect(error.message).not.toContain(folder);
   expect(error.message).not.toMatch(/[\\/]ffprobe(\.exe)? exited/);
-  expect(lines.some(line => line.includes("probe_failed") && (line.includes(ctx.paths.media(project.id)) || line.includes(realpathSync(source))))).toBe(true);
+  expect(lines.some(line => line.includes("probe_failed") && (line.includes(ctx.paths.media(project.id)) || line.includes(realpathSync.native(source))))).toBe(true);
 });
 
 it("imports a WebM recording that leaves its length out with its real length", async () => {
@@ -531,9 +531,10 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
     expect(linkedRes.status).toBe(201);
     const { media: linked } = await linkedRes.json() as { media: { id: string; path: string; storage?: string; missing?: boolean } };
     expect(linked.storage).toBe("linked");
-    expect(linked.path).toBe(realpathSync(clipA));
+    // A linked file is kept by its real path as the system names it: on Windows the long form of a folder given short.
+    expect(linked.path).toBe(realpathSync.native(clipA));
     expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
-    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync.native(clipA)]);
     await settle();
 
     // Playback, frame extraction, and handoff all read the linked original cleanly.
@@ -541,7 +542,7 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
     expect((await api("GET", `/media/${linked.id}/frame?t=0.2&w=160`)).status).toBe(200);
     const tl = timelineFromKeepRanges(project.id, linked.id, [{ start: 0, end: 0.5 }]);
     const handoff = await buildHandoff(ctx, ctx.repos.projects.get(project.id)!, tl, join(external, "Handoff"));
-    expect(handoff.files.some(f => "source" in f && f.source === realpathSync(clipA))).toBe(true);
+    expect(handoff.files.some(f => "source" in f && f.source === realpathSync.native(clipA))).toBe(true);
 
     // Failed probe on a linked file NEVER deletes the original on disk.
     const badRes = await api("POST", `/projects/${project.id}/media/import`, { path: broken });
@@ -555,7 +556,7 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
       tryClone: async () => false,
     });
     expect(autoLinked.storage).toBe("linked");
-    expect(autoLinked.path).toBe(realpathSync(clipB));
+    expect(autoLinked.path).toBe(realpathSync.native(clipB));
     expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
     await settle();
 
@@ -574,7 +575,7 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
     ctx.repos.projects.putMedia(project.id, assetB, "failed", "Unreadable");
     expect((await api("DELETE", `/projects/${project.id}/media/${autoLinked.id}`)).status).toBe(200);
     expect(existsSync(clipB)).toBe(true);
-    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync.native(clipA)]);
 
     // 5. Permanently purging a trashed project with linked media NEVER deletes the original file on disk.
     const other = ctx.repos.projects.insert(createProject("Trash linked"));
@@ -586,7 +587,7 @@ it("leaves imported local files in place when mediaStorage is link or when auto 
     const deleted = ctx.repos.projects.listDeleted().find(p => p.id === other.id)!;
     await removeTrashed(ctx, [{ id: other.id, deletedAt: deleted.deletedAt }]);
     expect(existsSync(clipB)).toBe(true);
-    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync.native(clipA)]);
   } finally {
     rmSync(external, { recursive: true, force: true });
   }
@@ -643,10 +644,10 @@ it("detects missing linked media dynamically and relinks moved files safely", as
     const relinkRes = await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: moved });
     expect(relinkRes.status).toBe(200);
     const { media: relinked } = await relinkRes.json() as { media: { id: string; path: string; storage?: string; missing?: boolean; status: string } };
-    expect(relinked).toMatchObject({ id: media.id, path: realpathSync(moved), storage: "linked", status: "ready" });
+    expect(relinked).toMatchObject({ id: media.id, path: realpathSync.native(moved), storage: "linked", status: "ready" });
     expect(relinked.missing).toBeUndefined();
     expect(events).toContain(media.id);
-    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(moved)]);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync.native(moved)]);
 
     const afterList = await (await api("GET", `/projects/${project.id}/media`)).json() as { media: Array<{ id: string; missing?: boolean }> };
     expect(afterList.media.find(m => m.id === media.id)?.missing).toBeUndefined();
@@ -707,7 +708,7 @@ it("refuses to locate a missing file with a different recording, and says how th
 
     // The same recording saved again has other bytes, the same length and the same picture: it is taken.
     const located = await locate(take, savedAgain);
-    expect(located).toMatchObject({ status: 200, media: { path: realpathSync(savedAgain) } });
+    expect(located).toMatchObject({ status: 200, media: { path: realpathSync.native(savedAgain) } });
   } finally {
     rmSync(external, { recursive: true, force: true });
   }
