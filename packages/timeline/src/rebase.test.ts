@@ -14,11 +14,14 @@ import {
   removedJoins,
   makeMediaClip,
   makeTrack,
+  pictureSyncOps,
   planApply,
+  rebaseOp,
   replayOps,
   timelineDuration,
   timelineFromKeepRanges,
   timelineToSource,
+  type MediaAsset,
   type MediaClip,
   type Timeline,
   type TimelineOp,
@@ -165,6 +168,74 @@ describe("makeTimeMap", () => {
     expect(map(5.5)).toBeNull(); // inside the cut: gone
     const back = makeTimeMap(after, before);
     close(back(9), 10);
+  });
+
+  it("stays anchored to the dialogue clock after a lip-sync picture shift, including across crossfaded clip edges", () => {
+    const fps = 30;
+    const frame = 1 / fps;
+    // Three camera segments separated by earlier dialogue cuts, with 1-frame audio crossfade overhangs on v1_dialogue.
+    const staged: Timeline = {
+      ...emptyTimeline(P),
+      tracks: [
+        {
+          id: "v1", kind: "video", name: "V1", muted: false, hidden: false,
+          clips: [
+            makeMediaClip("cam", 10, 20, 0, { id: "v_a", volume: 0 }),
+            makeMediaClip("cam", 28, 29.7, 10, { id: "v_b", volume: 0 }),
+            makeMediaClip("cam", 31, 41, 11.7, { id: "v_c", volume: 0 }),
+          ],
+        },
+        {
+          id: "v1_dialogue", kind: "audio", name: "V1 dialogue", muted: false, hidden: false,
+          clips: [
+            makeMediaClip("cam", 10, 20 + frame, 0, { id: "a_a", audioFadeOut: 2 * frame }),
+            makeMediaClip("cam", 28 - frame, 29.7 + frame, 10 - frame, { id: "a_b", audioFadeIn: 2 * frame, audioFadeOut: 2 * frame }),
+            makeMediaClip("cam", 31 - frame, 41, 11.7 - frame, { id: "a_c", audioFadeIn: 2 * frame }),
+          ],
+        },
+      ],
+    };
+    const media: MediaAsset[] = [{ id: "cam", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 60, hasAudio: true }];
+    // An earlier 1 s cut plus a 6-frame (+0.2 s) lip-sync shift of the camera picture.
+    const cutEarlier = applyOps(staged, [{ op: "rippleDelete", start: 2, end: 3 }]);
+    const { ops: syncOps } = pictureSyncOps(cutEarlier, media, "cam", 0.2);
+    const synced = applyOps(cutEarlier, syncOps);
+
+    // Pure lip-sync must not report phantom cuts at clip joins, and maps every point to itself.
+    expect(removedJoins(cutEarlier, synced, fps)).toEqual([]);
+    const pureMap = makeTimeMap(cutEarlier, synced, fps);
+    close(pureMap(5), 5);
+    close(pureMap(10), 10);
+    // changedSpots still detects the lip-synced video change without turning clip boundaries into cuts.
+    const spots = changedSpots(cutEarlier, synced, { fps });
+    expect(spots).toHaveLength(1);
+    close(spots[0]!.after.start, 0);
+    close(spots[0]!.before.start, 0);
+
+    // Waiting cut spanning the standalone crossfaded clip (start 1 frame into v_a, end 1 frame into v_c)
+    // must map cleanly by the unshifted voice track instead of mixing shifted video start with audio end.
+    const map = makeTimeMap(staged, synced, fps);
+    const standalone = rebaseOp({ op: "rippleDelete", start: 10 - frame, end: 11.7 + frame }, map, synced, 0, fps);
+    expect(standalone).toMatchObject({ op: "rippleDelete" });
+    if (standalone.op === "rippleDelete") {
+      close(standalone.start, 9 - frame);
+      close(standalone.end, 10.7 + frame);
+    }
+
+    // A waiting cut strictly inside a longer clip must also stay on the voice clock (not 6 frames early).
+    const inside = rebaseOp({ op: "rippleDelete", start: 14, end: 16 }, map, synced, 0, fps);
+    expect(inside).toMatchObject({ op: "rippleDelete" });
+    if (inside.op === "rippleDelete") {
+      close(inside.start, 13);
+      close(inside.end, 15);
+    }
+
+    // Works when pictureSyncOps detaches sound from a video clip that previously played its own audio.
+    const fresh = timelineFromKeepRanges(P, "cam", [{ start: 10, end: 30 }]);
+    const detachedSynced = applyOps(fresh, pictureSyncOps(fresh, media, "cam", 0.2).ops);
+    expect(removedJoins(fresh, detachedSynced, fps)).toEqual([]);
+    close(makeTimeMap(fresh, detachedSynced, fps)(8), 8);
+    close(makeTimeMap(detachedSynced, fresh, fps)(8), 8);
   });
 });
 

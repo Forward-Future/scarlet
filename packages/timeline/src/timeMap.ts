@@ -3,9 +3,73 @@ import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
 import { firstIndex, indexBySource, intervalCandidates } from "./intervals.js";
+import { plays } from "./audible.js";
 import { sameJson } from "./ids.js";
+import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 
 export const REBASE_EPS = 1e-6;
+
+/**
+ * Picture-sync offset (`sourceAt(video) - sourceAt(sound)`) for each silent video clip whose own recording's
+ * sound plays beside it on an unmuted audio track (as `pictureSyncOps` leaves it). Sound stays anchored on the
+ * timeline while picture slips by `soundLeads`, so normalizing video clips by `source - offset` keeps every time
+ * map locked to the dialogue clock across lip-sync edits without losing sharp video cut boundaries at audio
+ * crossfades.
+ */
+export function pictureSyncOffsets(tl: Timeline): Map<MediaClip, number> {
+  const soundsByMedia = new Map<string, MediaClip[]>();
+  for (const track of tl.tracks) {
+    if (track.kind !== "audio" || track.muted) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || !plays(track, clip) || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) continue;
+      const list = soundsByMedia.get(clip.mediaId);
+      if (list) list.push(clip);
+      else soundsByMedia.set(clip.mediaId, [clip]);
+    }
+  }
+  const offsets = new Map<MediaClip, number>();
+  if (!soundsByMedia.size) return offsets;
+  const soundAt = new Map([...soundsByMedia].map(([id, clips]) =>
+    [id, intervalCandidates(clips, c => c.timelineIn - REBASE_EPS, c => clipEnd(c) + REBASE_EPS)]));
+  for (const track of tl.tracks) {
+    if (track.kind !== "video") continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false || plays(track, clip) || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) continue;
+      const lookup = soundAt.get(clip.mediaId);
+      if (!lookup) continue;
+      const start = clip.timelineIn;
+      const end = clipEnd(clip);
+      const dur = end - start;
+      if (!(dur > REBASE_EPS)) continue;
+      const mid = (start + end) / 2;
+      let bestMid: { abs: number; overlap: number; offset: number } | undefined;
+      let bestOverlap: { overlap: number; abs: number; offset: number } | undefined;
+      const minOverlap = Math.min(dur * 0.25, 0.25);
+      for (const s of lookup(start, end)) {
+        if (s.speed !== clip.speed) continue;
+        const sEnd = clipEnd(s);
+        const overlap = Math.min(end, sEnd) - Math.max(start, s.timelineIn);
+        if (overlap <= REBASE_EPS) continue;
+        const sample = (Math.max(start, s.timelineIn) + Math.min(end, sEnd)) / 2;
+        const offset = sourceAt(clip, sample) - sourceAt(s, sample);
+        const abs = Math.abs(offset);
+        if (abs > MAX_PICTURE_OFFSET + REBASE_EPS) continue;
+        if (s.timelineIn <= mid + REBASE_EPS && sEnd >= mid - REBASE_EPS) {
+          if (!bestMid || abs < bestMid.abs - REBASE_EPS || (Math.abs(abs - bestMid.abs) <= REBASE_EPS && overlap > bestMid.overlap)) {
+            bestMid = { abs, overlap, offset };
+          }
+        } else if (overlap > minOverlap) {
+          if (!bestOverlap || overlap > bestOverlap.overlap + REBASE_EPS || (Math.abs(overlap - bestOverlap.overlap) <= REBASE_EPS && abs < bestOverlap.abs)) {
+            bestOverlap = { overlap, abs, offset };
+          }
+        }
+      }
+      const picked = bestMid ?? bestOverlap;
+      if (picked && picked.abs > REBASE_EPS) offsets.set(clip, picked.offset);
+    }
+  }
+  return offsets;
+}
 
 export const roundedTime = (t: number) => Math.round(t / REBASE_EPS);
 
@@ -82,9 +146,15 @@ export function removedJoins(before: Timeline, after: Timeline, fps = 30): Array
 export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
   const halfFrame = 0.5 / fps;
   const kinds: Kind[] = ["video", "audio"];
+  const syncA = pictureSyncOffsets(a);
+  const syncB = pictureSyncOffsets(b);
+  const syncedSource = (clip: MediaClip, sync: ReadonlyMap<MediaClip, number>) => {
+    const off = sync.get(clip);
+    return off ? { mediaId: clip.mediaId, sourceIn: clip.sourceIn - off, sourceOut: clip.sourceOut - off } : clip;
+  };
   const fromClips = kinds.map((k) => mediaOn(a, k));
   const fromAt = fromClips.map(clips => intervalCandidates(clips, x => x.clip.timelineIn - REBASE_EPS, x => clipEnd(x.clip) + REBASE_EPS));
-  const toClips = kinds.map(k => indexBySource(mediaOn(b, k), x => x.clip, halfFrame));
+  const toClips = kinds.map((k, idx) => indexBySource(mediaOn(b, k), x => idx === 0 ? syncedSource(x.clip, syncB) : x.clip, halfFrame));
   const allFrom = [...fromClips[0]!, ...fromClips[1]!];
   const starts = allFrom.map(x => x.clip.timelineIn).sort((a, b) => a - b);
   const ends = allFrom.map(x => clipEnd(x.clip)).sort((a, b) => a - b);
@@ -92,12 +162,15 @@ export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
   const find = (k: number, x: Placed, s: number, t: number, side: "left" | "right"): number | null => {
     let best: { score: number[]; t: number } | null = null;
     for (const y of toClips[k]!.get(x.clip.mediaId)?.(s) ?? []) {
-      if (s < y.clip.sourceIn - halfFrame || s > y.clip.sourceOut + halfFrame) continue;
+      const off = k === 0 ? (syncB.get(y.clip) ?? 0) : 0;
+      const yIn = y.clip.sourceIn - off;
+      const yOut = y.clip.sourceOut - off;
+      if (s < yIn - halfFrame || s > yOut + halfFrame) continue;
       // A split can put the two sides of the same source frame on opposite
       // sides of a gap. Only a fragment containing the requested side counts.
-      if (side === "right" ? s >= y.clip.sourceOut - REBASE_EPS : s <= y.clip.sourceIn + REBASE_EPS) continue;
-      const at = sourceToTimeline(y.clip, Math.min(Math.max(s, y.clip.sourceIn), y.clip.sourceOut));
-      const inside = s > y.clip.sourceIn + REBASE_EPS && s < y.clip.sourceOut - REBASE_EPS ? 0 : 1;
+      if (side === "right" ? s >= yOut - REBASE_EPS : s <= yIn + REBASE_EPS) continue;
+      const at = sourceToTimeline(y.clip, Math.min(Math.max(s + off, y.clip.sourceIn), y.clip.sourceOut));
+      const inside = s > yIn + REBASE_EPS && s < yOut - REBASE_EPS ? 0 : 1;
       const score = [y.clip.id === x.clip.id ? 0 : 1, y.track.id === x.track.id ? 0 : 1, inside, Math.abs(at - t)];
       if (!best || compare(score, best.score) < 0) best = { score, t: at };
     }
@@ -113,7 +186,8 @@ export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
         const inside = side === "left" ? t > s + REBASE_EPS && t <= e + REBASE_EPS : t >= s - REBASE_EPS && t < e - REBASE_EPS;
         if (!inside) continue;
         covered = true;
-        const found = find(k, x, sourceAt(x.clip, Math.min(t, e)), t, side);
+        const off = k === 0 ? (syncA.get(x.clip) ?? 0) : 0;
+        const found = find(k, x, sourceAt(x.clip, Math.min(t, e)) - off, t, side);
         if (found !== null) return { covered, value: found };
       }
     }
