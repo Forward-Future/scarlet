@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentCapabilities, canHear, modelSeesImages, chooseListener, hearingModels, listenerAmong, modelHearsAudioFiles, toolWait, workspaceCapabilities } from "./capabilities.js";
+import { agentCapabilities, canHear, modelAbilities, modelSeesImages, chooseListener, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -8,7 +8,7 @@ describe("agentCapabilities", () => {
     // No harness's to-do tool is on: the chat shows no plan. Gemini's runner reads none.
     expect(agentCapabilities("claude")).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 });
     expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
-    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
+    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
     for (const agent of [undefined, "", "api", "toString", "Claude"]) expect(agentCapabilities(agent), String(agent)).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000 });
   });
 
@@ -21,7 +21,7 @@ describe("agentCapabilities", () => {
     }
     for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b-medium"]) {
       const caps = agentCapabilities("gemini", undefined, model);
-      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
+      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, videoFiles: false, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
       expect(canHear(caps), model).toBe(false);
       expect(modelHearsAudioFiles("gemini", model), model).toBe(false);
     }
@@ -61,6 +61,36 @@ describe("agentCapabilities", () => {
       expect(warn.mock.calls[0]).toEqual(['[scarlet] SCARLET_AGENT_CAPS ignored: it must be a JSON object such as {"audio":true}']);
       expect(warn.mock.calls[0]![0]).not.toContain(bad);
     }
+  });
+});
+
+describe("video and what each model can take in", () => {
+  it("counts only the Gemini models that watched a test clip, picture and sound, as watching video", () => {
+    for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"]) {
+      expect(modelWatchesVideoFiles("gemini", model), String(model)).toBe(true);
+      expect(agentCapabilities("gemini", undefined, model).videoFiles, String(model)).toBe(true);
+    }
+    // Flash and Hydrogen got the frames without the sound; Claude on agy was refused the file.
+    for (const model of ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-pro-orchestrator-argon", "claude-opus-5-5", "gpt-oss-120b-medium"]) {
+      expect(modelWatchesVideoFiles("gemini", model), model).toBe(false);
+      expect(agentCapabilities("gemini", undefined, model).videoFiles, model).toBe(false);
+    }
+    for (const [agent, model] of [["claude", "opus"], ["codex", "gpt-6-astra-audio"], ["openrouter", "google/gemini-3-pro"], ["ollama", "gemma3:4b"]] as const) {
+      expect(modelWatchesVideoFiles(agent, model), `${agent}:${model}`).toBe(false);
+    }
+    expect(agentCapabilities("claude", '{"videoFiles":true}').videoFiles).toBe(true);
+  });
+
+  it("says what a request's model sees and hears of the footage, for the model selector", () => {
+    expect(modelAbilities("gemini", "gemini-4-neon")).toEqual({ images: true, audio: true, video: true });
+    expect(modelAbilities("gemini", "gemini-3.8-flash")).toEqual({ images: true, audio: true, video: false });
+    expect(modelAbilities("gemini", "claude-opus-5-5")).toEqual({ images: true, audio: false, video: false });
+    expect(modelAbilities("claude", "opus")).toEqual({ images: true, audio: false, video: false });
+    expect(modelAbilities("codex", "gpt-6.1-sol")).toEqual({ images: true, audio: false, video: false });
+    expect(modelAbilities("codex", "gpt-6-astra-audio")).toEqual({ images: true, audio: true, video: false });
+    expect(modelAbilities("openrouter", "anthropic/claude-sonnet-4")).toEqual({ images: true, audio: false, video: false });
+    expect(modelAbilities("openrouter", "qwen/qwen3-coder:free")).toEqual({ images: false, audio: false, video: false });
+    expect(modelAbilities("ollama", "qwen3:8b")).toEqual({ images: false, audio: false, video: false });
   });
 });
 

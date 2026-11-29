@@ -3,14 +3,14 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { EditReviewRequest } from "./telemetry.js";
-import type { Listener, ListenResult } from "./capabilities.js";
+import type { Listener, ListenResult, WatchResult } from "./capabilities.js";
 import type { HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageProject } from "./storage.js";
-import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
+import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
@@ -195,6 +195,14 @@ export class ScarletClient extends ClientTransport {
   }
   sourceAudio(projectId: string, request: z.input<typeof SourceAudioRequest>) {
     return this.post<{ wav: string }>(`/projects/${encodeURIComponent(projectId)}/source-audio`, request);
+  }
+  /** A small MP4 of a stretch of a recording or of the edit, for a model that watches video. */
+  watchClip(projectId: string, request: z.input<typeof WatchClipRequest>, wait = 20) {
+    return this.post<WatchClipResult>(`/projects/${encodeURIComponent(projectId)}/watch-clip?wait=${Math.max(0, Math.round(wait))}`, request);
+  }
+  /** Have a model that watches video watch a stretch for this run, and wait up to `wait` seconds for what it saw. */
+  watch(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string }, wait: number) {
+    return this.post<WatchResult>(`/projects/${encodeURIComponent(projectId)}/watch?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Have a model that hears listen to a passage for this run, and wait up to `wait` seconds for what it heard. */
   listen(projectId: string, request: { taskId: string; mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string }, wait: number) {
@@ -560,7 +568,7 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ tasks: Task[]; conversation?: Record<string, TaskEvent[]>; handOffs?: Task[] }>(withQuery(`/projects/${projectId}/tasks`, { state: state || undefined, events }));
   }
   task(taskId: string, events: "all" | "conversation" | "none" = "all") {
-    return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener;
+    return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener; watcher?: Listener;
       taskModels?: Array<{ id: string; name: string; description?: string; by: { agent: string; model?: string; label?: string } }> }>(path + (events === "all" ? "" : "?events=" + events)));
   }
   waitForTranscription(taskId: string) {

@@ -18,6 +18,11 @@ export interface AgentCapabilities {
    * audio in a tool's result doesn't reach it. Only a run with file tools (`files`) can open one.
    */
   audioFiles?: boolean;
+  /**
+   * The model watches a video file in its task folder when it opens it with its harness's own file viewer: its picture
+   * about once a second, with its sound. Only a run with file tools (`files`) can open one.
+   */
+  videoFiles?: boolean;
   /** The agent can read and write files in its task artifact directory (needed before `asset_add`). */
   files: boolean;
   /**
@@ -99,7 +104,12 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // Audio: checked through `agy acp` on 2026-11-22. Gemini hears no audio in an MCP tool result, nor in the prompt as an
   // audio, embedded or linked block, but agy's own file viewer gives it a WAV from its folder: it wrote out a restart
   // word for word, hesitations and all ("they are lobbying against, mm, they are lobbying to control GPUs").
-  gemini: { images: true, audio: false, audioFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
+  // Video: checked through `agy acp` on 2026-11-29 with clips whose answers can't be guessed (a made-up spoken sentence,
+  // a word shown on screen, a square sliding across, a lower third over the sample interview). agy's file viewer gives
+  // Gemini an MP4 as one frame a second at .467 s with its sound: Gemini 4 Neon wrote out the spoken sentence and a
+  // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
+  // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
+  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
   // Ollama, LM Studio and OpenRouter run through Claude Code pointed at their Anthropic-compatible endpoint, so the
   // harness is Claude Code's, but the model is not Claude. Claude Code turns its tool search off for an endpoint that
   // isn't Anthropic's, and would then send all of Scarlet's definitions (about 117 KB) every turn, more than a local
@@ -155,6 +165,15 @@ const HEARING_MODELS: Record<string, RegExp> = { codex: /-audio\b/i };
  */
 const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)gemini\b/i };
 
+/**
+ * Models that watch a video file opened through their harness's file viewer, picture and sound together. Checked
+ * through `agy acp` on 2026-11-29: Gemini 4 Neon, Carbon and Argon and Gemini Pro Orchestrator (and its Neon) said the
+ * spoken sentence and the on-screen word of a test clip; Claude Opus 5.5 there was refused the file ("video/mp4 is not
+ * supported by the current model"); Gemini 3.8 Flash and Gemini 4 Hydrogen got the frames without the sound and read
+ * the spoken sentence as text on screen, which it never was, so they aren't counted.
+ */
+const VIDEO_FILE_MODELS: Record<string, RegExp> = { gemini: /^gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)$/i };
+
 /** Whether this model hears audio in a tool's result, though its harness's others don't. */
 export function modelHearsAudio(agent: string | undefined, model: string | undefined): boolean {
   return !!(agent && model && Object.hasOwn(HEARING_MODELS, agent) && HEARING_MODELS[agent]!.test(model));
@@ -171,6 +190,27 @@ export function modelHearsAudioFiles(agent: string | undefined, model: string | 
 /** Whether a run with these capabilities can hear a recording: in a tool's result, or as a file it opens itself. */
 export function canHear(caps: Pick<AgentCapabilities, "audio" | "audioFiles">): boolean {
   return caps.audio || !!caps.audioFiles;
+}
+
+/** Whether this model watches a video file opened with its harness's file viewer. Unset model means the harness's default. */
+export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined): boolean {
+  const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
+  if (!known?.videoFiles) return false;
+  if (!model) return true;
+  return !Object.hasOwn(VIDEO_FILE_MODELS, agent!) || VIDEO_FILE_MODELS[agent!]!.test(model);
+}
+
+/** What a model takes in of the footage itself, when it runs a request: pictures, sound, and moving video. */
+export interface ModelAbilities {
+  images: boolean;
+  audio: boolean;
+  video: boolean;
+}
+
+/** What this model can see and hear of the footage when it runs a request, with its harness's own tools. */
+export function modelAbilities(agent: string | undefined, model: string | undefined): ModelAbilities {
+  const caps = workspaceCapabilities(agentCapabilities(agent, undefined, model));
+  return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files };
 }
 
 /** A model that listens for a request whose own model can't hear, on a host that has it. */
@@ -263,17 +303,44 @@ export function listenerAmong(agents: ReadonlyArray<SignedInAgent>): Listener | 
   return undefined;
 }
 
+/** What a request saw through the model that watches for it (`POST /projects/:id/watch`). */
+export type WatchResult =
+  | { state: "seen"; answer: string; by: Listener }
+  | { state: "watching"; by: Listener }
+  | { state: "failed"; error: string; by: Listener }
+  | { state: "unavailable"; reason: string };
+
+/**
+ * The model that watches video for a request whose own model can't, among the agents signed in. It follows the
+ * listening setting: none when listening is off; the model picked there when it watches too; otherwise a Gemini model
+ * that watches, the CLI's own default first.
+ */
+export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+  if (setting === "off") return undefined;
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
+  const picked = setting === "auto" ? undefined : hearingModels(usable).find(l => listenerKey(l) === setting);
+  if (picked && modelWatchesVideoFiles(picked.agent, picked.model)) return picked;
+  for (const a of usable) {
+    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
+    const model = listed.find(m => modelWatchesVideoFiles(a.id, m));
+    if (model) return { agent: a.id, model };
+    if (!listed.length && modelWatchesVideoFiles(a.id, undefined)) return { agent: a.id };
+  }
+  return undefined;
+}
+
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string): AgentCapabilities {
   const known = (agent && Object.hasOwn(KNOWN, agent) && KNOWN[agent]) || UNKNOWN;
   let base = modelHearsAudio(agent, model) ? { ...known, audio: true } : known;
   if (!base.images && modelSeesImages(agent, model)) base = { ...base, images: true };
   if (base.audioFiles && !modelHearsAudioFiles(agent, model)) base = { ...base, audioFiles: false };
+  if (base.videoFiles && !modelWatchesVideoFiles(agent, model)) base = { ...base, videoFiles: false };
   let extra: Partial<AgentCapabilities> = {};
   if (typeof override === "string" && override.trim()) {
     try {
       const parsed = JSON.parse(override) as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-      for (const key of ["images", "audio", "audioFiles", "files", "shell", "web", "plan", "briefTools"] as const) if (typeof parsed[key] === "boolean") extra[key] = parsed[key] as boolean;
+      for (const key of ["images", "audio", "audioFiles", "videoFiles", "files", "shell", "web", "plan", "briefTools"] as const) if (typeof parsed[key] === "boolean") extra[key] = parsed[key] as boolean;
       if (typeof parsed.resultChars === "number") extra.resultChars = parsed.resultChars;
       if (typeof parsed.toolDescriptionChars === "number" && Number.isSafeInteger(parsed.toolDescriptionChars) && parsed.toolDescriptionChars >= 1_000) extra.toolDescriptionChars = parsed.toolDescriptionChars;
       if (typeof parsed.toolWaitSeconds === "number" && Number.isFinite(parsed.toolWaitSeconds) && parsed.toolWaitSeconds > 0) extra.toolWaitSeconds = parsed.toolWaitSeconds;

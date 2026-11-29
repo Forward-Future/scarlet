@@ -14,7 +14,7 @@ import { musicBeats } from "../services/musicBeats.js";
 import { pictureCuts } from "../services/pictureCuts.js";
 import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
-import { listenFor } from "../services/listening.js";
+import { listenFor, watchFor } from "../services/listening.js";
 import { handOff } from "../services/taskModels.js";
 import { askAreas, editShowAreas, showArea, type ShowAreaEdit } from "../services/showArea.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -203,6 +203,22 @@ export function perceptionRoutes(ctx: Ctx) {
     requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), taskId);
     const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 60)) * 1000;
     return c.json(await listenFor(ctx, taskId, { mediaId, from, to, voice: voice === "me" || voice === "other voices" ? voice : undefined, question }, wait));
+  });
+
+  // Have a model that watches video watch a stretch of a recording or of the edit for a request whose own model can't,
+  // and wait up to `wait` seconds (default 60) for what it saw. Only a running request asks, for itself.
+  r.post("/projects/:projectId/watch", async c => {
+    const body = await c.req.json().catch(() => null) as { taskId?: unknown; mediaId?: unknown; version?: unknown; from?: unknown; to?: unknown; slow?: unknown; question?: unknown } | null;
+    const { taskId, mediaId, version, from, to, slow, question } = body ?? {};
+    if (typeof taskId !== "string" || typeof from !== "number" || typeof to !== "number" || typeof question !== "string" || !question.trim()
+      || (mediaId !== undefined && typeof mediaId !== "string") || (version !== undefined && typeof version !== "string") || (slow !== undefined && typeof slow !== "number")) {
+      throw badRequest("bad_request", "Send taskId, from, to and question, with mediaId for a recording or version for the edit.");
+    }
+    requireSourceRange(from, to);
+    if (question.length > 2000) throw badRequest("bad_request", "Ask in up to 2,000 characters.");
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), taskId);
+    const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 60)) * 1000;
+    return c.json(await watchFor(ctx, taskId, { ...(mediaId && { mediaId }), ...(version && { version }), from, to, ...(slow !== undefined && { slow }), question }, wait));
   });
 
   // Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds (default

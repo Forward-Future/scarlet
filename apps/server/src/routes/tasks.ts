@@ -14,7 +14,7 @@ import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { continueWhenReady, interruptTask, retryTask } from "../services/taskRecovery.js";
-import { listenerFor } from "../services/listening.js";
+import { listenerFor, watcherFor } from "../services/listening.js";
 import { handOffTypes } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
@@ -150,9 +150,11 @@ export function taskRoutes(ctx: Ctx) {
     const events = view === "none" ? [] : ctx.repos.taskEvents.list(task.id, view === "conversation" ? "conversation" : "all");
     // A request whose model can't hear is told which model listens for it, if one is signed in (its `listen` tool).
     const listener = listenerFor(ctx, task);
+    // And one whose model can't watch video, which model watches for it (its `watch` tool).
+    const watcher = watcherFor(ctx, task);
     // A request is told the kinds of work the editor gave other models, signed in now (its `hand_off` tool).
     const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
-    return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(taskModels.length && { taskModels }) });
+    return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(taskModels.length && { taskModels }) });
   });
 
   // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's limit in minutes.

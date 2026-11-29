@@ -12,6 +12,10 @@ import {
   SOURCE_AUDIO_MOST,
   SourceAudioOptions,
   toolWait,
+  WATCH_SECONDS,
+  WATCH_TOKENS_A_SECOND,
+  WatchOptions,
+  watchPlays,
   type AgentCapabilities,
   type InspectionResult,
   type Listener,
@@ -51,6 +55,8 @@ export interface InspectionToolsDeps {
   writeArtifact?(path: string, data: Uint8Array): Promise<string>;
   /** The model that listens for this request when its own model can't hear (`listen`). */
   listener?: Listener;
+  /** The model that watches video for this request when its own model can't (`watch`). */
+  watcher?: Listener;
 }
 
 /**
@@ -61,6 +67,11 @@ export function listening(caps: AgentCapabilities, canWrite: boolean): { by: "re
   if (caps.audio) return { by: "result", most: SOURCE_AUDIO_IN_RESULT };
   if (caps.audioFiles && caps.files && canWrite) return { by: "file", most: SOURCE_AUDIO_MOST };
   return undefined;
+}
+
+/** Whether the model watches video: as an MP4 Scarlet writes to its task folder for its harness's file viewer (`videoFiles`). */
+export function watching(caps: AgentCapabilities, canWrite: boolean): boolean {
+  return !!caps.videoFiles && caps.files && canWrite;
 }
 
 /**
@@ -81,7 +92,7 @@ export async function deliverWav(
 }
 
 export function registerInspectionTools(deps: InspectionToolsDeps) {
-  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener } = deps;
+  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener, watcher } = deps;
   const { getProject, getHeader, nextBaseAsk, moveBase, baseTimeline, transcriptWords } = session;
   const { withoutOnce } = errors;
   const listen = listening(caps, !!writeArtifact);
@@ -303,6 +314,74 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (heard.state === "listening") return text(`${by} is still listening to ${mediaId} ${from}–${to} s. Call listen again with the same passage and question for its answer.`);
       if (heard.state === "failed") return text(`${by} couldn't listen to ${mediaId} ${from}–${to} s: ${heard.error}`);
       return text(`No model that can hear is available now: ${heard.reason}`);
+    });
+
+  const watches = watching(caps, !!writeArtifact);
+  /** Where a stretch is: a recording's own seconds, or the edit's, as the tools take them. */
+  const watchTarget = (mediaId: string | undefined, version: string | undefined, from: number, to: number) =>
+    `${mediaId ? `${mediaId} ${from}–${to} s` : `the edit${version ? ` (version ${version})` : ""} ${from}–${to} s`}`;
+  const WATCH_MINUTES = WATCH_SECONDS / 60;
+  /** Why a stretch can't be watched as asked, or nothing. */
+  const watchRefusal = ({ mediaId, version, from, to, slow }: { mediaId?: string; version?: string; from: number; to: number; slow?: number }) =>
+    mediaId && version ? "Give a recording (mediaId) or a version of the edit, not both."
+    : !(to > from) ? `Choose a stretch that ends after it starts: ${from}–${to}.`
+    : watchPlays({ from, to, slow }) > WATCH_SECONDS + 1e-6
+      ? `Choose a stretch that plays for up to ${WATCH_MINUTES} minutes: ${from}–${to}${slow && slow > 1 ? ` slowed ${slow} times` : ""} plays for ${(watchPlays({ from, to, slow }) / 60).toFixed(1)}.`
+    : undefined;
+  const watchCost = `about ${WATCH_TOKENS_A_SECOND} tokens for each second it plays (a minute is about ${Math.round(WATCH_TOKENS_A_SECOND * 60 / 1000)},000, ten minutes about ${Math.round(WATCH_TOKENS_A_SECOND * 600 / 1000)},000)`;
+
+  // Offered only to a model that watches a video file it opens (see agentCapabilities).
+  tool("watch_video",
+    `Watch up to ${WATCH_MINUTES} minutes of video, picture and sound together. Give a recording in its own seconds (mediaId), or leave it out for the edit as the viewer will see and hear it, in timeline seconds (version, default head). A stretch can be one moment or the whole edit. ` +
+      "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better, how the edit holds together from start to end. " +
+      `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second with its sound, ${watchCost}, and what you watch stays in your context. ` +
+      "Something on screen for under a second can fall between two pictures: `slow` plays a short stretch that many times slower, without sound, for that many pictures of each second. For one exact frame, or small text, use media_frame or frame_contact_sheet.",
+    WatchOptions,
+    async ({ mediaId, version, from, to, slow }) => {
+      const refusal = watchRefusal({ mediaId, version, from, to, slow });
+      if (refusal) return text(refusal);
+      const ask = { ...(mediaId && { mediaId }), ...(!mediaId && { version: version ?? (await getHeader()).project.head ?? undefined }), from, to, ...(slow && slow > 1 && { slow }) };
+      // A long clip takes minutes to make, and the edit's is drawn from its preview render: wait while this call has time.
+      const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
+      let clip = await client.watchClip(projectId, ask, waits());
+      while (clip.state === "preparing" && waitLeft(15) > 0) {
+        if (await rendersDone(clip.renderIds)) clip = await client.watchClip(projectId, ask, waits());
+        else await delay(500);
+      }
+      if (clip.state === "preparing") {
+        notePreparing();
+        return text(`Scarlet is preparing the clip of ${watchTarget(mediaId, version, from, to)}. Call watch_video again with the same stretch to watch it.`);
+      }
+      const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${to.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
+      const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
+      const plays = +watchPlays({ from, to, slow: clip.slow }).toFixed(2);
+      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id }), from, to, seconds: +(to - from).toFixed(2),
+        ...(clip.slow > 1 && { slow: clip.slow, plays }),
+        ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
+        how: "Open this MP4 with your own file viewer to watch it" + (clip.sound ? ", picture and sound." : ".") + (clip.labelled
+          ? ` Each picture shows its time on the ${clip.clock === "edit" ? "edit's timeline" : "recording's own clock"} in its top-left corner.`
+          : ` The clip starts at ${clip.clock === "edit" ? "timeline" : "source"} second ${from}${clip.slow > 1 ? ` and plays ${clip.slow} times slower: divide the clip's own times by ${clip.slow}, then add that` : ": add that to the clip's own times"}.`) });
+    });
+
+  // A request whose model can't watch has another model watch for it, when one that can is signed in.
+  const watcherName = watcher && (watcher.agent === "gemini" && !watcher.model ? "Gemini" : watcher.model ?? watcher.agent);
+  if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
+    `Have ${watcherName}, a model that watches video, watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). A stretch can be one moment or the whole edit. ` +
+      "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better, how the edit holds together from start to end. Ask what you need to decide. " +
+      "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound. For one exact frame, or small text, use media_frame or frame_contact_sheet. " +
+      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given.",
+    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words") },
+    async ({ mediaId, version, from, to, slow, question }) => {
+      const refusal = watchRefusal({ mediaId, version, from, to, slow });
+      if (refusal) return text(refusal);
+      const pinned = mediaId ? undefined : version ?? (await getHeader()).project.head ?? undefined;
+      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question }, waitLeft(10));
+      const by = seen.state === "unavailable" ? undefined : seen.by.agent === "gemini" && !seen.by.model ? "Gemini" : seen.by.model ?? seen.by.agent;
+      const where = watchTarget(mediaId, pinned, from, to);
+      if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
+      if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
+      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error}`);
+      return text(`No model that watches video is available now: ${seen.reason}`);
     });
 
   /** One recording's sound picture over a passage: its layout, the picture, and the audio for a model that can hear. */

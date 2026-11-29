@@ -1,12 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import type { Ctx } from "../context.js";
-import { listenerFor, listenFor } from "./listening.js";
+import { listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
@@ -134,4 +134,54 @@ it("follows the editor's listening setting: one model they picked, or none when 
   ctx.repos.settings.update({ listening: "off" });
   expect(listenerFor(ctx, claude)).toBeUndefined();
   expect(await listenFor(ctx, claude.id, ask, 0)).toEqual({ state: "unavailable", reason: "The editor turned listening off." });
+});
+
+describe("watching", () => {
+  const watchAsk = { mediaId: "cam", from: 20, to: 32, question: "When does the lower third land?" };
+  function videoRequest(agent: "claude" | "gemini" = "claude", model?: string): Task {
+    const task = request(agent, model);
+    ctx.repos.projects.putMedia(task.projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+    return task;
+  }
+
+  it("picks a Gemini model that watches video for a request whose model can't, and none for one that watches itself", () => {
+    const claude = videoRequest("claude");
+    expect(watcherFor(ctx, claude)).toBeUndefined();
+    // The CLI's default model doesn't watch: another of its models that does is used.
+    hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, model: "gemini-3.8-flash", models: ["gemini-3.8-flash", "gemini-4-neon"] }]);
+    expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
+    expect(watcherFor(ctx, videoRequest("gemini", "claude-opus-5-5"))).toEqual({ agent: "gemini", model: "gemini-4-neon" });
+    expect(watcherFor(ctx, videoRequest("gemini", "gemini-4-neon"))).toBeUndefined();
+    // It follows the listening setting: off is off, and a picked model that watches is the one.
+    ctx.repos.settings.update({ listening: "gemini:gemini-4-neon" });
+    expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
+    ctx.repos.settings.update({ listening: "off" });
+    expect(watcherFor(ctx, claude)).toBeUndefined();
+  });
+
+  it("has the watcher watch the stretch beside the request, pinned to the edit it asked about, and gives back its words", async () => {
+    const claude = videoRequest("claude");
+    expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "unavailable", reason: "No model that watches video is signed in on this computer." });
+    expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(0);
+    const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, model: "gemini-4-neon", models: ["gemini-4-neon"] }]);
+    expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+    expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "watching", by: { agent: "gemini", model: "gemini-4-neon" } });
+    const [check] = ctx.repos.tasks.select("kind = 'listen_check'");
+    expect(check).toMatchObject({ agent: "gemini", model: "gemini-4-neon", instruction: "Watch Camera from 20 s to 32 s", context: { checksTaskId: claude.id, watchCheck: watchAsk } });
+    const prompt = taskPrompt(ctx, check!, { workDir: "/tmp/run" });
+    expect(prompt.workspace).toBe(true);
+    expect(prompt.systemPrompt).toMatch(/^# You are watching one stretch of video/);
+    expect(prompt.systemPrompt).toContain("When does the lower third land?");
+    expect(prompt.systemPrompt).toContain("watch_video");
+    completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "It slides in at 24.0 s." });
+    expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "seen", answer: "It slides in at 24.0 s.", by: { agent: "gemini", model: "gemini-4-neon" } });
+    expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(1);
+    await expect(watchFor(ctx, claude.id, { ...watchAsk, to: 1900 }, 0)).rejects.toThrow(/up to 30 minutes/);
+    // Slowed for a closer look, it is another watch, and the run is told to slow it.
+    expect(await watchFor(ctx, claude.id, { ...watchAsk, to: 24, slow: 4 }, 0)).toEqual({ state: "watching", by: { agent: "gemini", model: "gemini-4-neon" } });
+    const slowed = ctx.repos.tasks.select("kind = 'listen_check'").find(task => task.context.watchCheck?.slow === 4)!;
+    expect(slowed.instruction).toBe("Watch Camera from 20 s to 24 s, 4 times slower");
+    expect(taskPrompt(ctx, slowed, { workDir: "/tmp/run" }).systemPrompt).toMatch(/`slow` 4/);
+    await expect(watchFor(ctx, claude.id, { ...watchAsk, mediaId: "mic" }, 0)).rejects.toThrow(/no picture/);
+  });
 });

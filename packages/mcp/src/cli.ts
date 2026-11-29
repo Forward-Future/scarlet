@@ -118,6 +118,7 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
       agent: opts.agent,
       capabilities,
       ...(assignment?.listener && { listener: assignment.listener }),
+      ...(assignment?.watcher && { watcher: assignment.watcher }),
       ...(assignment?.taskModels?.length && { taskModels: assignment.taskModels }),
       workDir: opts.workDir,
       author,

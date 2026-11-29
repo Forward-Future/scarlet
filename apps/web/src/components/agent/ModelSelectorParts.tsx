@@ -1,10 +1,12 @@
 /**
  * The pieces of the model selector that every place choosing a model shares: the bar of providers with search, the
- * search field, and a model's row. The chat's model button (`AgentChip`) and Task models in Settings
+ * search field, and a model's row with what it can see and hear. The chat's model button (`AgentChip`) and Task models in Settings
  * (`TaskModelPicker`) draw the same selector from them.
  */
-import type { Ref } from "react";
-import type { AgentId } from "@scarlet/shared";
+import { useRef, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
+import { modelAbilities, type AgentId, type ModelAbilities } from "@scarlet/shared";
+import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
@@ -139,7 +141,55 @@ export function ModelSearch({ inputRef, value, onChange, onClose }: {
   );
 }
 
-/** One model in the selector: a check when it's the one chosen, its provider's mark across providers, and its star. */
+/** What a model takes in of the footage, as the selector marks it: an icon each, in this order. */
+const ABILITIES = [
+  { key: "images", icon: "image", can: "sees pictures", cannot: "see pictures" },
+  { key: "audio", icon: "audio", can: "hears sound", cannot: "hear sound" },
+  { key: "video", icon: "film", can: "watches video", cannot: "watch video" },
+] as const;
+
+const listed = (words: readonly string[], last: "and" | "or") =>
+  words.length > 1 ? `${words.slice(0, -1).join(", ")} ${last} ${words.at(-1)}` : words[0] ?? "";
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** One plain sentence on what a model takes in of the footage: "Sees pictures and hears sound. Can't watch video." */
+export function abilitiesSentence(abilities: ModelAbilities): string {
+  const can = ABILITIES.filter(a => abilities[a.key]).map(a => a.can);
+  const cannot = ABILITIES.filter(a => !abilities[a.key]).map(a => a.cannot);
+  if (!can.length) return `Reads text only: can’t ${listed(cannot, "or")}.`;
+  return `${capital(listed(can, "and"))}.${cannot.length ? ` Can’t ${listed(cannot, "or")}.` : ""}`;
+}
+
+/**
+ * A model's abilities at the end of its row, kept to one quiet icon for what sets it apart: a film strip for a model
+ * that watches video (it sees and hears too), else a waveform for one that hears. Nearly every model sees pictures, so
+ * that alone has no icon. The sentence saying all of it shows the moment the pointer rests on the icon, as an icon
+ * button's name shows.
+ */
+function ModelAbilityIcons({ abilities }: { abilities: ModelAbilities }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const note = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  useFloatingPosition(open, ref, note, { rightOffset: 6 });
+  const shown = abilities.video ? ABILITIES[2] : abilities.audio ? ABILITIES[1] : undefined;
+  if (!shown) return null;
+  return <>
+    <span ref={ref} data-model-abilities aria-hidden
+      className="ml-auto flex shrink-0 items-center pl-2 text-dim transition-colors group-hover:text-muted"
+      onPointerEnter={e => { if (e.pointerType !== "touch") setOpen(true); }} onPointerLeave={() => setOpen(false)}>
+      <Icon name={shown.icon} size={12} />
+    </span>
+    {/* Over the selector, which sits above the notes the rest of the window shows, and wide enough for the sentence. */}
+    {open && createPortal(<span ref={note} className="button-tip" style={{ zIndex: 60, maxWidth: "min(340px, calc(100vw - 16px))" }} aria-hidden>
+      {abilitiesSentence(abilities)}
+    </span>, document.body)}
+  </>;
+}
+
+/**
+ * One model in the selector: a check when it's the one chosen, its provider's mark across providers, what it can see
+ * and hear of the footage, and its star.
+ */
 export function ModelRow({ choice, selected, multiProvider, onPick, label, favorite = true }: {
   choice: Pick<ModelChoice, "agent" | "label"> & Partial<ModelChoice>;
   selected: boolean;
@@ -150,6 +200,8 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
   /** Whether the row has its star. A model that isn't signed in has none. */
   favorite?: boolean;
 }) {
+  // A model that isn't signed in has no key, and isn't marked: what it could do there isn't known.
+  const abilities = choice.key ? modelAbilities(choice.agent, choice.model) : undefined;
   return (
     <div className="group flex items-center rounded-md pr-1 hover:bg-raised">
       <button
@@ -157,6 +209,7 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
         role="radio"
         aria-checked={selected}
         aria-label={`${AGENT_LABEL[choice.agent]} · ${label ?? choice.label}`}
+        aria-description={abilities && abilitiesSentence(abilities)}
         onClick={onPick}
         className={`flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2.5 pr-1 text-left text-[13px] focus-visible:-outline-offset-2 ${selected ? "font-medium text-fg" : "text-muted group-hover:text-fg"}`}
       >
@@ -165,6 +218,7 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
         </span>
         {multiProvider && <span className="shrink-0 opacity-85"><ProviderIcon id={choice.agent} size={13} /></span>}
         <span className="truncate">{label ?? choice.label}</span>
+        {abilities && <ModelAbilityIcons abilities={abilities} />}
       </button>
       {favorite && choice.key && <FavoriteButton choice={choice as ModelChoice} revealOnHover />}
     </div>

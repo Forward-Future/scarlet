@@ -1,8 +1,8 @@
-import { stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
+import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -16,12 +16,13 @@ import { pictureDecoder, pictureLane } from "../services/pictureWork.js";
 import { previewCopyByTime, previewPictures } from "../services/previewPictures.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
+import { RecentWork } from "../services/recentWork.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
 import { transcriptLanguage } from "../services/transcriptReader.js";
 import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { readsEnglishSpeech } from "../transcribe/wordAlign.js";
 import { wantSourceProxy } from "../services/sourcePreviews.js";
-import { jsonBody, requireMedia, requireProject, requireProjectHeader } from "./util.js";
+import { jsonBody, optionalNumberParam, requireMedia, requireProject, requireProjectHeader } from "./util.js";
 
 type WindowPlan = {
   label: string;
@@ -62,7 +63,12 @@ export function newCutEvents(before: InspectionWindow[], after: InspectionWindow
   return events;
 }
 
+/** The largest clip handed to a model to watch: agy's file viewer refuses a file past 100 MB. */
+const WATCH_CLIP_MOST_BYTES = 95 * 1024 * 1024;
+
 export function inspectionRoutes(ctx: Ctx) {
+  /** Clips being made for a model to watch, and the ones just made, for the call that comes back for a long one. */
+  const watchClips = new RecentWork<{ mp4: Buffer; labelled: boolean }>();
   const r = new Hono<AppEnv>();
   const dialogue = sharedDialogueDetector(ctx);
   // One transcript attempt per source per pass, so a failing provider is not retried on every page.
@@ -313,6 +319,48 @@ export function inspectionRoutes(ctx: Ctx) {
     const projectId = c.req.param("id");
     const { file, audio } = await audioSource(projectId, { mediaId, to, voice });
     return c.json({ wav: await ctx.track(audition(file, { start: from, end: to }, ctx.projectSignal(projectId), audio), projectId) });
+  });
+
+  // A small MP4 of a stretch of a recording, or of the edit as the viewer will see and hear it, for a model that
+  // watches video. Half an hour of footage takes minutes to make, and the edit's stretch is drawn from its preview: the
+  // call waits up to `wait` seconds (default 20), then says the clip is being prepared, and asked again finds it.
+  r.post("/projects/:id/watch-clip", async c => {
+    const body = await jsonBody(c, WatchClipRequest);
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const signal = ctx.projectSignal(project.id);
+    const range = { start: body.from, end: body.to };
+    const slow = body.slow ?? 1;
+    const waitMs = Math.max(0, Math.min(120, optionalNumberParam(c.req.query("wait"), "wait") ?? 20)) * 1000;
+    const tempDir = ctx.paths.tmp;
+    const answer = async (key: string, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<{ mp4: Buffer; labelled: boolean }>) => {
+      const clip = await watchClips.get(`${project.id}:${key}:${body.from}:${body.to}:${slow}`, () => ctx.track(pictureLane(ctx).run(make, { signal }), project.id), waitMs);
+      if (!clip) return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
+      if (clip.mp4.length > WATCH_CLIP_MOST_BYTES) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
+      return c.json({ state: "ready", mp4: clip.mp4.toString("base64"), ...shown, from: body.from, to: body.to, labelled: clip.labelled, slow } satisfies WatchClipResult);
+    };
+    await mkdir(tempDir, { recursive: true });
+    if (body.mediaId) {
+      const media = requireMedia(ctx, body.mediaId, project.id);
+      if (media.kind !== "video" || !media.duration) throw badRequest("no_video", "Choose a video to watch.");
+      if (body.to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
+      const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
+      if (!file) throw notFound("source file");
+      const sound = media.hasAudio !== false && slow === 1;
+      return answer(`source:${media.id}`, { clock: "source", id: media.id, sound }, () => watchClip(file, range,
+        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, tempDir, signal }));
+    }
+    const timeline = resolveTimeline(ctx, project, body.version);
+    if (body.to > timelineDuration(timeline) + 0.000001) throw badRequest("outside_timeline", "Window exceeds timeline duration.");
+    // The whole preview when the edit has one, else the playback sections round the stretch, which fill that preview's cache.
+    const snapped = snapRange(range, project.settings.fps);
+    const render = ctx.renders.fullPreview(project, timeline.version)
+      ?? ctx.renders.request({ projectId: project.id, version: timeline.version, range: ctx.renders.sectionWindow(project, timeline.version, snapped), kind: "segment", quality: "preview" });
+    if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id] } satisfies WatchClipResult);
+    const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
+    if (!file) throw notFound("preview file");
+    const starts = render.range?.start ?? 0;
+    return answer(`edit:${timeline.version}`, { clock: "edit", id: timeline.version, sound: slow === 1 },
+      () => watchClip(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal }));
   });
 
   r.post("/projects/:id/sound-picture", async c => {

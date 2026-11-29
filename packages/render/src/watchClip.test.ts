@@ -1,0 +1,33 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { hasDrawtext, probeMedia, resolveFfmpeg, runCapture, watchClip } from "./index.js";
+
+it("makes a small MP4 of a window for a model to watch: 360 high, five frames a second, with its sound in mono", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-watch-clip-"));
+  try {
+    const source = join(dir, "camera.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=6", "-f", "lavfi", "-i", "sine=f=440:d=6:sample_rate=48000",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-shortest", source]);
+    const { mp4, labelled } = await watchClip(source, { start: 2, end: 5 }, { origin: 2, clock: "source", tempDir: dir });
+    expect(labelled).toBe(await hasDrawtext());
+    const clip = join(dir, "clip.mp4");
+    await writeFile(clip, mp4);
+    const meta = await probeMedia(clip);
+    expect(meta).toMatchObject({ width: 640, height: 360, fps: 5, hasAudio: true });
+    expect(meta.duration).toBeCloseTo(3, 1);
+    // A recording without sound makes a silent clip.
+    const silent = await watchClip(source, { start: 0, end: 2 }, { origin: 0, clock: "source", audio: false, tempDir: dir });
+    await writeFile(clip, silent.mp4);
+    expect((await probeMedia(clip)).hasAudio).toBe(false);
+    // Slowed four times, a second of the footage plays for four, without sound: four pictures of it for a model that reads one a second.
+    const slowed = await watchClip(source, { start: 2, end: 4 }, { origin: 2, clock: "source", slow: 4, tempDir: dir });
+    await writeFile(clip, slowed.mp4);
+    const slow = await probeMedia(clip);
+    expect(slow.hasAudio).toBe(false);
+    expect(slow.duration).toBeCloseTo(8, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

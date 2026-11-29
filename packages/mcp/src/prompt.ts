@@ -100,6 +100,8 @@ export interface PromptContext {
   listenCheck?: { mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
   /** A grouped batch of edits to summarize into one short title for the edits rail. */
   batchSummary?: { key: string; prompt: string };
+  /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
+  watchCheck?: { mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string };
   /** The editor's setting for which of a pass's cuts they are asked to check. Omitted = balanced. */
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
@@ -487,6 +489,21 @@ function buildListenCheckPrompt(check: { mediaId: string; from: number; to: numb
   ].join("\n\n");
 }
 
+function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, prefix: string): string {
+  const where = check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will see and hear it`;
+  const clock = check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
+  const slowed = check.slow && check.slow > 1;
+  const call = `\`${prefix}watch_video\` with ${check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`}, \`from\` ${check.from}${slowed ? `, \`to\` ${check.to} and \`slow\` ${check.slow}` : ` and \`to\` ${check.to}`}`;
+  return [
+    "# You are watching one stretch of video for Scarlet, a video editor",
+    "Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.",
+    `It asked you to watch ${where} from ${check.from} s to ${check.to} s${slowed ? `, played ${check.slow} times slower for a closer look,` : ""} and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
+    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. If Scarlet says the clip is still being prepared, make the same call again.`,
+    `Answer from what you watched${slowed ? "" : " and heard"}, not from what a transcript would say. Quote speech and on-screen text word for word where it matters, and give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. Say plainly what you are unsure of. If you couldn't watch the clip, say so and don't guess.`,
+    "Your reply is your answer, and it is all the editing model gets: a few plain sentences, then stop. Edit nothing and call no other tool.",
+  ].join("\n\n");
+}
+
 function buildLearningCheckPrompt(check: LearningCheckContext): string {
   const list = (lines: string[]) => lines.map(l => `- ${l}`).join("\n");
   const decided = check.decided ?? [];
@@ -573,6 +590,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.editStyleGuide) return buildStyleGuideEditPrompt(ctx, ctx.editStyleGuide);
   if (ctx.learningCheck) return buildLearningCheckPrompt(ctx.learningCheck);
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
+  if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckPrompt(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
   if (ctx.batchSummary) return BATCH_SUMMARY_SYSTEM;
   const parts: string[] = [SCARLET_INTRO];
