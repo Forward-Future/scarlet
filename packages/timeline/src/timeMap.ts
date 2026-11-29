@@ -1,7 +1,7 @@
 /** Source-anchored time mapping between timeline versions. */
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
+import { clipEnd, mainFootage, mergeRanges, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
 import { firstIndex, indexBySource, intervalCandidates } from "./intervals.js";
 import { plays } from "./audible.js";
 import { sameJson } from "./ids.js";
@@ -141,6 +141,44 @@ export function removedJoins(before: Timeline, after: Timeline, fps = 30): Array
     if (start !== null && end !== null && end - start > 0.5 / fps) joins.push({ at, removed: { start, end } });
   }
   return joins;
+}
+
+/**
+ * Each stretch of `after`'s main picture that `before` never played, with the stretch of `before` it took the place of:
+ * what `before` played between the same two neighbours, which both versions play. A take swapped for a later one is
+ * one, though `removedJoins` reads nothing or a sliver there, since neither side of the new take is in `before`.
+ * Footage put back where `before` joined its neighbours took the place of nothing, and isn't one. Each stretch is in
+ * its own version's clock.
+ */
+export function replacedStretches(before: Timeline, after: Timeline, fps = 30): Array<{ after: TimeRange; before: TimeRange }> {
+  if (sameTracks(before, after)) return [];
+  const main = mainFootage(after), was = mainFootage(before);
+  if (!main || !was) return [];
+  const halfFrame = 0.5 / fps;
+  const played = new Map<string, TimeRange[]>();
+  for (const clip of was.clips) {
+    if (clip.kind !== "media" || clip.enabled === false) continue;
+    played.set(clip.mediaId, [...played.get(clip.mediaId) ?? [], { start: clip.sourceIn - halfFrame, end: clip.sourceOut + halfFrame }]);
+  }
+  const fresh: TimeRange[] = [];
+  for (const clip of main.clips) {
+    if (clip.kind !== "media" || clip.enabled === false || clip.freezeFrame) continue;
+    let pieces: TimeRange[] = [{ start: clip.sourceIn, end: clip.sourceOut }];
+    for (const r of played.get(clip.mediaId) ?? []) pieces = pieces.flatMap(p => r.end <= p.start || r.start >= p.end ? [p]
+      : [{ start: p.start, end: r.start }, { start: r.end, end: p.end }].filter(q => q.end - q.start > halfFrame));
+    for (const p of pieces) {
+      const a = sourceToTimeline(clip, p.start), b = sourceToTimeline(clip, p.end);
+      fresh.push({ start: Math.min(a, b), end: Math.max(a, b) });
+    }
+  }
+  const back = sourceTimeMap(after, before, fps);
+  const total = timelineDuration(after), beforeTotal = timelineDuration(before);
+  return mergeRanges(fresh, halfFrame).flatMap(range => {
+    if (range.end - range.start < 1 / fps) return [];
+    const start = range.start <= halfFrame ? 0 : back(range.start, "left");
+    const end = range.end >= total - halfFrame ? beforeTotal : back(range.end, "right");
+    return start !== null && end !== null && end - start > halfFrame ? [{ after: range, before: { start, end } }] : [];
+  });
 }
 
 export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
