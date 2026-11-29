@@ -1,10 +1,10 @@
 import { isHandOff, taskDialogueOperation, RepeatAuditRequest, type Task } from "@scarlet/shared";
-import { makeTimeMap, TimeRange } from "@scarlet/timeline";
+import { makeTimeMap, mergeRanges, TimeRange } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
-import { prepareCutReview } from "./changes.js";
+import { openFlagsOf, prepareCutReview } from "./changes.js";
 import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
@@ -49,6 +49,12 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const kept = new Set<string>();
     const protectedRanges: TimeRange[] = [];
     const stagedRanges: TimeRange[] = [];
+    /**
+     * Staged cuts the pass hasn't saved a recommendation for. Once the run ends each is the editor's call: a pass sent
+     * three retakes as cuts, Scarlet held their joins for a closer look, and the pass finished without saying cut, keep
+     * or ask for any of them, so all three went to the editor, though each played clean by ear (2026-11-28).
+     */
+    const unrecommended: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[] = [];
     const mapRanges = (version: string, ranges: TimeRange[], into: TimeRange[]) => {
       if (version === tl.version) { into.push(...ranges); return; }
       const earlier = ctx.repos.versions.get(projectId, version);
@@ -77,6 +83,18 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
           return parsed && parsed.success ? [parsed.data] : [];
         });
         mapRanges(change.fromVersion, ranges, stagedRanges);
+        if (change.cutReasons?.length) {
+          const checked = new Set(change.cutAssessments?.filter(a => !a.provisional).map(a => a.index));
+          const decided = new Set(change.cutChoices?.map(c => c.index));
+          mergeRanges(change.cutReasons.map(({ start, end }) => ({ start, end }))).forEach((range, index) => {
+            if (checked.has(index) || decided.has(index)) return;
+            const reason = change.cutReasons!.find(r => r.start < range.end && r.end > range.start);
+            const at: TimeRange[] = [];
+            mapRanges(change.fromVersion, [range], at);
+            unrecommended.push({ changeId: change.id, index, ...(reason?.summary && { summary: reason.summary }),
+              ...(reason?.held && { held: true as const }), ...(at[0] && { start: at[0].start, end: at[0].end }) });
+          });
+        }
       } else if (change.restoredCuts?.length) {
         const { review } = prepareCutReview(ctx, change);
         if (review) mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
@@ -122,6 +140,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const fragments = check.fragments.filter(f => !kept.has(f.id) && !stagedRanges.some(r => r.start - frame <= f.at && f.at <= r.end + frame));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
     const last = owner.repeatAudit;
+    const openFlags = openFlagsOf(ctx, projectId, owner);
     // A picture finding is settled once the pass keeps it with its reason, or changes the picture there.
     const pictures = pictureFindings.filter(p => !kept.has(p.id));
     const remaining = repeats.length + silences.length + shortPieces.length + fragments.length + pictures.length;
@@ -143,6 +162,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),
-      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }) };
+      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }),
+      ...(unrecommended.length && { unrecommended: unrecommended.slice(0, 25) }),
+      ...(openFlags.length && { openFlags: openFlags.slice(0, 25) }) };
   }, "immediate")();
 }
