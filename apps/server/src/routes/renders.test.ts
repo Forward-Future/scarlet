@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { spawnStats } from "@scarlet/render";
+import { resolveFontFile, spawnStats } from "@scarlet/render";
 import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -183,7 +183,7 @@ it("names the renders of a linked recording without holding up the engine while 
   syncBuiltinESMExports();
   try {
     const file = join(realpathSync(external), "talk.mp4");
-    writeFileSync(file, "picture");
+    makeSolidClip(file, "red");
     ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path: file, storage: "linked", kind: "video", duration: 30, hasAudio: true }, "ready");
     const linked = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 30 }]), { parent: version }).version;
     vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => { writeFileSync(out, "assembled"); });
@@ -192,6 +192,17 @@ it("names the renders of a linked recording without holding up the engine while 
       method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const whole = async () => (await (await post({ version: linked, kind: "full", quality: "preview" })).json() as { render: Render }).render;
+
+    const format = `${project.settings.width}x${project.settings.height}@${project.settings.fps}`;
+    const frame = (etag?: string) => workspace.app.request(`/api/projects/${project.id}/versions/${linked}/frame?frame=0&format=${format}`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+    });
+    const still = await frame();
+    expect(still.status).toBe(200);
+    // A cached frame still checks whether the linked file changed.
+    touched.length = 0;
+    expect((await frame(still.headers.get("ETag")!)).status).toBe(304);
+    expect(touched).toEqual([]);
 
     expect((await prepare([0], undefined, linked)).status).toBe(204);
     expect((await cutPlayback(5, 9, linked)).status).toBe(200);
@@ -373,4 +384,59 @@ it("keeps cached timeline stills across preparation progress ticks while still i
     expect(nextEtag).not.toBe(etag);
     etag = nextEtag;
   }
+});
+
+it("redraws a paused frame when its library color look changes", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "red");
+  mkdirSync(ctx.paths.luts, { recursive: true });
+  const look = join(ctx.paths.luts, "look.cube");
+  const cube = (red: number) => `LUT_3D_SIZE 2\n0 0 0\n${red} 0 0\n0 1 0\n${red} 1 0\n0 0 1\n${red} 0 1\n0 1 1\n${red} 1 1\n`;
+  writeFileSync(look, cube(1));
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
+  timeline.tracks[0]!.effects = [{ type: "lut", params: { file: "look.cube" }, enabled: true }];
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const frame = (etag?: string) => workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+  });
+  const before = await frame();
+  expect(before.status).toBe(200);
+  const etag = before.headers.get("ETag")!;
+  expect((await frame(etag)).status).toBe(304);
+  writeFileSync(look, cube(0) + "\n");
+  const after = await frame(etag);
+  expect(after.status).toBe(200);
+  expect(after.headers.get("ETag")).not.toBe(etag);
+  expect(Buffer.from(await after.arrayBuffer())).not.toEqual(Buffer.from(await before.arrayBuffer()));
+});
+
+const captionFont = resolveFontFile("Arial");
+it.skipIf(!captionFont)("refreshes only paused frames that use a newly installed style guide font", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "blue");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
+  timeline.tracks.push({ id: "titles", kind: "caption", name: "Titles", muted: false, hidden: false, captionStyle: { fontFamily: "BrandSans" },
+    clips: [{ kind: "caption", id: "one", enabled: true, text: "Hello", timelineIn: 0, timelineOut: 1 }] });
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const frame = (n: number, etag?: string) => workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=${n}&format=160x90@25`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+  });
+  const title = await frame(10), plain = await frame(30);
+  expect([title.status, plain.status]).toEqual([200, 200]);
+  mkdirSync(ctx.paths.styleGuidesLibrary, { recursive: true });
+  copyFileSync(captionFont!.file, join(ctx.paths.styleGuidesLibrary, "BrandSans-Regular" + extname(captionFont!.file)));
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  try {
+    // Scrubbing reuses one search of the font folders for a moment, then looks again.
+    expect((await frame(10, title.headers.get("ETag")!)).status).toBe(304);
+    vi.setSystemTime(Date.now() + 2500);
+    expect((await frame(10, title.headers.get("ETag")!)).status).toBe(200);
+    expect((await frame(30, plain.headers.get("ETag")!)).status).toBe(304);
+  } finally { vi.useRealTimers(); }
 });

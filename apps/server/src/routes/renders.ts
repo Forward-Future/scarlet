@@ -1,9 +1,8 @@
 import { join, resolve } from "node:path";
-import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder } from "@scarlet/render";
-import { clipEnd, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { clipEnd, intervalCandidates, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
@@ -19,50 +18,41 @@ import { AnalysisCache } from "../services/analysisCache.js";
 import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
+import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, type Loudness } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { transitionPackFileMap } from "../services/transitions.js";
 
-/** Index visible clip intervals once so one still stats only the files that can contribute to its pixels. */
-function frameSources(timeline: Timeline) {
-  const clips = timeline.tracks.filter(track => track.kind === "video" && !track.hidden)
-    .flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.enabled ? [{
-      start: clip.timelineIn, end: clipEnd(clip), mediaId: clip.mediaId,
-      luts: [...clip.effects, ...(track.effects ?? [])].flatMap(effect => {
-        const file = typeof effect.params.file === "string" ? effect.params.file : effect.params.path;
-        return effect.enabled && effect.type === "lut" && typeof file === "string" ? [file] : [];
-      }),
-    }] : [])).sort((a, b) => a.start - b.start);
-  let leaves = 1;
-  while (leaves < clips.length) leaves *= 2;
-  const maxEnds = new Float64Array(leaves * 2);
-  clips.forEach((clip, i) => { maxEnds[leaves + i] = clip.end; });
-  for (let i = leaves - 1; i > 0; i--) maxEnds[i] = Math.max(maxEnds[i * 2]!, maxEnds[i * 2 + 1]!);
-  return (range: TimeRange, paths: Map<string, string>, root: string) => {
+/** How long a still's caption font lookups are reused before the font folders are searched again. */
+const FRAME_FONT_RECHECK_MS = 2000;
+
+/** Index the visible layers once. Only files used at this frame can change its picture. */
+function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map<string, string>) {
+  const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
+    .map(track => ({ track, clipsIn: intervalCandidates(track.clips.filter(clip => clip.enabled), clip => clip.timelineIn, clipEnd) }));
+  // Searching the font folders reads the disk while everything else waits: scrubbing through captions shares one search.
+  let fonts: { at: number; lookup: CaptionFonts } | undefined;
+  const fontsNow = () => {
+    const at = Date.now();
+    if (!fonts || at - fonts.at > FRAME_FONT_RECHECK_MS) fonts = { at, lookup: projectCaptionFonts(ctx, project) };
+    return fonts.lookup;
+  };
+  return async (range: TimeRange) => {
     const files = new Set<string>();
-    function visit(node: number, first: number, stop: number) {
-      if (maxEnds[node]! <= range.start || first >= clips.length || clips[first]!.start >= range.end) return;
-      if (stop - first > 1) {
-        const middle = (first + stop) >>> 1;
-        visit(node * 2, first, middle);
-        visit(node * 2 + 1, middle, stop);
-        return;
-      }
-      const clip = clips[first]!;
-      const source = paths.get(clip.mediaId);
-      if (source) files.add(source);
-      for (const lut of clip.luts) {
-        const file = fileInDirectory(root, lut);
+    const visible = tracks.flatMap(({ track, clipsIn }) => {
+      const clips = clipsIn(range.start, range.end).filter(clip => clip.timelineIn < range.end && clipEnd(clip) > range.start);
+      for (const clip of clips) {
+        const file = clip.kind === "media" && paths.get(clip.mediaId);
         if (file) files.add(file);
       }
-    }
-    visit(1, 0, leaves);
-    return [...files].map(file => {
-      try {
-        const s = statSync(file);
-        return [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs];
-      } catch { return [file, null]; }
+      return clips.length ? [{ ...track, clips }] : [];
     });
+    const frame = { ...timeline, tracks: visible };
+    const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
+    const captions = captionInputs(ctx, project, frame, range, fontsNow());
+    const stats = await statSourceFiles(files);
+    const stamps = Array.from(stats, ([file, s]) => s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null]);
+    return [...stamps, ...luts, ...(captions ? [captions] : [])];
   };
 }
 
@@ -143,7 +133,7 @@ export function renderRoutes(ctx: Ctx) {
     if (!timeline) throw notFound("timeline version");
     if (sourcesAt?.projectInputs !== inputs) {
       const { timeline: picture, motions } = planTransitions(timeline, new Map(project.media.map(asset => [asset.id, asset])), project.settings.fps);
-      sourcesAt = { projectInputs: inputs, read: frameSources(picture), transitions: motions.size > 0 };
+      sourcesAt = { projectInputs: inputs, read: frameSources(ctx, project, picture, paths), transitions: motions.size > 0 };
     }
     const frame = numberParam(c.req.query("frame"), "frame");
     const { fps, width, height } = project.settings;
@@ -152,7 +142,8 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: frame / fps, end: (frame + 1) / fps };
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
-    const key = frameKey([project.id, version, frame, size, inputs, sourcesAt.read(range, paths, ctx.paths.media(project.id))], sourcesAt.transitions);
+    const { read, transitions } = sourcesAt;
+    const key = frameKey([project.id, version, frame, size, inputs, await read(range)], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;

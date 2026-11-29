@@ -547,8 +547,20 @@ async function uploadVideoResumable(
   const fh = await open(opts.filePath, "r");
   const buffer = Buffer.allocUnsafe(Math.min(chunkBytes, opts.fileSize));
   let offset = 0;
-  // Replies in a row that took none of the chunk sent.
+  // A server that repeatedly drops the same bytes must not keep an upload running forever.
+  let furthest = 0;
   let stalls = 0;
+  const resumeAt = (reported: number) => {
+    const committed = Math.min(reported, opts.fileSize);
+    if (committed > furthest) {
+      furthest = committed;
+      stalls = 0;
+    } else if (committed <= offset && ++stalls > MAX_CHUNK_RETRIES) {
+      throw new HttpError(502, "youtube_upload_failed", "YouTube couldn’t complete the upload. Try again.");
+    }
+    offset = committed;
+    opts.onProgress(offset, opts.fileSize);
+  };
   // The last chunk has gone out, whole or in part: YouTube may make the video however the upload is stopped now.
   let finalSent = false;
 
@@ -579,52 +591,32 @@ async function uploadVideoResumable(
           });
         } catch (err) {
           if (opts.signal.aborted) throw err;
-          if (retry < MAX_CHUNK_RETRIES) {
-            opts.onRetry?.();
-            await sleepWithSignal(400 * (retry + 1), opts.signal);
-            const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
-            if (typeof resumed === "object" && resumed) return made(resumed.videoId);
-            if (resumed !== null && resumed > offset) {
-              offset = resumed;
-              putRes = undefined;
-              break;
-            }
-            continue;
+          putRes = undefined;
+          if (retry === MAX_CHUNK_RETRIES) {
+            throw new HttpError(503, "youtube_offline", "Connection to YouTube dropped during upload. Check your internet connection and try again.");
           }
-          throw new HttpError(503, "youtube_offline", "Connection to YouTube dropped during upload. Check your internet connection and try again.");
         }
+        if (putRes && (putRes.status < 500 || retry === MAX_CHUNK_RETRIES)) break;
 
-        if (putRes.status >= 500 && retry < MAX_CHUNK_RETRIES) {
-          opts.onRetry?.();
-          await sleepWithSignal(400 * (retry + 1), opts.signal);
-          const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
-          if (typeof resumed === "object" && resumed) return made(resumed.videoId);
-          if (resumed !== null && resumed > offset) {
-            offset = resumed;
-            putRes = undefined;
-            break;
-          }
-          continue;
+        opts.onRetry?.();
+        await sleepWithSignal(400 * (retry + 1), opts.signal);
+        const resumed = await queryUploadOffset(ctx, sessionUri, opts.fileSize, opts.signal);
+        if (resumed !== null && typeof resumed === "object") return made(resumed.videoId);
+        if (resumed !== null && resumed !== offset) {
+          resumeAt(resumed);
+          putRes = undefined;
+          break;
         }
-        break;
       }
 
-      // Resumed ahead via status probe — continue outer loop from new offset.
-      if (!putRes) {
-        opts.onProgress(offset, opts.fileSize);
-        continue;
-      }
+      // The session picked a different byte: read the next chunk from there.
+      if (!putRes) continue;
 
       if (putRes.status === 308) {
-        // No Range means YouTube holds none of the file yet, so it starts again from the first byte.
-        const committed = Math.min(opts.fileSize, parseCommittedOffset(putRes.headers.get("range")) ?? 0);
-        stalls = committed > offset ? 0 : stalls + 1;
-        if (stalls > MAX_CHUNK_RETRIES) {
-          throw new HttpError(502, "youtube_upload_failed", "YouTube couldn’t complete the upload. Try again.");
-        }
-        if (stalls) opts.onRetry?.();
-        offset = committed;
-        opts.onProgress(offset, opts.fileSize);
+        // No Range means YouTube holds none of the file yet.
+        const committed = parseCommittedOffset(putRes.headers.get("range")) ?? 0;
+        if (committed <= offset) opts.onRetry?.();
+        resumeAt(committed);
         continue;
       }
 
@@ -641,9 +633,11 @@ async function uploadVideoResumable(
       const mapped = mapYouTubeApiError(putRes.status, parsed);
       throw new HttpError(putRes.status >= 400 && putRes.status < 600 ? putRes.status : 502, mapped.code, mapped.message);
     }
+    throw new HttpError(502, "youtube_upload_incomplete", "The upload ended before YouTube confirmed the video.");
   } catch (err) {
-    // Stopped once the last chunk went out: the session says whether YouTube made the video, on a signal of its own.
-    if (opts.signal.aborted && finalSent) {
+    // A lost final reply can leave a video on the channel even after the last retry or a cancellation.
+    const uncertain = err instanceof HttpError && ["youtube_offline", "youtube_server_error", "youtube_missing_video_id", "youtube_upload_incomplete"].includes(err.code);
+    if ((finalSent || offset === opts.fileSize) && (opts.signal.aborted || uncertain)) {
       const found = await queryUploadOffset(ctx, sessionUri, opts.fileSize, AbortSignal.timeout(FINAL_CHECK_MS));
       if (found && typeof found === "object") return made(found.videoId);
     }
@@ -651,8 +645,6 @@ async function uploadVideoResumable(
   } finally {
     await fh.close();
   }
-
-  throw new HttpError(502, "youtube_upload_incomplete", "The upload ended before YouTube confirmed the video.");
 }
 
 /**
@@ -669,7 +661,7 @@ async function queryUploadOffset(ctx: Ctx, sessionUri: string, totalSize: number
       },
       signal,
     });
-    if (res.status === 308) return parseCommittedOffset(res.headers.get("range"));
+    if (res.status === 308) return parseCommittedOffset(res.headers.get("range")) ?? 0;
     if (res.status === 200 || res.status === 201) {
       const json = (await res.json().catch(() => ({}))) as { id?: string } | null;
       if (json?.id) return { videoId: json.id };

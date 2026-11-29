@@ -25,17 +25,19 @@ export interface CreateNoteInput {
   changeId?: string;
 }
 
+/** Source notes belong to one file and are saved for the editor's later requests. */
+export function validateSourceNote(ctx: Ctx, projectId: string, { mediaId, assignTo }: Pick<CreateNoteInput, "mediaId" | "assignTo">) {
+  if (!mediaId) return;
+  const media = ctx.repos.projects.getMedia(mediaId);
+  if (!media || media.projectId !== projectId) throw badRequest("unknown_media", "That file isn’t in this project.");
+  if (assignTo) throw badRequest("note_on_file_assigned", "A note on a raw file is kept for later, not sent to a model.");
+}
+
 /** Create a review note; optionally dispatch it to an agent as a `note` task. Never touches the timeline. */
 export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput, signal?: AbortSignal): Promise<{ note: Note; task?: Task }> {
   const project = ensureProjectHead(ctx, projectId);
-  // A note on a raw file names a file of this project, and is the editor's own: nothing is sent to a model for it.
-  if (input.mediaId) {
-    const media = ctx.repos.projects.getMedia(input.mediaId);
-    if (!media || media.projectId !== project.id) throw badRequest("unknown_media", "That file isn’t in this project.");
-    if (input.assignTo) throw badRequest("note_on_file_assigned", "A note on a raw file is kept for later, not sent to a model.");
-  }
   let text = input.text;
-  if (input.voiceTranscript) {
+  if (input.voiceTranscript && !input.mediaId) {
     const cleaned = await cleanupNote(ctx, input.voiceTranscript, { time: input.time, end: input.end, clipIds: input.clipIds }, signal);
     if (cleaned) text = cleaned;
   }
@@ -63,6 +65,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
   return ctx.db.transaction(() => {
     // Cleanup waits on a provider, and meanwhile the project may have gone to the Trash or been removed for good.
     if (!ctx.repos.projects.header(project.id)) throw notFound("project");
+    validateSourceNote(ctx, project.id, input);
     let task: Task | undefined;
     if (target) {
       task = createTask(ctx, {

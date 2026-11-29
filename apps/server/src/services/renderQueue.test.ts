@@ -179,6 +179,25 @@ it("names a playback window by the sound elsewhere only when the whole mix has s
   expect(key(saved(0.5, limiter), { start: 18, end: 20 })).not.toBe(key(saved(1, limiter), { start: 18, end: 20 }));
 });
 
+it("refreshes playback, previews and exports after a track’s color look is replaced", () => {
+  const { ctx } = workspace;
+  mkdirSync(ctx.paths.luts, { recursive: true });
+  const file = join(ctx.paths.luts, "look.cube");
+  writeFileSync(file, "original look");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
+  timeline.tracks[0]!.effects = [{ type: "lut", enabled: true, params: { file: "look.cube" } }];
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const saved = ctx.repos.projects.get(project.id)!;
+  const versions = new Map();
+  const keys = () => (["full", "export", "playback"] as const).map(kind => computeRenderContentKey(ctx, versions, saved, {
+    projectId: project.id, version, kind, quality: kind === "export" ? "delivery" : "preview",
+    range: kind === "playback" ? { start: 0, end: 1 } : null,
+  }));
+  const before = keys();
+  writeFileSync(file, "replacement look");
+  for (const [i, key] of keys().entries()) expect(key).not.toBe(before[i]);
+});
+
 it("names a whole preview, an export and a playback window by who draws the captions and the font files they're in", () => {
   const { ctx } = workspace;
   const plain = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);

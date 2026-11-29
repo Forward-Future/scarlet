@@ -10,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, HttpError } from "../errors.js";
 import { actorFor } from "../services/activity.js";
-import { createNote } from "../services/notes.js";
+import { createNote, validateSourceNote } from "../services/notes.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
@@ -78,14 +78,22 @@ export function noteRoutes(ctx: Ctx) {
     const tuning = ModelTuning.safeParse({ effort: formString(form.effort), serviceTier: formString(form.serviceTier) });
     if (!tuning.success) throw badRequest("invalid_model_options", "Invalid model options");
     const changeId = formString(form.changeId);
-    let clipIds: string[] | undefined;
-    const clipRaw = formString(form.clipIds);
-    if (clipRaw) {
-      if (clipRaw.trimStart().startsWith("[")) {
-        try { clipIds = z.array(z.string()).parse(JSON.parse(clipRaw)); }
-        catch { throw badRequest("invalid_clip_ids", "Voice note clip IDs must be a list of strings."); }
-      } else clipIds = clipRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    }
+    const ids = (key: "clipIds" | "skillIds") => {
+      const raw = formString(form[key]);
+      if (!raw) return undefined;
+      try {
+        const values: unknown = raw.trimStart().startsWith("[") ? JSON.parse(raw) : raw.split(",").map(id => id.trim()).filter(Boolean);
+        return CreateNoteRequest.shape[key].parse(values);
+      } catch {
+        if (key === "skillIds") throw badRequest("invalid_skill_ids", "Voice note skill IDs must be a list of strings.");
+        throw badRequest("invalid_clip_ids", "Voice note clip IDs must be a list of strings.");
+      }
+    };
+    const fields = CreateNoteRequest.omit({ text: true, voiceTranscript: true }).parse({
+      version, time, end, assignTo, changeId, ...tuning.data,
+      mediaId: formString(form.mediaId), clipIds: ids("clipIds"), skillIds: ids("skillIds"),
+    });
+    validateSourceNote(ctx, project.id, fields);
     ctx.paths.ensureProject(project.id);
     const noteId = newId("note");
     const audioPath = `${noteId}${ext}`;
@@ -125,7 +133,7 @@ export function noteRoutes(ctx: Ctx) {
     }
     let result: Awaited<ReturnType<typeof createNote>>;
     try {
-      result = await createNote(ctx, c.var.user, project.id, { version, time, end, clipIds, text, voiceTranscript, audioPath, assignTo, changeId, ...tuning.data }, c.req.raw.signal);
+      result = await createNote(ctx, c.var.user, project.id, { ...fields, text, voiceTranscript, audioPath }, c.req.raw.signal);
     } catch (error) {
       // No note refers to the recording, so nothing would ever remove it.
       await rm(abs, { force: true });
