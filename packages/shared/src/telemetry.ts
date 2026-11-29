@@ -140,6 +140,9 @@ const FEATURES = [
   ["POST", "/style-guides/:styleGuideId/assets", "style_guide.asset_add"],
   ["DELETE", "/style-guides/:styleGuideId/assets/:assetId", "style_guide.asset_delete"],
 
+  ["POST", "/transitions/import", "transition.import"],
+  ["DELETE", "/transitions/:packId", "transition.delete"],
+
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],
   ["POST", "/settings/youtube/disconnect", "youtube.disconnect"],

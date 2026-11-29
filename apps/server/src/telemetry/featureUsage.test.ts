@@ -46,6 +46,8 @@ it.each([
   ["DELETE", "/style-guides/g1", "style_guide.delete"],
   ["POST", "/style-guides/g1/assets", "style_guide.asset_add"],
   ["DELETE", "/style-guides/g1/assets/a1", "style_guide.asset_delete"],
+  ["POST", "/transitions/import", "transition.import"],
+  ["DELETE", "/transitions/p1", "transition.delete"],
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],
   ["POST", "/settings/youtube/disconnect", "youtube.disconnect"],

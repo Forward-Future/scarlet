@@ -313,7 +313,7 @@ describe("editRowTooltip", () => {
       expect(at("speed", [mediaClip({ speed: 0.5, sourceOut: 2 })])).toBe("0.5× slower");
       expect(at("speed", [mediaClip({ speed: 1.005 })])).toBe("Speed · 4.0 s");
       expect(at("transition", [mediaClip({ id: "a", timelineIn: 0, sourceOut: 10 }), mediaClip({ transitionIn: { type: "whip", direction: "up", duration: 0.25 } })], { start: 10, end: 10 }))
-        .toBe("Whip up transition · 0.3 s");
+        .toBe("Whip pan up transition · 0.3 s");
       expect(at("transition", [mediaClip({ transitionIn: { duration: 0.5 } })], { start: 10, end: 10 })).toBe("Transition");
       expect(at("transition", [mediaClip({ transitionIn: { type: "push", duration: 0.5 } })], { start: 10, end: 10 })).toBe("Push left transition · 0.5 s");
       expect(at("transition", [mediaClip({ transitionIn: { type: "fade" } })], { start: 10.2, end: 10.2 })).toBe("Fade transition");

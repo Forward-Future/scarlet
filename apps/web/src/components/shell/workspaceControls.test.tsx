@@ -211,7 +211,7 @@ it("shows the desktop build version and telemetry disclosure under About", async
   for (const text of ["keep an applied edit", "send a revision", "installation-specific code", "revision text", "change.approve", "media.import"])
     expect(telemetry.textContent).toContain(text);
   expect(telemetry.querySelector("code")?.textContent).toBe("SCARLET_TELEMETRY_ENABLED=false");
-  const check = about.querySelector("button")!;
+  const check = about.querySelector<HTMLButtonElement>(".about-updates button")!;
   expect(check.textContent).toBe("Check for updates");
   const latest = vi.spyOn(desktop, "latestUpdateRevision").mockRejectedValueOnce("Connection failed.");
   await click(check);
