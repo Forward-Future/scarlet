@@ -16,6 +16,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - The sample project is now a real 44-second clip, already transcribed and cut to about 30 seconds, and you can open it straight from the sign-in screen with Try a sample project.
 - Four new skills: /clean-up-audio takes out hiss, hum and echo, /even-levels keeps voices steady and hits the platform's loudness, /hook suggests a cold open, and /transitions adds dissolves and dips only where something changes.
 - Adding, changing, or removing a mask on a colour card now shows up in review instead of being treated as unchanged.
+- Automatic framing now inspects the true on-screen moment for reversed, freeze-frame, and speed-ramped clips.
 
 ## November 27, 2026
 

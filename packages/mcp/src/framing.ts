@@ -7,7 +7,7 @@
  * clear of any picture laid over it, and the clip transforms and keyframes that hold it and move between frames,
  * across the cuts that split a demo into clips.
  */
-import { applyOps, clipEnd, eased, newId, Transform, type CubicBezier, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TransformKeyframe } from "@scarlet/timeline";
+import { applyOps, clipEnd, eased, newId, sourceAt, Transform, type CubicBezier, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TransformKeyframe } from "@scarlet/timeline";
 import { round4 } from "./analysis.js";
 
 /** A box in a picture as fractions of its width and height: left, top, right, bottom. */
@@ -396,7 +396,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     frames.push({
       ...placed, at: f.at, settles: r4(settles), holds: r4(Math.max(0, next - settles)), arrives: over > 0 && previous ? "move" : "cut",
       zoom: r4(1 / w(placed.frame)), sourcePixels: r4(w(placed.frame) * source.width / canvas.width),
-      clipId: under.clip.id, sourceTime: r4(under.clip.sourceIn + Math.max(0, Math.min(settles, clipEnd(under.clip)) - under.clip.timelineIn) * (under.clip.speed ?? 1)),
+      clipId: under.clip.id, sourceTime: r4(sourceAt(under.clip, clamp(settles, under.clip.timelineIn, clipEnd(under.clip)))),
       covers: covers.map(c => c.map(r4) as Box), ...(whole && { notOnPicture: true as const }),
     });
   });
