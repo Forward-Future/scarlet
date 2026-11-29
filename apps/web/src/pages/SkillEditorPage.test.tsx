@@ -974,3 +974,28 @@ it("marks each /skill of the editor's in a skill's instructions, leaves $ as pla
     expect(el.querySelector(".skill-chat [role='listbox']")).toBeNull();
   } finally { await view.close(); }
 });
+
+it("favorites an existing skill immediately without marking it unsaved, and includes favorite when creating a new skill", async () => {
+  const db = buildDb();
+  const skill = db.skills[0]!;
+  vi.spyOn(api, "skill").mockResolvedValue({ skill, versions: db.skillVersions[skill.id] ?? [] });
+  const update = vi.spyOn(api, "updateSkill").mockImplementation(async (_id, body) => ({ skill: { ...skill, ...body } as never }));
+  const view = await open(`/settings/skills/${skill.id}`);
+  try {
+    const star = view.el.querySelector<HTMLButtonElement>('[aria-label="Favorite skill"]')!;
+    await act(async () => star.click());
+    expect(update).toHaveBeenCalledWith(skill.id, { favorite: true });
+    expect(view.el.querySelector('[aria-label="Unfavorite skill"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(view.el.querySelector(".skill-editor-toolbar .chip")).toBeNull();
+  } finally { await view.close(); }
+
+  const create = vi.spyOn(api, "createSkill").mockImplementation(async body => ({ skill: { ...skill, ...body, id: "skl_new_fav" } as never }));
+  const fresh = await open("/settings/skills/new");
+  try {
+    await write(fresh.el.querySelector<HTMLInputElement>("#sk-name")!, "My favorite");
+    await write(markdown(fresh.el), "Keep it snappy.");
+    await act(async () => fresh.el.querySelector<HTMLButtonElement>('[aria-label="Favorite skill"]')!.click());
+    await act(async () => named(fresh.el, "Create skill")!.click());
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: "my-favorite", favorite: true }));
+  } finally { await fresh.close(); }
+});

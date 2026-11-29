@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- You can now favorite editing skills with a star from the `/` skills list, Settings › Tools & skills, or a skill's page, pinning your favorites to the top of the list above the message box.
 - Adding local footage now uses an instant zero-space clone when your drive supports it and otherwise leaves files in place without duplicating them, with an Imported footage setting in Settings › General and a Locate file option in Media if a linked file is moved.
 - Removed “Tell Scarlet what this is” from Media rows.
 - The skills and style guides menu above the chat box now matches the full width of the input box.

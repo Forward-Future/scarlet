@@ -14,16 +14,22 @@ interface SkillsState {
   remove(id: string): Promise<void>;
 }
 
-export function enabledSkills(library: Skill[]) {
-  const commands = library.filter(skill => skill.enabled);
+export type SkillCommand = Skill & { alias?: true };
+
+export function sortSkillCommands<T extends Pick<Skill, "name" | "favorite">>(skills: T[]): T[] {
+  return skills.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.name.localeCompare(b.name));
+}
+
+export function enabledSkills(library: Skill[]): SkillCommand[] {
+  const commands: SkillCommand[] = library.filter(skill => skill.enabled);
   // Scarlet's own commands are listed through the skill that guides them (the first by name when several do), under
   // the command's name, unless a skill already goes by it. One with no guide still runs when typed.
   for (const command of BUILT_IN_COMMANDS) {
     if (library.some(skill => skill.name === command.name)) continue;
     const guide = commandGuides(command.name, library).sort((a, b) => a.name.localeCompare(b.name))[0];
-    if (guide) commands.push({ ...guide, name: command.name, description: command.description });
+    if (guide) commands.push({ ...guide, name: command.name, favorite: undefined, alias: true, description: command.description });
   }
-  return commands.sort((a, b) => a.name.localeCompare(b.name));
+  return sortSkillCommands(commands);
 }
 
 export { skillCommands };
@@ -76,7 +82,11 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
   },
   async update(id, body) {
     const prev = get().skills.find((s) => s.id === id);
-    if (prev) get().apply({ ...prev, ...body, agents: body.agents ?? prev.agents, enabled: body.enabled ?? prev.enabled });
+    if (prev) {
+      const optimistic: Skill = { ...prev, ...body, agents: body.agents ?? prev.agents, enabled: body.enabled ?? prev.enabled };
+      if (body.favorite === false) delete optimistic.favorite;
+      get().apply(optimistic);
+    }
     try {
       const { skill } = await api.updateSkill(id, body);
       get().apply(skill);

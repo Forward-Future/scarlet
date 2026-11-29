@@ -190,6 +190,7 @@ export function createSkill(ctx: Ctx, user: User | null, body: UpsertSkillReques
     content: body.content,
     scope: "team",
     enabled: body.enabled ?? true,
+    favorite: body.favorite || undefined,
     version: 1,
     source: extra.source,
     bundledName: extra.source === "bundled" || extra.source === "seed" ? body.name : undefined,
@@ -206,13 +207,20 @@ export function createSkill(ctx: Ctx, user: User | null, body: UpsertSkillReques
 
 /** `author`: the agent that wrote this version at the editor's request. Otherwise the editor wrote it. */
 export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: Partial<UpsertSkillRequest>, extra: { author?: Author } = {}): Skill {
+  const favoriteChanged = body.favorite !== undefined && Boolean(body.favorite) !== Boolean(existing.favorite);
+  const onlyFavoriteChanged = favoriteChanged
+    && (body.name === undefined || body.name === existing.name)
+    && (body.description === undefined || body.description === existing.description)
+    && (body.content === undefined || body.content === existing.content)
+    && (body.enabled === undefined || body.enabled === existing.enabled);
   const next = {
     ...existing,
     name: body.name ?? existing.name,
     description: body.description ?? existing.description,
     content: body.content ?? existing.content,
     enabled: body.enabled ?? existing.enabled,
-    updatedAt: now(),
+    favorite: body.favorite !== undefined ? (body.favorite || undefined) : existing.favorite,
+    updatedAt: onlyFavoriteChanged ? existing.updatedAt : now(),
   };
   const dup = findDuplicateSkill(ctx, next.name, existing.id);
   if (dup) throw conflict("skill_exists", `a skill named "${next.name}" already exists`, { skillId: dup.id });
@@ -221,7 +229,7 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
   // A skill Scarlet came with is the editor's own once they edit it. A later release leaves it alone.
   if (contentChanged && user && outOfBoxSkill(existing)) next.source = undefined;
   const parsed = Skill.parse(next);
-  mirrorSkill(ctx, parsed);
+  if (!onlyFavoriteChanged) mirrorSkill(ctx, parsed);
   if (parsed.name !== existing.name) {
     unmirrorSkill(ctx, existing);
   }
@@ -232,7 +240,9 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
   ctx.bus.publish({ type: "skill.updated", skill: saved });
   const version = contentChanged ? ` (now v${saved.version})` : "";
   if (user) logActivity(ctx, { projectId: saved.projectId ?? null, actor: extra.author ?? actorFor(user), type: "skill.updated", data: { skillId: saved.id, version: saved.version },
-    summary: extra.author ? `${authorName(extra.author)} changed the skill ${quote(saved.name)} as ${user.name} asked${version}` : `${user.name} edited the skill ${quote(saved.name)}${version}` });
+    summary: extra.author ? `${authorName(extra.author)} changed the skill ${quote(saved.name)} as ${user.name} asked${version}`
+      : onlyFavoriteChanged ? `${user.name} ${saved.favorite ? "favorited" : "unfavorited"} the skill ${quote(saved.name)}`
+      : `${user.name} edited the skill ${quote(saved.name)}${version}` });
   return saved;
 }
 
