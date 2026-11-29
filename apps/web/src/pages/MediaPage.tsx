@@ -265,15 +265,16 @@ export function MediaPage({ uploads, onPlay }: {
 }
 
 /**
- * A camera Log file's curve and gamut, and whether Scarlet shows it in normal colour itself (`CONVERTED_LOG_CURVES`)
- * or it stays flat as shot until a LUT goes on its clips.
+ * A camera Log file's curve, on its length's line as "· Linked" is, and whether Scarlet shows it in normal colour
+ * itself (`CONVERTED_LOG_CURVES`) or it stays flat as shot until a LUT goes on its clips. The gamut is in the hover.
  */
 function LogNote({ color }: { color: NonNullable<MediaAsset["color"]> }) {
   const converted = CONVERTED_LOG_CURVES.includes(color.log!);
+  const shot = [color.log, color.gamut].filter(Boolean).join(", ");
   return (
-    <span className="media-color" title={converted ? "Shot in camera Log. Scarlet shows, reads and exports it in normal colour." : "Shot in camera Log. Scarlet has no conversion for this curve, so it stays flat until a LUT goes on its clips."}>
-      <span className="media-color-pill">{[color.log, color.gamut].filter(Boolean).join(" · ")}</span>
-      {converted ? "Converted to normal colour" : "Flat as shot"}
+    <span className="media-color" title={converted ? `Shot in ${shot}. Scarlet shows, reads and exports it in normal colour.`
+      : `Shot in ${shot}. Scarlet has no conversion for this curve, so it stays flat until a LUT goes on its clips.`}>
+      {" · "}<span className="media-color-curve">{color.log}</span>{converted ? " · Normal colour" : " · Flat as shot"}
     </span>
   );
 }
