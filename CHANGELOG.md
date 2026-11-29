@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- When Scarlet takes out the first of two tries at a line and the second try starts with no pause, the cut now ends where the second try begins, instead of leaving the tail of the word before it.
 - Dialogue cuts with audio fades can now still be grabbed and adjusted by their edges on the timeline after a later lip-sync pass shifts the video.
 - A cut that takes out words no longer leaves the pause before them playing after your last word: the cut now starts right after that word, however Scarlet marked it.
 - Lining up your camera with your voice no longer leaves a thin extra cut mark beside cuts on the timeline, or a confusing "This part was cut at…" message when you click it.

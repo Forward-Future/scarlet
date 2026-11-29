@@ -14,6 +14,8 @@ const SAME_WORD_MATCH = .6;
 const SAME_WORD_SEARCH = .12;
 /** Levels under this are room tone to the match, so the depth of a silence doesn't decide it. */
 const SAME_WORD_FLOOR = -60;
+/** A soft word takes about this long to rise to speaking level. Sound that runs into a word for longer is the word before it. */
+const SOFT_START = .1;
 /** What a same-word join's measurement leaves open, and who settles it. */
 export const SAME_WORD_UNHEARD = "Nothing Scarlet measures says how the join plays: like any join it can't place cleanly, a cut there applies as placed with unsureJoins cut " +
   "and otherwise waits in review, where cut, ask or keep is your call.";
@@ -28,6 +30,11 @@ export interface SameWordJoin extends TimeRange {
   match: number;
   /** The words the range as given keeps and the take says again right after it, so they play twice: this start takes them out. */
   takesFirst?: string;
+  /**
+   * Seconds the end moved later, to where the second delivery begins, because the take before runs into that
+   * delivery with no pause and the range's own end left the last removed word still sounding.
+   */
+  endMoved?: number;
 }
 
 /**
@@ -40,8 +47,10 @@ export interface SameWordJoin extends TimeRange {
  * first sound is measurable, and matching the two deliveries on their levels says where the first one's is: word
  * timings at a restart are tens of milliseconds off.
  *
- * The range keeps its end, in the quiet before the second delivery, and gets this start. Undefined when the removal's
- * first word isn't the next kept word, when there is quiet to start in, or when the two deliveries don't match.
+ * The range keeps its end, in the quiet before the second delivery, and gets this start. When the take before runs
+ * into the second delivery with no quiet, the end goes to where that delivery begins instead (`endMoved`). Undefined
+ * when the removal's first word isn't the next kept word, when there is quiet to start in, or when the two deliveries
+ * don't match.
  */
 export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "settings">, range: TimeRange, pages: JoinPage[]): SameWordJoin | undefined {
   const { clips, streams } = dialogueClips(tl, project);
@@ -121,9 +130,25 @@ export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "set
   // the editor heard himself start a word before the cut, and picked the frame nearest the matched start by ear. That
   // frame is within the range he called clean on the first line too (2026-11-17). Scarlet still can't hear either.
   const begins = from + matchStart * step - lag, fps = project.settings.fps;
-  const start = Math.round(sourceToTimeline(out, begins) * fps) / fps, source = timelineToSource(out, start), end = range.end;
+  const start = Math.round(sourceToTimeline(out, begins) * fps) / fps, source = timelineToSource(out, start);
+  // The end stays where the range has it while that is in a pause before the second delivery. When the take before
+  // runs into the second delivery instead, an end placed between them can sit in a dip inside the last word it
+  // removes, and what plays from there is that word's tail. “I think we're going to find that with everything. We're
+  // going to find that with science” ended in the dip before “-thing”, 0.2 s ahead of the second “We're”, where the
+  // level stays under speaking level, and the join played “I think thing. We're” (2026-11-28). The transcript times
+  // the last removed word right up to the second delivery, and the level never falls to room tone on the way, for
+  // longer than a soft word takes to rise: the cut then ends where the second delivery begins, at the sound its start
+  // was matched to, or where the transcript starts the word when that is earlier, on the frame before. Nothing a
+  // reading counts as the delivery that stays is cut: an end one frame past the transcript's start was refused as
+  // reaching the take the pass chose to keep.
+  const lastRemoved = words.filter(w => middle(w) > tS && middle(w) <= tE).at(-1);
+  let sounding = matchStart;
+  while (sounding > index(tE) && db[sounding - 1]! > dipBar) sounding--;
+  const runsIn = !!lastRemoved && lastRemoved.end >= second.start - wordMargin && (matchStart - sounding) * step > SOFT_START;
+  const resumes = Math.floor(sourceToTimeline(back, Math.min(from + matchStart * step, second.start)) * fps + 1e-6) / fps;
+  const end = runsIn && resumes > range.end ? resumes : range.end;
   if (source >= middle(first) || source <= out.sourceIn || end - start < 2 / fps) return;
   const span = (clip: MediaClip, w: Word) => ({ start: round3(sourceToTimeline(clip, w.start)), end: round3(sourceToTimeline(clip, w.end)) });
   return { start, end, word: plain(second), first: span(out, first), second: span(back, second), lag: round3(lag), match: round2(match),
-    ...(takesFirst && { takesFirst: before.slice(-repeated).map(plain).join(" ") }) };
+    ...(takesFirst && { takesFirst: before.slice(-repeated).map(plain).join(" ") }), ...(end !== range.end && { endMoved: round3(end - range.end) }) };
 }

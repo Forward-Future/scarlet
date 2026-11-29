@@ -2,7 +2,7 @@
 import { clipDuration, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { audibleClipsByTrack, round2 as r2, round3 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
-import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD } from "./dialogue-join.js";
+import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
 import { audibleSourcePoints, joinText, keptText, timelineWordsNear } from "./dialogue-reading.js";
 import type { DialoguePlanRequest, GateLine, PlannedDecision, ResolvedCut } from "./dialogue-plan-types.js";
 
@@ -76,7 +76,7 @@ export async function adjustDecisionEdges(
     // Said of the cut as saved: the check's own words offer the seconds, and a pass sent the cut again on them.
     const placed = same?.sameWord ? { start: same.start, end: same.end, reason: same.reason ?? "" } : offered && !offered.takesFirst && { start: offered.start, end: offered.end,
       reason: `Placed from ${r2(offered.start)} s, where the first ${said} begins: the word before runs into it with no pause, so Scarlet found its start by matching it to the second ${said} on their sound. ` +
-        `No kept word is cut as measured. ${SAME_WORD_UNHEARD}` };
+        `${offered.endMoved ? `${sameWordEnd(said!, offered.endMoved)} ` : ""}No kept word is cut as measured. ${SAME_WORD_UNHEARD}` };
     if (placed) {
       inSound.set(c.input, { inWord: false, reason: placed.reason });
       return adjust({ ...decided, start: placed.start, end: placed.end, review: true, held: placed.reason, unheard: true }, placed.reason);

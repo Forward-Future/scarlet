@@ -109,7 +109,7 @@ export interface JoinCheck extends TimeRange {
   /** Both edges are where sameWordJoin puts them: inside the word said on either side of the cut. */
   sameWord?: string;
   /** Where this removal could switch takes inside the word said on either side of it, when its start has no quiet. */
-  sameWordJoin?: TimeRange & { word: string; reason: string; takesFirst?: string };
+  sameWordJoin?: TimeRange & { word: string; reason: string; takesFirst?: string; endMoved?: number };
 }
 
 interface Edge {
@@ -480,21 +480,29 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
     const same = sameWordJoin(tl, project, range, pages);
     if (!same) return judge(range, namedWords, air);
     const said = "“" + same.word + "”";
+    // An end Scarlet moved onto the second delivery is said with what was measured, as every move is.
+    const ends = same.endMoved ? ` ${sameWordEnd(said, same.endMoved)}` : "";
     // Saved where Scarlet put it, the join is what it is: neither edge moves, and no kept word is cut. Nothing measured
     // says how it plays. Such a join used to be the editor's alone, whatever the pass asked; since 2026-11-21 it is held
     // as any join Scarlet can't place cleanly is: the model decides, and the default is in the skill.
     if (Math.abs(same.start - range.start) < 2e-3) return { start: same.start, end: same.end, status: "review", sameWord: same.word,
       reason: `The cut starts as the first ${said} begins and the second ${said} follows it. The word before runs into the first with no pause, so its start was found by matching the two ` +
-        `${said}s on their sound. No kept word is cut as measured. ${SAME_WORD_UNHEARD}` };
+        `${said}s on their sound.${ends} No kept word is cut as measured. ${SAME_WORD_UNHEARD}` };
     const checked = judge(range, namedWords, air, true);
     // A removal with quiet at both edges needs no other way in.
     if (checked.status === "unchanged" || checked.status === "snapped") return checked;
     const twice = same.takesFirst && "“" + same.takesFirst + "”";
     return { ...checked, sameWordJoin: { start: same.start, end: same.end, word: same.word, ...(same.takesFirst && { takesFirst: same.takesFirst }),
+      ...(same.endMoved && { endMoved: same.endMoved }),
       reason: `${said} is said again right after this removal, and the word before runs into the first one with no pause. Matched on their sound, the first ${said} begins at ` +
         `${same.start.toFixed(3)} s: removing ${same.start.toFixed(3)}–${same.end.toFixed(3)} s ${twice ? `also takes out the first ${twice}, which this range leaves playing twice,` : "takes out the same words"} ` +
-        `and plays the word before whole. ${SAME_WORD_UNHEARD}` } };
+        `and plays the word before whole.${ends} ${SAME_WORD_UNHEARD}` } };
   };
+}
+
+/** What Scarlet measured when it put a same-word join's end on the second delivery's first sound. */
+export function sameWordEnd(said: string, moved: number) {
+  return `The take before runs into the second ${said} with no pause, and the range's own end left ${moved.toFixed(2)} s of it still sounding, so the cut ends where that ${said} begins.`;
 }
 
 interface EdgeAudio {
