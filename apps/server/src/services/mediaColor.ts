@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { mediaFilePath } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
 
@@ -18,7 +18,7 @@ export async function readMissingColors(ctx: Ctx, projectId?: string) {
     const media = ctx.repos.projects.getMedia(id);
     if (!media || media.color || media.kind !== "video") continue;
     let color;
-    try { ({ color } = await ctx.render.probeMedia(join(ctx.paths.media(media.projectId), media.path), ctx.shutdown)); }
+    try { ({ color } = await ctx.render.probeMedia(mediaFilePath(ctx.paths.media(media.projectId), media), ctx.shutdown)); }
     catch (error) {
       if (ctx.shutdown.aborted) return;
       ctx.log(`[media] colour of ${media.id} unread: ${errorMessage(error)}`);

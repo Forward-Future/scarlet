@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { fileInDirectory, heardAudio } from "@scarlet/render";
+import { heardAudio, resolveMediaFile } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, joinFragment, joinsPlacedByCuts, normalizeTranscriptToken, sameJoin,
   SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing, type SaidWord, type ShortPiece, type SilenceLeft,
@@ -335,7 +335,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     let store: EmissionFile | null = null, recording: RecordingAudio | undefined;
     const heard: Heard[] = [], spoken: Heard[] = [];
     try {
-      const file = fileInDirectory(ctx.paths.media(project.id), media.path);
+      const file = resolveMediaFile(ctx.paths.media(project.id), media);
       if (!file) throw new Error("The source recording is unavailable.");
       const language = transcriptLanguage(ctx, project.id, media);
       const add = (p: Placement, w: Word, into = heard) => {

@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileInDirectoryAsync } from "@scarlet/render";
+import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
   type AreaBox, type AreaSide, type HeldArea, type ShowArea } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -38,7 +38,7 @@ const failed = new Map<string, string>();
 
 const edgePath = (ctx: Ctx, media: VideoMedia) => join(ctx.paths.waveforms(media.projectId), `${media.id}.show-edges.v${SHOW_EDGE_VERSION}.bin`);
 const sourceFile = async (ctx: Ctx, media: VideoMedia) => {
-  const file = await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path);
+  const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
   if (!file) throw notFound("source file");
   return file;
 };

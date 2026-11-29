@@ -8,7 +8,7 @@
  * up or down and stays there. The sound is decoded by the bundled FFmpeg; the arithmetic is here, with no model.
  */
 import { stat } from "node:fs/promises";
-import { audioMapArgs, fileInDirectoryAsync, heardAudio, heardAudioKey, LOCAL_MEDIA_INPUT, type HeardAudio } from "@scarlet/render";
+import { audioMapArgs, heardAudio, heardAudioKey, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, type HeardAudio } from "@scarlet/render";
 import type { MusicReading, MusicSection } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -351,7 +351,7 @@ export async function musicBeats(ctx: Ctx, media: MediaAsset & { projectId: stri
   if (Number.isFinite(end) && end <= from) throw badRequest("bad_range", `Choose a range inside 0–${(media.duration ?? 0).toFixed(2)} s.`);
   if ((Number.isFinite(end) ? end : from + MAX_MUSIC_SECONDS + 1) - from > MAX_MUSIC_SECONDS)
     throw badRequest("range_too_long", `Beats are read ${MAX_MUSIC_SECONDS / 60} minutes at a time. Give from/to inside that.`);
-  const file = await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path);
+  const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
   if (!file) throw notFound("source file");
   const info = await stat(file);
   let cache = readings.get(ctx);

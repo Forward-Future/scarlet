@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { fileInDirectoryAsync, heardAudio } from "@scarlet/render";
+import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono, type Context } from "hono";
 import type { MediaAsset } from "@scarlet/timeline";
 import { SOURCE_AUDIO_MOST } from "@scarlet/shared";
@@ -39,7 +39,7 @@ export function perceptionRoutes(ctx: Ctx) {
     if (!(Math.min(to ?? Infinity, media.duration || Infinity) > (from ?? 0))) {
       throw badRequest("bad_range", media.duration ? `Choose a range inside 0–${media.duration.toFixed(2)} s.` : "Choose a positive source range in seconds.");
     }
-    const file = await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path);
+    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     if (!file) throw notFound("source file");
     const info = await stat(file);
     // A measurement someone asked for, such as a running edit's, isn't stopped by a pause of the project's media work.
@@ -62,7 +62,7 @@ export function perceptionRoutes(ctx: Ctx) {
     // The reading checks these too: asked here first, they are answered for what they are rather than as a fault.
     const duration = media.duration;
     if (!duration) throw conflict("not_ready", "The recording is still being prepared. Ask again in a moment.");
-    if (!await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path)) throw notFound("source file");
+    if (!await resolveMediaFileAsync(ctx.paths.media(media.projectId), media)) throw notFound("source file");
     if (!(Math.min(duration, to ?? duration) > Math.max(0, from ?? 0))) {
       throw badRequest("bad_range", `Choose a range inside the recording's ${duration.toFixed(2)} s.`);
     }
@@ -115,7 +115,7 @@ export function perceptionRoutes(ctx: Ctx) {
     const media = requireMedia(ctx, c.req.param("mediaId") ?? "", c.req.param("projectId") ?? "");
     if (media.kind !== "video") throw badRequest("no_picture", "Only a video has a picture to read.");
     if (!media.duration) throw conflict("not_ready", "The recording is still being prepared. Ask again in a moment.");
-    if (!await fileInDirectoryAsync(ctx.paths.media(media.projectId), media.path)) throw notFound("source file");
+    if (!await resolveMediaFileAsync(ctx.paths.media(media.projectId), media)) throw notFound("source file");
     const body = await c.req.json().catch(() => null) as { stretches?: unknown } | null;
     if (!body || !Array.isArray(body.stretches) || !body.stretches.length || body.stretches.length > MOUTH_MAX_STRETCHES) {
       throw badRequest("bad_request", `Send stretches: 1 to ${MOUTH_MAX_STRETCHES} { from, to } source ranges.`);

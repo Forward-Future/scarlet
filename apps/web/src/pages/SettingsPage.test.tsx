@@ -645,3 +645,20 @@ it("hides Alpha features on public builds until Version is clicked 5 times in Ab
   expect(useUiStore.getState().alphaUnlocked).toBe(false);
   expect(el.querySelector("#alpha")).toBeNull();
 });
+
+it("saves the Imported footage storage setting on General and updates its description", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open("/settings");
+  expect(el.querySelector("#media-storage-heading")?.textContent).toBe("Imported footage");
+  const select = el.querySelector<HTMLButtonElement>("#media-storage")!;
+  expect(select.textContent).toContain("Automatic");
+  expect(el.textContent).toContain("zero-extra-space clone");
+
+  await selectOption(select, "Leave files in place");
+  expect(save).toHaveBeenCalledWith({ mediaStorage: "link" });
+  expect(el.textContent).toContain("Leaves local files where they already live on disk");
+
+  await selectOption(select, "Copy to library");
+  expect(save).toHaveBeenLastCalledWith({ mediaStorage: "copy" });
+  expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
+});

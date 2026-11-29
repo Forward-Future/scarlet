@@ -6,8 +6,7 @@
  * The words, their order and their indices stay; the saved times are the estimates the search starts from, and the
  * recording's saved emissions make it a search, not an inference. A transcript already on this aligner is left alone.
  */
-import { join } from "node:path";
-import { heardAudio } from "@scarlet/render";
+import { heardAudio, mediaFilePath } from "@scarlet/render";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, humanDuration } from "../logText.js";
@@ -25,7 +24,7 @@ export async function realignTranscript(ctx: Ctx, projectId: string, mediaId: st
   if (!original.segments.some(segment => segment.words.length)) return { state: "unavailable", reason: "This transcript has no words to realign." };
   if (!alignsLanguage(original.language)) return { state: "unavailable", reason: "Word alignment doesn’t read this transcript’s language." };
   if (original.alignment === alignmentVersion) return { state: "current" };
-  const source = join(ctx.paths.media(projectId), media.path);
+  const source = mediaFilePath(ctx.paths.media(projectId), media);
   const audio = heardAudio(media);
   const emissions = await emissionStore(ctx, projectId, source, audio).catch(error => {
     ctx.log(`[align] ${mediaId}: couldn't place its transcript's words again, the source recording can't be read: ${clip((error as Error)?.message ?? String(error))}`);

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -16,6 +16,10 @@ import { savedSpeakerTurns } from "../services/recordingSpeakers.js";
 import { sourcePreviews } from "../services/sourcePreviews.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { ingestMedia } from "../services/ingest.js";
+import { buildHandoff } from "../services/handoff.js";
+import { storageProjects } from "../services/storage.js";
+import { removeTrashed } from "../services/trash.js";
 import { storeVersion } from "../services/timeline.js";
 
 let directory: string;
@@ -255,7 +259,7 @@ it("says why a file can't be read without the path of Scarlet's library, and log
   expect(error.message).toContain("Broken interview.mp4");
   for (const folder of [ctx.paths.media(project.id), realpathSync(directory), directory]) expect(error.message).not.toContain(folder);
   expect(error.message).not.toMatch(/[\\/]ffprobe(\.exe)? exited/);
-  expect(lines.some(line => line.includes("probe_failed") && line.includes(ctx.paths.media(project.id)))).toBe(true);
+  expect(lines.some(line => line.includes("probe_failed") && (line.includes(ctx.paths.media(project.id)) || line.includes(realpathSync(source))))).toBe(true);
 });
 
 it("imports a WebM recording that leaves its length out with its real length", async () => {
@@ -506,6 +510,151 @@ it("returns a retryable shutdown response for an import interrupted during its p
   await closing;
   expect(response.status).toBe(503);
   expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
+});
+
+it("leaves imported local files in place when mediaStorage is link or when auto cannot clone, and never deletes them", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-external-media-"));
+  try {
+    const clipA = join(external, "clip-a.mp4");
+    const clipB = join(external, "clip-b.mp4");
+    const clipC = join(external, "clip-c.mp4");
+    const broken = join(external, "broken.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-f", "lavfi", "-i", "sine=frequency=440:d=1", "-c:v", "libx264", "-c:a", "aac", "-y", clipA]);
+    await ffmpeg(["-f", "lavfi", "-i", "color=green:size=160x90:d=1", "-c:v", "libx264", "-y", clipB]);
+    await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90:d=1", "-c:v", "libx264", "-y", clipC]);
+    writeFileSync(broken, "not a video");
+
+    // 1. Explicit "link" mode leaves the file in place, copies nothing into library media/, and updates linked-media.json.
+    expect((await api("PATCH", "/settings", { mediaStorage: "link" })).status).toBe(200);
+    const linkedRes = await api("POST", `/projects/${project.id}/media/import`, { path: clipA });
+    expect(linkedRes.status).toBe(201);
+    const { media: linked } = await linkedRes.json() as { media: { id: string; path: string; storage?: string; missing?: boolean } };
+    expect(linked.storage).toBe("linked");
+    expect(linked.path).toBe(realpathSync(clipA));
+    expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+    await settle();
+
+    // Playback, frame extraction, and handoff all read the linked original cleanly.
+    expect((await api("GET", `/media/${linked.id}/file`)).status).toBe(200);
+    expect((await api("GET", `/media/${linked.id}/frame?t=0.2&w=160`)).status).toBe(200);
+    const tl = timelineFromKeepRanges(project.id, linked.id, [{ start: 0, end: 0.5 }]);
+    const handoff = await buildHandoff(ctx, ctx.repos.projects.get(project.id)!, tl, join(external, "Handoff"));
+    expect(handoff.files.some(f => "source" in f && f.source === realpathSync(clipA))).toBe(true);
+
+    // Failed probe on a linked file NEVER deletes the original on disk.
+    const badRes = await api("POST", `/projects/${project.id}/media/import`, { path: broken });
+    expect(badRes.status).toBe(400);
+    expect(existsSync(broken)).toBe(true);
+
+    // 2. "auto" mode falls back to linking when cloning is unavailable, and clones when supported.
+    ctx.repos.settings.update({ mediaStorage: "auto" });
+    const autoLinked = await ingestMedia(ctx, project, { type: "path", path: clipB }, {
+      transcription: { provider: undefined, revision: 0, signal: new AbortController().signal },
+      tryClone: async () => false,
+    });
+    expect(autoLinked.storage).toBe("linked");
+    expect(autoLinked.path).toBe(realpathSync(clipB));
+    expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
+    await settle();
+
+    // 3. Explicit "copy" mode copies into library media/.
+    ctx.repos.settings.update({ mediaStorage: "copy" });
+    const copiedRes = await api("POST", `/projects/${project.id}/media/import`, { path: clipC });
+    expect(copiedRes.status).toBe(201);
+    const { media: copied } = await copiedRes.json() as { media: { id: string; path: string; storage?: string } };
+    expect(copied.storage).toBeUndefined();
+    expect(readdirSync(ctx.paths.media(project.id))).toContain(copied.path);
+    await settle();
+
+    // 4. Removing a failed linked file removes its DB row and allowlist entry without deleting the file on disk.
+    const existingB = ctx.repos.projects.getMedia(autoLinked.id)!;
+    const { projectId: _p, status: _s, error: _e, ...assetB } = existingB;
+    ctx.repos.projects.putMedia(project.id, assetB, "failed", "Unreadable");
+    expect((await api("DELETE", `/projects/${project.id}/media/${autoLinked.id}`)).status).toBe(200);
+    expect(existsSync(clipB)).toBe(true);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+
+    // 5. Permanently purging a trashed project with linked media NEVER deletes the original file on disk.
+    const other = ctx.repos.projects.insert(createProject("Trash linked"));
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const otherRes = await api("POST", `/projects/${other.id}/media/import`, { path: clipB });
+    expect(otherRes.status).toBe(201);
+    await settle();
+    expect((await api("DELETE", `/projects/${other.id}`)).status).toBe(200);
+    const deleted = ctx.repos.projects.listDeleted().find(p => p.id === other.id)!;
+    await removeTrashed(ctx, [{ id: other.id, deletedAt: deleted.deletedAt }]);
+    expect(existsSync(clipB)).toBe(true);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(clipA)]);
+  } finally {
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+it("detects missing linked media dynamically and relinks moved files safely", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-relink-media-"));
+  try {
+    const original = join(external, "interview.mp4");
+    const moved = join(external, "moved-interview.mp4");
+    const wrongKind = join(external, "sound.wav");
+    await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-f", "lavfi", "-i", "sine=frequency=440:d=1", "-c:v", "libx264", "-c:a", "aac", "-y", original]);
+    await ffmpeg(["-f", "lavfi", "-i", "sine=frequency=880:d=1", "-c:a", "pcm_s16le", "-y", wrongKind]);
+
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const imported = await api("POST", `/projects/${project.id}/media/import`, { path: original });
+    expect(imported.status).toBe(201);
+    const { media } = await imported.json() as { media: { id: string; name: string } };
+    await settle();
+
+    // Move the linked file outside Scarlet: read routes report missing: true, SQLite stays clean, handoff/storage notice it.
+    renameSync(original, moved);
+    const listRes = await api("GET", `/projects/${project.id}/media`);
+    const listBody = await listRes.json() as { media: Array<{ id: string; missing?: boolean }> };
+    expect(listBody.media.find(m => m.id === media.id)?.missing).toBe(true);
+
+    for (const url of [`/projects/${project.id}`, `/projects/${project.id}?view=workspace`, `/projects/${project.id}?view=project`]) {
+      const projBody = await (await api("GET", url)).json() as { project: { media: Array<{ id: string; missing?: boolean }> } };
+      expect(projBody.project.media.find(m => m.id === media.id)?.missing).toBe(true);
+    }
+    const rawJson = ctx.db.prepare("SELECT json FROM media WHERE id = ?").get(media.id) as { json: string };
+    expect(JSON.parse(rawJson.json).missing).toBeUndefined();
+
+    // Storage cleanup detects missingSource on linked files when cached segments exist.
+    writeFileSync(join(ctx.paths.segments(project.id), `${"a".repeat(64)}.mp4`), "seg");
+    expect((await storageProjects(ctx)).find(p => p.id === project.id)?.missingSource).toBe(true);
+
+    // Handoff refuses with a helpful message pointing to Media.
+    const tl = timelineFromKeepRanges(project.id, media.id, [{ start: 0, end: 0.5 }]);
+    await expect(buildHandoff(ctx, ctx.repos.projects.get(project.id)!, tl, join(external, "Handoff")))
+      .rejects.toThrow(/Open Media to locate it/);
+
+    // Relink rejects missing path, directory, and mismatched media kind.
+    expect((await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: original })).status).toBe(400);
+    expect((await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: external })).status).toBe(400);
+    const kindRes = await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: wrongKind });
+    expect(kindRes.status).toBe(400);
+    expect((await kindRes.json() as { error: { code: string } }).error.code).toBe("kind_mismatch");
+
+    // Relink succeeds with the moved video file: clears missing, restores frame/file serving, updates allowlist.
+    const events: string[] = [];
+    ctx.bus.on("ws", event => { if (event.type === "media.updated") events.push(event.media.id); });
+    const relinkRes = await api("PUT", `/projects/${project.id}/media/${media.id}/relink`, { path: moved });
+    expect(relinkRes.status).toBe(200);
+    const { media: relinked } = await relinkRes.json() as { media: { id: string; path: string; storage?: string; missing?: boolean; status: string } };
+    expect(relinked).toMatchObject({ id: media.id, path: realpathSync(moved), storage: "linked", status: "ready" });
+    expect(relinked.missing).toBeUndefined();
+    expect(events).toContain(media.id);
+    expect(JSON.parse(readFileSync(ctx.paths.linkedMediaAllowlist, "utf8"))).toEqual([realpathSync(moved)]);
+
+    const afterList = await (await api("GET", `/projects/${project.id}/media`)).json() as { media: Array<{ id: string; missing?: boolean }> };
+    expect(afterList.media.find(m => m.id === media.id)?.missing).toBeUndefined();
+    expect((await api("GET", `/media/${media.id}/frame?t=0.2&w=160`)).status).toBe(200);
+    expect((await storageProjects(ctx)).find(p => p.id === project.id)?.missingSource).toBe(false);
+  } finally {
+    rmSync(external, { recursive: true, force: true });
+  }
 });
 
 it("records when a file was added on the row without storing addedAt in the asset JSON", () => {

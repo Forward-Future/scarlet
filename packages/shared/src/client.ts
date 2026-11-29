@@ -227,6 +227,10 @@ export class ScarletClient extends ClientTransport {
   removeMedia(projectId: string, mediaId: string) {
     return this.delete<Record<string, never>>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`);
   }
+  /** Relink a missing or moved media file to a new local path. */
+  relinkMedia(projectId: string, mediaId: string, path: string) {
+    return this.put<{ media: MediaAsset }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/relink`, { path });
+  }
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection) {
     return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/audio-track`, { audioTrack });

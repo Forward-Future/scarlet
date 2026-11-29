@@ -23,7 +23,7 @@ export async function wholeOriginalPicture(project: Project, picture: Timeline, 
       Math.abs(clip.sourceOut - duration) > 1e-6) return;
   const asset = project.media.find(m => m.id === clip.mediaId);
   if (!asset || asset.kind !== "video") return;
-  const file = path.resolve(opts.mediaRoot, asset.path);
+  const file = path.isAbsolute(asset.path) ? asset.path : path.join(opts.mediaRoot, asset.path);
   const probe = await probeMedia(file, opts).catch(() => { opts.signal?.throwIfAborted(); return undefined; });
   const fps = project.settings.fps, frames = Math.round(duration * fps);
   const span = { local0: 0, pos: 0, vis: duration, clipDur: duration };

@@ -2,7 +2,7 @@ import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion } from
 import { createHash, randomUUID } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { fileInDirectory, heardAudio, heardAudioKey, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
+import { heardAudio, heardAudioKey, mediaFilePath, resolveMediaFile, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
 import { isHandOff, type DialogueDetections, type ServerSettings } from "@scarlet/shared";
 import type { MediaAsset, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -135,7 +135,7 @@ export function dialogueDetector(ctx: Ctx) {
   function sourceFile(projectId: string, media: MediaAsset, to: number) {
     if (media.kind !== "audio" && !media.hasAudio) throw badRequest("no_audio", "Choose a source with dialogue.");
     if (!media.duration || to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
-    const file = fileInDirectory(ctx.paths.media(projectId), media.path);
+    const file = resolveMediaFile(ctx.paths.media(projectId), media);
     if (!file) throw notFound("source file");
     return file;
   }
@@ -143,7 +143,7 @@ export function dialogueDetector(ctx: Ctx) {
     stream: number | undefined, defaultLanguage: string | undefined): Promise<DialogueDetections | undefined> {
     const language = transcriptLanguage(ctx, projectId, media) || defaultLanguage;
     if (language !== "auto" && !readsEnglishSpeech(language)) return;
-    const imported = join(ctx.paths.media(projectId), media.path);
+    const imported = mediaFilePath(ctx.paths.media(projectId), media);
     for (const path of await emissionStorePaths(ctx, projectId, file, imported, pageAudio(media, stream))) {
       const words = await readAcousticWindow(path, from, to);
       if (words) return { acoustic: [], segments: words.length ? [{

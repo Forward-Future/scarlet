@@ -31,6 +31,18 @@ export function addImportedMedia(store: MockStore, projectId: string, body: { pa
   return media;
 }
 
+export function relinkMedia(store: MockStore, projectId: string, mediaId: string, path: string) {
+  const list = store.db.media[projectId] ?? [];
+  const current = list.find(m => m.id === mediaId);
+  if (!current) throw notFound("Media");
+  const { missing: _m, error: _e, ...rest } = current;
+  const updated: MediaAsset = { ...rest, path, storage: "linked", status: "ready" };
+  replaceMedia(store, projectId, updated);
+  store.log(projectId, "media.relinked", `${store.currentUser().name} located “${current.name}”`, { mediaId });
+  store.emit({ type: "media.updated", projectId, media: updated });
+  return { media: updated };
+}
+
 export function removeMedia(store: MockStore, projectId: string, mediaId: string) {
   const list = store.db.media[projectId] ?? [];
   const media = list.find(m => m.id === mediaId);

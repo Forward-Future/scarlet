@@ -760,3 +760,62 @@ it("offers Skip for now in an empty Media drawer so the editor can continue in a
     vi.unstubAllGlobals();
   }
 });
+
+it("shows linked status, flags missing linked media, relinks via native file picker, and explains non-destructive removal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const base = db.media[PRJ]!.find(m => m.kind === "video")!;
+  const presentLinked: MediaAsset = { ...base, id: "med_linked_ok", name: "Studio A.mp4", path: "/Volumes/Work/Studio A.mp4", storage: "linked" };
+  const missingLinked: MediaAsset = { ...base, id: "med_linked_missing", name: "B-Roll.mov", path: "/Volumes/External/B-Roll.mov", storage: "linked", missing: true };
+  const failedLinked: MediaAsset = { ...base, id: "med_linked_failed", name: "Corrupt.mov", path: "/Volumes/Work/Corrupt.mov", storage: "linked", status: "failed", error: "Invalid data" };
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: null, media: [presentLinked, missingLinked, failedLinked],
+    changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [],
+  } });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  const pick = vi.spyOn(desktop, "pickFile").mockResolvedValue("/Volumes/External/Moved/B-Roll.mov");
+  const relink = vi.spyOn(api, "relinkMedia").mockResolvedValue({
+    media: { ...missingLinked, path: "/Volumes/External/Moved/B-Roll.mov", missing: undefined },
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter><MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} /></MemoryRouter>));
+    const rows = [...container.querySelectorAll(".media-row")];
+    expect(rows).toHaveLength(3);
+
+    // 1. Present linked video shows a subtle Linked label with its full path in the tooltip.
+    expect(rows[0]!.textContent).toContain("Linked");
+    expect(rows[0]!.querySelector('[title="/Volumes/Work/Studio A.mp4"]')).not.toBeNull();
+
+    // 2. Missing linked video renders a dimmed glyph (no broken img), File missing warning, and Locate file… button.
+    expect(rows[1]!.querySelector("img")).toBeNull();
+    expect(rows[1]!.querySelector(".media-thumb-button")).toBeNull();
+    expect(rows[1]!.textContent).toContain("File missing");
+    const locateBtn = [...rows[1]!.querySelectorAll("button")].find(b => b.textContent?.trim() === "Locate file…")!;
+    expect(locateBtn).toBeTruthy();
+
+    await act(async () => locateBtn.click());
+    expect(pick).toHaveBeenCalledExactlyOnceWith("Locate B-Roll.mov");
+    expect(relink).toHaveBeenCalledExactlyOnceWith(PRJ, "med_linked_missing", "/Volumes/External/Moved/B-Roll.mov");
+    expect(useProjectStore.getState().current!.media.find(m => m.id === "med_linked_missing")?.missing).toBeUndefined();
+    expect(rows[1]!.textContent).not.toContain("File missing");
+    expect(rows[1]!.textContent).toContain("Linked");
+
+    // 3. Removing a failed linked file confirms that the original file on disk will not be deleted.
+    const removeBtn = rows[2]!.querySelector<HTMLButtonElement>('button[aria-label="Remove Corrupt.mov"]')!;
+    await act(async () => removeBtn.click());
+    expect(container.textContent).toContain("Your original file on disk will not be deleted.");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

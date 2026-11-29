@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { rename, rm, stat, statfs, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
-import { fileInDirectory, heardAudio, heardAudioKey } from "@scarlet/render";
+import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, join } from "node:path";
+import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type User } from "@scarlet/shared";
 import { hasInitialTimeline, newId, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
@@ -17,11 +17,12 @@ import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { editorFirst } from "./editorFirst.js";
 import { downloadImport } from "./importUrl.js";
+import { syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStorePaths } from "./recordingAudio.js";
 import { savedSpeakerTurns } from "./recordingSpeakers.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
-import { cloneOrSteadyCopy } from "./steadyCopy.js";
+import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
 import { cancelTask } from "./tasks.js";
 import { recoverImportTranscriptions, startImportTranscription } from "./transcription.js";
 import { everyWaveform } from "./waveforms.js";
@@ -178,7 +179,7 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void },
+  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
   const clientSignal = source.type === "url" ? source.signal : undefined;
@@ -192,6 +193,8 @@ export async function ingestMedia(
   const mediaDir = ctx.paths.media(project.id);
   let hash = source.type === "upload" ? source.hash : undefined;
   let onBytesRead: ((bytes: number) => void) | undefined;
+  let linked = false;
+  let linkedPath: string | undefined;
 
   if (source.type === "url") {
     const url = normalizeImportUrl(source.url);
@@ -242,9 +245,27 @@ export async function ingestMedia(
     if (!info?.isFile()) throw badRequest("path_not_found", `no file at ${source.path}`);
     if (!opts.name) name = basename(source.path);
     const destination = join(mediaDir, mediaId + safeExt(name));
-    // The project owns an independent file: a clone where the disk allows it, a throttled copy otherwise.
-    await cloneOrSteadyCopy(source.path, destination, signal,
-      { log: line => ctx.log(`[ingest] file import media=${logId(mediaId)} project=${logId(project.id)}: ${line}`) });
+    const storageMode = ctx.settings().mediaStorage;
+    const sizeLabel = `${(info.size / 1024 / 1024).toFixed(info.size < GiB ? 0 : 1)} MB`;
+    const tag = `media=${logId(mediaId)} project=${logId(project.id)}`;
+    if (storageMode === "link") {
+      linked = true;
+      linkedPath = await realpath(source.path);
+      ctx.log(`[ingest] file import ${tag}: ${sizeLabel} linked in place`);
+    } else if (storageMode === "auto") {
+      const started = Date.now();
+      if (await (opts.tryClone ?? tryCloneFile)(source.path, destination, signal)) {
+        ctx.log(`[ingest] file import ${tag}: ${sizeLabel} cloned in ${humanDuration(Date.now() - started)}`);
+      } else {
+        linked = true;
+        linkedPath = await realpath(source.path);
+        ctx.log(`[ingest] file import ${tag}: ${sizeLabel} linked in place (the disk can't clone it)`);
+      }
+    } else {
+      // Explicit copy mode: a clone where the disk allows it, a throttled copy otherwise.
+      await cloneOrSteadyCopy(source.path, destination, signal,
+        { log: line => ctx.log(`[ingest] file import ${tag}: ${line}`) });
+    }
     const { importId } = source;
     if (importId && info.size > 0) {
       let lastReport = -Infinity;
@@ -260,7 +281,7 @@ export async function ingestMedia(
 
   const ext = safeExt(name);
   const relPath = `${mediaId}${ext}`;
-  const dest = join(mediaDir, relPath);
+  const dest = linked && linkedPath ? linkedPath : join(mediaDir, relPath);
   if (source.type === "upload") await rename(source.path, dest);
 
   let asset: MediaAsset;
@@ -268,8 +289,7 @@ export async function ingestMedia(
     signal.throwIfAborted();
     const probe = await ctx.render.probeMedia(dest, signal);
     const kind = opts.kind ?? probe.kind;
-    // Native playable media is already in project-owned storage. Its identifier
-    // isolates it from other assets until the background fingerprint is known.
+    // Native playable media starts quickly; its identifier isolates it from other assets until the background fingerprint is known.
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
     if (!hash && !deferHash) hash = await ctx.render.hashFile(dest, onBytesRead, signal);
     signal.throwIfAborted();
@@ -278,7 +298,8 @@ export async function ingestMedia(
       importId: source.type === "upload" ? undefined : source.importId,
       kind,
       name,
-      path: relPath,
+      path: linked ? dest : relPath,
+      ...(linked && { storage: "linked" as const }),
       hash,
       preparation: deferHash ? { stage: "fingerprint", fraction: 0 } : undefined,
       previewClock: probe.previewClock,
@@ -301,17 +322,18 @@ export async function ingestMedia(
       }),
     };
   } catch (e) {
-    await rm(dest, { force: true });
+    // Never delete a linked original file on disk.
+    if (!linked) await rm(dest, { force: true });
     ctx.shutdown.throwIfAborted();
     if (clientSignal?.aborted) throw cancelled();
     // An import stopped, by its project going to the trash, says so rather than blaming the file.
     signal.throwIfAborted();
-    // FFprobe names the copy in the project's library, and itself, by full path. The log keeps them; the editor
-    // reads the file's own name.
+    // FFprobe names the file and itself by full path. The log keeps them; the editor reads the file's own name.
     const reason = errorMessage(e);
     ctx.log(`[ingest] probe_failed media=${logId(mediaId)} project=${logId(project.id)}: ${reason}`);
     const bin = (e as { bin?: unknown }).bin;
     let shown = reason.replaceAll(dest, name).replaceAll(mediaDir, "");
+    if (source.type === "path" && source.path !== dest) shown = shown.replaceAll(source.path, name);
     if (typeof bin === "string" && bin) shown = shown.replaceAll(bin, basename(bin));
     throw badRequest("probe_failed", `ffprobe could not read the file: ${shown}`);
   }
@@ -338,19 +360,120 @@ export async function ingestMedia(
       return media;
     }, "immediate")();
   } catch (error) {
-    await rm(dest, { force: true });
+    if (!linked) await rm(dest, { force: true });
     throw error;
   }
   if (stored.id !== asset.id) {
     // A second engine finished the same import during this copy.
-    await rm(dest, { force: true });
+    if (!linked) await rm(dest, { force: true });
     return stored;
   }
+  if (linked) syncLinkedMediaAllowlist(ctx);
   ctx.bus.publish({ type: "media.updated", projectId: project.id, media: stored });
   void ctx.track(backgroundIngest(ctx, project.id, asset).catch(error => {
     // It keeps this engine's claim, so it is picked up again when Scarlet next starts.
     if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${asset.id} stopped part-way and stays unfinished until Scarlet restarts: ${errorMessage(error)}`);
   }), project.id);
+  return stored;
+}
+
+const RELINK_INLINE_HASH_BYTES = 64 * 1024 * 1024;
+const kindLabel = (kind: MediaKind) => kind === "audio" ? "audio" : kind === "image" ? "an image" : kind === "graphic" ? "a graphic" : "a video";
+
+/**
+ * Point an existing project media item at a local file on disk (leaving that file in place as linked storage).
+ * Verifies the file exists, is readable by ffprobe, and matches the asset's kind before saving.
+ */
+export async function relinkMedia(
+  ctx: Ctx,
+  projectId: string,
+  mediaId: string,
+  newPath: string,
+  by: User,
+): Promise<MediaWithStatus> {
+  const signal = ctx.projectSignal(projectId);
+  signal.throwIfAborted();
+  const project = ctx.repos.projects.header(projectId);
+  if (!project) throw notFound(`project ${projectId}`);
+  const existing = ctx.repos.projects.getMedia(mediaId);
+  if (!existing || existing.projectId !== projectId) throw notFound(`media ${mediaId}`);
+  if (!newPath || !isAbsolute(newPath)) throw badRequest("invalid_path", "Choose a file on this computer.");
+  const info = await stat(newPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  });
+  if (info?.isDirectory()) throw badRequest("path_is_directory", `${basename(newPath)} is a folder`);
+  if (!info?.isFile()) throw badRequest("path_not_found", `No file at ${newPath}`);
+  const resolved = await realpath(newPath);
+  const pickedName = basename(newPath);
+  let probe: Awaited<ReturnType<Ctx["render"]["probeMedia"]>>;
+  try {
+    probe = await ctx.render.probeMedia(resolved, signal);
+  } catch (e) {
+    ctx.shutdown.throwIfAborted();
+    signal.throwIfAborted();
+    const reason = errorMessage(e);
+    ctx.log(`[ingest] relink probe_failed media=${logId(mediaId)} project=${logId(projectId)}: ${reason}`);
+    const bin = (e as { bin?: unknown }).bin;
+    let shown = reason.replaceAll(resolved, pickedName);
+    if (newPath !== resolved) shown = shown.replaceAll(newPath, pickedName);
+    if (typeof bin === "string" && bin) shown = shown.replaceAll(bin, basename(bin));
+    throw badRequest("probe_failed", `ffprobe could not read the file: ${shown}`);
+  }
+  if (probe.kind !== existing.kind) {
+    throw badRequest("kind_mismatch", `${pickedName} is ${kindLabel(probe.kind)}, not ${kindLabel(existing.kind)}.`);
+  }
+  const deferHash = (probe.kind === "video" || probe.kind === "audio") && probe.duration > 0 && info.size > RELINK_INLINE_HASH_BYTES;
+  let hash: string | undefined;
+  let fingerprintStamp: MediaAsset["fingerprintStamp"];
+  if (!deferHash) {
+    const before = await stat(resolved);
+    hash = await ctx.render.hashFile(resolved, undefined, signal);
+    const latest = await stat(resolved);
+    if (!sameStamp(latest, { size: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs })) {
+      throw conflict("source_changed", "That file changed while Scarlet was reading it. Try locating it again.");
+    }
+    fingerprintStamp = { size: latest.size, mtimeMs: latest.mtimeMs, ctimeMs: latest.ctimeMs };
+  }
+  let updatedAsset!: MediaAsset;
+  const stored = ctx.db.transaction(() => {
+    const current = ctx.repos.projects.getMedia(mediaId);
+    if (!current || current.projectId !== projectId) throw notFound(`media ${mediaId}`);
+    const { projectId: _p, status: _s, error: _e, addedAt: _a, missing: _m, ...rest } = current;
+    const streamCount = probe.audioStreams?.length ?? 1;
+    const audioTrack = typeof current.audioTrack === "number" && current.audioTrack >= streamCount ? undefined : current.audioTrack;
+    updatedAsset = {
+      ...rest,
+      path: resolved,
+      storage: "linked",
+      hash,
+      fingerprintStamp,
+      preparation: deferHash ? { stage: "fingerprint", fraction: 0 } : undefined,
+      previewClock: probe.previewClock,
+      originalPlaybackType: probe.originalPlaybackType,
+      previewMode: probe.kind === "video" && probe.duration > 0 ? (current.previewMode ?? "on-demand") : undefined,
+      duration: probe.duration,
+      fps: probe.fps,
+      width: probe.width,
+      height: probe.height,
+      hasAudio: probe.hasAudio,
+      audioStreams: probe.audioStreams,
+      hasAlpha: probe.hasAlpha,
+      color: probe.color,
+      audioTrack,
+    };
+    const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");
+    ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+    logActivity(ctx, { projectId, actor: actorFor(by), type: "media.relinked", summary: `${by.name} located ${quote(current.name)}`, data: { mediaId } });
+    return saved;
+  }, "immediate")();
+  syncLinkedMediaAllowlist(ctx);
+  if (deferHash) {
+    void ctx.track(backgroundIngest(ctx, projectId, updatedAsset).catch(error => {
+      if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${updatedAsset.id} stopped part-way after relink: ${errorMessage(error)}`);
+    }), projectId);
+  }
+  ctx.log(`[media] ${mediaId} relinked in ${projectId}`);
   return stored;
 }
 
@@ -361,12 +484,14 @@ function backgroundIngest(ctx: Ctx, projectId: string, asset: MediaAsset) {
 
 async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset) {
   const signal = ctx.mediaSignal(projectId);
-  const src = join(ctx.paths.media(projectId), asset.path);
+  const src = mediaFilePath(ctx.paths.media(projectId), asset);
   const proxy = join(ctx.paths.proxies(projectId), `${asset.id}.mp4`);
   let preparation = asset.preparation;
   const publish = ctx.db.transaction((status: MediaWithStatus["status"], preparation?: MediaAsset["preparation"], error?: string) => {
     // A manual transcription can finish while the proxy is being built, and the recording's voice roles, audio track or graphic page can be saved.
     const current = ctx.repos.projects.getMedia(asset.id);
+    // If the file was relinked to a different path while this job ran, leave the newer record intact.
+    if (current && (current.path !== asset.path || current.storage !== asset.storage)) return current;
     const media = ctx.repos.projects.putMedia(projectId, { ...asset, transcriptId: current?.transcriptId,
       lastTranscription: current?.lastTranscription, voiceRoles: current?.voiceRoles,
       graphic: current?.graphic ?? asset.graphic,
@@ -480,7 +605,8 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     ctx.db.transaction(() => cancelTask(ctx, task), "immediate")();
     await ctx.transcriptions.get(task.id)?.done.catch(() => null);
   }
-  const original = fileInDirectory(ctx.paths.media(projectId), media.path);
+  const libraryOriginal = isLinkedMedia(media) ? undefined : fileInDirectory(ctx.paths.media(projectId), media.path);
+  const sourceFile = resolveMediaFile(ctx.paths.media(projectId), media);
   // Its previews, aligner emissions and speaker turns are named for the file as it is on disk, so they are found
   // before the file goes. This includes stores kept under an older spelling of the source path, and those of every
   // audio track it was heard on.
@@ -489,7 +615,7 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     .map(heard => [JSON.stringify(heardAudioKey(heardAudio(heard))), heard] as const)).values()];
   const named = (await Promise.all([everyWaveform(ctx, projectId, id), ...tracks.flatMap(heard => [
     sourcePreviews.filesOf(ctx, heard), savedSpeakerTurns(ctx, projectId, heard),
-    original && emissionStorePaths(ctx, projectId, original, join(ctx.paths.media(projectId), media.path), heardAudio(heard)).catch(() => [])])])).flat();
+    sourceFile && emissionStorePaths(ctx, projectId, sourceFile, mediaFilePath(ctx.paths.media(projectId), media), heardAudio(heard)).catch(() => [])])])).flat();
   ctx.db.transaction(() => {
     removable();
     ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(id);
@@ -497,8 +623,9 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     ctx.bus.publish({ type: "media.removed", projectId, mediaId: id });
     logActivity(ctx, { projectId, actor: actorFor(by), type: "media.removed", summary: `${by.name} removed ${quote(media.name)}, which couldn't be read`, data: { mediaId: id } });
   }, "immediate")();
+  if (isLinkedMedia(media)) syncLinkedMediaAllowlist(ctx);
   ctx.log(`[media] ${id} removed from ${projectId}: "${media.name.slice(0, 80)}"`);
-  // The file is out of the project either way. An original that can't be deleted now goes with the next sweep of leftovers.
-  await Promise.all([original, ...new Set(named)]
+  // The file is out of the project either way. A linked original on disk is never deleted; a library copy that can't be deleted now goes with the next sweep of leftovers.
+  await Promise.all([libraryOriginal, ...new Set(named)]
     .map(path => path && rm(path, { recursive: true, force: true }).catch(error => ctx.log(`[media] ${id} left ${path} behind: ${errorMessage(error)}`))));
 }
