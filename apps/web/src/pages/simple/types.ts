@@ -52,6 +52,8 @@ interface PassCall {
   summary: string;
   /** Full reason from the cut assessment, shown as a quiet hover note when distinct from `summary`. */
   reason?: string;
+  /** Timestamp range of the staged cut/keep stretch, for the hover summary. */
+  range?: TimeRange;
   /** Duration of the staged cut/keep stretch in seconds, for the hover summary. */
   length?: number;
   state: CallState;

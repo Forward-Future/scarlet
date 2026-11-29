@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
-import { callRowTooltip, changeForEdit, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
+import { callRowTooltip, changeForEdit, cutRemovedRange, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
 
 const media = [
   { id: "med_main", name: "Interview.mov" },
@@ -73,6 +73,9 @@ describe("cutRemovedSeconds", () => {
       ],
     };
     expect(cutRemovedSeconds(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))).toBeCloseTo(1.5);
+    // Multiple disjoint joins near one edit report total duration without fabricating a bogus single range.
+    expect(cutRemovedRange(edit({ kind: "cut" }), change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>))).toBeUndefined();
+    expect(editRowTooltip(edit({ label: "Tightened", kind: "cut" }), { change: change({ ops: [{ op: "rippleDelete", start: 90, end: 95 }], leftOut } as unknown as Partial<Change>) }).meta).toBe("Cut · 1.5 s");
     expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 80, end: 80 } }), change({ leftOut } as unknown as Partial<Change>))).toBeUndefined();
   });
 
@@ -141,9 +144,9 @@ describe("editRowTooltip", () => {
   it("prefers what the review says over the bare check while it waits, and drops checks and general reasons when revised or done", () => {
     const row = edit({ label: "Tightened", kind: "cut", check: "Listen at the join", reviewSays: "The breath might clip", reason: "Long breath", beforeCut: { version: "v1", removed: { start: 10, end: 11 } } });
     expect(editRowTooltip(row).detail).toBe("The breath might clip");
-    expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut · 1.0 s · Done" });
-    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut · 1.0 s" });
-    expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut · 1.0 s");
+    expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut · 0:10 – 0:11 · 1.0 s · Done" });
+    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut · 0:10 – 0:11 · 1.0 s" });
+    expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut · 0:10 – 0:11 · 1.0 s");
     // A reason is the title when there's a summary, and never repeated underneath.
     expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
     // A reason of only spaces still makes the summary the title, and says nothing underneath.
