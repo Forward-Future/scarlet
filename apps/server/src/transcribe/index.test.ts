@@ -126,6 +126,81 @@ describe("choosing a transcription provider", () => {
     expect(runs.at(-1)!.binary).toBe("C:/app/whisper-gpu/whisper-cli.exe");
   });
 
+  it("reads a dictation with the smaller model where the bundled whisper runs on the CPU, without making anyone wait on its download", async () => {
+    const runs = whisper();
+    const spoken = join(dir, "spoken.wav");
+    await writeFile(spoken, Buffer.alloc(4000));
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_from, to) => { await writeFile(to, Buffer.alloc(4000)); });
+    /** The two models, each here or not, and which were fetched. */
+    function models(ctx: Ctx, here: { small: boolean; large: boolean }) {
+      const fetched: string[] = [];
+      const model = (name: "small" | "large") => ({
+        status: async () => ({ state: here[name] ? "ready" : "missing" }),
+        get: vi.fn(async () => { fetched.push(name); here[name] = true; return `${name}.bin`; }),
+      });
+      Object.assign(ctx, { whisperModel: model("large"), dictationModel: model("small") });
+      return fetched;
+    }
+    const dictate = (ctx: Ctx, dictation = true) => getTranscriptionProvider(ctx)!.transcribe({ path: spoken, tmpDir: dir, dictation });
+
+    onMachine("win32", "x64");
+    const pc = engine({ provider: "whispercpp" }, { whisperCli: "C:/app/whisper-cli.exe" });
+    const here = { small: false, large: true };
+    const fetched = models(pc.ctx, here);
+    // The footage's model is here and the smaller one isn't: this dictation is read as before, and the smaller one is fetched for the next.
+    await dictate(pc.ctx);
+    expect(runs.at(-1)).toMatchObject({ binary: "C:/app/whisper-cli.exe", model: "large.bin" });
+    expect(fetched).toEqual(["small", "large"]);
+    await dictate(pc.ctx);
+    expect(runs.at(-1)!.model).toBe("small.bin");
+    // Footage keeps its model.
+    await dictate(pc.ctx, false);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+
+    // Neither is here: the dictation waits for the smaller one alone.
+    const fresh = engine({ provider: "whispercpp" }, { whisperCli: "C:/app/whisper-cli.exe" });
+    const first = models(fresh.ctx, { small: false, large: false });
+    await dictate(fresh.ctx);
+    expect(runs.at(-1)!.model).toBe("small.bin");
+    expect(first).toEqual(["small"]);
+
+    // The smaller one can't be fetched: the larger reads the dictation, and the log says why.
+    const offline = engine({ provider: "whispercpp" }, { whisperCli: "C:/app/whisper-cli.exe" });
+    models(offline.ctx, { small: false, large: false });
+    (offline.ctx.dictationModel.get as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("fetch failed"));
+    await dictate(offline.ctx);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+    expect(offline.ctx.log).toHaveBeenCalledWith(expect.stringContaining("fetch failed"));
+
+    // A background fetch for next time logs failures and aborts if transcription settings change.
+    const bgFail = engine({ provider: "whispercpp" }, { whisperCli: "C:/app/whisper-cli.exe" });
+    models(bgFail.ctx, { small: false, large: true });
+    let bgSignal: AbortSignal | undefined;
+    (bgFail.ctx.dictationModel.get as ReturnType<typeof vi.fn>).mockImplementation(async (signal: AbortSignal) => {
+      bgSignal = signal;
+      throw new Error("background offline");
+    });
+    await dictate(bgFail.ctx);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+    expect(bgFail.ctx.log).toHaveBeenCalledWith(expect.stringContaining("background offline"));
+    expect(bgSignal?.aborted).toBe(false);
+    bgFail.policy.abort(new Error("changed"));
+    expect(bgSignal?.aborted).toBe(true);
+
+    // A model the editor chose reads everything, and so does the bundled one where it runs on the GPU.
+    const chosen = engine({ provider: "whispercpp", whisperModelPath: "/opt/large.bin" }, { whisperCli: "C:/app/whisper-cli.exe" });
+    const own = models(chosen.ctx, { small: true, large: true });
+    await dictate(chosen.ctx);
+    expect(runs.at(-1)!.model).toBe("/opt/large.bin");
+    expect(own).toEqual([]);
+    onMachine("darwin", "arm64");
+    const mac = engine({ provider: "whispercpp" }, { whisperCli: "/app/whisper-cli" });
+    const onMac = models(mac.ctx, { small: true, large: true });
+    await dictate(mac.ctx);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+    expect(onMac).toEqual(["large"]);
+  });
+
   it("stops with the reason when transcription is turned off or the engine shuts down, before and during a run", async () => {
     const runs = whisper();
     const off = engine({ provider: "whispercpp" }, { whisperCli: "/app/whisper-cli" });

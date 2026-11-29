@@ -19,7 +19,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { createTelemetry, type Telemetry } from "./telemetry/analytics.js";
 import { telemetryConfig } from "./telemetry/config.js";
-import { bundledWhisperCli, bundledWhisperGpu, devWhisperCli, LocalWhisperModel } from "./transcribe/localModel.js";
+import { bundledWhisperCli, bundledWhisperGpu, devWhisperCli, dictationWhisperModel, LocalWhisperModel } from "./transcribe/localModel.js";
 import { hasCrisperWhisper } from "./transcribe/localRuntime.js";
 import { ModelPrices } from "./repo/modelPrices.js";
 
@@ -206,6 +206,8 @@ export interface Ctx {
   /** The bundled GPU build, tried before `whisperCli` when the bundled runtime is in use. */
   whisperGpu?: string;
   whisperModel: LocalWhisperModel;
+  /** The smaller model that reads the editor's own words where Whisper runs on the CPU (`dictationWhisperModel`). */
+  dictationModel: LocalWhisperModel;
   speakers: RecordingSpeakers;
   spotChecks: AnalysisCache<Array<number | null> | null>;
   /** A review selection's saved draft, and the crossfade Scarlet put on its joins. */
@@ -309,6 +311,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     spotChecks: new AnalysisCache(owners => (owners?.length ?? 0) * 8, 1024 * 1024, 1),
     reviewDrafts: new Map(),
     whisperModel: new LocalWhisperModel(join(paths.root, "models")),
+    dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel),
     projectWorkPending(projectId) {
       return projectWork.has(projectId);
     },

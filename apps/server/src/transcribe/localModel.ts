@@ -28,6 +28,25 @@ export const bundledWhisperModel: PinnedModel & { displayName: string } = {
 };
 
 /**
+ * Whisper small, quantized to 5 bits: what reads the words the editor says to Scarlet where Whisper runs on the CPU.
+ * A dictation is a few seconds the editor waits on, and Whisper reads any clip as a full 30 seconds, so there the
+ * large model's encoder is nearly all of the wait. On 2026-11-29, on nine clips of 1 to 25 s read on the CPU alone
+ * (4 threads, an M5 Max), large-v3-turbo took 5.5 to 6.8 s and this model 1.3 to 2.0 s, with the same words but for
+ * a comma or a capital in most; base took 0.5 to 0.8 s and misheard two ("Did that in 20 minutes?"). Footage is
+ * never read with it: what it tidies away is what a dialogue pass cuts.
+ *
+ * Two cheaper ways to the same speed were tried on the large model and left out. A shorter audio context (`-ac`)
+ * dropped capitals and punctuation, repeated words and once looped on one word for 11 s. Naming the language to
+ * skip Whisper's guess halved the wait, but English said under a remembered "es" came back translated to Spanish.
+ */
+export const dictationWhisperModel: PinnedModel = {
+  name: "ggml-small-q5_1.bin",
+  url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+  size: 190085487,
+  sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+};
+
+/**
  * The whisper.cpp revision the bundled `whisper-cli` is built from (apps/desktop/scripts/build-whisper.mjs). Readings
  * saved by the bundled runtime are keyed on it: every update installs the executable again, with new file times and a
  * new signature, and a key on the file's stat or bytes threw away every saved scan page on each update (2026-11-20).
