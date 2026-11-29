@@ -27,6 +27,14 @@ it("makes a small MP4 of a window for a model to watch: 360 high, five frames a 
     const slow = await probeMedia(clip);
     expect(slow.hasAudio).toBe(false);
     expect(slow.duration).toBeCloseTo(8, 0);
+    // The picture drawn from a smaller copy whose clock starts later, the sound from the file itself.
+    const small = join(dir, "copy.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-ss", "1", "-i", source, "-an", "-vf", "scale=-2:360", "-c:v", "libx264", "-pix_fmt", "yuv420p", small]);
+    const fromCopy = await watchClip(source, { start: 2, end: 5 }, { origin: 2, clock: "source", picture: { file: small, start: 1 }, tempDir: dir });
+    await writeFile(clip, fromCopy.mp4);
+    const copied = await probeMedia(clip);
+    expect(copied).toMatchObject({ width: 640, height: 360, hasAudio: true });
+    expect(copied.duration).toBeCloseTo(3, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

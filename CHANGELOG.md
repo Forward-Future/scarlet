@@ -96,6 +96,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Skills are called “Skills” everywhere, and messages no longer mention an “engine”.
 - On Windows, opening and closing edits while Scarlet works no longer leaves the video waiting a minute or more on “Loading clip…”.
 - On Windows, a quick drag along the timeline could leave the player on “Loading clip…” for good. It now picks the video up again by itself, where you were.
+- Scarlet can now watch video, picture and sound together, instead of only looking at still frames: a moment, a demo or the whole edit, up to half an hour at a time. Gemini 4 Neon, Carbon and Argon watch it themselves, and watch for Claude, Codex and other models that can’t.
+- A model’s row in the model selector now ends with a small icon when it watches video or hears sound, and pointing at it says what the model can take in.
 - A picture added to the message box now shows a little preview of itself beside its name.
 - With the Video editor (J/K/L) keys, [ and ] now step through a group of edits while its card is open instead of changing the playback speed.
 - Removing a style guide's uploaded sound or transition, or deleting a task model, now asks first.

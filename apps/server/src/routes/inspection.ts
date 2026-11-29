@@ -333,10 +333,10 @@ export function inspectionRoutes(ctx: Ctx) {
     const waitMs = Math.max(0, Math.min(120, optionalNumberParam(c.req.query("wait"), "wait") ?? 20)) * 1000;
     const tempDir = ctx.paths.tmp;
     const answer = async (key: string, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<{ mp4: Buffer; labelled: boolean }>) => {
-      const clip = await watchClips.get(`${project.id}:${key}:${body.from}:${body.to}:${slow}`, () => ctx.track(pictureLane(ctx).run(make, { signal }), project.id), waitMs);
-      if (!clip) return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
-      if (clip.mp4.length > WATCH_CLIP_MOST_BYTES) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
-      return c.json({ state: "ready", mp4: clip.mp4.toString("base64"), ...shown, from: body.from, to: body.to, labelled: clip.labelled, slow } satisfies WatchClipResult);
+      const made = await watchClips.get(`${project.id}:${key}:${body.from}:${body.to}:${slow}`, () => ctx.track(pictureLane(ctx).run(make, { signal }), project.id), waitMs);
+      if (!made) return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
+      if (made.mp4.length > WATCH_CLIP_MOST_BYTES) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
+      return c.json({ state: "ready", mp4: made.mp4.toString("base64"), ...shown, from: body.from, to: body.to, labelled: made.labelled, slow } satisfies WatchClipResult);
     };
     await mkdir(tempDir, { recursive: true });
     if (body.mediaId) {
@@ -346,8 +346,19 @@ export function inspectionRoutes(ctx: Ctx) {
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
-      return answer(`source:${media.id}`, { clock: "source", id: media.id, sound }, () => watchClip(file, range,
-        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, tempDir, signal }));
+      const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
+        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, picture, tempDir, signal });
+      return answer(`source:${media.id}`, { clock: "source", id: media.id, sound }, async () => {
+        // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
+        // An HDR recording is read from its original, which the clip tone-maps.
+        const copy = media.color?.hdr ? undefined : await previewCopyByTime(ctx.paths.media(project.id), media, Math.min(360, media.height ?? 0), signal).catch(() => undefined);
+        if (!copy) return clipOf();
+        return clipOf(copy).catch((err: Error) => {
+          signal.throwIfAborted();
+          ctx.log(`[watch] Making the clip of ${logId(media.id)} from its original: ${clip(err.message)}`);
+          return clipOf();
+        });
+      });
     }
     const timeline = resolveTimeline(ctx, project, body.version);
     if (body.to > timelineDuration(timeline) + 0.000001) throw badRequest("outside_timeline", "Window exceeds timeline duration.");
