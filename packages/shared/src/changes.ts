@@ -160,9 +160,14 @@ export const ReviseRequest = ModelTuning.extend({
 });
 export type ReviseRequest = z.infer<typeof ReviseRequest>;
 
-/** A doubt about an applied edit, with the playback passage to inspect when it is known. */
+/**
+ * A doubt about an applied edit, with the playback passage to inspect when it is known. `withdraw` takes back the
+ * doubts the same run raised about that edit, once a later save of its own settled them: a pass flagged four joins,
+ * then fixed each of them and finished, and all four stayed in Needs review with their old doubts (2026-11-28).
+ */
 export const FlagEditRequest = z.object({
-  check: z.string().trim().min(1).max(120),
+  check: z.string().trim().min(1).max(120).optional(),
+  withdraw: z.literal(true).optional(),
   range: TimeRange.optional(),
   version: Id.optional(),
   changeId: Id.optional(),
@@ -170,7 +175,8 @@ export const FlagEditRequest = z.object({
   taskId: Id.optional(),
 }).refine(b => (b.changeId !== undefined) === (b.spot !== undefined), "changeId and spot go together")
   .refine(b => b.changeId !== undefined || b.range !== undefined, "Give range or changeId with spot")
-  .refine(b => b.version === undefined || b.range !== undefined, "Give range with version");
+  .refine(b => b.version === undefined || b.range !== undefined, "Give range with version")
+  .refine(b => b.withdraw ? b.changeId !== undefined : b.check !== undefined, "Give check, or withdraw with changeId and spot");
 export type FlagEditRequest = z.infer<typeof FlagEditRequest>;
 
 /**

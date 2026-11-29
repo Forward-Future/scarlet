@@ -4707,6 +4707,49 @@ function dialoguePassInParts(length = 20) {
   };
 }
 
+it("tells the closing check which staged cuts have no recommendation and which of its doubts still hold, and lets it take one back", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, assess } = dialoguePassInParts();
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "running", startedAt: new Date().toISOString() });
+  await micSpeech();
+  const check = async () => {
+    const version = ctx.repos.projects.header(project.id)!.head!;
+    const response = await api("POST", projectsPath() + `/tasks/${task.id}/repeat-audit`, { version });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  // Two staged cuts, one of them recommended: the other would reach the editor as a call when the run ends.
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7)]);
+  expect((await assess(review, [{ index: 0, start: 2, end: 3, verdict: "cut", reason: "A clean retake, checked by ear." }])).status).toBe(200);
+  expect((await check()).unrecommended).toEqual([expect.objectContaining({ changeId: review.id, index: 1 })]);
+  expect((await assess(review, [{ index: 1, start: 6, end: 7, verdict: "keep", reason: "Both takes land." }])).status).toBe(200);
+  expect((await check()).unrecommended).toBeUndefined();
+  // A doubt the pass raised about a cut in the video holds until the editor keeps it, or the pass takes it back.
+  const cut = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Cut the pause",
+    ops: [{ op: "rippleDelete", start: 15, end: 16 }] }).change;
+  expect((await api("POST", `/projects/${project.id}/edit-flags`, { check: "Listen to the join", changeId: cut.id, spot: 0, taskId: task.id })).status).toBe(201);
+  expect((await check()).openFlags).toEqual([{ changeId: cut.id, spot: 0, check: "Listen to the join" }]);
+  const withdrawn = await api("POST", `/projects/${project.id}/edit-flags`, { withdraw: true, changeId: cut.id, spot: 0, taskId: task.id });
+  expect([withdrawn.status, await withdrawn.json()]).toEqual([201, { withdrawn: 1, changeId: cut.id, spot: 0 }]);
+  expect(ctx.repos.changes.get(cut.id)!.flags).toEqual([]);
+  expect((await check()).openFlags).toBeUndefined();
+  // Nothing left to take back is said so, not taken as done.
+  const again = await api("POST", `/projects/${project.id}/edit-flags`, { withdraw: true, changeId: cut.id, spot: 0, taskId: task.id });
+  expect([again.status, (await again.json()).error.code]).toEqual([400, "no_flag"]);
+});
+
+it("takes back only the run's own doubt about an edit, never another request's", async () => {
+  const { ctx } = workspace;
+  const { task, base } = dialoguePassInParts();
+  const cut = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, fromVersion: base, description: "Cut the pause",
+    ops: [{ op: "rippleDelete", start: 15, end: 16 }] }).change;
+  const other = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Check the joins", createdBy: { type: "human", name: "Editor" } });
+  expect((await api("POST", `/projects/${project.id}/edit-flags`, { check: "Listen to the join", changeId: cut.id, spot: 0, taskId: other.id })).status).toBe(201);
+  const refused = await api("POST", `/projects/${project.id}/edit-flags`, { withdraw: true, changeId: cut.id, spot: 0, taskId: task.id });
+  expect([refused.status, (await refused.json()).error.code]).toEqual([400, "no_flag"]);
+  expect(ctx.repos.changes.get(cut.id)!.flags).toEqual([expect.objectContaining({ check: "Listen to the join", taskId: other.id })]);
+});
+
 it("puts the cuts Scarlet settled into the video with the pass's next save and as it finishes, while its calls wait", async () => {
   const { ctx } = workspace;
   const { task, base, staged, submit, listed, assess } = dialoguePassInParts();

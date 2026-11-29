@@ -318,17 +318,23 @@ ${OPS_DOC}`,
 
   tool(
     "edit_flag",
-    "Flag an edit already in the video, this request's or an earlier one's, for a doubt the editor must settle by looking or listening. The request lists that edit as needing them and shows check on its card until they keep, revise or undo it. Give range for the exact passage they should inspect, even when you identify the edit explicitly with changeId and spot: the few seconds the doubt is about, not the whole edit. The card shows that passage's times on the video as it is then and plays it, so leave times out of check. With range alone on the current version, the applied edit matching that range is flagged and alsoThere names any others; to flag a short passage inside a much longer edit, pass changeId and spot explicitly. For an edit you are saving now, give check in timeline_propose's timelineEdits instead. A problem no edit made has nothing to flag: say so in your reply.",
+    "Flag an edit already in the video, this request's or an earlier one's, for a doubt the editor must settle by looking or listening. The request lists that edit as needing them and shows check on its card until they keep, revise or undo it. Give range for the exact passage they should inspect, even when you identify the edit explicitly with changeId and spot: the few seconds the doubt is about, not the whole edit. The card shows that passage's times on the video as it is then and plays it, so leave times out of check. With range alone on the current version, the applied edit matching that range is flagged and alsoThere names any others; to flag a short passage inside a much longer edit, pass changeId and spot explicitly. For an edit you are saving now, give check in timeline_propose's timelineEdits instead. A problem no edit made has nothing to flag: say so in your reply. Set withdraw with changeId and spot, and no check, to take back the doubts this run raised about that edit once a later save of yours settled them.",
     {
-      check: z.string().trim().min(1).max(120).describe("A few words naming the doubt the editor must settle, as the edit's card shows it, without times"),
+      check: z.string().trim().min(1).max(120).optional().describe("A few words naming the doubt the editor must settle, as the edit's card shows it, without times. Required unless withdraw is set"),
+      withdraw: z.literal(true).optional().describe("Take back this run's doubts about the edit named by changeId and spot"),
       range: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().nonnegative() }).optional()
         .describe("The passage to inspect in timeline seconds: where the doubt is, a few seconds, not the whole edit. Set start equal to end for one moment."),
       version: z.string().min(1).optional().describe("The timeline version range refers to. Defaults to the version last read, or the current version if none was read. A range without an edit ID must be on the current version."),
       changeId: z.string().min(1).optional().describe("The change that made the edit, as change_get lists it. Give spot with it."),
       spot: z.number().int().nonnegative().optional().describe("Zero-based index of the edit in that change"),
     },
-    async ({ check, range, version, changeId, spot }) => {
+    async ({ check, withdraw, range, version, changeId, spot }) => {
       if ((changeId === undefined) !== (spot === undefined)) throw new Error("Give changeId and spot together.");
+      if (withdraw) {
+        if (changeId === undefined) throw new Error("Give changeId and spot with withdraw.");
+        return json(await client.flagEdit(projectId, { withdraw, changeId, spot, taskId }));
+      }
+      if (!check) throw new Error("Give check, or withdraw with changeId and spot.");
       if (!changeId && !range) throw new Error("Give range or changeId with spot.");
       if (version && !range) throw new Error("Give range with version.");
       return json(await client.flagEdit(projectId, { check, range, version: range ? version ?? session.lastTimeline?.version : undefined,

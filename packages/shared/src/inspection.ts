@@ -100,6 +100,14 @@ export interface RepeatAuditResult {
    * inset, text too small to read, visible video player controls, or a blank/loading screen. They count in `remaining`.
    */
   pictures?: PictureCheckFinding[];
+  /**
+   * Cuts this pass staged for review that it hasn't saved a recommendation for, by their pass (`changeId`) and place in
+   * its review (`index`), with where they are on this version when that can be read. `held` when Scarlet held the cut's
+   * join for a closer look. Once the run ends each is the editor's call. They don't count in `remaining`.
+   */
+  unrecommended?: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[];
+  /** Doubts this run raised with edit_flag that still hold their edits in Needs review. They don't count in `remaining`. */
+  openFlags?: { changeId: string; spot: number; check: string; label?: string }[];
 }
 
 /**

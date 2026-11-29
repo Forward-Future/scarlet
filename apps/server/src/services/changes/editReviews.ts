@@ -91,7 +91,9 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
  * The edit is named by its change and place, or found on the working cut where `range` falls. The range also
  * records what the editor should inspect. Caller holds the write lock.
  */
-export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } {
+export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
+  if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
+  const check = body.check!;
   const project = ctx.repos.projects.get(projectId);
   if (!project?.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
@@ -181,16 +183,64 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
   const change = ctx.repos.changes.get(found!.edit.changeId)!;
   const flags = change.flags ?? [];
   // A resumed run is a new task of the same run: the doubt it flags again is the one its earlier attempt flagged.
-  const root = runRoot(task);
-  const sameRun = (taskId: string) => taskId === task.id || (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
-  const existing = flags.find(f => f.spot === found!.edit.spot && f.check === body.check && sameRun(f.taskId));
+  const sameRun = ofRun(ctx, task);
+  const existing = flags.find(f => f.spot === found!.edit.spot && f.check === check && sameRun(f.taskId));
   if (!existing) {
-    saveChange(ctx, { ...change, flags: [...flags, { spot: found!.edit.spot, check: body.check, taskId: task.id, at: now(), location }] });
+    saveChange(ctx, { ...change, flags: [...flags, { spot: found!.edit.spot, check: check, taskId: task.id, at: now(), location }] });
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "change.flagged",
-      summary: `Scarlet flagged ${quote(found!.edit.label)}: ${quote(body.check, 120)}`,
+      summary: `Scarlet flagged ${quote(found!.edit.label)}: ${quote(check, 120)}`,
       data: { changeId: change.id, threadId: change.threadId, taskId: task.id } });
   } else if (location && !existing.location) {
     saveChange(ctx, { ...change, flags: flags.map(f => f === existing ? { ...f, location } : f) });
   }
   return { flagged: named(found!), version: project.head, ...(alsoThere.length && { alsoThere: alsoThere.slice(0, 6).map(named) }) };
+}
+
+/** The run's attempts: a resumed run is a new task of the same run, and the doubts its earlier attempt raised are its own. */
+function ofRun(ctx: Ctx, task: Task) {
+  const root = runRoot(task);
+  return (taskId: string) => taskId === task.id || (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
+}
+
+/**
+ * The run takes back the doubts it raised about one edit with edit_flag, once a later save of its own settled them.
+ * Only its own: a doubt another request raised, or one the editor has kept, is not the run's to take back. The edit
+ * then needs the editor only if something else holds it in Needs review. Caller holds the write lock.
+ */
+function withdrawFlags(ctx: Ctx, projectId: string, task: Task, changeId: string, spot: number) {
+  const change = ctx.repos.changes.get(changeId);
+  if (!change || change.projectId !== projectId) throw notFound(`change ${changeId}`);
+  const sameRun = ofRun(ctx, task);
+  const mine = (change.flags ?? []).filter(f => f.spot === spot && sameRun(f.taskId));
+  if (!mine.length) {
+    throw badRequest("no_flag", `This run raised no doubt about edit ${spot} of ${changeId} with edit_flag, so there is nothing to withdraw. ` +
+      "A check saved with the edit itself stays until the editor keeps it.");
+  }
+  saveChange(ctx, { ...change, flags: (change.flags ?? []).filter(f => !mine.includes(f)) });
+  logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "change.unflagged",
+    summary: `Scarlet withdrew its doubt: ${quote(mine.at(-1)!.check, 120)}`,
+    data: { changeId, threadId: change.threadId, taskId: task.id } });
+  return { withdrawn: mine.length, changeId, spot };
+}
+
+/** A doubt the run raised with edit_flag that still holds the edit in Needs review. */
+export interface OpenFlag { changeId: string; spot: number; check: string; label?: string }
+
+/**
+ * The doubts this run raised with edit_flag that still hold: the latest on each edit, less the ones the editor kept.
+ * The closing check reports them so a run that went on to fix a flagged spot can take its doubt back.
+ */
+export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
+  const sameRun = ofRun(ctx, task);
+  const open: OpenFlag[] = [];
+  for (const change of changes) {
+    if (change.state !== "approved" || !change.flags?.length) continue;
+    for (const spot of new Set(change.flags.map(f => f.spot))) {
+      const flag = change.flags.findLast(f => f.spot === spot)!;
+      if (!sameRun(flag.taskId) || change.kept?.some(k => k.spot === spot && k.recheck === flag.at)) continue;
+      const label = change.timelineEdits?.[spot]?.label ?? change.cutReasons?.[spot]?.summary;
+      open.push({ changeId: change.id, spot, check: flag.check, ...(label && { label }) });
+    }
+  }
+  return open;
 }

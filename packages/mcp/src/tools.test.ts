@@ -84,6 +84,20 @@ it("sends the exact review range and timeline version when flagging a named edit
   } finally { await c.close(); }
 });
 
+it("takes back the run's doubt about a named edit with edit_flag withdraw, and asks for the edit", async () => {
+  const path = "/projects/prj_test/edit-flags";
+  mock.state.extra = (req, res) => req.method === "POST" && req.path === path && reply(res, { withdrawn: 1, changeId: "opening", spot: 0 });
+  const c = await connect({ taskId: "task-review" });
+  try {
+    await ok(c, "edit_flag", { withdraw: true, changeId: "opening", spot: 0 });
+    const unnamed = await call(c, "edit_flag", { withdraw: true, range: { start: 1, end: 2 } });
+    expect([unnamed.isError, textOf(unnamed)]).toEqual([true, expect.stringContaining("Give changeId and spot with withdraw.")]);
+    const neither = await call(c, "edit_flag", { changeId: "opening", spot: 0 });
+    expect([neither.isError, textOf(neither)]).toEqual([true, expect.stringContaining("Give check, or withdraw")]);
+    expect(sent(path).map(req => req.body)).toEqual([{ withdraw: true, changeId: "opening", spot: 0, taskId: "task-review" }]);
+  } finally { await c.close(); }
+});
+
 describe("audio_sync", () => {
   function envelope(seed: number, length: number) {
     return Array.from({ length }, () => {

@@ -390,10 +390,10 @@ export class ScarletClient extends ClientTransport {
       head?: string }>(
       `/projects/${encodeURIComponent(projectId)}/dialogue-cuts`, body);
   }
-  /** Flag an applied edit for the editor, as the run that found a doubt about it. */
+  /** Flag an applied edit for the editor, as the run that found a doubt about it, or take back this run's doubts about it (`withdraw`). */
   flagEdit(projectId: string, body: FlagEditRequest) {
     type Flagged = { changeId: string; spot: number; label: string; request: string; range: TimeRange; at?: number };
-    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[] }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
+    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[] } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
   }
   /** Record that the editor kept these edits, so the runs of their request hear of it. */
   keepEdits(projectId: string, body: KeepEditsRequest) {
