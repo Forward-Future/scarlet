@@ -26,6 +26,7 @@ it("says the latest call on the project as the work it is, with where in the rec
   expect(runNow([tool("dialogue_review_inspect", { changeId: "chg", index: 57 })], undefined, (id, index) => id === "chg" && index === 57 ? 167 : undefined)).toBe("Listening to the cut at 2:47");
   // A call with no words of its own here reads as it does elsewhere; one Scarlet can't name says nothing.
   expect(said(tool("captions_generate"))).toBe("Making captions");
+  expect(said(tool("captions_import_srt"))).toBe("Importing captions");
   expect(said(tool("export_otio"))).toBe("Exporting the video for Resolve");
   // No call's line keeps the engine's words for it, and none ends on the call's own count ("· Edit 3").
   expect([["change_get", {}], ["timeline_diff", {}], ["change_review_cut", { index: 2 }], ["task_question", {}], ["skill_save_edit", {}], ["skill_save_from_change", {}],
