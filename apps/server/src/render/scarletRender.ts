@@ -63,6 +63,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       color: fields.color,
       kind,
       originalPlaybackType: originalPlaybackType(path, kind, probe.videoCodec, probe.audioCodec),
+      formatFields: R.mediaFormatFields(probe),
     };
   },
 

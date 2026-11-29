@@ -306,14 +306,15 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
       </span>
       <span className="edit-card-acts">
         {/* A to-do marker changed nothing in the video, so there is nothing to keep: Add (A) asks Scarlet to make or
-            find what it says to add, Revise (R) aims the message box at it to change what it proposes, and the ×
-            rejects it. */}
+            find what it says to add, Revise (R) aims the message box at it to change what it proposes, Done (D) says the
+            editor has it in hand (later, or outside Scarlet) and files it under Done as a good call, not a rejection,
+            and the × rejects it. */}
         <ReviewActions lead={shownMarker && onSentAdd && rejectTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} ask={reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
-          beside={keepsOne && <KeepAll count={batch.count} keep={onKeep} active={workspaceActive} />}
-          approve={shownMarker ? undefined : keepsOne ? batch.onKeepOne : onKeep}
-          approveLabel={inBatch && !batch.kept && !keepsOne ? `Keep all ${batch.count}` : "Keep"} approveKey="K" />
+          beside={!shownMarker && keepsOne && <KeepAll count={batch.count} keep={onKeep} active={workspaceActive} />}
+          approve={shownMarker ? onKeep : keepsOne ? batch.onKeepOne : onKeep}
+          approveLabel={shownMarker ? "Done" : inBatch && !batch.kept && !keepsOne ? `Keep all ${batch.count}` : "Keep"} approveKey={shownMarker ? "D" : "K"} />
         {/* Reject edit is a small × after Keep, as on a call's card: it puts back just this edit, also on
             a moment's card, and moves straight to the next edit in line. A to-do marked for the editor has it too:
             its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}

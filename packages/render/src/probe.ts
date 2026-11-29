@@ -9,6 +9,24 @@ import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
 import { LOCAL_MEDIA_INPUT, failureReason, logElapsed, logReason, logRender, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
 import { pictureColorOf, type PictureColor } from "./hdr.js";
 import { cameraColor } from "./cameraMeta.js";
+import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
+export { cudaDecodes, forgetCudaFormats } from "./cudaDecode.js";
+
+/**
+ * A file's format as log fields, for the line its import leaves: the picture as a decoder sees it, then its rate,
+ * bitrate, length, sound and container. `codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160
+ * fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov`. On 2026-11-29 a report's camera files
+ * could be told apart only by their names, and what made them slow to decode was not in the log at all.
+ */
+export function mediaFormatFields(probe: ProbeResult): string {
+  const fields = probe.hasVideo && !probe.isStillImage ? [formatFields(probe)] : probe.hasVideo ? [`codec=${probe.videoCodec ?? "unknown"} still=true`] : [];
+  if (probe.fps > 0) fields.push(`fps=${Math.round(probe.fps * 1000) / 1000}`);
+  if (probe.bitrate) fields.push(`mbps=${(probe.bitrate / 1e6).toFixed(1)}`);
+  if (probe.duration > 0) fields.push(`seconds=${probe.duration.toFixed(1)}`);
+  if (probe.audioCodec && /^[a-z0-9_]{1,24}$/.test(probe.audioCodec)) fields.push(`audio_codec=${probe.audioCodec}`);
+  if (probe.formatName && /^[a-z0-9_,]{1,64}$/.test(probe.formatName)) fields.push(`container=${probe.formatName}`);
+  return fields.join(" ");
+}
 
 export interface ProbeResult {
   previewClock?: { frameRate: string; startPts: number; videoStart?: number };
@@ -37,6 +55,8 @@ export interface ProbeResult {
   isStillImage: boolean;
   videoCodec?: string;
   videoCodecTag?: string;
+  /** The video codec's profile as FFmpeg names it ("High", "High 4:2:2", "Main 10"): with `pixFmt`, what a GPU decoder must read. */
+  videoProfile?: string;
   videoBFrames?: number;
   /**
    * An HEVC stream whose every picture parameter set turns on wavefront rows or tiles, from its MP4 decoder
@@ -78,6 +98,7 @@ interface FfprobeStream {
   codec_type?: string;
   codec_name?: string;
   codec_tag_string?: string;
+  profile?: string;
   width?: number;
   height?: number;
   pix_fmt?: string;
@@ -157,8 +178,9 @@ export async function isStoredAsShown(file: string, opts: { ffprobePath?: string
 }
 
 /**
- * Try decoding with an optional GPU decoder, skipping CUDA when frames need rotation (`storedAsShown`),
- * and fall back to CPU decoding on driver/stream failure.
+ * Try decoding with an optional GPU decoder, skipping CUDA when frames need rotation (`storedAsShown`) or the file's
+ * format is one CUDA can't read (`cudaDecodes`), and fall back to CPU decoding on driver/stream failure. A CUDA failure
+ * the CPU then reads past sends that format to the CPU from then on (`cudaFailedOn`).
  */
 export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
   file: string,
@@ -167,15 +189,24 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
   run: (decoder: D | undefined) => Promise<T>,
   canFallback: () => boolean = () => true,
 ): Promise<T> {
-  if (opts.decoder && (opts.decoder !== "cuda" || await isStoredAsShown(file, { signal: opts.signal }))) {
+  let cuda: ProbeResult | undefined;
+  if (opts.decoder === "cuda") {
+    try { cuda = await probeMedia(file, { signal: opts.signal }); }
+    catch { opts.signal?.throwIfAborted(); } // A file that can't be probed counts as turned, so it takes the CPU path.
+  }
+  let gpuError: unknown;
+  if (opts.decoder && (opts.decoder !== "cuda" || (cuda && storedAsShown(cuda) && cudaDecodes(cuda)))) {
     try { return await run(opts.decoder); }
     catch (error) { // A driver can list a decoder it cannot run for this stream.
       opts.signal?.throwIfAborted();
       if (!canFallback()) throw error;
+      gpuError = error;
       opts.onFallback?.(`${opts.decoder} could not decode this ${noun} (${failureReason(error)}); decoded it on the CPU.`);
     }
   }
-  return run(undefined);
+  const result = await run(undefined);
+  if (gpuError !== undefined && cuda) cudaFailedOn(cuda, gpuError);
+  return result;
 }
 
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
@@ -329,6 +360,7 @@ export async function probeMedia(
     isStillImage,
     videoCodec: video?.codec_name,
     videoCodecTag: video?.codec_tag_string,
+    ...(video?.profile ? { videoProfile: video.profile } : {}),
     videoBFrames: video?.has_b_frames,
     ...(video?.codec_name === "hevc" && hevcRowParallel(hexDump(video.extradata)) && { rowParallel: true }),
     rotation: Number.isFinite(rotation) ? rotation : 0,

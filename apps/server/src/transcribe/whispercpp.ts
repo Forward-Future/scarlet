@@ -123,13 +123,16 @@ export class WhisperCppProvider implements TranscriptionProvider {
       return this.transcribeWav(input.path, input.tmpDir, input.signal, input.language, input.dialogueWindow.prompt);
     }
     const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
+    const started = performance.now();
     try {
       await extractWav(input.path, wav, {
         signal: input.signal,
         audio: input.audio,
       });
       if (input.checkpoint) return await this.transcribeChunks(wav, input, input.checkpoint);
-      return await this.transcribeWav(wav, input.tmpDir, input.signal, input.language, undefined, input.onProgress);
+      const decoded = performance.now();
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, undefined, input.onProgress);
+      return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
     } finally { if (!input.keepWavAt) await rm(wav, { force: true }); }
   }
 
@@ -173,11 +176,17 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   async transcribeWav(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void) {
+    return (await this.recognize(wav, tmpDir, signal, language, prompt, onProgress)).result;
+  }
+
+  /** The words of one WAV, and which of the bundled builds read it where there is a GPU one. */
+  private async recognize(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void):
+  Promise<{ result: TranscribeResult; build?: "GPU" | "CPU" }> {
     // whisper-cli's WAV loader (miniaudio) exits with code 11 on a valid 0-sample WAV.
     if (await isEmptyWav(wav)) {
       onProgress?.(1);
       const selected = language && language !== "auto" ? language : this.opts.language && this.opts.language !== "auto" ? this.opts.language : undefined;
-      return { language: selected, segments: [] };
+      return { result: { language: selected, segments: [] } };
     }
     // Fetch the model before either build runs. A download that fails is nothing the GPU did: it is thrown as it is,
     // and no build runs.
@@ -185,7 +194,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
     const gpu = this.opts.gpuBinary;
     if (gpu && !failedGpu.has(gpu)) {
       try {
-        return await this.runWhisper(gpu, model, wav, tmpDir, signal, language, prompt, onProgress);
+        return { result: await this.runWhisper(gpu, model, wav, tmpDir, signal, language, prompt, onProgress), build: "GPU" };
       } catch (error) {
         signal?.throwIfAborted();
         this.opts.log?.(`[whisper] A run failed on the GPU build and runs again on the CPU build: ${(error as Error).message}`);
@@ -194,10 +203,10 @@ export class WhisperCppProvider implements TranscriptionProvider {
         const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
         failedGpu.add(gpu);
         this.opts.log?.("[whisper] That run finished on the CPU build, so transcription uses the CPU until Scarlet restarts.");
-        return result;
+        return { result, build: "CPU" };
       }
     }
-    return this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+    return { result: await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
   }
 
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderLog } from "@scarlet/render";
 import { frameDecoder, framePriority, machineBusy, pictureDecoder, PictureLane, pictureLane } from "./pictureWork.js";
 
 function gate() {
@@ -173,5 +174,22 @@ describe("picture lane", () => {
     expect(started.slice(-2)).toEqual(["agent 4", "agent 5"]);
     for (const job of [agent4!, agent5!]) { job.release(); await job.done; }
     expect(lane.queued).toBe(0);
+  });
+
+  it("says of a slow picture how long it waited for a turn and how long it decoded", async () => {
+    let now = 0;
+    const lines: string[] = [];
+    renderLog.log = line => { if (line.includes("picture_slow")) lines.push(line); };
+    try {
+      const lane = new PictureLane(1, 0, () => now);
+      const first = gate(), second = gate();
+      const agent = lane.run(() => first.opened);
+      const editor = lane.run(() => second.opened, { priority: "timeline" });
+      await tick();
+      now = 9_000; first.open(); await agent;
+      // The first took 9 s in all: not slow. The timeline's waited those 9 s, then decoded for 3.
+      now = 12_000; second.open(); await editor;
+      expect(lines).toEqual(["[media] picture_slow who=timeline waited_ms=9000 ran_ms=3000 waiting=0 running=0 (9s in line, 3s decoding)"]);
+    } finally { renderLog.log = undefined; }
   });
 });

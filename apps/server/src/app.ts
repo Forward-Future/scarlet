@@ -9,6 +9,8 @@ import { authMiddleware, type AppEnv } from "./auth.js";
 import { createContext, noteEngineStart, type Ctx, type ServerOptions } from "./context.js";
 import { HttpError } from "./errors.js";
 import { clip, humanDuration, requestLogId, REQUEST_ID_HEADER } from "./logText.js";
+import { editorFirst } from "./services/editorFirst.js";
+import { graphicsLoad, recentLoad, watchMachine } from "./services/machine.js";
 import { startFileLog } from "./files.js";
 import { logStateChanges } from "./eventLog.js";
 import { authRoutes } from "./routes/auth.js";
@@ -251,6 +253,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   // asked for, whether it worked, and the engine's reason when it didn't. Quick reads and routine writes don't.
   const repeats = new Map<string, { at: number; more: number }>();
   const inFlight = watchEventLoop(ctx);
+  watchMachine(ctx.shutdown);
   api.use("*", async (c, next) => {
     const started = Date.now();
     const request = requestLogId(c.req.raw);
@@ -287,7 +290,8 @@ export function createApp(options: ServerOptions): ScarletApp {
     repeats.set(key, { at: started, more: 0 });
     if (repeats.size > 500) repeats.delete(repeats.keys().next().value!);
     ctx.log(`[http] ${slow ? "slow request: " : ""}${method} ${path} → ${status} ${slow ? "after" : "in"} ${humanDuration(ms)}` +
-      ` request=${request} route=${route()}${code ? ` code=${code}` : ""}${last?.more ? ` (and ${last.more} more like it)` : ""}${gone}${reason}`);
+      ` request=${request} route=${route()}${code ? ` code=${code}` : ""}${slow ? ` ${machineBusy()}` : ""}${last?.more ? ` (and ${last.more} more like it)` : ""}${gone}${reason}`);
+    if (slow) void graphicsLoad().then(chips => { for (const chip of chips) ctx.log(`[http] slow_graphics request=${request} ${chip}`); });
   });
   api.use(
     "*",
@@ -349,6 +353,12 @@ const STALL_TICK_MS = 100;
  * flight. The `[http]` timer starts when a request is picked up, so time spent queued behind a blocked thread shows
  * nowhere else.
  */
+/** How busy the computer was as a slow request ended: its cores, its free memory, and the background work beside it. */
+function machineBusy(): string {
+  const background = editorFirst.snapshot();
+  return `${recentLoad()} background=${background.length} yielding=${background.filter(p => p.lowered).length}`;
+}
+
 function watchEventLoop(ctx: Ctx) {
   const inFlight = new Set<{ method: string; route: () => string }>();
   let expected = Date.now() + STALL_TICK_MS;
