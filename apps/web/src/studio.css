@@ -51,23 +51,6 @@
 .first-signed-in .first-edit-link { color: var(--color-muted); }
 .first-edit-link { color: var(--color-fg); text-decoration: underline; text-underline-offset: 3px; }
 .first-signed-in { margin-top: 10px; font-size: 13px; color: var(--color-dim); }
-.first-edit-steps { list-style: decimal; padding-inline-start: 1.5rem; }
-.first-edit-steps li { padding-inline-start: .4rem; }
-.first-edit-steps li + li { margin-top: 18px; }
-.first-edit-steps li::marker { color: var(--color-dim); font-variant-numeric: tabular-nums; }
-.first-edit-steps h3 { font-size: 15px; font-weight: 600; }
-.first-edit-steps p { margin-top: 4px; color: var(--color-muted); line-height: 1.5; }
-.first-edit-steps strong, .first-edit-skills strong { color: var(--color-fg); font-weight: 500; }
-.first-edit-skills { margin-top: 20px; border-top: 1px solid var(--color-line); }
-.first-edit-skills summary {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding-block: 14px 4px; color: var(--color-muted); font-weight: 500; cursor: pointer;
-}
-.first-edit-skills summary::-webkit-details-marker { display: none; }
-.first-edit-skills summary:hover, .first-edit-skills[open] summary { color: var(--color-fg); }
-.first-edit-skills[open] summary svg { transform: rotate(90deg); }
-.first-edit-skills p { margin-top: 8px; color: var(--color-muted); line-height: 1.5; }
-.first-edit-skills blockquote { margin-top: 8px; border-left: 2px solid var(--color-line); padding-left: 10px; }
 .view-switch { display: inline-flex; padding: 2px; border: 1px solid var(--color-line); border-radius: 8px; }
 .view-switch button {
   display: grid;
@@ -342,6 +325,19 @@
 .skill-list { overflow: hidden; }
 .skill-row, .media-row { display: flex; align-items: center; gap: 12px; padding: 14px; }
 .skill-row:hover { background: #ffffff04; }
+.skill-star {
+  flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 6px; color: var(--color-dim); opacity: 0; cursor: pointer;
+}
+.skill-row:is(:hover, :focus-within) .skill-star,
+.skill-editor-star,
+.skill-star:focus-visible,
+.skill-star.is-favorite { opacity: 1; }
+.skill-star:hover:not(:disabled) { background: var(--color-raised); color: var(--color-fg); }
+.skill-star.is-favorite,
+.skill-star.is-favorite:hover:not(:disabled) { color: var(--color-warn); }
+.skill-star:disabled { opacity: .4; cursor: default; }
+@media (hover: none) { .skill-star { opacity: .55; } }
 .skill-date { flex: none; width: 62px; text-align: right; font-size: 11.5px; color: var(--color-dim); }
 /* A row is the file at the left, its name and under it its length, and its jobs at the right: reading the file, then
    its cache, then its transcript. A job is one line: a word or two, a bar and a percent while it runs, a gray tick and
@@ -349,21 +345,6 @@
 .media-row { flex-wrap: wrap; padding: 10px 14px; }
 .media-file { flex: 1 1 180px; min-width: 0; }
 .media-meta { margin-top: 2px; font-size: 11.5px; color: var(--color-dim); }
-/* The editor's note for Scarlet on a file: a quiet line under its length, and the editor across the row's width. */
-.media-note { margin-top: 4px; font-size: 11.5px; color: var(--color-dim); }
-.media-note .simple-link { margin-left: 0; font-size: inherit; text-decoration: none; }
-.media-note.is-set {
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-  padding: 0; border: 0; background: none; text-align: left; cursor: text; white-space: normal;
-}
-.media-note.is-set b { font-weight: 500; color: var(--color-muted); }
-.media-note.is-set:hover, .media-note.is-set:focus-visible { color: var(--color-muted); }
-.media-note-editor { flex-basis: 100%; font-size: 11.5px; color: var(--color-dim); }
-.media-note-label { margin-bottom: 5px; color: var(--color-muted); }
-.media-note-field { width: 100%; font-size: 12.5px; line-height: 1.4; resize: none; }
-.media-note-actions { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
-.media-note-actions .simple-link { margin-left: 0; font-size: 12px; text-decoration: none; }
-.media-note-save { min-height: 26px; padding: 0 10px; font-size: 12px; }
 .media-jobs { flex: 0 0 232px; min-width: 0; display: grid; gap: 5px; }
 .media-jobs:empty { display: none; }
 .media-jobs .media-cache-line { flex-wrap: nowrap; min-width: 0; margin-top: 0; }
@@ -2263,7 +2244,7 @@
 @media (max-width: 540px) {
   .media-row { gap: 7px 10px; }
   .media-jobs { flex-basis: 100%; }
-  .skill-row { display: grid; grid-template-columns: auto minmax(0,1fr); padding: 12px; gap: 7px 12px; }
+  .skill-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; padding: 12px; gap: 7px 12px; }
   .skill-date { display: none; }
   .skill-row a > .truncate { overflow: visible; white-space: normal; }
   .skill-search input { width: 100%; }

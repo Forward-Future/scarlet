@@ -14,7 +14,7 @@
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
 
-.simple-thread { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.simple-thread { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 .simple-chat { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 12px; display: flex; flex-direction: column; gap: 16px; }
 /* The conversation sits at the bottom, by the message box. A request still in the queue is an empty section, so the
    space above is a spacer and not a margin on the first one. It gives back the gap after it with a margin on top,

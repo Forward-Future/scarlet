@@ -64,6 +64,10 @@ export class Paths {
   get sampleProject() {
     return join(this.root, "sample-project.json");
   }
+  /** Engine-owned list of linked external media files allowed for desktop hand-off export (owner-only permissions). */
+  get linkedMediaAllowlist() {
+    return join(this.root, "linked-media.json");
+  }
   get skills() {
     return join(this.root, "skills");
   }

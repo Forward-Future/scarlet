@@ -405,10 +405,11 @@ export function addedAfterRequest(m: Pick<MediaAsset, "addedAt">, requestedAt: s
   return !!(requestedAt && m.addedAt && Date.parse(m.addedAt) > Date.parse(requestedAt));
 }
 
-/** The editor's own words on a file, and whether it came in after the request, as the media list says them. */
+/** Whether a file came in after the request was sent, as the media list says it. */
 function mediaWords(m: MediaAsset, requestedAt: string | undefined): string {
-  return (m.editorNote ? `; the editor's note on this file: "${m.editorNote.replace(/\s+/g, " ")}"` : "") +
-    (addedAfterRequest(m, requestedAt) ? "; added after this request was sent, so not part of it unless the editor's words name it" : "");
+  return addedAfterRequest(m, requestedAt)
+    ? "; added after this request was sent, so not part of it unless the editor's words name it"
+    : "";
 }
 
 /**

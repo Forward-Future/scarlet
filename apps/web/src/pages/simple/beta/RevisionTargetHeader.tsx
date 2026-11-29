@@ -57,29 +57,27 @@ export function fallbackRevisionTitle(
 }
 
 /**
- * Flush reference header inside a single-edit revision bubble (and queued revision bubble) in the beta layout.
- * Mirrors the composer's own aim bar (time badge + edit title + version) so it is immediately clear which
- * specific edit is being revised, and clicking it jumps straight to that edit on the timeline.
+ * Compact single-line reply reference perched directly above a single-edit revision bubble (and queued
+ * revision bubble) in the beta layout. Keeps every user message bubble visually identical while clearly
+ * naming which edit is being revised and letting a click jump straight to it on the timeline.
  */
 export function RevisionTargetHeader({ target }: { target: RevisionTargetInfo }) {
+  const genericTitle = target.title === "This edit" || target.title === "Cut";
+  const showAction = target.action === "Adding to-do" || target.action === "Removing edit" || genericTitle;
   const content = <>
-    <span className="rev-target-kicker">
-      <Icon name="reply" size={11} />
-      <span className="rev-target-action">{target.action}</span>
-      {target.version && target.version > 1 ? <span className="rev-target-ver">v{target.version}</span> : null}
-    </span>
-    <span className="rev-target-edit">
-      {target.time && <span className={target.needsReview ? "rev-target-time is-need" : "rev-target-time"}>{target.time}</span>}
-      <span className="rev-target-title">{target.title}</span>
-      {target.onOpen && <span className="rev-target-go" aria-hidden="true"><Icon name="chevron" size={10} /></span>}
-    </span>
+    <Icon name="reply" size={11} />
+    <span className={showAction ? "rev-target-action" : "rev-target-action sr-only"}>{target.action}</span>
+    {target.time && <span className={target.needsReview ? "rev-target-time is-need" : "rev-target-time"}>{target.time}</span>}
+    {!genericTitle && <span className="rev-target-title">{target.title}</span>}
+    {target.version && target.version > 1 ? <span className="rev-target-ver">v{target.version}</span> : null}
+    {target.onOpen && <span className="rev-target-go" aria-hidden="true"><Icon name="chevron" size={10} /></span>}
   </>;
   const fullLabel = `${target.action}${target.time ? ` at ${target.time}` : ""}: ${target.title}${target.version && target.version > 1 ? ` (v${target.version})` : ""}`;
   if (target.onOpen) {
     return <button type="button"
       className={`rev-target is-link${target.active ? " is-active" : ""}`}
       aria-label={`Open ${fullLabel}`}
-      title={`${target.title}\nClick to view on timeline`}
+      title={`${fullLabel}\nClick to view on timeline`}
       onClick={letGo(() => target.onOpen!())}
       onPointerEnter={target.onHover ? () => target.onHover!(true) : undefined}
       onPointerLeave={target.onHover ? () => target.onHover!(false) : undefined}>

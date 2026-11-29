@@ -222,6 +222,67 @@ it("opens the skill library with / and sends the chosen skill for the whole vide
   }));
 });
 
+it("pins favorited skills at the top of the / list and lets the editor star and unstar them inline", async () => {
+  const base = db.skills[0]!;
+  const dialogue = {
+    ...base,
+    id: "skl_dialogue",
+    name: "dialogue-pass",
+    content: "---\nname: dialogue-pass\nruns: dialogue-pass, tighten-pauses-here\n---\n\nCut tight.\n",
+    description: "Cut false starts and pauses.",
+  };
+  const captions = { ...base, id: "skl_captions", name: "add-captions", source: undefined, bundledName: undefined, content: "---\nname: add-captions\n---\n\nCaptions.\n", description: "Add burned-in captions." };
+  const punch = { ...base, id: "skl_punch", name: "punch-in", source: undefined, bundledName: undefined, content: "---\nname: punch-in\n---\n\nPunch in.\n", favorite: true, description: "Zoom in on key beats, works after dialogue-pass." };
+  useSkillsStore.setState({ status: "ready", skills: [captions, dialogue, punch] });
+  const update = vi.spyOn(api, "updateSkill").mockImplementation(async (id, body) => {
+    const current = useSkillsStore.getState().skills.find(s => s.id === id)!;
+    const saved = { ...current, ...body };
+    if (body.favorite === false) delete saved.favorite;
+    return { skill: saved };
+  });
+  await show();
+  const field = container.querySelector("textarea")!;
+  await act(() => field.focus());
+  await type("/");
+  const optionNames = () => Array.from(container.querySelectorAll('.composer-skill-list [role="option"]'), o => o.firstChild?.textContent);
+  expect(optionNames()).toEqual(["/punch-in", "/add-captions", "/dialogue-pass", "/tighten-pauses-here"]);
+  expect(container.querySelectorAll(".composer-skill-divider")).toHaveLength(1);
+  // The virtual pause shortcut has no star button of its own.
+  expect(container.querySelector('[aria-label="Favorite tighten-pauses-here"]')).toBeNull();
+
+  // Clicking the star on a skill favorites it inline without closing the list or changing the draft.
+  const favDialogue = container.querySelector<HTMLButtonElement>('[aria-label="Favorite dialogue-pass"]')!;
+  await act(async () => favDialogue.click());
+  expect(update).toHaveBeenCalledWith("skl_dialogue", { favorite: true });
+  expect(field.value).toBe("/");
+  expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+  expect(optionNames()).toEqual(["/dialogue-pass", "/punch-in", "/add-captions", "/tighten-pauses-here"]);
+  expect(container.querySelectorAll(".composer-skill-divider")).toHaveLength(1);
+
+  // Unfavoriting moves it back into the alphabetical list; with no favorites left the divider disappears.
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unfavorite dialogue-pass"]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unfavorite punch-in"]')!.click());
+  expect(optionNames()).toEqual(["/add-captions", "/dialogue-pass", "/punch-in", "/tighten-pauses-here"]);
+  expect(container.querySelectorAll(".composer-skill-divider")).toHaveLength(0);
+
+  // Typing an exact non-favorite command name still matches that command first so Enter submits it.
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Favorite punch-in"]')!.click());
+  await type("/dialogue-pass");
+  expect(optionNames()[0]).toBe("/dialogue-pass");
+  await act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    instruction: "/dialogue-pass", context: expect.objectContaining({ skillIds: ["skl_dialogue"] }),
+  }));
+
+  // A failure from the engine reverts the star and explains why.
+  update.mockRejectedValueOnce(new Error("The skill file is read-only."));
+  await act(() => field.focus());
+  await type("/");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Favorite add-captions"]')!.click());
+  expect(container.querySelector('.composer-skills [role="alert"]')?.textContent).toContain("add-captions: The skill file is read-only.");
+  expect(optionNames()).toEqual(["/punch-in", "/add-captions", "/dialogue-pass", "/tighten-pauses-here"]);
+});
+
 it.each(["missing", "disabled"])("sends and rewords explicit dialogue shortcuts with the shipped guide %s", async state => {
   const guide = dialogueGuide(db.skills)!;
   useSkillsStore.setState({ status: "ready", skills: state === "missing" ? [] : [{ ...guide, enabled: false }] });
@@ -2334,5 +2395,55 @@ it("lets ⌘Z put back a chosen transcript range that Esc took off an empty box,
     expect(useUiStore.getState().agentContext).toMatchObject({ time: 12, end: 18 });
   } finally {
     window.removeEventListener("keydown", checkEscape);
+  }
+});
+
+it("lets an enclosing chat rail own file drops when dropTarget is false, and tags attached images and sounds by kind", async () => {
+  vi.spyOn(api, "uploadAttachment").mockImplementation(async (_project, file, name) => {
+    const fileName = name ?? (file as { path: string }).path.split("/").pop()!;
+    const mime = fileName.endsWith(".png") ? "image/png" : "audio/mpeg";
+    return { attachment: { id: `att_${fileName}`, name: fileName, size: 12, mime } };
+  });
+  await show({ dropTarget: false });
+  const dock = container.querySelector<HTMLElement>(".composer-dock")!;
+  expect(dock.hasAttribute("data-file-drop")).toBe(false);
+  expect(dropTargets.get(dock)).toBeUndefined();
+  const field = container.querySelector("textarea")!;
+  const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  paste.clipboardData = {
+    files: [
+      new File(["png"], "thumb.png", { type: "image/png" }),
+      new File(["mp3"], "ding.mp3", { type: "audio/mpeg" }),
+    ],
+  };
+  await act(async () => { field.dispatchEvent(paste); });
+  const rows = Array.from(container.querySelectorAll<HTMLElement>(".composer-files .composer-file"));
+  expect(rows.map(r => r.dataset.kind)).toEqual(["image", "audio"]);
+  expect(rows[0]!.querySelector(".composer-file-icon.is-thumb img")).not.toBeNull();
+  expect(rows[1]!.querySelector(".composer-file-icon svg")).not.toBeNull();
+});
+
+it("aligns the skills and style guides menu to the full width of the input box", async () => {
+  const style = document.createElement("style");
+  style.textContent = (await import("../../workspace.css?inline")).default;
+  document.head.append(style);
+  try {
+    useSkillsStore.setState({ status: "ready", skills: [db.skills[0]!] });
+    await show();
+    const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    await act(() => field.focus());
+    await type("/");
+    const input = container.querySelector<HTMLElement>(".composer-input")!;
+    const box = container.querySelector<HTMLElement>(".composer-box")!;
+    const row = container.querySelector<HTMLElement>(".composer-row")!;
+    const menu = container.querySelector<HTMLElement>(".composer-skills")!;
+    expect(menu).not.toBeNull();
+    expect(getComputedStyle(input).position).toBe("relative");
+    expect(getComputedStyle(box).position || "static").toBe("static");
+    expect(getComputedStyle(row).position || "static").toBe("static");
+    expect(getComputedStyle(menu).position).toBe("absolute");
+    expect(getComputedStyle(menu).inset).toBe("auto 0 calc(100% + 6px)");
+  } finally {
+    style.remove();
   }
 });

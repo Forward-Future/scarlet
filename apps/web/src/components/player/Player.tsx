@@ -76,6 +76,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
     <div hidden={hidden} className="absolute inset-0">
       {src && failedSrc !== src ? (
         <FramedVideo key={src} ref={attach} src={src}
+          frameAspect={IS_MOCK && !source && current ? current.project.settings.width / current.project.settings.height : undefined}
           poster={source?.kind === "video" ? interactiveFrameUrl(api.frameUrl(source.id, 0, 960)) : undefined}
           playsInline preload={hidden ? "none" : original ? "auto" : "metadata"}
           autoPlay={!!source && autoPlaySource && source.id !== rejectedOriginal && active && !hidden}
@@ -109,7 +110,8 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
             {source.status === "failed" ? <p>{source.error || "The preview couldn’t be prepared."}</p>
               : <span className="inline-flex gap-2 items-center"><Spinner /> Preparing a compatible preview…</span>}
           </div> : <div>
-            <p className="font-medium">{hasMedia ? "No playable footage yet" : "Add footage to start editing"}</p>
+            <p className="font-medium">{hasMedia ? "No playable footage yet" : "Blank project"}</p>
+            {!hasMedia && <p className="mt-1 text-sm text-muted">Drop footage anywhere, or ask Scarlet to start from scratch.</p>}
             <button className="btn-ghost mt-3" onClick={onMedia}><Icon name="film" /> {hasMedia ? "View media" : "Add footage"}</button>
           </div>}
         </div>

@@ -2,12 +2,12 @@ import { z } from "zod/v3";
 import { startDecisionCheck } from "../services/learnings.js";
 import { adjustAppliedCut, adjustAppliedEdit, checkoutVersion, recordHistoryEdit, rejectEdits } from "../services/cutHistory.js";
 import { Hono } from "hono";
-import { CaptionExportError, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
+import { aspectSize, CaptionExportError, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { now } from "../db.js";
-import { conflict, HttpError, notFound } from "../errors.js";
+import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity } from "../services/activity.js";
@@ -32,27 +32,63 @@ export function timelineRoutes(ctx: Ctx) {
     return c.json({ versions: ctx.repos.versions.summaries(project.id, project.head) });
   });
 
+  function resolveBranchSettings(base: ProjectSettings, patch?: Partial<ProjectSettings>): ProjectSettings {
+    if (!patch) return base;
+    const inferred = patch.aspect && patch.width === undefined && patch.height === undefined
+      ? aspectSize(patch.aspect, base)
+      : undefined;
+    return ProjectSettings.parse({ ...base, ...patch, ...inferred });
+  }
+
   r.get("/projects/:id/branches", c => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    const branches = ctx.db.prepare("SELECT name, head FROM cut_branches WHERE project_id = ? ORDER BY name").all(project.id);
+    const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
+      .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
+    const branches = rows.map(row => ({
+      name: row.name,
+      head: row.head,
+      settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : project.settings,
+    }));
     return c.json({ branches });
   });
 
   r.post("/projects/:id/branches", async c => {
-    const body = await jsonBody(c, z.object({ name: z.string().trim().min(1).max(80), from: z.string().optional(),
-      expectedHead: z.string(), expectedBranch: z.string() }));
+    const body = await jsonBody(c, z.object({
+      name: z.string().trim().min(1).max(80),
+      from: z.string().optional(),
+      expectedHead: z.string(),
+      expectedBranch: z.string(),
+      settings: ProjectSettings.partial().optional(),
+    }));
     return c.json(ctx.db.transaction(() => {
       const project = ensureProjectHead(ctx, c.req.param("id"));
       const { head } = project;
       if (head !== body.expectedHead || project.branch !== body.expectedBranch) throw conflict("cut_changed", "The edit changed. Check history and try again.");
+      ctx.db.prepare("UPDATE cut_branches SET settings = coalesce(settings, ?) WHERE project_id = ? AND name = ?")
+        .run(JSON.stringify(project.settings), project.id, project.branch);
       if (body.from) {
         if (!ctx.repos.versions.exists(project.id, body.from)) throw notFound("version");
-        if (!ctx.db.prepare("INSERT INTO cut_branches VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(project.id, body.name, body.from).changes)
-          throw conflict("branch_exists", "A branch with this name already exists.");
+        const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
+          .get(project.id, body.name);
+        if (exists) throw conflict("branch_exists", "A version with this name already exists.");
+        const createdSettings = resolveBranchSettings(project.settings, body.settings);
+        if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+          .run(project.id, body.name, body.from, JSON.stringify(createdSettings)).changes)
+          throw conflict("branch_exists", "A version with this name already exists.");
       }
-      const ref = ctx.db.prepare("SELECT head FROM cut_branches WHERE project_id = ? AND name = ?").get(project.id, body.name) as { head: string } | undefined;
+      const ref = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
+        .get(project.id, body.name) as { head: string; settings: string | null } | undefined;
       if (!ref) throw notFound("branch");
-      ctx.db.prepare("UPDATE projects SET branch = ?, head = ?, updated_at = ? WHERE id = ?").run(body.name, ref.head, now(), project.id);
+      const savedSettings = ref.settings ? ProjectSettings.parse(JSON.parse(ref.settings)) : project.settings;
+      const nextSettings = !body.from && body.settings ? resolveBranchSettings(savedSettings, body.settings) : savedSettings;
+      if (!body.from && body.settings) {
+        ctx.db.prepare("UPDATE cut_branches SET settings = ? WHERE project_id = ? AND name = ?")
+          .run(JSON.stringify(nextSettings), project.id, body.name);
+      }
+      const settingsChanged = JSON.stringify(nextSettings) !== JSON.stringify(project.settings);
+      ctx.db.prepare(
+        "UPDATE projects SET branch = ?, head = ?, settings = ?, format_set = CASE WHEN ? THEN 1 ELSE format_set END, updated_at = ? WHERE id = ?",
+      ).run(body.name, ref.head, JSON.stringify(nextSettings), Number(Boolean(body.settings) || settingsChanged), now(), project.id);
       // A pass that finished on this branch while another was open can now honor its pending approval.
       const waiting = ctx.repos.changes.select(`project_id = ? AND state = 'ready' AND json_extract(json, '$.applyWhenDone') IS NOT NULL
         AND json_extract(json, '$.taskId') IN (SELECT id FROM tasks WHERE project_id = ? AND json_extract(json, '$.context.branch') = ?)`,
@@ -62,7 +98,77 @@ export function timelineRoutes(ctx: Ctx) {
       ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
       logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
         summary: `${body.from ? "Created" : "Switched to"} branch “${body.name}”`,
-        data: { branch: body.name, version: ref.head, fromBranch: project.branch, fromVersion: head, ...(body.from && { createdFrom: body.from }) } });
+        data: { branch: body.name, version: ref.head, fromBranch: project.branch, fromVersion: head,
+          ...(body.from && { createdFrom: body.from }), ...(settingsChanged && { settings: nextSettings }) } });
+      return { project: updated };
+    }, "immediate")());
+  });
+
+  function activeTaskOnBranch(projectId: string, branchName: string): boolean {
+    return Boolean(ctx.db.prepare(
+      `SELECT 1 FROM tasks WHERE project_id = ? AND state IN ('claimed', 'running')
+       AND json_extract(json, '$.kind') != 'transcribe'
+       AND (json_extract(json, '$.context.branch') = ? OR (? = 'main' AND json_extract(json, '$.context.branch') IS NULL))
+       LIMIT 1`,
+    ).get(projectId, branchName, branchName));
+  }
+
+  r.patch("/projects/:id/branches/:name", async c => {
+    const oldName = c.req.param("name");
+    const body = await jsonBody(c, z.object({ name: z.string().trim().min(1).max(80) }));
+    return c.json(ctx.db.transaction(() => {
+      const project = requireProjectHeader(ctx, c.req.param("id"));
+      const existing = ctx.db.prepare("SELECT name FROM cut_branches WHERE project_id = ? AND name = ?")
+        .get(project.id, oldName) as { name: string } | undefined;
+      if (!existing) throw notFound("branch");
+      if (body.name === oldName) return { project: ctx.repos.projects.get(project.id)! };
+      if (activeTaskOnBranch(project.id, oldName)) {
+        throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
+      }
+      const taken = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?) AND name != ?")
+        .get(project.id, body.name, oldName);
+      if (taken) throw conflict("branch_exists", "A version with this name already exists.");
+      ctx.db.prepare("UPDATE cut_branches SET name = ? WHERE project_id = ? AND name = ?").run(body.name, project.id, oldName);
+      if (project.branch === oldName) {
+        ctx.db.prepare("UPDATE projects SET branch = ?, updated_at = ? WHERE id = ?").run(body.name, now(), project.id);
+      }
+      ctx.db.prepare(
+        `UPDATE tasks SET json = json_set(json, '$.context.branch', ?)
+         WHERE project_id = ? AND (json_extract(json, '$.context.branch') = ? OR (? = 'main' AND json_extract(json, '$.context.branch') IS NULL))`,
+      ).run(body.name, project.id, oldName, oldName);
+      const updated = ctx.repos.projects.get(project.id)!;
+      ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+      logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
+        summary: `Renamed version “${oldName}” to “${body.name}”`,
+        data: { fromBranch: oldName, branch: body.name } });
+      return { project: updated };
+    }, "immediate")());
+  });
+
+  r.delete("/projects/:id/branches/:name", c => {
+    const name = c.req.param("name");
+    return c.json(ctx.db.transaction(() => {
+      const project = requireProjectHeader(ctx, c.req.param("id"));
+      const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
+        .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
+      if (!rows.some(row => row.name === name)) throw notFound("branch");
+      const remaining = rows.filter(row => row.name !== name);
+      if (!remaining.length) throw badRequest("last_branch", "A project needs at least one version.");
+      if (activeTaskOnBranch(project.id, name)) {
+        throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
+      }
+      ctx.db.prepare("DELETE FROM cut_branches WHERE project_id = ? AND name = ?").run(project.id, name);
+      if (project.branch === name) {
+        const fallback = remaining.find(row => row.name === "main") ?? remaining[0]!;
+        const fallbackSettings = fallback.settings ? ProjectSettings.parse(JSON.parse(fallback.settings)) : project.settings;
+        ctx.db.prepare("UPDATE projects SET branch = ?, head = ?, settings = ?, updated_at = ? WHERE id = ?")
+          .run(fallback.name, fallback.head, JSON.stringify(fallbackSettings), now(), project.id);
+      }
+      const updated = ctx.repos.projects.get(project.id)!;
+      ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+      logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
+        summary: `Deleted version “${name}”`,
+        data: { deletedBranch: name, branch: updated.branch } });
       return { project: updated };
     }, "immediate")());
   });

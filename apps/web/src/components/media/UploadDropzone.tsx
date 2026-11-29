@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { fmtBytes } from "../../lib/format";
-import { useFileDropTarget } from "../../lib/uiHooks";
+import { useFileDragActive, useFileDropTarget } from "../../lib/uiHooks";
 import { Icon, Progress } from "../ui/primitives";
 import type { UploadItem } from "./importQueue";
 
@@ -39,8 +39,10 @@ export function UploadList({ items, onDismiss }: { items: UploadItem[]; onDismis
 }
 
 /** Highlight the drop target and add files dropped anywhere inside it. */
-export function Dropzone({ onFiles, onPaths, children, className = "", label = "Drop media here", notice }: { onFiles: (files: FileList) => void; onPaths: (paths: string[]) => void; children: ReactNode; className?: string; label?: string; notice?: string }) {
-  const { over, dropProps } = useFileDropTarget(onPaths, onFiles);
+export function Dropzone({ onFiles, onPaths, children, className = "", label = "Drop media here", notice, hint }: { onFiles: (files: FileList) => void; onPaths: (paths: string[]) => void; children: ReactNode; className?: string; label?: string; notice?: string; hint?: string }) {
+  const { over, dropProps } = useFileDropTarget(onPaths, onFiles, { ignoreChildLeave: true });
+  const dragActive = useFileDragActive();
+  const showHint = !!hint && dragActive && !over && !document.querySelector("dialog[open]");
   return (
     <div {...dropProps} className={`relative ${className}`}>
       {children}
@@ -48,6 +50,11 @@ export function Dropzone({ onFiles, onPaths, children, className = "", label = "
         <div className="absolute inset-0 z-10 rounded-lg border-2 border-dashed border-fg/40 bg-panel/95 flex flex-col gap-1 items-center justify-center text-center text-fg font-medium pointer-events-none">
           {label}
           {notice && <span className="text-xs text-muted">{notice}</span>}
+        </div>
+      )}
+      {showHint && (
+        <div className="drop-zone-hint" aria-hidden="true">
+          <span className="drop-zone-hint-pill">{hint}</span>
         </div>
       )}
     </div>

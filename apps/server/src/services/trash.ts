@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import type { StorageSelection } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
+import { syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { checkedProjectDir, projectBusy, validateSelection } from "./storage.js";
 
 const TRASH_DAYS = 30;
@@ -22,6 +23,7 @@ export function removeTrashed(ctx: Ctx, selected: StorageSelection[], expired = 
     }
   }, "immediate")();
   if (selected.length) {
+    syncLinkedMediaAllowlist(ctx);
     ctx.log(`[trash] removed ${selected.length} ${selected.length === 1 ? "project" : "projects"} for good${expired ? ` after ${TRASH_DAYS} days in the trash` : ""}: ${selected.map(p => p.id).join(", ")}`);
   }
   return finishPurges(ctx);

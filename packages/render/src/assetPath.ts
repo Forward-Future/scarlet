@@ -34,3 +34,55 @@ export async function fileInDirectoryAsync(directory: string, name: string): Pro
     return undefined;
   }
 }
+
+export interface MediaPathRef {
+  path: string;
+  storage?: "library" | "linked";
+}
+
+export function isLinkedMedia(asset: Pick<MediaPathRef, "storage">): boolean {
+  return asset.storage === "linked";
+}
+
+/**
+ * Resolve a media asset's on-disk path without touching the filesystem.
+ * Library assets stay relative to `mediaRoot`; linked assets use their recorded absolute path.
+ */
+export function mediaFilePath(mediaRoot: string, asset: MediaPathRef): string {
+  if (asset.storage === "linked") return path.resolve(asset.path);
+  return path.join(mediaRoot, asset.path);
+}
+
+/**
+ * Resolve and verify an existing media file synchronously.
+ * Library assets are strictly confined inside `mediaRoot`; linked assets must be an absolute path to a real file.
+ */
+export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string | undefined {
+  if (asset.storage === "linked") {
+    if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
+    try {
+      const target = fs.realpathSync(asset.path);
+      return fs.statSync(target).isFile() ? target : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return fileInDirectory(mediaRoot, asset.path);
+}
+
+/**
+ * Resolve and verify an existing media file asynchronously.
+ * Library assets are strictly confined inside `mediaRoot`; linked assets must be an absolute path to a real file.
+ */
+export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef): Promise<string | undefined> {
+  if (asset.storage === "linked") {
+    if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
+    try {
+      const target = await fs.promises.realpath(asset.path);
+      return (await fs.promises.stat(target)).isFile() ? target : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return fileInDirectoryAsync(mediaRoot, asset.path);
+}

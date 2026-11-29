@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { heardAudio, heardAudioKey, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
+import { heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
 import {
   sha256,
   SOURCE_PREVIEW_SECONDS,
@@ -14,7 +14,7 @@ async function sourceStamp(file: string) {
 
 /** Early imports stay local to this exact file. Only a verified source may publish under its hash. */
 export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
-  const file = join(mediaRoot, asset.path), stamp = await sourceStamp(file);
+  const file = mediaFilePath(mediaRoot, asset), stamp = await sourceStamp(file);
   const recorded = asset.fingerprintStamp;
   const verified = recorded && stamp === JSON.stringify([recorded.size, recorded.mtimeMs, recorded.ctimeMs]);
   const local = sha256(JSON.stringify([asset.id, asset.path, stamp]));
@@ -50,7 +50,7 @@ export const sourceCheckpointDir = (root: string, local: string, suffix: string)
 async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string, chunkStart: number | undefined, minimumHeight: number, signal?: AbortSignal, legacyFull = false) {
   if (!asset.fps) return;
   try {
-    const [source, proxy] = await Promise.all([probeMedia(join(mediaRoot, asset.path), { signal }), probeMedia(file, { signal })]);
+    const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
     if (source.hasAlpha || source.videoStreamCount !== 1 || !source.previewClock ||
         source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
     if (chunkStart !== undefined && (source.previewClock.startPts !== 0 || source.videoStart !== 0)) return;
@@ -100,7 +100,7 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
   for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height)) {
     if (height < minimumHeight || !(await stat(file).catch(() => null))?.size) continue;
     try {
-      const [source, proxy] = await Promise.all([probeMedia(join(mediaRoot, asset.path), { signal }), probeMedia(file, { signal })]);
+      const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
       if (source.hasAlpha || source.videoStreamCount !== 1 || source.videoStart === undefined || proxy.videoStart === undefined) continue;
       if (proxy.height < minimumHeight || Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) continue;
       const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;

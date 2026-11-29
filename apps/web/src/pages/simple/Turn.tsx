@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
 import { closingCheckFailed, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
+import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
 import { useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
@@ -699,16 +700,15 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
           aria-label={`${shut ? "Expand" : "Collapse"} this edit: ${request.text}`} onClick={() => actions.collapse!(run.root)}><Icon name="chevron" size={11} /></TipButton>}
         <span className="simple-who">You</span>
         {beta ? <>
-          {/* The editor's words are a bubble at the chat's right, so what they said never reads as Scarlet's. Quiet
-              metrics sit on the bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
-          {revTarget ? <div className={`unit-bubble is-revision${revTarget.active ? " is-active-target" : ""}`}>
-            <RevisionTargetHeader target={revTarget} />
-            <div className="rev-body"><Said fixed lead={<MarkedFrameOnRequest projectId={projectId} task={task} />} text={request.text} /></div>
+          {/* The editor's words are always the same bubble at the chat's right. Single-edit revisions sit directly
+              under a quiet single-line reference naming the edit (and version) they revise. Quiet metrics sit on the
+              bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
+          {revTarget && <RevisionTargetHeader target={revTarget} />}
+          <div className={revTarget ? "unit-bubble is-revision" : "unit-bubble"}>
+            <MessageAttachments projectId={projectId} attachments={task.context.attachments} excludeId={task.context.pictureMarks?.attachmentId} />
+            <Said fixed lead={<>{!revTarget && (about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
             {quietMetrics && metrics}
-          </div> : <div className="unit-bubble">
-            <Said fixed lead={<>{(about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
-            {quietMetrics && metrics}
-          </div>}
+          </div>
           <div className="unit-meta">
             <span className="unit-state">{standing}</span>
             {answerHere}
@@ -719,6 +719,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
           {asksUnder && <span className="unit-state"><span className="unit-dot" aria-hidden /></span>}
           {need > 0 && <span className="unit-need" title={`${need} ${need === 1 ? "needs" : "need"} you`}>Needs review<span className="unit-need-count">{need}</span></span>}
           {headingEnd}</>}</div>}
+      {!beta && request && <MessageAttachments projectId={projectId} attachments={task.context.attachments} excludeId={task.context.pictureMarks?.attachmentId} />}
       {bundle}
       {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}

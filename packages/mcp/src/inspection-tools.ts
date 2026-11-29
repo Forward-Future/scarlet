@@ -117,7 +117,6 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId), ...(m.provenance && { provenance: m.provenance }), ...(m.graphic && { graphic: m.graphic }),
         ...(colorEvidence(m.color) && { color: colorEvidence(m.color) }),
-        ...(m.editorNote && { editorNote: m.editorNote }),
         ...(addedAfterRequest(m, task?.createdAt) && { addedAfterThisRequest: true }),
       }));
       const tl = detail.timeline;
@@ -125,6 +124,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return json({
         id: detail.project.id,
         name: detail.project.name,
+        branch: detail.project.branch ?? "main",
         settings: detail.project.settings,
         head: detail.project.head,
         editContext: task && { ...task.context, dialogueRange: session.localRange },

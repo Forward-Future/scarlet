@@ -26,8 +26,13 @@ export function SkillsPage() {
   const filtered = skills.filter(s => s.name.toLowerCase().includes(query) || s.description.toLowerCase().includes(query))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const groups = new Map<string, Skill[]>(categories.map(category => [category, []]));
+  const favorites = filtered.filter(s => s.favorite);
+  const groups = new Map<string, Skill[]>([
+    ["Favorites", favorites],
+    ...categories.map((category): [string, Skill[]] => [category, []]),
+  ]);
   for (const skill of filtered) {
+    if (skill.favorite) continue;
     const category = splitFrontmatter(skill.content).frontmatter.category?.trim() || "Other skills";
     const group = groups.get(category);
     if (group) group.push(skill);
@@ -79,6 +84,19 @@ export function SkillsPage() {
                   </div>
                   <div className="text-muted text-[12px] truncate">{s.description || "No description"}</div>
                 </Link>
+                <button
+                  type="button"
+                  className={`skill-star${s.favorite ? " is-favorite" : ""}`}
+                  aria-label={s.favorite ? `Unfavorite ${s.name}` : `Favorite ${s.name}`}
+                  aria-pressed={!!s.favorite}
+                  title={s.favorite ? "Remove from favorites" : "Favorite skill"}
+                  onClick={() => {
+                    setUpdateError("");
+                    void update(s.id, { favorite: !s.favorite }).catch(e => setUpdateError(`${s.name}: ${errorMessage(e)}`));
+                  }}
+                >
+                  <Icon name={s.favorite ? "star-filled" : "star"} size={14} />
+                </button>
                 <span className="skill-date">{relTime(s.updatedAt)}</span>
               </li>
             ))}

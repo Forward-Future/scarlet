@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, renameSync } from "node:fs";
 import { readdir, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { resolveMediaFile } from "@scarlet/render";
 import type { StorageProject, StorageSelection } from "@scarlet/shared";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
@@ -38,11 +39,19 @@ export function projectBusy(ctx: Ctx, id: string): boolean {
 }
 
 function missingSource(ctx: Ctx, id: string): boolean {
-  const media = ctx.db.prepare("SELECT json_extract(json,'$.path') AS path FROM media WHERE project_id=?").all(id) as { path: string }[];
+  const media = ctx.db.prepare("SELECT json_extract(json,'$.path') AS path, json_extract(json,'$.storage') AS storage FROM media WHERE project_id=?").all(id) as Array<{ path: string; storage: string | null }>;
   const dir = ctx.paths.media(id);
-  if (media.length && !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return true;
+  const hasLibrary = media.some(asset => asset.storage !== "linked");
+  if (hasLibrary && !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return true;
   return media.some(asset => {
-    if (!asset.path || basename(asset.path) !== asset.path) return true;
+    if (!asset.path) return true;
+    if (asset.storage === "linked") {
+      const resolved = resolveMediaFile(dir, { path: asset.path, storage: "linked" });
+      if (!resolved) return true;
+      const file = lstatSync(resolved, { throwIfNoEntry: false });
+      return !file?.isFile() || file.size === 0;
+    }
+    if (basename(asset.path) !== asset.path) return true;
     const file = lstatSync(join(dir, asset.path), { throwIfNoEntry: false });
     return !file?.isFile() || file.size === 0;
   });

@@ -19,6 +19,8 @@ export const Skill = z.object({
   /** Older clients expect an empty list for a skill available to every agent. */
   agents: z.array(AgentId).default([]).transform((): AgentId[] => []),
   enabled: z.boolean().default(true),
+  /** Shown at the top of the `/` skills list above the message box. */
+  favorite: z.boolean().optional(),
   version: z.number().int().default(1),
   /** Original shipped name, retained when the editor customizes the guide. */
   bundledName: SkillSlug.optional(),
@@ -52,7 +54,8 @@ export const UpsertSkillRequest = Skill.pick({
   projectId: true,
   agents: true,
   enabled: true,
-}).partial({ scope: true, projectId: true, agents: true, enabled: true, description: true });
+  favorite: true,
+}).partial({ scope: true, projectId: true, agents: true, enabled: true, favorite: true, description: true });
 export type UpsertSkillRequest = z.infer<typeof UpsertSkillRequest>;
 
 /** What the editor wants changed in a skill, in their words, and the model they chose to do it. */

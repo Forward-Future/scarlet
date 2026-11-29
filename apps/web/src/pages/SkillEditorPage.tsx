@@ -38,6 +38,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const [body, setBody] = useState("");
   const [original, setOriginal] = useState<SplitSkill>();
   const [enabled, setEnabled] = useState(true);
+  const [favorite, setFavorite] = useState(false);
+  const [favBusy, setFavBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const creating = isNew && busy;
   const [err, setErr] = useState<string | null>(null);
@@ -171,6 +173,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setOriginal(original);
     setBody(parsed.body);
     setEnabled(res.skill.enabled);
+    setFavorite(!!res.skill.favorite);
     setSaved(pageOf(res.skill.name, description, parsed.body, res.skill.enabled, original));
     if (!restoreDraft(res.skill.version)) setDirty(false);
   };
@@ -178,6 +181,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     leavingAfterSave.current = false;
     // A failure belongs to the skill and the try it came from: another skill, or Retry, starts clean.
     setLoadError(null);
+    setFavorite(false);
+    setFavBusy(false);
     if (isNew) return void restoreDraft();
     setLoaded(null);
     setEdits([]);
@@ -297,7 +302,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setErr(null);
     setNameErr(null);
     try {
-      const payload = { name: slug, description, content, enabled };
+      const payload = isNew
+        ? { name: slug, description, content, enabled, ...(favorite ? { favorite: true } : {}) }
+        : { name: slug, description, content, enabled };
       const sent = pageNow.current;
       if (isNew) {
         const s = await create(payload);
@@ -347,6 +354,24 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
       setAskErr(errorMessage(e));
     } finally {
       setSending(false);
+    }
+  };
+
+  const toggleFavorite = async () => {
+    const next = !favorite;
+    setFavorite(next);
+    if (isNew || !skillId) return;
+    setFavBusy(true);
+    setErr(null);
+    try {
+      const s = await update(skillId, { favorite: next });
+      setLoaded((l) => (l ? { ...l, skill: s } : l));
+      setFavorite(!!s.favorite);
+    } catch (e) {
+      setFavorite(!next);
+      setErr(errorMessage(e));
+    } finally {
+      setFavBusy(false);
     }
   };
 
@@ -458,6 +483,17 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
             {/* One line says what the field is and what it's for. It grows with what's written in it. */}
             <label className="eyebrow" htmlFor="sk-desc">When to use it</label>
             <div className="skill-enabled">
+              <button
+                type="button"
+                className={`skill-star skill-editor-star${favorite ? " is-favorite" : ""}`}
+                aria-label={favorite ? "Unfavorite skill" : "Favorite skill"}
+                aria-pressed={favorite}
+                title={favorite ? "Remove from favorites" : "Favorite skill"}
+                disabled={favBusy || creating}
+                onClick={() => void toggleFavorite()}
+              >
+                <Icon name={favorite ? "star-filled" : "star"} size={14} />
+              </button>
               <span>Enabled</span>
               <Toggle checked={enabled} onChange={mark(setEnabled)} label="Enabled" disabled={working || creating} />
             </div>

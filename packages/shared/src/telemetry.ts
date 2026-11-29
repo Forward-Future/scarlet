@@ -70,6 +70,8 @@ const FEATURES = [
   ["GET", "/projects/:id/versions/:v/export.vtt", "timeline.export_vtt"],
   ["POST", "/projects/:id/versions/:v/handoff", "timeline.export_handoff"],
   ["POST", "/projects/:id/branches", "branch.create"],
+  ["PATCH", "/projects/:id/branches/:name", "branch.rename"],
+  ["DELETE", "/projects/:id/branches/:name", "branch.delete"],
   ["POST", "/projects/:id/versions/:v/restore", "version.restore"],
   ["POST", "/projects/:id/versions/:v/revert", "version.revert"],
   ["POST", "/projects/:id/rejected-edits", "edit.reject"],
@@ -102,8 +104,8 @@ const FEATURES = [
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
+  ["PUT", "/projects/:id/media/:mediaId/relink", "media.relink"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
-  ["PUT", "/media/:mediaId/note", "media.note"],
   ["POST", "/media/:mediaId/transcribe", "media.transcribe"],
 
   ["POST", "/skills", "skill.create"],
@@ -139,6 +141,9 @@ const FEATURES = [
   ["DELETE", "/style-guides/:styleGuideId", "style_guide.delete"],
   ["POST", "/style-guides/:styleGuideId/assets", "style_guide.asset_add"],
   ["DELETE", "/style-guides/:styleGuideId/assets/:assetId", "style_guide.asset_delete"],
+
+  ["POST", "/transitions/import", "transition.import"],
+  ["DELETE", "/transitions/:packId", "transition.delete"],
 
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],

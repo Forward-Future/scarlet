@@ -121,7 +121,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "web_capture", "web_video", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_preview_render", "style_guide_preview_get", "attachment_read",
     "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
     "change_review_cut", "source_audio", "listen",
-    "captions_generate",
+    "captions_generate", "captions_import_srt",
     "asset_add", "export_otio",
     "tool_help", "tool_call",
 ];

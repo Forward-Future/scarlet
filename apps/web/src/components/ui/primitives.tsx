@@ -286,7 +286,7 @@ function CloseIcon() {
   );
 }
 
-export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "image" | "arrow" | "monitor" | "review" | "star" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions";
+export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions";
 
 const iconPaths: Record<IconName, ReactNode> = {
   scissors: <><circle cx="4" cy="4" r="2" /><circle cx="4" cy="12" r="2" /><path d="M5.4 5.4 8 8m5.3-5.3-7.9 7.9m4.4-.7 3.5 3.5" /></>,
@@ -294,6 +294,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   captions: <><rect x="1" y="3" width="14" height="10" rx="2" /><path d="M3.5 7h3m2 0h3.5m-8.5 3h5m2 0H13" /></>,
   more: <g fill="currentColor" stroke="none"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></g>,
   star: <path d="m8 1.5 2 4.1 4.5.7-3.25 3.2.75 4.5L8 11.85l-4 2.15.75-4.5L1.5 6.3l4.5-.7z" />,
+  "star-filled": <path d="m8 1.5 2 4.1 4.5.7-3.25 3.2.75 4.5L8 11.85l-4 2.15.75-4.5L1.5 6.3l4.5-.7z" fill="currentColor" />,
   play: <path d="M4 2.5v11l9-5.5z" fill="currentColor" stroke="none" />,
   pause: <path d="M4 3v10M12 3v10" strokeWidth="2.4" />,
   fullscreen: <path d="M6 2H2v4m8-4h4v4M2 10v4h4m4 0h4v-4" />,

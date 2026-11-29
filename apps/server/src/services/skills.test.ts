@@ -700,4 +700,36 @@ describe("skills that the workflows replaced", () => {
     retireMergedSkills(app.ctx);
     expect(named("scarlet-basics")).toMatchObject({ id: edited.id });
   });
+
+  it("saves and clears favorite without changing version, updatedAt, or stock updates", async () => {
+    const shipped = (n: number) => `---\nname: punch-in-fav\ndescription: Punch in.\n---\n\nRelease ${n}.\n`;
+    seedSkillList(app.ctx, [{ folder: "punch-in-fav", content: shipped(1) }]);
+    const skill = named("punch-in-fav")!;
+    const auth = { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" };
+
+    const favRes = await app.app.request(`/api/skills/${skill.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ favorite: true }) });
+    expect(favRes.status).toBe(200);
+    const favorited = (await favRes.json()).skill;
+    expect(favorited).toMatchObject({ id: skill.id, favorite: true, version: skill.version, source: "bundled", updatedAt: skill.updatedAt });
+
+    // A later release still updates the unedited stock skill and keeps its favorite mark.
+    expect(seedSkillList(app.ctx, [{ folder: "punch-in-fav", content: shipped(2) }])).toBe(1);
+    expect(named("punch-in-fav")).toMatchObject({ favorite: true, content: shipped(2), version: 2, source: "bundled" });
+
+    // Unfavoriting clears favorite without bumping version.
+    const unfavRes = await app.app.request(`/api/skills/${skill.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ favorite: false }) });
+    expect(unfavRes.status).toBe(200);
+    const unfavorited = (await unfavRes.json()).skill;
+    expect(unfavorited.favorite).toBeUndefined();
+    expect(unfavorited.version).toBe(2);
+
+    // Creating a new skill already favorited persists favorite: true.
+    const createdRes = await app.app.request("/api/skills", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "my-fav", content: "---\nname: my-fav\ndescription: Quick.\n---\n\nSteps.\n", favorite: true }),
+    });
+    expect(createdRes.status).toBe(201);
+    expect((await createdRes.json()).skill).toMatchObject({ name: "my-fav", favorite: true });
+  });
 });

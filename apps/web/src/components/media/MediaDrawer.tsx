@@ -17,7 +17,7 @@ export function MediaDrawer({ uploads, notice, onPlay, onClose }: {
         {contents}
       </Dropzone>
     )}>
-      <Suspense fallback={<Loading label="Opening media…" />}><MediaPage uploads={uploads} onPlay={onPlay} /></Suspense>
+      <Suspense fallback={<Loading label="Opening media…" />}><MediaPage uploads={uploads} onPlay={onPlay} onClose={onClose} /></Suspense>
     </Drawer>
   );
 }

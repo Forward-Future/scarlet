@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { TaskAttachment } from "@scarlet/shared";
 import { appLog, errorName } from "../lib/appLog";
+import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKinds";
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
 import { usePictureMarksStore } from "./pictureMarks";
@@ -10,6 +11,8 @@ export interface PendingAttachment {
   key: string;
   name: string;
   state: "adding" | "ready" | "failed";
+  mime?: string;
+  previewUrl?: string;
   attachment?: TaskAttachment;
   /** Why it couldn't be added. */
   error?: string;
@@ -48,11 +51,20 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
       appLog("action", "attach", { project: projectId, count: taken.length, refused: files.length - taken.length || undefined,
         pasted: files.filter(file => !("path" in file)).length || undefined }, { level: taken.length < files.length ? "warn" : "info" });
       if (!taken.length) return;
-      const rows = taken.map(file => ({ file, row: { key: `att-${++next}`, name: "path" in file ? fileBaseName(file.path) : file.name || "Pasted file", state: "adding" as const } }));
+      const rows = taken.map(file => {
+        const name = "path" in file ? fileBaseName(file.path) : file.name || "Pasted file";
+        const mime = "path" in file ? undefined : file.type || undefined;
+        const previewUrl = !("path" in file) && attachmentKind(name, mime) === "image" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(file) : undefined;
+        return { file, row: { key: `att-${++next}`, name, mime, previewUrl, state: "adding" as const } };
+      });
       set(state => ({ byProject: { ...state.byProject, [projectId]: [...state.byProject[projectId] ?? [], ...rows.map(r => r.row)] } }));
       for (const { file, row } of rows) {
         const upload = ("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
-          .then(({ attachment }) => patch(projectId, row.key, { state: "ready", attachment, name: attachment.name }),
+          .then(({ attachment }) => {
+            if (row.previewUrl) rememberAttachmentPreview(attachment.id, row.previewUrl);
+            patch(projectId, row.key, { state: "ready", attachment, name: attachment.name, mime: attachment.mime ?? row.mime });
+          },
             (e: unknown) => {
               appLog("error", "attachment", { project: projectId, pasted: "path" in file ? undefined : true, name: errorName(e) }, { level: "warn" });
               patch(projectId, row.key, { state: "failed", error: errorMessage(e) });
@@ -61,9 +73,13 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         uploads.set(row.key, upload);
       }
     },
-    remove: (projectId, key) => set(state => ({
-      byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => a.key !== key) },
-    })),
+    remove: (projectId, key) => set(state => {
+      const removed = (state.byProject[projectId] ?? []).find(a => a.key === key);
+      if (removed?.previewUrl && !removed.attachment && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(removed.previewUrl);
+      return {
+        byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => a.key !== key) },
+      };
+    }),
     settled: async projectId => {
       const waiting = (get().byProject[projectId] ?? []).flatMap(a => uploads.get(a.key) ?? []);
       await Promise.all(waiting);

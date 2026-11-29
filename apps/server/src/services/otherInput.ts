@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { fileInDirectory } from "@scarlet/render";
+import { resolveMediaFile } from "@scarlet/render";
 import type { MediaAsset, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -123,7 +123,7 @@ function makeReader(ctx: Ctx) {
   /** The recording's inputs and a reader of its levels, or undefined when its layout isn't one this can read. */
   async function open(projectId: string, media: MediaAsset) {
     if (media.voiceRoles || !media.transcriptId || !media.duration || (media.kind !== "audio" && !media.hasAudio)) return;
-    const file = fileInDirectory(ctx.paths.media(projectId), media.path);
+    const file = resolveMediaFile(ctx.paths.media(projectId), media);
     if (!file) return;
     const signal = ctx.projectSignal(projectId);
     const info = await stat(file);

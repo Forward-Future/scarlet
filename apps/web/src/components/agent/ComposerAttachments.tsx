@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { PictureMarks, TaskAttachment } from "@scarlet/shared";
+import { attachmentIcon, attachmentKind, attachmentUrl, type AttachmentKind } from "../../lib/attachmentKinds";
 import { api } from "../../lib/client";
 import { clock } from "../../lib/format";
 import { markedFramePicture } from "../../lib/markedFrame";
@@ -10,12 +12,20 @@ import { Icon } from "../ui/primitives";
 
 export const NO_FILES: PendingAttachment[] = [];
 
+function AttachmentPreview({ kind, src }: { kind: AttachmentKind; src?: string }) {
+  const [broken, setBroken] = useState(false);
+  if (kind === "image" && src && !broken) {
+    return <img src={src} alt="" onError={() => setBroken(true)} />;
+  }
+  return <Icon name={attachmentIcon(kind)} size={12} />;
+}
+
 /**
  * The files the next message carries, as a line attached to the top of the box, one row each, as the queue's rows
- * read: a file mark, the name, and × to take it off. A file still on its way into the project is dim and says so; one
- * that couldn't be added says why.
+ * read: a thumbnail or file mark, the name, and × to take it off. A file still on its way into the project is dim and
+ * says so; one that couldn't be added says why.
  */
-export function AttachedFiles({ files, onRemove, marked, onOpenMarked, onRemoveMarked }: { files: readonly PendingAttachment[]; onRemove(key: string): void;
+export function AttachedFiles({ projectId, files, onRemove, marked, onOpenMarked, onRemoveMarked }: { projectId?: string; files: readonly PendingAttachment[]; onRemove(key: string): void;
   marked?: MarkedFrame; onOpenMarked(frame: MarkedFrame): void; onRemoveMarked(): void }) {
   const markedName = marked && `Marked frame ${clock(marked.time)}`;
   return <div className="composer-files" role="group" aria-label="Files attached to your message">
@@ -31,13 +41,37 @@ export function AttachedFiles({ files, onRemove, marked, onOpenMarked, onRemoveM
       </button>
       <button type="button" className="composer-file-remove" aria-label={`Remove ${markedName}`} title="Remove" onClick={onRemoveMarked}><Icon name="x" size={11} /></button>
     </div>}
-    {files.map(file => <div key={file.key} className={`composer-file is-${file.state}`} title={file.error ? `${file.name}: ${file.error}` : file.name}>
-      <span className="composer-file-icon"><Icon name="file" size={12} /></span>
-      <span className="composer-file-name">{file.name}</span>
-      {file.state === "adding" && <span className="composer-file-state" role="status">Adding…</span>}
-      {file.state === "failed" && <span className="composer-file-state is-bad" role="alert">{file.error ?? "Couldn’t add it"}</span>}
-      <button type="button" className="composer-file-remove" aria-label={`Remove ${file.name}`} title="Remove" onClick={() => onRemove(file.key)}><Icon name="x" size={11} /></button>
-    </div>)}
+    {files.map(file => {
+      const kind = attachmentKind(file.name, file.attachment?.mime ?? file.mime);
+      const src = file.previewUrl ?? (projectId && file.attachment ? attachmentUrl(projectId, file.attachment.id) : undefined);
+      return <div key={file.key} className={`composer-file is-${file.state}`} data-kind={kind} title={file.error ? `${file.name}: ${file.error}` : file.name}>
+        <span className={kind === "image" && src ? "composer-file-icon is-thumb" : "composer-file-icon"}>
+          <AttachmentPreview kind={kind} src={src} />
+        </span>
+        <span className="composer-file-name">{file.name}</span>
+        {file.state === "adding" && <span className="composer-file-state" role="status">Adding…</span>}
+        {file.state === "failed" && <span className="composer-file-state is-bad" role="alert">{file.error ?? "Couldn’t add it"}</span>}
+        <button type="button" className="composer-file-remove" aria-label={`Remove ${file.name}`} title="Remove" onClick={() => onRemove(file.key)}><Icon name="x" size={11} /></button>
+      </div>;
+    })}
+  </div>;
+}
+
+/** Files sent with a chat message, shown as compact image thumbnails or file pills on the request. */
+export function MessageAttachments({ projectId, attachments, excludeId }: { projectId: string; attachments?: readonly TaskAttachment[]; excludeId?: string }) {
+  const visible = attachments?.filter(a => a.id !== excludeId) ?? [];
+  if (!visible.length) return null;
+  return <div className="unit-attachments" aria-label="Attached files">
+    {visible.map(file => {
+      const kind = attachmentKind(file.name, file.mime);
+      const src = kind === "image" ? attachmentUrl(projectId, file.id) : undefined;
+      return <span key={file.id} className={kind === "image" ? "unit-attachment is-image" : "unit-attachment"} data-kind={kind} title={file.name}>
+        <span className={kind === "image" ? "unit-attachment-media" : "unit-attachment-icon"}>
+          <AttachmentPreview kind={kind} src={src} />
+        </span>
+        <span className="unit-attachment-name">{file.name}</span>
+      </span>;
+    })}
   </div>;
 }
 

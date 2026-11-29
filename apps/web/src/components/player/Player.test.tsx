@@ -61,10 +61,11 @@ it("keeps the cut player out of agent progress updates", async () => {
   expect(commit).not.toHaveBeenCalled();
 });
 
-it("asks for footage in an empty project, and points at Media when nothing there can play yet", async () => {
+it("shows a blank project prompt in an empty project, and points at Media when nothing there can play yet", async () => {
   open({ media: [] });
   await show();
-  expect(container.textContent).toContain("Add footage to start editing");
+  expect(container.textContent).toContain("Blank project");
+  expect(container.textContent).toContain("start from scratch");
   await act(async () => button("Add footage")!.click());
   expect(onMedia).toHaveBeenCalledTimes(1);
   await act(async () => open());

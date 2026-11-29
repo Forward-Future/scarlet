@@ -10,40 +10,6 @@ import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename, type ImportSource } from "../../components/media/UploadDropzone";
 import { Field, Icon, InlineError, Modal, Spinner } from "../../components/ui/primitives";
 
-/** Quick start. While no model is ready its first step is signing in, and `onSignIn` brings back the sign-in screen. */
-export function FirstEditGuide({ onSignIn }: { onSignIn?: () => void }) {
-  return (
-    <>
-      <ol className="first-edit-steps">
-        {onSignIn && <li>
-          <h3>Sign in to a model</h3>
-          <p>Scarlet uses your own Claude, ChatGPT or Google plan. <button type="button" className="first-edit-link" onClick={onSignIn}>Sign in</button></p>
-        </li>}
-        <li>
-          <h3>Add your footage</h3>
-          <p>Drop a clip onto Projects or choose <strong>New project</strong>.</p>
-        </li>
-        <li>
-          <h3>Ask for an edit</h3>
-          <p>Close Media, then type or say “Trim the silence before my first word.”</p>
-        </li>
-        <li>
-          <h3>Play it back</h3>
-          <p>Play the edit on the timeline. Choose <strong>Revise</strong> to adjust it or <strong>Export</strong> to save an MP4.</p>
-        </li>
-      </ol>
-      <details className="first-edit-skills">
-        <summary>Teach Scarlet your editing style <Icon name="chevron" size={13} /></summary>
-        <p>To reuse editing instructions, type <strong>/</strong> in chat and choose <strong>Create a skill</strong>.</p>
-        <p>To set the visual look for captions, lower thirds, callout boxes, and graphics, type <strong>@</strong> in chat (or open <strong>Settings → Style guides</strong>).</p>
-        <p>Scarlet can also suggest a rule when you ask for an edit like this.</p>
-        <blockquote>“For interviews, always leave a beat after a difficult question.”</blockquote>
-        <p>Review the rule in <strong>More → Learnings</strong>. Choose a skill and press <strong>Approve</strong> to save it.</p>
-      </details>
-    </>
-  );
-}
-
 /** One file chosen twice is listed once: a path is itself, a browser file its name, size and date. */
 const sourceKey = (source: ImportSource) => typeof source === "string" ? source : `${source.name}:${source.size}:${source.lastModified}`;
 /** A project is named for its first video until the editor names it. */
@@ -116,14 +82,15 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   const create = async () => {
-    if (busy || !name.trim()) return;
+    if (busy) return;
     setBusy(true);
     setErr(null);
     try {
-      const project = await createProject({ name: name.trim() });
+      const project = await createProject({ name: name.trim() || "Untitled project" });
       if (empty) useUiStore.getState().offerFirstEditHint(project.id);
-      void enqueueImports(project.id, files, matchFirstClip(project));
-      navigate(`/p/${project.id}?panel=media`);
+      if (files.length) void enqueueImports(project.id, files, matchFirstClip(project));
+      // Open Media only when files are actually being imported; a blank project goes straight to the workspace.
+      navigate(files.length ? `/p/${project.id}?panel=media` : `/p/${project.id}`);
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -139,7 +106,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       footer={
         <>
           <button className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
-          <button type="submit" form="new-project" className="btn-primary" disabled={!name.trim() || busy}>
+          <button type="submit" form="new-project" className="btn-primary" disabled={busy}>
             {busy && <Spinner className="size-3" />} {files.length ? "Create and import" : "Create project"}
           </button>
         </>
@@ -148,7 +115,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       <form id="new-project" onSubmit={e => { e.preventDefault(); void create(); }}>
         <Dropzone onFiles={sources => addFootage(Array.from(sources))} onPaths={paths => { void addDroppedPaths(paths); }} label="Drop to add videos" notice={notice}>
           <Field label="Project name" htmlFor="np-name">
-            <input id="np-name" className="field" value={name} required disabled={busy} onChange={e => setName(e.target.value)} placeholder="Enter a name" />
+            <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
           <fieldset>
             <legend className="label">Media files</legend>

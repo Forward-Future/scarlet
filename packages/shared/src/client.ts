@@ -11,7 +11,7 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageProject } from "./storage.js";
 import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
-import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
+import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
@@ -220,16 +220,16 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; kind?: string; importId?: string; deferFormat?: boolean }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(projectId: string, mediaId: string) {
     return this.delete<Record<string, never>>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`);
   }
-  /** Save what the editor says a file is and how to use it. An empty note takes it off. */
-  setMediaNote(mediaId: string, note: string) {
-    return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/note`, { note });
+  /** Relink a missing or moved media file to a new local path. */
+  relinkMedia(projectId: string, mediaId: string, path: string) {
+    return this.put<{ media: MediaAsset }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/relink`, { path });
   }
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection) {
@@ -316,10 +316,16 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
   branches(projectId: string) {
-    return this.get<{ branches: { name: string; head: string | null }[] }>(`/projects/${projectId}/branches`);
+    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings }[] }>(`/projects/${projectId}/branches`);
   }
-  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string) {
-    return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch });
+  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
+    return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
+  }
+  renameBranch(projectId: string, currentName: string, name: string) {
+    return this.patch<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(currentName)}`, { name });
+  }
+  deleteBranch(projectId: string, name: string) {
+    return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
   }
   historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string) {
     return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/versions/${version}/${action}`, { expectedHead, branch });
@@ -642,10 +648,11 @@ export class ScarletClient extends ClientTransport {
   saveStyleGuide(projectId: string, body: SaveStyleGuideRequest) {
     return this.put<{ styleGuide: unknown }>(`/projects/${apiPathId(projectId)}/style-guide`, body);
   }
-  /** Read an attachment or the style guide: text as text, a picture as itself, a PDF as pictures of its `pages`. */
+  /** Read an attachment or the style guide: text as text, a picture as itself, a PDF as pictures of its `pages`, or probed audio/video details. */
   readDocument(projectId: string, body: { attachmentId?: string; styleGuide?: boolean; pages?: number[] }) {
     return this.post<{ name: string; path: string; size: number; mime?: string; text?: string; pageCount?: number;
-      pages?: Array<{ page: number; jpeg: string }>; image?: { mime: string; data: string } }>(`/projects/${apiPathId(projectId)}/documents/read`, body);
+      pages?: Array<{ page: number; jpeg: string }>; image?: { mime: string; data: string };
+      media?: { kind: string; duration?: number; width?: number; height?: number; fps?: number; hasAudio?: boolean } }>(`/projects/${apiPathId(projectId)}/documents/read`, body);
   }
 
   // Attachments: files the editor drops on the message box, which ride on the next request

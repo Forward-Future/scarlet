@@ -55,6 +55,26 @@ describe("the style guide and attachments", () => {
     expect((read.content[1] as { text: string }).text).toBe("Accent: #E11D48");
     expect((await call("attachment_read", {})).isError).toBe(true);
   });
+
+  it("imports a chat-attached image into project media via asset_add(attachmentId)", async () => {
+    const call = await session({ ...agentCapabilities("claude"), files: true });
+    // Minimal 1x1 PNG so ffprobe/ingest treats it as a real image.
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const form = new FormData();
+    form.append("file", new Blob([png], { type: "image/png" }), "logo.png");
+    const { attachment } = await api.post<{ attachment: { id: string } }>(`/projects/${projectId}/attachments`, form);
+
+    const added = await call("asset_add", { attachmentId: attachment.id, kind: "image" });
+    expect(added.isError, textOf(added)).toBeFalsy();
+    const media = JSON.parse(textOf(added));
+    expect(media).toMatchObject({ id: expect.stringMatching(/^med_/), name: "logo.png", kind: "image" });
+
+    const both = await call("asset_add", { path: "a.png", attachmentId: attachment.id });
+    expect(both.isError).toBe(true);
+  });
 });
 
 describe.skipIf(!hasChrome())("graphics", () => {

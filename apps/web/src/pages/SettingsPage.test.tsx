@@ -606,42 +606,44 @@ it("offers Classic workspace layout on General and omits the removed dictation r
   expect(classicToggle.getAttribute("aria-checked")).toBe("false");
 });
 
-it("hides Alpha features on public builds until Version is clicked 5 times in About, then toggles Transitions", async () => {
+it("shows Alpha features directly in Advanced (including on public builds) and toggles Transitions and Video versions", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
-  localStorage.removeItem("scarlet.alphaUnlocked");
-  useUiStore.setState({ alphaUnlocked: false, alphaFeatures: { transitions: false } });
+  useUiStore.setState({ alphaFeatures: { transitions: false, versions: false } });
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
     settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
   }));
 
-  // Public build starts with Alpha features completely hidden in Advanced.
+  // Alpha features is directly visible in Settings → Advanced with every switch off by default.
   await open("/settings#advanced");
-  expect(el.querySelector("#alpha")).toBeNull();
-
-  // Clicking Version 5 times in About unlocks Alpha features with a link to Advanced.
-  await press("About");
-  const versionBtn = el.querySelector<HTMLButtonElement>(".about-build dd button")!;
-  expect(versionBtn.textContent).toBe(__SCARLET_VERSION__);
-  for (let i = 0; i < 4; i++) await act(async () => versionBtn.click());
-  expect(el.textContent).toContain("1 more click to unlock Alpha features.");
-  expect(useUiStore.getState().alphaUnlocked).toBe(false);
-  await act(async () => versionBtn.click());
-  expect(useUiStore.getState().alphaUnlocked).toBe(true);
-  expect(el.textContent).toContain("Alpha features unlocked.");
-
-  // Advanced now shows the Alpha features card and toggling Transitions persists via updateSettings.
-  await press("Open in Advanced");
   const alphaCard = el.querySelector("#alpha");
   expect(alphaCard).not.toBeNull();
   const txToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Expanded transitions & packs"]')!;
+  const versionsToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Video versions"]')!;
   expect(txToggle.getAttribute("aria-checked")).toBe("false");
+  expect(versionsToggle.getAttribute("aria-checked")).toBe("false");
+
   await act(async () => txToggle.click());
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true } });
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true, versions: false } });
   expect(useUiStore.getState().alphaFeatures.transitions).toBe(true);
 
-  // Turning off & hiding alpha settings resets the switches and hides the card again on public builds.
-  await press("Turn off & hide alpha settings");
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { transitions: false } });
-  expect(useUiStore.getState().alphaUnlocked).toBe(false);
-  expect(el.querySelector("#alpha")).toBeNull();
+  await act(async () => versionsToggle.click());
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { transitions: true, versions: true } });
+  expect(useUiStore.getState().alphaFeatures.versions).toBe(true);
+});
+
+it("saves the Imported footage storage setting on General and updates its description", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open("/settings");
+  expect(el.querySelector("#media-storage-heading")?.textContent).toBe("Imported footage");
+  const select = el.querySelector<HTMLButtonElement>("#media-storage")!;
+  expect(select.textContent).toContain("Automatic");
+  expect(el.textContent).toContain("zero-extra-space clone");
+
+  await selectOption(select, "Leave files in place");
+  expect(save).toHaveBeenCalledWith({ mediaStorage: "link" });
+  expect(el.textContent).toContain("Leaves local files where they already live on disk");
+
+  await selectOption(select, "Copy to library");
+  expect(save).toHaveBeenLastCalledWith({ mediaStorage: "copy" });
+  expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
 });

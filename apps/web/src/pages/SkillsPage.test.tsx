@@ -93,3 +93,20 @@ it("says no skills match a search that finds none, by name or by what the skill 
   expect(sections()).toEqual([]);
   expect(container.textContent).toContain("No skills match");
 });
+
+it("lists favorited skills in a Favorites section at the top and toggles them with the star button", async () => {
+  const update = vi.fn().mockRejectedValueOnce(new Error("Engine away")).mockResolvedValue(skill("clean-audio", { favorite: true }));
+  useSkillsStore.setState({ status: "ready", error: null, load: vi.fn(), update, skills: [
+    skill("zoom-in", { favorite: true }, "Picture and graphics"),
+    skill("clean-audio", {}, "Sound"),
+    skill("first-cut", {}, "Getting started"),
+  ] });
+  await show();
+  expect(sections()).toEqual([["Favorites", ["zoom-in"]], ["Getting started", ["first-cut"]], ["Sound", ["clean-audio"]]]);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Favorite clean-audio"]')!.click());
+  expect(update).toHaveBeenCalledWith("skl_clean-audio", { favorite: true });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("clean-audio: Engine away");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unfavorite zoom-in"]')!.click());
+  expect(update).toHaveBeenLastCalledWith("skl_zoom-in", { favorite: false });
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ScarletApiError } from "@scarlet/shared";
+import { ScarletApiError, type TaskAttachment } from "@scarlet/shared";
 import { RevisionTargetHeader, type RevisionTargetInfo } from "../../pages/simple/beta/RevisionTargetHeader";
+import { MessageAttachments } from "../agent/ComposerAttachments";
 import { Icon } from "../ui/primitives";
 
 export interface QueuedRequest {
@@ -11,6 +12,10 @@ export interface QueuedRequest {
   target?: string;
   /** Rich target header for a single-edit revision bubble in the beta layout. */
   revisionTarget?: RevisionTargetInfo;
+  /** Files attached to this queued request. */
+  attachments?: readonly TaskAttachment[];
+  /** Marked frame attachment id, shown separately rather than as a file pill. */
+  excludeAttachmentId?: string;
   /** Scarlet made this request itself, so its words aren't the editor's to change. */
   fixed?: boolean;
 }
@@ -27,8 +32,8 @@ export interface QueuedRequest {
  * first spots and how many more ("Edit at 8:53, 9:26 +11"); a press on the tag shows each, with Show as one under them,
  * and its × takes them all out of the queue (the editor asked for it on 2026-11-26).
  */
-export function QueueInChat({ items, hint, waits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue }: {
-  items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
+export function QueueInChat({ projectId, items, hint, waits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue }: {
+  projectId?: string; items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
   onStart?(id: string): void; paused?: boolean; onContinue?(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
@@ -47,12 +52,14 @@ export function QueueInChat({ items, hint, waits, rewording, onRemove, onReword,
       : first && waits ? <span className="queue-next is-waiting">{waits}</span>
       : <span className="queue-next">{first ? "Up next" : "Queued"}</span>;
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
-      {item.revisionTarget ? <div className="queue-bubble is-revision" title={item.text}>
-        <RevisionTargetHeader target={item.revisionTarget} />
-        <p className="rev-body"><span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span></p>
-      </div> : <p className="queue-bubble">
-        {item.target && <span className="queue-target">{item.target}</span>}
-        <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span></p>}
+      {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
+      <div className={item.revisionTarget ? "queue-bubble is-revision" : "queue-bubble"}>
+        {projectId && <MessageAttachments projectId={projectId} attachments={item.attachments} excludeId={item.excludeAttachmentId} />}
+        <p className="queue-bubble-text">
+          {!item.revisionTarget && item.target && <span className="queue-target">{item.target}</span>}
+          <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span>
+        </p>
+      </div>
       <div className="queue-foot">
         {first && onStart && !editing && <button type="button" className="queue-start" aria-label={`Start now: ${item.text}`}
           title="Start now, before your calls" onClick={() => onStart(item.id)}><Icon name="play" size={10} /></button>}
@@ -107,7 +114,7 @@ export function QueueInChat({ items, hint, waits, rewording, onRemove, onReword,
  */
 export function queueRuns(items: readonly QueuedRequest[], { keepFirst, apart }: { keepFirst?: boolean; apart?: string } = {}) {
   const runs: { run: QueuedRequest[]; index: number }[] = [];
-  const joins = (item: QueuedRequest, i: number) => !!item.target && item.id !== apart && !(keepFirst && i === 0);
+  const joins = (item: QueuedRequest, i: number) => !!item.target && !item.attachments?.some(a => a.id !== item.excludeAttachmentId) && item.id !== apart && !(keepFirst && i === 0);
   items.forEach((item, i) => {
     const last = runs.at(-1);
     const prev = last?.run.at(-1);

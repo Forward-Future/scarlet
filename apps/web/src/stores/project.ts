@@ -55,6 +55,7 @@ export interface ProjectData {
   speakerProgress?: Record<string, SpeakerProgress & { updatedAt?: number }>;
   taskEventScopes?: Record<string, "all" | "conversation">;
   versions?: VersionSummary[];
+  branches?: Array<{ name: string; head: string | null; settings?: Project["settings"] }>;
   historyRevision?: number;
   /** Identity of the last full project read, including the one following an engine reconnect. */
   loadRevision?: number;
@@ -90,6 +91,10 @@ interface ProjectState {
   load(id: string, tries?: number): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
+  loadBranches(): Promise<void>;
+  switchBranch(name: string, opts?: { from?: string; settings?: Partial<Project["settings"]> }): Promise<Project>;
+  renameBranch(currentName: string, nextName: string): Promise<Project>;
+  deleteBranch(name: string): Promise<Project>;
   applyEvent(ev: WsEvent): void;
   mergeBatchSummaries(projectId: string, summaries: Record<string, string>): void;
 
@@ -141,10 +146,9 @@ interface ProjectState {
   upsertMedia(projectId: string, media: MediaAsset): void;
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(mediaId: string): Promise<void>;
+  relinkMedia(mediaId: string, path: string): Promise<void>;
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
-  /** Save what the editor says a file is and how to use it. An empty note takes it off. */
-  setMediaNote(mediaId: string, note: string): Promise<void>;
   loadActivity(more?: boolean): Promise<void>;
 }
 
@@ -439,6 +443,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(id, d => ({ learnings: mergeSinceLoad(learnings, heldLearnings, d.learnings ?? []) }));
         }, () => undefined);
 
+        void Promise.resolve(api.branches?.(id)).then(res => {
+          if (request !== projectLoad || !res) return;
+          patch(id, () => ({ branches: res.branches }));
+        }, () => undefined);
+
         // Make the monitor usable before reading older requests and decisions.
         // Snapshot-time edits arriving from the socket or the editor take precedence.
         const base = get().current!;
@@ -533,8 +542,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           const project = takeProject(cur, ev.project);
           if (!project) break;
           const headChanged = project.head !== cur.project.head;
+          const settingsChanged = JSON.stringify(project.settings) !== JSON.stringify(cur.project.settings);
+          const branchChanged = (project.branch ?? "main") !== (cur.project.branch ?? "main");
           patch(cur.id, () => ({ project }));
+          if (branchChanged || settingsChanged) void get().loadBranches().catch(() => {});
           if (headChanged) void get().refreshHead(cur.id).catch(headUnread(cur.id, ev.project.head));
+          else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
         case "media.updated":
@@ -669,6 +682,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
             updatedAt: savedProject.updatedAt, settings: savedProject.settings };
           set({ list: saved.updatedAt === was.updatedAt ? list.map(p => p === was ? saved : p) : [saved, ...list.filter(p => p !== was)] });
         }
+        if (body.settings && get().current?.id === projectId) void get().loadBranches().catch(() => {});
       } catch (err) {
         // A timeline or settings update can arrive during the request. Roll back only our pending name.
         if (rename) patch(projectId, d => {
@@ -701,6 +715,58 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const head = get().current?.project.head;
       await get().refreshHead(cur.id).catch(headUnread(cur.id, head));
       return res;
+    },
+    async loadBranches() {
+      const cur = get().current;
+      if (!cur || !api.branches) return;
+      const { branches } = await api.branches(cur.id);
+      patch(cur.id, () => ({ branches }));
+    },
+    async switchBranch(name, opts) {
+      const cur = get().current;
+      if (!cur?.project.head) throw new Error("No video edit to start a version from yet.");
+      const prevHead = cur.project.head;
+      const prevSettings = JSON.stringify(cur.project.settings);
+      const { project } = await api.switchBranch(cur.id, name, cur.project.head, cur.project.branch ?? "main", opts?.from, opts?.settings);
+      showRewritten(cur.id, project);
+      const list = get().list, was = list.find(p => p.id === cur.id);
+      if (was) {
+        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+        set({ list: list.map(p => p === was ? saved : p) });
+      }
+      void get().loadBranches().catch(() => {});
+      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+      return project;
+    },
+    async renameBranch(currentName, nextName) {
+      const cur = get().current;
+      if (!cur) throw new Error("No project is open.");
+      const { project } = await api.renameBranch(cur.id, currentName, nextName);
+      showRewritten(cur.id, project);
+      patch(cur.id, d => ({
+        tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
+          ? { ...t, context: { ...t.context, branch: nextName.trim() } } : t),
+      }));
+      void get().loadBranches().catch(() => {});
+      return project;
+    },
+    async deleteBranch(name) {
+      const cur = get().current;
+      if (!cur) throw new Error("No project is open.");
+      const prevHead = cur.project.head;
+      const prevSettings = JSON.stringify(cur.project.settings);
+      const { project } = await api.deleteBranch(cur.id, name);
+      showRewritten(cur.id, project);
+      const list = get().list, was = list.find(p => p.id === cur.id);
+      if (was) {
+        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+        set({ list: list.map(p => p === was ? saved : p) });
+      }
+      void get().loadBranches().catch(() => {});
+      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+      return project;
     },
     async historyEdit(version, action) {
       const cur = get().current;
@@ -938,10 +1004,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       // The socket says so as well. The row goes without waiting for it.
       patch(projectId, d => ({ media: d.media.filter(m => m.id !== mediaId) }));
     },
-    async setMediaNote(mediaId, note) {
+    async relinkMedia(mediaId, path) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { media } = await api.setMediaNote(mediaId, note);
+      const { media } = await api.relinkMedia(projectId, mediaId, path);
       patch(projectId, d => ({ media: upsert(d.media, media) }));
     },
     async setMediaAudioTrack(mediaId, audioTrack) {

@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { heardAudio } from "@scarlet/render";
+import { heardAudio, mediaFilePath } from "@scarlet/render";
 import { applyWordFixes, type Task } from "@scarlet/shared";
 import { newId, TranscriptWordFix, type MediaAsset, type Transcript, type TranscriptSegment } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -356,7 +356,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   };
   const target = `media=${logId(asset.id)} project=${logId(projectId)} task=${logId(task.id)}`;
   try {
-    const src = join(ctx.paths.media(projectId), asset.path);
+    const src = mediaFilePath(ctx.paths.media(projectId), asset);
     const stamp = statSync(src, { throwIfNoEntry: false });
     const checkRunning = () => {
       ctx.settings(); // Another engine may have changed the selected model or cancelled this job.

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isLinkedMedia, resolveMediaFileAsync } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -87,9 +88,13 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   let mediaBytes = 0;
   const root = ctx.paths.media(project.id);
   for (const [i, asset] of assets.entries()) {
-    const file = join(root, asset.path);
-    const size = await stat(file).then(s => s.size, () => undefined);
-    if (size === undefined) throw badRequest("handoff_media_missing", `“${asset.name}” isn't in the project's media any more.`);
+    const file = await resolveMediaFileAsync(root, asset);
+    const size = file ? await stat(file).then(s => s.size, () => undefined) : undefined;
+    if (!file || size === undefined) {
+      throw badRequest("handoff_media_missing", isLinkedMedia(asset)
+        ? `Scarlet can’t find “${asset.name}” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it.`
+        : `“${asset.name}” isn't in the project's media any more.`);
+    }
     mediaBytes += size;
     const probed = await probeForHandoff(file, signal, reason => {
       unreadable++;

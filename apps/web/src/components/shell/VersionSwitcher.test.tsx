@@ -1,0 +1,137 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_ALPHA_FEATURES } from "@scarlet/shared";
+import { buildDb } from "../../lib/mock/fixtures";
+import { api } from "../../lib/client";
+import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { VersionSwitcher } from "./VersionSwitcher";
+
+let root: Root;
+let el: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  el = document.createElement("div");
+  document.body.appendChild(el);
+  root = createRoot(el);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES } });
+  vi.restoreAllMocks();
+});
+
+async function click(target: Element) {
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+it("creates a 9:16 version with Enter, switches back, renames, and deletes cleanly", async () => {
+  const db = buildDb();
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const shortsSettings: typeof baseProject.settings = { ...mainSettings, aspect: "9:16", width: 1080, height: 1920 };
+  const branchesState: Array<{ name: string; head: string | null; settings: typeof mainSettings }> = [
+    { name: "main", head: baseProject.head, settings: mainSettings },
+  ];
+
+  vi.spyOn(api, "branches").mockImplementation(async () => ({ branches: branchesState.map(b => ({ ...b })) }));
+  vi.spyOn(api, "switchBranch").mockImplementation(async (_id, name, _eh, _eb, from, settings) => {
+    if (from) {
+      branchesState.push({ name, head: from, settings: settings?.aspect === "9:16" ? shortsSettings : mainSettings });
+    }
+    const target = branchesState.find(b => b.name === name)!;
+    return { project: { ...baseProject, branch: target.name, head: target.head, settings: target.settings } };
+  });
+  vi.spyOn(api, "renameBranch").mockImplementation(async (_id, oldName, nextName) => {
+    const entry = branchesState.find(b => b.name === oldName)!;
+    entry.name = nextName;
+    const cur = useProjectStore.getState().current!.project;
+    return { project: { ...cur, branch: cur.branch === oldName ? nextName : cur.branch } };
+  });
+  vi.spyOn(api, "deleteBranch").mockImplementation(async (_id, name) => {
+    const idx = branchesState.findIndex(b => b.name === name);
+    branchesState.splice(idx, 1);
+    const fallback = branchesState[0]!;
+    return { project: { ...baseProject, branch: fallback.name, head: fallback.head, settings: fallback.settings } };
+  });
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks,
+      taskEvents: db.taskEvents,
+      versions: db.versions[baseProject.id]!,
+      branches: branchesState,
+    },
+  });
+
+  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: false } });
+  await act(async () => { root.render(<VersionSwitcher />); });
+  // Hidden by default on Main until enabled in Settings → Advanced → Alpha features.
+  expect(el.querySelector(".version-pill")).toBeNull();
+
+  await act(async () => { useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: true } }); });
+  const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill.textContent).toContain("Main");
+  expect(pill.textContent).toContain("16:9");
+
+  // Open menu -> only 1 version so Delete is hidden, then click New version…
+  await click(pill);
+  expect(el.querySelector('button[aria-label="Delete Main"]')).toBeNull();
+  const newBtn = el.querySelector<HTMLButtonElement>(".version-new-btn")!;
+  await click(newBtn);
+
+  // Fill name and submit form (as Enter does)
+  const input = document.querySelector<HTMLInputElement>("#new-version-name")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Shorts");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const form = document.querySelector<HTMLFormElement>("#new-version-form")!;
+  await act(async () => {
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+
+  expect(useProjectStore.getState().current?.project).toMatchObject({
+    branch: "Shorts",
+    settings: { aspect: "9:16", width: 1080, height: 1920 },
+  });
+  expect(el.querySelector(".version-pill")?.textContent).toContain("Shorts");
+  expect(el.querySelector(".version-pill")?.textContent).toContain("9:16");
+
+  // Rename Shorts -> Reels
+  await click(el.querySelector(".version-pill")!);
+  await click(el.querySelector('button[aria-label="Rename Shorts"]')!);
+  const renameInput = el.querySelector<HTMLInputElement>(".version-rename-input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(renameInput, "Reels");
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    el.querySelector<HTMLFormElement>(".version-rename-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(useProjectStore.getState().current?.project.branch).toBe("Reels");
+
+  // Delete Reels -> switches back to Main (16:9)
+  await click(el.querySelector('button[aria-label="Delete Reels"]')!);
+  const confirmDelete = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete version")!;
+  await click(confirmDelete);
+  expect(useProjectStore.getState().current?.project).toMatchObject({
+    branch: "main",
+    settings: { aspect: "16:9", width: 1920, height: 1080 },
+  });
+});

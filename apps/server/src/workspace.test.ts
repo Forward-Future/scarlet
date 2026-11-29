@@ -2260,7 +2260,7 @@ it("lets go of a paused project's import waiting to be fingerprinted, and keeps 
     .find(p => p.id === other.id)?.activity;
   try {
     const x = await add(project.id, "x.wav");
-    await vi.waitFor(() => expect(hashed()).toEqual([x.path]));
+    await vi.waitFor(() => expect(hashed()).toEqual([basename(x.path)]));
     const y = await add(other.id, "y.wav");
     const z = await add(project.id, "z.wav");
     await api("PATCH", `/projects/${other.id}`, { mediaPaused: true });
@@ -2271,10 +2271,10 @@ it("lets go of a paused project's import waiting to be fingerprinted, and keeps 
     });
     // z, queued behind y, still waits for x.
     await new Promise(resolve => setTimeout(resolve, 50));
-    expect(hashed()).toEqual([x.path]);
+    expect(hashed()).toEqual([basename(x.path)]);
     finish();
     await Promise.all(ctx.pending);
-    expect(hashed()).toEqual([x.path, z.path]);
+    expect(hashed()).toEqual([basename(x.path), basename(z.path)]);
     expect([row(x.id), row(z.id)]).toMatchObject([{ status: "ready" }, { status: "ready" }]);
     await api("PATCH", `/projects/${other.id}`, { mediaPaused: false });
     await vi.waitFor(() => expect(row(y.id)).toMatchObject({ status: "ready" }));
@@ -2497,6 +2497,7 @@ it("joins an interrupted import by its request id during the copy and after the 
 });
 
 it("keeps a resumed import's identity through an older engine updating the recording", async () => {
+  workspace.ctx.repos.settings.update({ mediaStorage: "copy" });
   const source = join(directory, "camera.png");
   const body = { path: source, importId: crypto.randomUUID() };
   const request = () => api("POST", projectsPath() + "/media/import", body);
@@ -2526,6 +2527,7 @@ it("keeps a resumed import's identity through an older engine updating the recor
 });
 
 it("publishes one original when two engines finish the same resumed import", async () => {
+  workspace.ctx.repos.settings.update({ mediaStorage: "copy" });
   let probing = 0;
   let finish!: () => void;
   const gate = new Promise<void>(resolve => { finish = resolve; });

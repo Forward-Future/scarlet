@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open as openFile, readFile, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { fileInDirectory, probeMedia, screenFrameSize, screenFrames } from "@scarlet/render";
+import { probeMedia, resolveMediaFile, screenFrameSize, screenFrames } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js";
@@ -167,7 +167,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     if (media.kind !== "video") throw new Error("Only a video has a picture to read.");
     const duration = media.duration;
     if (!duration) throw new Error("The recording is still being prepared. Ask again in a moment.");
-    const file = fileInDirectory(ctx.paths.media(media.projectId), media.path);
+    const file = resolveMediaFile(ctx.paths.media(media.projectId), media);
     if (!file) throw new Error("The recording's file is missing.");
     const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
     if (!(to > from)) throw new Error(`Choose a range inside the recording's ${duration.toFixed(2)} s.`);

@@ -326,7 +326,7 @@ describe("tools/list", () => {
         const tools = await reachableTools(c);
         const names = tools.map(t => t.name);
         expect([names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, false]);
-        expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "kind", "provenance", "source"]);
+        expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "attachmentId", "kind", "provenance", "source"]);
       } finally { await c.close(); }
     }
     const check = await connect("tsk_check", undefined, Task.parse({ ...edit, id: "tsk_check", kind: "learning_check", context: { checksTaskId: edit.id } }));
@@ -366,12 +366,11 @@ describe("project_get", () => {
     expect(mock.requests.find(q => q.path === "/projects/prj_test")?.query.get("view")).toBe("workspace");
   });
 
-  it("gives the editor's note on a file and marks a file added after the request, saying it isn't part of it", async () => {
+  it("marks a file added after the request, saying it isn't part of it", async () => {
     const original = mock.state.project.media;
     mock.state.project.media = [
       { ...original[0]!, addedAt: "2026-11-23T20:00:00.000Z" },
-      { id: "sponsor", kind: "video", name: "Integration.mp4", path: "sponsor.mp4", duration: 94, addedAt: "2026-11-23T21:00:00.000Z",
-        editorNote: "Finished sponsor read. Insert it whole after the intro." } as never,
+      { id: "sponsor", kind: "video", name: "Integration.mp4", path: "sponsor.mp4", duration: 94, addedAt: "2026-11-23T21:00:00.000Z" } as never,
     ];
     const task = Task.parse({ id: "talk-pass", projectId: "prj_test", kind: "edit", agent: "claude", state: "running", instruction: "/matt-talking-head",
       context: {}, createdBy: { type: "human", name: "Editor" }, createdAt: "2026-11-23T20:19:38.414Z" });
@@ -379,8 +378,7 @@ describe("project_get", () => {
     try {
       const body = JSON.parse(textOf(await editor.callTool({ name: "project_get", arguments: {} }) as CallToolResult).split("\n\n").at(-1)!);
       expect(body.media[0]).not.toHaveProperty("addedAfterThisRequest");
-      expect(body.media[0]).not.toHaveProperty("editorNote");
-      expect(body.media[1]).toMatchObject({ editorNote: "Finished sponsor read. Insert it whole after the intro.", addedAfterThisRequest: true });
+      expect(body.media[1]).toMatchObject({ addedAfterThisRequest: true });
       expect(body.addedLater).toMatch(/aren't part of it unless the editor's words name them/);
       // A project whose files were all there when the request was sent reads as it did.
       mock.state.project.media = [{ ...original[0]!, addedAt: "2026-11-23T20:00:00.000Z" }];
@@ -1814,6 +1812,67 @@ describe("timeline_at and captions_generate", () => {
     expect(texts.join(" ")).toContain("welcome back to");
     expect(add.track!.clips[0]!.timelineIn).toBeCloseTo(0.1, 3);
     expect(add.track!.clips[0]!.words.length).toBeGreaterThan(0);
+  });
+
+  it("imports supplied SubRip as a separate track in one proposal", async () => {
+    const original = mock.state.timeline;
+    const args = { intent: "requested", trackName: "French", reason: "The editor supplied a timed translation." };
+    try {
+      const before = mock.requests.length;
+      const invalid = await client.callTool({ name: "captions_import_srt", arguments: { ...args, srt: "invalid" } }) as CallToolResult;
+      expect(invalid.isError).toBe(true);
+      expect(mock.requests.slice(before).some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(false);
+      const result = await client.callTool({ name: "captions_import_srt", arguments: {
+        ...args, srt: "1\n00:00:00,250 --> 00:00:01,500\nBonjour",
+      } }) as CallToolResult;
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const post = mock.requests.slice(before).find(r => r.method === "POST" && r.path.endsWith("/changes"));
+      expect(post?.body).toMatchObject({ fromVersion: original!.version, ops: [{ op: "addTrack", track: {
+        name: "French", kind: "caption", clips: [{ timelineIn: 0.25, timelineOut: 1.5, text: "Bonjour" }],
+      } }] });
+    } finally { mock.state.timeline = original; }
+  });
+
+  it("applies the active style guide and reports overlap or overrun notes on SubRip import", async () => {
+    const original = mock.state.timeline;
+    const tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 5, 0)];
+    tl.tracks.push({ id: "en", kind: "caption", name: "English", hidden: false, muted: false, clips: [] });
+    mock.state.timeline = tl;
+    mock.state.extra = (req, res) => {
+      if (req.path !== "/style-guides/active") return false;
+      res.end(JSON.stringify({
+        styleGuides: [{
+          id: "sg_brand", name: "channel-brand", description: "Brand look", instructions: "Bold yellow.",
+          captionStyle: { fontFamily: "Inter", fontWeight: "bold", color: "#FFEE00", y: 0.86 },
+          reason: "default", assets: [],
+        }],
+      }));
+      return true;
+    };
+    try {
+      const before = mock.requests.length;
+      const result = await client.callTool({ name: "captions_import_srt", arguments: {
+        intent: "requested", trackName: "French", style: { y: 0.2 },
+        srt: "1\n00:00:00,500 --> 00:00:07,000\nBonjour tout le monde",
+        reason: "Import translated captions.",
+      } }) as CallToolResult;
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const post = mock.requests.slice(before).find(r => r.method === "POST" && r.path.endsWith("/changes"));
+      expect(post?.body).toMatchObject({
+        ops: [{ op: "addTrack", track: {
+          name: "French",
+          captionStyle: { fontFamily: "Inter", fontWeight: "bold", color: "#FFEE00", y: 0.2 },
+        } }],
+      });
+      const out = textOf(result);
+      expect(out).toContain("Applied caption style from @channel-brand (with explicit style overrides).");
+      expect(out).toContain('Existing visible caption track(s): "English" (en).');
+      expect(out).toContain("extend past the current edit's 5.00 s end");
+    } finally {
+      mock.state.timeline = original;
+      mock.state.extra = undefined;
+    }
   });
 
   it("prepares source speech when captioning a cut without cached transcripts", async () => {

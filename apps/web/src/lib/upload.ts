@@ -117,5 +117,6 @@ export function canPlayOriginal(media: MediaAsset): boolean {
 }
 
 export function canPreviewMedia(media: MediaAsset): boolean {
+  if (media.missing) return false;
   return media.previewMode === "on-demand" || isPlayableMedia(media) || canPlayOriginal(media);
 }

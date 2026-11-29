@@ -65,13 +65,22 @@ const SMALL_COPY = 16 * 1024 * 1024;
 /**
  * Share the source's blocks when the disk can: an APFS clone on a Mac, a reflink on Linux. Says whether it did.
  * macOS `cp -c` clones within a volume and silently copies in full across volumes, so a Mac clones only within one.
+ * Returns `false` (leaving nothing at `destination`) when cloning isn't supported or crosses volumes.
  */
-async function cloneFile(source: string, destination: string, signal?: AbortSignal): Promise<boolean> {
+export async function tryCloneFile(source: string, destination: string, signal?: AbortSignal): Promise<boolean> {
   if (process.platform === "darwin") {
     const [from, into] = await Promise.all([stat(source), stat(dirname(destination))]);
     if (from.dev !== into.dev) return false;
-    await run("/bin/cp", ["-c", await realpath(source), destination], { signal });
-    return true;
+    try {
+      await run("/bin/cp", ["-c", await realpath(source), destination], { signal });
+      return true;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      await rm(destination, { force: true });
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "EACCES" || code === "EPERM") throw error;
+      return false;
+    }
   }
   try {
     await copyFile(source, destination, constants.COPYFILE_FICLONE_FORCE);
@@ -91,14 +100,14 @@ async function cloneFile(source: string, destination: string, signal?: AbortSign
  * names the file.
  */
 export async function cloneOrSteadyCopy(source: string, destination: string, signal?: AbortSignal,
-  options: { smallBytes?: number; clone?: typeof cloneFile; log?: (line: string) => void } = {}): Promise<void> {
+  options: { smallBytes?: number; clone?: typeof tryCloneFile; log?: (line: string) => void } = {}): Promise<void> {
   const started = Date.now();
   let size: number | undefined;
   try {
     signal?.throwIfAborted();
     size = (await stat(source)).size;
     if (size < (options.smallBytes ?? SMALL_COPY)) await copyFile(source, destination, constants.COPYFILE_FICLONE);
-    else if (await (options.clone ?? cloneFile)(source, destination, signal)) {
+    else if (await (options.clone ?? tryCloneFile)(source, destination, signal)) {
       options.log?.(`${megabytes(size)} cloned in ${humanDuration(Date.now() - started)}`);
     } else {
       await steadyCopy(source, destination, signal);

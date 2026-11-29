@@ -1794,30 +1794,39 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(runIds.indexOf("task_rev_done")).toBeGreaterThan(runIds.indexOf("task_later_whole"));
     expect(runIds.indexOf("task_rev_working")).toBeGreaterThan(runIds.indexOf("task_rev_done"));
 
-    // Finished revision bubble shows its clear target header (action, time, edit title, v2) + full text + Scarlet's reply.
+    // Finished revision shows a compact target reference directly above the standard user bubble + Scarlet's reply.
     const doneUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_done"]')!;
-    expect(doneUnit.querySelector(".rev-target-action")?.textContent).toBe("Revising graphic");
-    expect(doneUnit.querySelector(".rev-target-time")?.textContent).toBe("6:21");
-    expect(doneUnit.querySelector(".rev-target-title")?.textContent).toBe("From separate tools to a long chain");
-    expect(doneUnit.querySelector(".rev-target-ver")?.textContent).toBe("v2");
-    expect(doneUnit.querySelector(".rev-body")?.textContent).toContain("Slow down the chain animation so each step lands with my words");
+    const doneTarget = doneUnit.querySelector<HTMLElement>(".unit-msg > .rev-target")!;
+    const doneBubble = doneUnit.querySelector<HTMLElement>(".unit-msg > .unit-bubble.is-revision")!;
+    expect(doneTarget).not.toBeNull();
+    expect(doneBubble).not.toBeNull();
+    expect(doneTarget.nextElementSibling).toBe(doneBubble);
+    expect(doneTarget.querySelector(".rev-target-action")?.textContent).toBe("Revising graphic");
+    expect(doneTarget.querySelector(".rev-target-time")?.textContent).toBe("6:21");
+    expect(doneTarget.querySelector(".rev-target-title")?.textContent).toBe("From separate tools to a long chain");
+    expect(doneTarget.querySelector(".rev-target-ver")?.textContent).toBe("v2");
+    expect(doneBubble.querySelector(":scope > p")?.textContent).toContain("Slow down the chain animation so each step lands with my words");
     expect(doneUnit.textContent).toContain("Slowed the graphic so each step enters on your spoken cue.");
 
-    // Working revision bubble shows v3 + full text right in the chat, while the middle rail still lists it under Working.
+    // Working revision shows v3 above the same user bubble right in the chat, while the middle rail still lists it under Working.
     const workingUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_working"]')!;
-    expect(workingUnit.querySelector(".rev-target-action")?.textContent).toBe("Revising graphic");
-    expect(workingUnit.querySelector(".rev-target-ver")?.textContent).toBe("v3");
-    expect(workingUnit.querySelector(".rev-body")?.textContent).toContain("Hold the final frame half a second longer");
+    expect(workingUnit.querySelector(".unit-msg > .rev-target .rev-target-action")?.textContent).toBe("Revising graphic");
+    expect(workingUnit.querySelector(".unit-msg > .rev-target .rev-target-ver")?.textContent).toBe("v3");
+    expect(workingUnit.querySelector(".unit-msg > .unit-bubble > p")?.textContent).toContain("Hold the final frame half a second longer");
     const workingRowTexts = [...container.querySelectorAll('.review-sec-body[aria-label="Working"] button.simple-edit')].map(el => el.textContent ?? "");
     expect(workingRowTexts.some(t => t.includes("From separate tools to a long chain"))).toBe(true);
     expect(workingRowTexts.some(t => t.includes("Quiet music bed"))).toBe(true);
 
-    // Queued single-edit revision also carries the rich target header in QueueInChat.
+    // Queued single-edit revision also places the compact target reference right above the standard queue bubble.
     const queuedBubble = container.querySelector<HTMLElement>(".queue-bubble.is-revision")!;
     expect(queuedBubble).not.toBeNull();
-    expect(queuedBubble.querySelector(".rev-target-action")?.textContent).toBe("Revising audio");
-    expect(queuedBubble.querySelector(".rev-target-title")?.textContent).toBe("Quiet music bed");
-    expect(queuedBubble.querySelector(".rev-body")?.textContent).toContain("Lower the music bed slightly under the intro");
+    const queuedRow = queuedBubble.closest<HTMLElement>(".queue-row")!;
+    const queuedTarget = queuedRow.querySelector<HTMLElement>(":scope > .rev-target")!;
+    expect(queuedTarget).not.toBeNull();
+    expect(queuedTarget.nextElementSibling).toBe(queuedBubble);
+    expect(queuedTarget.querySelector(".rev-target-action")?.textContent).toBe("Revising audio");
+    expect(queuedTarget.querySelector(".rev-target-title")?.textContent).toBe("Quiet music bed");
+    expect(queuedBubble.textContent).toContain("Lower the music bed slightly under the intro");
 
     // Clicking the revision header opens that edit on the timeline and shows Revising + v2 in the composer aim bar.
     await act(async () => doneUnit.querySelector<HTMLButtonElement>("button.rev-target")!.click());

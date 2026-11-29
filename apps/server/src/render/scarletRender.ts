@@ -35,7 +35,7 @@ async function cacheInputs(project: Project, timeline: Timeline, root: string, r
     if (clip.kind === "media" && clip.enabled !== false && (!window || rangesOverlap(clipRange(clip), window))) used.add(clip.mediaId);
   }
   const media = await Promise.all(project.media.filter(asset => used.has(asset.id)).map(async asset => {
-    const file = join(root, asset.path);
+    const file = R.mediaFilePath(root, asset);
     const info = await stat(file).catch(() => undefined);
     const recorded = asset.fingerprintStamp;
     if (info && asset.hash && recorded?.size === info.size && recorded.mtimeMs === info.mtimeMs && recorded.ctimeMs === info.ctimeMs) return asset;
