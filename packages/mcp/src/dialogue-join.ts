@@ -44,6 +44,7 @@ import {
   wordMargin,
   type AudioLevels,
   type Breath,
+  type JoinAir,
   type JoinPace,
   type JoinPage,
   type Sound,
@@ -88,6 +89,7 @@ export {
   wordCutRange,
   type AudioLevels,
   type Breath,
+  type JoinAir,
   type JoinPace,
   type JoinPage,
   type ReadKeptWords,
@@ -222,7 +224,7 @@ function findTrough(
  * `paced`: the edge belongs to a range given in seconds with the pause its join should play (`leave`), so an edge in
  * quiet goes where `pace` puts it in that quiet, as a word reference's edge does, instead of staying where it was typed.
  */
-function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: JoinPage[], fps: number, streams: Map<string, number>, namedEdge?: number, pace: JoinPace = DEFAULT_PACE, paced = false): Edge {
+function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: JoinPage[], fps: number, streams: Map<string, number>, namedEdge?: number, pace: JoinPace = DEFAULT_PACE, paced = false, unasked?: { other: number }): Edge {
   const sources: SourceEdge[] = [];
   for (const clip of nearby) {
     const lo = clip.timelineIn, hi = lo + clipDuration(clip);
@@ -275,10 +277,20 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
     // Seconds typed from word timings sit wherever those timings put them: two joins a pass placed that way played
     // 0.45 s and 0.4 s of quiet after the last word where its skill asked for 0.14 s (2026-11-17). Given the pause,
     // the edge goes where it puts it in this quiet, which takes out or keeps only quiet.
-    if (paced) {
+    // Without `leave` the pause is the pace. A range typed wholly inside one quiet takes out part of a pause, and how
+    // much of it stays is the model's: that one stays as typed.
+    const whole = unasked && runAt(at);
+    // It is also only for the quiet between this edge and the kept word beside it. Quiet with a transcript word in it,
+    // or with no word before it (the head of a recording), isn't that pause: there the edge stays as typed.
+    const besideKeptWord = () => sources.every(s => {
+      const run = gaps(s.page).find(q => q.start <= s.at && s.at <= q.end);
+      const word = direction === 1 ? s.page.words.findLast(w => w.start <= s.at - wordMargin) : s.page.words.find(w => w.end >= s.at + wordMargin);
+      return !!run && !!word && (direction === 1 ? word.start <= run.start + quietMargin : word.end >= run.end - quietMargin);
+    });
+    if (paced && !(whole && whole.start <= unasked.other && unasked.other <= whole.end) && (!unasked || besideKeptWord())) {
       const placed = padInRun(at, direction === 1 ? "start" : "end"), move = Math.abs(placed - at);
       if (move > 1e-6) return { at: placed, snapped: true, note: (direction === 1 ? "start" : "end") + " moved " + move.toFixed(2) + " s " +
-        (placed > at ? "later" : "earlier") + " in its quiet, for the pause leave asks" };
+        (placed > at ? "later" : "earlier") + " in its quiet, for the pause " + (unasked ? "pace asks (leave keeps more)" : "leave asks") };
     }
     // The frame the engine would round to: later for a start, earlier for an end. When it is quiet too, the edge stays as given.
     const inward = (direction === 1 ? Math.ceil((at - FRAME_TOLERANCE) * fps) : Math.floor((at + FRAME_TOLERANCE) * fps)) / fps;
@@ -431,7 +443,7 @@ function inSoundEvidence(sources: SourceEdge[], at: number, direction: 1 | -1) {
     : ` with no quiet or low point within ${reach} s.`);
 }
 
-export function checkDialogueJoin(tl: Timeline, project: Project, range: TimeRange, pages: JoinPage[], namedWords?: TimeRange, pace: JoinPace = DEFAULT_PACE, air?: JoinPace): JoinCheck {
+export function checkDialogueJoin(tl: Timeline, project: Project, range: TimeRange, pages: JoinPage[], namedWords?: TimeRange, pace: JoinPace = DEFAULT_PACE, air?: JoinAir): JoinCheck {
   return dialogueJoinChecker(tl, project, pages, pace)(range, namedWords, air);
 }
 
@@ -440,12 +452,12 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
   const { clips, streams } = dialogueClips(tl, project);
   const near = intervalCandidates(clips, c => c.timelineIn, clipEnd);
   const fps = project.settings.fps, duration = timelineDuration(tl);
-  const edge = (at: number, direction: 1 | -1, named?: number, air?: JoinPace) =>
-    checkEdge(at, direction, near(at - reach, at + reach), pages, fps, streams, named, air ?? pace, !!air);
+  const edge = (at: number, direction: 1 | -1, other: number, named?: number, air?: JoinAir) =>
+    checkEdge(at, direction, near(at - reach, at + reach), pages, fps, streams, named, air ?? pace, !!air, air?.unasked && { other });
   // `near` counts only a snap as placed: a same-word join asks whether both edges sit in quiet as given.
-  const judge = (range: TimeRange, namedWords?: TimeRange, air?: JoinPace, near = false): JoinCheck => {
-    const left: Edge = range.start > 1e-6 ? edge(range.start, 1, namedWords?.start, air) : { at: range.start };
-    const right: Edge = range.end < duration - 1e-6 ? edge(range.end, -1, namedWords?.end, air) : { at: range.end };
+  const judge = (range: TimeRange, namedWords?: TimeRange, air?: JoinAir, near = false): JoinCheck => {
+    const left: Edge = range.start > 1e-6 ? edge(range.start, 1, range.end, namedWords?.start, air) : { at: range.start };
+    const right: Edge = range.end < duration - 1e-6 ? edge(range.end, -1, range.start, namedWords?.end, air) : { at: range.end };
     const problems = [...new Set([left.problem, right.problem].filter(Boolean))].join(" ");
     const inSound = ([["start", left], ["end", right]] as const).filter(([, e]) => e.inSound).map(([side]) => side);
     const inWord = ([["start", left], ["end", right]] as const).filter(([, e]) => e.inWord).map(([side]) => side);
@@ -464,7 +476,7 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
       reason: [(snapped ? (left.dip || right.dip ? "Placed on the recording: " : "Snapped to the recording's silence: ") : "Adjusted retake boundaries: ")+notes.join(", ")+".", problems,
         snapped ? "" : "Preview the join in context."].filter(Boolean).join(" ") };
   };
-  return (range: TimeRange, namedWords?: TimeRange, air?: JoinPace): JoinCheck => {
+  return (range: TimeRange, namedWords?: TimeRange, air?: JoinAir): JoinCheck => {
     const same = sameWordJoin(tl, project, range, pages);
     if (!same) return judge(range, namedWords, air);
     const said = "“" + same.word + "”";

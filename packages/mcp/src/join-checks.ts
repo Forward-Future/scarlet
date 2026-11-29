@@ -50,7 +50,7 @@ function joinList(job: JoinJob, version: string, pending: boolean, maxChars: num
   ] as const) {
     for (let i = joins.length - 1; i >= 0 && size > maxChars; i--) {
       const join = joins[i]!;
-      if (!(field in join) || (join.status === "unchanged") !== quiet) continue;
+      if (!(field in join) || (join.status === "unchanged" || join.status === "snapped") !== quiet) continue;
       // The value, its name in quotes, the colon and the comma.
       size -= JSON.stringify(join[field]).length + field.length + 4;
       delete join[field];

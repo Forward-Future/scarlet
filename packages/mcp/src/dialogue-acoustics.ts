@@ -154,6 +154,8 @@ export const PAUSE_BEAT = AIR_AFTER_SPEECH + AIR_BEFORE_SPEECH;
  */
 export interface JoinPace { after: number; before: number }
 export const DEFAULT_PACE: JoinPace = { after: AIR_AFTER_SPEECH, before: AIR_BEFORE_SPEECH };
+/** The quiet a range typed in seconds plays at its edges. `unasked`: the pace, because the model gave no `leave` or `voiceIn`. */
+export interface JoinAir extends JoinPace { unasked?: true }
 /**
  * The air either side of a join that plays `leave` seconds word to word. `voiceIn` of them, or the pace's `before`,
  * sit between the cut and the voice, and the rest plays before the cut. A pause shorter than twice the pace's `before`

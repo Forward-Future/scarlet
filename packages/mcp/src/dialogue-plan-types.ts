@@ -2,7 +2,7 @@
 import type { DialogueCutKind, Task } from "@scarlet/shared";
 import type { TimeRange, Timeline } from "@scarlet/timeline";
 import type { DialogueCutInput } from "./dialogue-cut-resolve.js";
-import type { JoinPace } from "./dialogue-join.js";
+import type { JoinAir, JoinPace } from "./dialogue-join.js";
 import type { QuietKeptWord } from "./quiet-kept-word.js";
 
 export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWord" | "afterWord" | "leave"> & {
@@ -23,7 +23,7 @@ export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWor
   /** Other word ranges that leave the same words playing and found measured quiet at both edges. */
   cleanAlternatives?: Array<{ fromWord: number; toWord: number }>;
   /** The room tone a range in seconds asked its join to leave, with `leave` or `voiceIn`. */
-  air?: JoinPace;
+  air?: JoinAir;
 };
 /** One cut as sent to the engine (DialogueCutsRequest). */
 export interface PlannedDecision extends TimeRange {

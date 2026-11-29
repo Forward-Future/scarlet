@@ -3225,13 +3225,15 @@ it("inspects a split word and submits only the exact timing and disposition the 
     const submitted = () => mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).at(-1)?.body;
     // An edge inside a word narrows onto the recording's silence and waits for audition.
     expect((await submit("cut", range.start)).isError).toBeFalsy();
-    expect(submitted()).toMatchObject({ cuts: [{ start: fixed.start, end: range.end, review: true, originalRange: range }] });
+    // Its other edge, typed in the quiet before the next kept word, goes where the pace puts it, as the check said.
+    expect(fixed.end).toBeGreaterThan(range.end);
+    expect(submitted()).toMatchObject({ cuts: [{ start: fixed.start, end: fixed.end, review: true, originalRange: { start: range.start, end: fixed.end } }] });
     // An edge already on silence applies exactly as decided.
     expect((await submit("cut", fixed.start)).isError).toBeFalsy();
-    expect(submitted()).toMatchObject({ cuts: [{ start: fixed.start, end: range.end, review: false }] });
+    expect(submitted()).toMatchObject({ cuts: [{ start: fixed.start, end: fixed.end, review: false }] });
     // An edge 40 ms inside “back.” moves into the silence after it, 0.05 s past the word, and applies as decided.
     const snap = JSON.parse(textOf(await isolated.callTool({ name: "dialogue_check_join", arguments: { version: tl.version, start: 1.76, end: 2.28 } })));
-    expect(snap).toMatchObject({ status: "snapped", end: 2.28 });
+    expect(snap).toMatchObject({ status: "snapped", end: fixed.end });
     expect(snap.start).toBeCloseTo(56 / 30);
     expect(snap.audio.map((a: { edge: string }) => a.edge)).toEqual(["start", "end"]);
     expect(snap.audio[0]).toMatchObject({ sound: "sound", transcriptSplitsWord: "back" });
@@ -3240,7 +3242,7 @@ it("inspects a split word and submits only the exact timing and disposition the 
       cuts: [{ start: 1.76, end: 2.28, kind: "retake", decision: "cut", reason: "Repeated start" }] } });
     const snapped = mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).at(-1)?.body as { cuts: { start: number; end: number; originalRange?: unknown; reason: string }[] };
     expect(snapped.cuts[0]!.start).toBeCloseTo(56 / 30);
-    expect(snapped.cuts[0]).toMatchObject({ end: 2.28, reason: expect.not.stringContaining("Adjusted") });
+    expect(snapped.cuts[0]).toMatchObject({ end: fixed.end, reason: expect.not.stringContaining("Adjusted") });
     expect(snapped.cuts[0]!.originalRange).toBeUndefined();
   } finally {
     Object.assign(mock.state, original);
@@ -5050,9 +5052,9 @@ it("returns a long list of checked joins whole enough to arrive: quiet joins giv
     const heard = words.filter(w => w.start >= from && w.end <= to);
     return { segments: [{ id: keptSide ? "kept" : "s", start: from, end: to, text: heard.map(w => w.text).join(" "), words: heard }], acoustic: [] };
   });
-  // Each removal takes one word out, from the room tone before it to the room tone after. Every tenth starts inside
-  // the word before instead, so Scarlet has to move that edge.
-  const cut = (k: number) => ({ start: k % 10 === 5 ? k + .15 : k + .317, end: k + .65 });
+  // Each removal takes one word out, from the room tone before it to the room tone after, with leave for the quiet
+  // typed. Every tenth starts inside the word before instead, so Scarlet has to move that edge.
+  const cut = (k: number) => ({ start: k % 10 === 5 ? k + .15 : k + .317, end: k + .65, leave: .137, voiceIn: .07 });
   const check = async (cuts: object[]) => {
     const r = await editor.callTool({ name: "dialogue_check_join", arguments: { version: tl.version, cuts } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();

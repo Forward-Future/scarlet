@@ -51,7 +51,19 @@ export async function adjustDecisionEdges(
     // that join. Such a cut used to wait for the editor whatever unsureJoins said, and the engine let no later cut
     // replace it (his rule, 2026-11-17). Since 2026-11-21 it is held as any join Scarlet can't place cleanly is, and
     // unsureJoins cut applies it where Scarlet placed it: the model decides; the default is in the skill.
-    const same = c.kind === "retake" && c.decision !== "keep" ? checkJoin({ start: c.start, end: c.end }, c.spoken, c.air) : undefined;
+    // Without `leave`, a range in seconds is placed by the pace, as named words are. That default never costs the cut
+    // what it had as typed: a placement that would reach the removal beside it, the selection's edge or footage marked
+    // to keep gives way to the range as typed.
+    const judged = () => {
+      const typed = { start: c.start, end: c.end };
+      if (!c.air?.unasked) return checkJoin(typed, c.spoken, c.air);
+      const join = checkJoin(typed, c.spoken, c.air), i = sorted.indexOf(c);
+      const reaches = (i > 0 && sorted[i-1]!.end > join.start) || (i < sorted.length - 1 && join.end > sorted[i+1]!.start) ||
+        join.start < scope.start || join.end > scope.end ||
+        kept.some(k => (k.end > join.start && k.end <= c.start) || (k.start < join.end && k.start >= c.end));
+      return reaches ? checkJoin(typed, c.spoken) : join;
+    };
+    const same = c.kind === "retake" && c.decision !== "keep" ? judged() : undefined;
     const offered = same?.sameWordJoin, said = offered && "“" + offered.word + "”";
     // A range that starts right after kept words the take says again leaves them playing twice. Scarlet used to extend
     // the cut back over them; that took out words the model never named, so since 2026-11-21 the gate says where a cut
@@ -79,7 +91,7 @@ export async function adjustDecisionEdges(
     // two words that run together, are not checked a second time: that check takes a brief dip for speech and held
     // every cut of a doubled word for the editor. What was measured at a dip goes back to the agent.
     if (c.spoken && !c.wordEdgeProblems?.length) return c.wordEdgeDips?.length ? adjust(decided, c.wordEdgeDips.join(" ")) : base;
-    const join = same ?? checkJoin({ start: c.start, end: c.end }, c.spoken, c.air);
+    const join = same ?? judged();
     // Without a measurement at the edge there is nothing to act on. The agent's own evidence stands.
     if (join.unmeasured) return base;
     // An edge left in sound: what Scarlet measured goes with the held cut, for the model's review. Named words say what

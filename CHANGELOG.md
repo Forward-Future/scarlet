@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- A cut that takes out words no longer leaves the pause before them playing after your last word: the cut now starts right after that word, however Scarlet marked it.
 - Fewer things to set by hand: Export and Project settings now show one More options line that says what they will do and unfolds the fields when you want them, so Export alone saves the whole video at full quality.
 - A style guide's transitions and sounds no longer have forms to fill in: add a ready-made transition in one press, and ask Scarlet in the style's chat, or drop a style file, to add or change anything else.
 - Scarlet can now fix lip sync while cuts are still waiting for your review, a lip-sync fix shows as one edit instead of a row for every clip, and Scarlet is told when a fix it made by hand left the picture shifted by different amounts in different places.
