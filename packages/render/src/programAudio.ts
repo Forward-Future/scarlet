@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { mediaSourceWindow, planSegments, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { MediaAsset, Project, Timeline, TimeRange } from "@scarlet/timeline";
-import { audioEffectDelay, effectFilters, effectKind } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasActivePanEffect } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
 import { fnum, runFfmpeg, sampleCount } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
@@ -45,6 +45,8 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
       levels: clip.volumeKeyframes?.length ? [clip.volumeKeyframes, fnum(p.local0)] : undefined,
       // A sound an effect plays late used to end that much early: mixes made then aren't reused.
       lateTail: audioEffectDelay(mergedEffects) > 0 || undefined,
+      // Pan now normalizes non-stereo sources to stereo before balancing: mixes made then aren't reused.
+      stereoPan: hasActivePanEffect(mergedEffects) || undefined,
     }];
   }));
   const masterEffects = (timeline.audioEffects ?? []).filter(e => e.enabled !== false && effectKind(e.type) === "audio");
@@ -53,6 +55,7 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
   const key = sha256(stableStringify([
     `delivery-mix-${DELIVERY_AUDIO_REVISION}`, sampleRate, audioChannels, samples, inputs, codec,
     ...(masterEffects.length ? [masterEffects] : []),
+    ...(audioChannels === 1 && hasActivePanEffect(masterEffects) ? ["stereoPan"] : []),
   ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
   return { timeline, range, samples, codec, file };
@@ -102,6 +105,7 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
   const key = sha256(stableStringify([
     "delivery-aac-1", sampleRate, audioChannels, bitrate, files.map(f => path.basename(f)),
     ...(masterEffects.length ? [masterEffects] : []),
+    ...(audioChannels === 1 && hasActivePanEffect(masterEffects) ? ["stereoPan"] : []),
   ]));
   const file = path.join(cacheDir, "program-" + key + ".m4a");
   if (await fileHasContent(file)) return file;

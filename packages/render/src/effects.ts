@@ -49,6 +49,13 @@ export function audioEffectDelay(effects: Effect[] | undefined): number {
   return delay;
 }
 
+const panAmount = (params: Record<string, unknown> | undefined) => clamp(pick(params ?? {}, ["value", "pan", "balance"], 0), -1, 1);
+
+/** True when an enabled `pan` effect applies a non-zero stereo balance. */
+export function hasActivePanEffect(effects: Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && e.type === "pan" && Math.abs(panAmount(e.params)) >= 1e-4);
+}
+
 export function effectKind(type: string): EffectKind | undefined {
   return registry.get(type)?.kind;
 }
@@ -551,11 +558,11 @@ registerEffect("declick", "audio", (p) => {
 
 /** pan { value | pan (-1 left .. 0 center .. 1 right) } — smooth stereo balance */
 registerEffect("pan", "audio", (p) => {
-  const v = clamp(pick(p, ["value", "pan", "balance"], 0), -1, 1);
+  const v = panAmount(p);
   if (Math.abs(v) < 1e-4) return undefined;
   const left = v <= 0 ? 1 : Math.cos((v * Math.PI) / 2);
   const right = v >= 0 ? 1 : Math.cos((-v * Math.PI) / 2);
-  return `pan=stereo|c0=${fnum(left, 4)}*c0|c1=${fnum(right, 4)}*c1`;
+  return `aformat=channel_layouts=stereo,pan=stereo|c0=${fnum(left, 4)}*c0|c1=${fnum(right, 4)}*c1`;
 });
 
 /** reverb { mix | amount (0..1, default 0.3), decay (0.1..0.9, default 0.4), delay (20..500 ms, default 60) } */

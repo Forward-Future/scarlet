@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { mediaSourceWindow, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind, resolveLutFile } from "./effects.js";
+import { audioEffectDelay, effectKind, hasActivePanEffect, resolveLutFile } from "./effects.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { fnum } from "./exec.js";
@@ -121,6 +121,9 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // A sound an effect plays late used to end that much early in each section. Saying so sets these sections apart
   // from the ones cached then, and leaves every other clip's part of the key as it has been.
   const lateTail = (heard && audioEffectDelay(mergedEffects) > 0) || undefined;
+  // Pan now normalizes non-stereo sources to stereo before balancing. Tag only clips with an active pan so
+  // previously cached silent/mis-panned sections rebuild while other clips keep their cache keys.
+  const stereoPan = (heard && hasActivePanEffect(mergedEffects)) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
@@ -129,7 +132,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     : undefined;
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, motion, smoothTransform };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, stereoPan, motion, smoothTransform };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
@@ -141,7 +144,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, motion, smoothTransform };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, stereoPan, motion, smoothTransform };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -187,6 +190,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     background: timeline.background,
     captionStyle: timeline.captionStyle ?? null,
     ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects } : {}),
+    stereoPan: (project.settings.audioChannels === 1 && hasActivePanEffect(masterAudioEffects)) || undefined,
     quality: o.quality,
     height: o.height ?? null,
     encoder: o.encoder ?? null,

@@ -4,9 +4,10 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, makeMediaClip, makeTrack, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
+import { effectFilters, hasActivePanEffect } from "./effects.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
 import { renderProgramAudio } from "./programAudio.js";
-import { segmentKey } from "./segmentKey.js";
+import { deliveryPicture, segmentKey } from "./segmentKey.js";
 
 let dir: string;
 
@@ -59,6 +60,19 @@ beforeAll(async () => {
     "-c:a", "aac", "-b:a", "128k",
     path.join(dir, "rgb3s.mp4"),
   ]);
+
+  // 5. 1-second mono 440Hz audio and 5.1 surround audio with 440Hz signal only in FC (center dialogue).
+  await runCapture(resolveFfmpeg(), [
+    ...FFMPEG_BASE_ARGS, "-y",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1,volume=4",
+    "-ac", "1", path.join(dir, "mono1s.wav"),
+  ]);
+  await runCapture(resolveFfmpeg(), [
+    ...FFMPEG_BASE_ARGS, "-y",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1,volume=4",
+    "-af", "pan=5.1|FC=c0",
+    path.join(dir, "fc51_1s.wav"),
+  ]);
 }, 30000);
 
 afterAll(async () => {
@@ -73,6 +87,8 @@ function makeBaseProject() {
     { id: "gray", kind: "image", name: "gray.png", path: "gray.png", width: W, height: H, hasAudio: false, hasAlpha: false },
     { id: "orange", kind: "image", name: "orange.png", path: "orange.png", width: W, height: H, hasAudio: false, hasAlpha: false },
     { id: "rgb", kind: "video", name: "rgb3s.mp4", path: "rgb3s.mp4", duration: 3, width: W, height: H, fps: FPS, hasAudio: true, hasAlpha: false },
+    { id: "mono", kind: "audio", name: "mono1s.wav", path: "mono1s.wav", duration: 1, hasAudio: true, hash: "sha-mono1s" },
+    { id: "fc51", kind: "audio", name: "fc51_1s.wav", path: "fc51_1s.wav", duration: 1, hasAudio: true, hash: "sha-fc51_1s" },
   ];
   return project;
 }
@@ -100,12 +116,27 @@ async function renderAudioPcm(project: ReturnType<typeof makeBaseProject>, timel
   const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, audioOnly: true, pictureOnly: false });
   try {
     const { stdout } = await runCapture(resolveFfmpeg(), [
-      ...FFMPEG_BASE_ARGS, ...graph.args, "-f", "f32le", "-ac", "2", "-ar", "48000", "-",
+      ...FFMPEG_BASE_ARGS, ...graph.args, "-f", "f32le", "-ac", String(project.settings.audioChannels), "-ar", "48000", "-",
     ], { maxStdout: 32 * 1024 * 1024 });
     return new Float32Array(stdout.buffer, stdout.byteOffset, Math.floor(stdout.byteLength / 4));
   } finally {
     await graph.cleanup();
   }
+}
+
+async function decodeAudioPcm(file: string, channels: number): Promise<Float32Array> {
+  const { stdout } = await runCapture(resolveFfmpeg(), [
+    ...FFMPEG_BASE_ARGS, "-i", file, "-f", "f32le", "-ac", String(channels), "-ar", "48000", "-",
+  ], { maxStdout: 32 * 1024 * 1024 });
+  return new Float32Array(stdout.buffer, stdout.byteOffset, Math.floor(stdout.byteLength / 4));
+}
+
+function monoRms(pcm: Float32Array, startFrame = 0, endFrame?: number): number {
+  const lo = Math.max(0, Math.min(pcm.length, startFrame));
+  const hi = Math.max(lo, Math.min(pcm.length, endFrame ?? pcm.length));
+  let sum = 0;
+  for (let i = lo; i < hi; i++) sum += pcm[i]! * pcm[i]!;
+  return Math.sqrt(sum / Math.max(1, hi - lo));
 }
 
 function pixelAt(buf: Buffer, frameIndex: number, x: number, y: number): [number, number, number] {
@@ -480,5 +511,134 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     const progRms = channelRms(progPcm, 4800, Math.floor(progPcm.length / 2) - 4800);
     expect(progRms.right).toBeGreaterThan(0.15);
     expect(progRms.right).toBeGreaterThan(progRms.left * 10);
+  });
+
+  it("pans mono clips, track-level pan, 5.1 center dialogue, and mono projects without silencing audio", async () => {
+    const project = makeBaseProject();
+
+    // 1. Mono clip + pan hard right (value: 1): strong signal on R, near silence on L (buildFilterGraph + renderProgramAudio).
+    const monoHardRightTl = makeTimeline(project.id, [{
+      ...makeTrack("audio", "A1", "a1"),
+      clips: [makeMediaClip("mono", 0, 1, 0, {
+        effects: [{ type: "pan", enabled: true, params: { value: 1 } }],
+      })],
+    }]);
+    const monoHardRightRms = channelRms(await renderAudioPcm(project, monoHardRightTl, { start: 0, end: 1 }), 2400, 45600);
+    expect(monoHardRightRms.right).toBeGreaterThan(0.1);
+    expect(monoHardRightRms.right).toBeGreaterThan(monoHardRightRms.left * 10);
+
+    const panCacheDir = path.join(dir, "pan-audio-cache");
+    await fs.mkdir(panCacheDir, { recursive: true });
+    const progPanFile = await renderProgramAudio(project, monoHardRightTl, panCacheDir, { mediaRoot: dir, tempDir: dir });
+    const progPanRms = channelRms(await decodeAudioPcm(progPanFile, 2), 2400, 45600);
+    expect(progPanRms.right).toBeGreaterThan(0.1);
+    expect(progPanRms.right).toBeGreaterThan(progPanRms.left * 10);
+
+    // 2. Mono clip + pan partial right (value: 0.5): both channels audible, right louder than left (~cos(pi/4)).
+    const monoPartialRightTl = makeTimeline(project.id, [{
+      ...makeTrack("audio", "A1", "a1"),
+      clips: [makeMediaClip("mono", 0, 1, 0, {
+        effects: [{ type: "pan", enabled: true, params: { value: 0.5 } }],
+      })],
+    }]);
+    const monoPartialRms = channelRms(await renderAudioPcm(project, monoPartialRightTl, { start: 0, end: 1 }), 2400, 45600);
+    expect(monoPartialRms.left).toBeGreaterThan(0.05);
+    expect(monoPartialRms.right).toBeGreaterThan(monoPartialRms.left);
+    expect(monoPartialRms.left / monoPartialRms.right).toBeCloseTo(Math.SQRT1_2, 1);
+
+    // 3. Mono clip + track-level pan hard right (verifies track.effects merge path).
+    const monoTrackRightTl = makeTimeline(project.id, [{
+      ...makeTrack("audio", "A1", "a1"),
+      effects: [{ type: "pan", enabled: true, params: { value: 1 } }],
+      clips: [makeMediaClip("mono", 0, 1, 0)],
+    }]);
+    const monoTrackRms = channelRms(await renderAudioPcm(project, monoTrackRightTl, { start: 0, end: 1 }), 2400, 45600);
+    expect(monoTrackRms.right).toBeGreaterThan(0.1);
+    expect(monoTrackRms.right).toBeGreaterThan(monoTrackRms.left * 10);
+
+    // 4. 5.1 clip with signal only in FC (center dialogue) + pan hard right: center dialogue preserved on R.
+    const fc51HardRightTl = makeTimeline(project.id, [{
+      ...makeTrack("audio", "A1", "a1"),
+      clips: [makeMediaClip("fc51", 0, 1, 0, {
+        effects: [{ type: "pan", enabled: true, params: { value: 1 } }],
+      })],
+    }]);
+    const fc51Rms = channelRms(await renderAudioPcm(project, fc51HardRightTl, { start: 0, end: 1 }), 2400, 45600);
+    expect(fc51Rms.right).toBeGreaterThan(0.1);
+    expect(fc51Rms.right).toBeGreaterThan(fc51Rms.left * 10);
+
+    // 5. Mono project (audioChannels: 1) + mono clip + pan hard right still renders audible mono output.
+    const monoProject = { ...project, settings: { ...project.settings, audioChannels: 1 as const } };
+    expect(monoRms(await renderAudioPcm(monoProject, monoHardRightTl, { start: 0, end: 1 }), 2400, 45600))
+      .toBeGreaterThan(0.1);
+
+    // 6. Mono project (audioChannels: 1) + master-bus Timeline.audioEffects pan hard right stays audible
+    // across buildFilterGraph, renderProgramAudio (<=16 clips), and renderProgramAudio (>16 clips).
+    const monoMasterPanTl = makeTimeline(project.id, [
+      { ...makeTrack("audio", "A1", "a1"), clips: [makeMediaClip("mono", 0, 1, 0)] },
+    ], [{ type: "pan", enabled: true, params: { value: 1 } }]);
+    expect(monoRms(await renderAudioPcm(monoProject, monoMasterPanTl, { start: 0, end: 1 }), 2400, 45600))
+      .toBeGreaterThan(0.1);
+
+    const monoProgShort = await renderProgramAudio(monoProject, monoMasterPanTl, panCacheDir, { mediaRoot: dir, tempDir: dir });
+    expect(monoRms(await decodeAudioPcm(monoProgShort, 1), 2400, 45600)).toBeGreaterThan(0.1);
+
+    const monoManyClips = Array.from({ length: 18 }, (_, i) => makeMediaClip("mono", 0, 0.2, i * 0.2, { id: `mc_${i}` }));
+    const monoMasterBusyTl = makeTimeline(project.id, [
+      { ...makeTrack("audio", "A1", "a1"), clips: monoManyClips },
+    ], [{ type: "pan", enabled: true, params: { value: 1 } }]);
+    const monoProgBusy = await renderProgramAudio(monoProject, monoMasterBusyTl, panCacheDir, { mediaRoot: dir, tempDir: dir });
+    const monoProgBusyPcm = await decodeAudioPcm(monoProgBusy, 1);
+    expect(monoRms(monoProgBusyPcm, 4800, monoProgBusyPcm.length - 4800)).toBeGreaterThan(0.1);
+  });
+
+  it("prefixes stereo normalization in pan, detects active pan, and keeps pictureOnly keys isolated", () => {
+    const project = makeBaseProject();
+    const monoProject = { ...project, settings: { ...project.settings, audioChannels: 1 as const } };
+    const ctx = { mediaRoot: dir, warn: () => {} };
+
+    // Active pan (including aliases) prefixes stereo normalization; zero, sub-threshold, and disabled emit nothing.
+    expect(effectFilters([{ type: "pan", enabled: true, params: { value: 1 } }], "audio", ctx))
+      .toEqual(["aformat=channel_layouts=stereo,pan=stereo|c0=0*c0|c1=1*c1"]);
+    expect(effectFilters([{ type: "pan", enabled: true, params: { pan: -1 } }], "audio", ctx))
+      .toEqual(["aformat=channel_layouts=stereo,pan=stereo|c0=1*c0|c1=0*c1"]);
+    expect(effectFilters([{ type: "pan", enabled: true, params: { balance: 0.5 } }], "audio", ctx))
+      .toEqual(["aformat=channel_layouts=stereo,pan=stereo|c0=0.7071*c0|c1=1*c1"]);
+    expect(effectFilters([{ type: "pan", enabled: true, params: { value: 0 } }], "audio", ctx)).toEqual([]);
+    expect(effectFilters([{ type: "pan", enabled: true, params: { value: 1e-5 } }], "audio", ctx)).toEqual([]);
+    expect(effectFilters([{ type: "pan", enabled: false, params: { value: 1 } }], "audio", ctx)).toEqual([]);
+
+    // Direct unit checks for hasActivePanEffect (aliases, thresholds, disabled, non-pan, undefined).
+    expect(hasActivePanEffect(undefined)).toBe(false);
+    expect(hasActivePanEffect([])).toBe(false);
+    expect(hasActivePanEffect([{ type: "limiter", enabled: true, params: { limitDb: -1 } }])).toBe(false);
+    expect(hasActivePanEffect([{ type: "pan", enabled: false, params: { value: 1 } }])).toBe(false);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: { value: 0 } }])).toBe(false);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: { value: 1e-5 } }])).toBe(false);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: {} }])).toBe(false);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: { value: 1 } }])).toBe(true);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: { pan: -0.5 } }])).toBe(true);
+    expect(hasActivePanEffect([{ type: "pan", enabled: true, params: { balance: 1e-4 } }])).toBe(true);
+
+    // pictureOnly: true ignores track pan, mono-project master-bus pan, and deliveryPicture-filtered clip pan.
+    const monoPlainTl = makeTimeline(project.id, [{ ...makeTrack("audio", "A1", "a1"), clips: [makeMediaClip("mono", 0, 1, 0)] }]);
+    const monoTrackRightTl = makeTimeline(project.id, [{
+      ...makeTrack("audio", "A1", "a1"),
+      effects: [{ type: "pan", enabled: true, params: { value: 1 } }],
+      clips: [makeMediaClip("mono", 0, 1, 0)],
+    }]);
+    const monoMasterPanTl = makeTimeline(project.id, monoPlainTl.tracks, [{ type: "pan", enabled: true, params: { value: 1 } }]);
+    const videoPlainTl = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("rgb", 0, 1, 0)] }]);
+    const videoPanTl = makeTimeline(project.id, [{
+      ...makeTrack("video", "V1", "v1"),
+      clips: [makeMediaClip("rgb", 0, 1, 0, { effects: [{ type: "pan", enabled: true, params: { value: 1 } }] })],
+    }]);
+
+    expect(segmentKey(project, monoTrackRightTl, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }))
+      .toBe(segmentKey(project, monoPlainTl, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }));
+    expect(segmentKey(monoProject, monoMasterPanTl, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }))
+      .toBe(segmentKey(monoProject, monoPlainTl, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }));
+    expect(segmentKey(project, deliveryPicture(project, videoPanTl), { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }))
+      .toBe(segmentKey(project, deliveryPicture(project, videoPlainTl), { start: 0, end: 1 }, { quality: "preview", pictureOnly: true }));
   });
 });
