@@ -140,6 +140,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
     expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (1)");
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 1 safe edit");
+    expect(container.querySelector(".review-tier-sep .review-head-keep svg")).not.toBeNull();
     // Safe edits start folded under their heading; a press on it unfolds them and another folds them again.
     const safeToggle = container.querySelector<HTMLButtonElement>(".review-tier-toggle")!;
     const safeBody = () => container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
@@ -162,6 +163,8 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const { readFileSync } = await import("node:fs");
     const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
     expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
+    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-head-keep\s*\{[^}]*border-radius:\s*6px;[^}]*background:\s*transparent;/);
+    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-head-keep:is\(:hover,\s*:focus-visible\)\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 9%\)/);
     // Keep the amber timestamp pill unclipped inside the composer's overflow-hidden aim line.
     expect(betaCss).toMatch(/\[data-new-layout\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
     expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();
