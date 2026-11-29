@@ -27,7 +27,7 @@ export function FramingPreview({ project, timeline, original, duration, before, 
         pause doesn't flash black. */}
     {!playing && frame !== undefined && <div className={`pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted${url && !before ? "" : " bg-black"}`}>
       {url ? <ComparisonFrame key={url} url={url} before={before} /> : before && original.error ?
-        <button type="button" className="btn-ghost pointer-events-auto" onClick={original.retry}>Retry Before frame</button> :
+        <span className="grid justify-items-center gap-2">Couldn’t open Before.<button type="button" className="btn-ghost pointer-events-auto" onClick={original.retry}>Retry</button></span> :
         <span role="status">{before && !original.timeline ? "Opening Before…" : "No matching frame at this position."}</span>}
     </div>}
     {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center bg-black text-sm text-muted">Release to compare this frame.</div>}
@@ -41,7 +41,8 @@ export function FramingPreview({ project, timeline, original, duration, before, 
 
 function ComparisonFrame({ url, before }: { url: string; before: boolean }) {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
-  if (status === "failed") return <button type="button" className="btn-ghost pointer-events-auto" onClick={() => setStatus("loading")}>Retry frame</button>;
+  if (status === "failed") return <span className="grid justify-items-center gap-2">{before ? "Couldn’t open Before." : "Couldn’t open After."}
+    <button type="button" className="btn-ghost pointer-events-auto" onClick={() => setStatus("loading")}>Retry</button></span>;
   return <>
     {status === "loading" && before && <span role="status">Loading frame…</span>}
     <img src={url} alt={before ? "Frame before the framing edit" : "Frame after the framing edit"}

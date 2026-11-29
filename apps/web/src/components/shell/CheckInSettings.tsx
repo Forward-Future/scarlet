@@ -32,7 +32,8 @@ export function CheckInSettings() {
           <PreferenceSelect id="check-in" value={value} disabled={busy} options={steps} onChange={next => void choose(next)} />
         </div>
       </div>
-      <p className="transcription-status text-muted">{CHECK_IN_SHARE[value].replace(/^a/, "A")} of the cuts that take words out: the ones Scarlet thinks most likely to be wrong. They go into the video either way and wait in Needs review until you keep them. The same share of the lines said twice that Scarlet would leave in comes to you as a call: Keep takes one out.</p>
+      {/* Two short sentences for every step: what Scarlet asks the editor to check, and where those cuts are meanwhile. */}
+      <p className="transcription-status text-muted">Scarlet asks you to check {CHECK_IN_SHARE[value]} of the cuts that take words out, and of the repeated lines it left in: the ones it is least sure of. The cuts are already in the video and wait in Needs review until you keep them.</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

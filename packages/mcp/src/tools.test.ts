@@ -790,13 +790,13 @@ describe("change_review_cut", () => {
     const detail = "ffmpeg exited with code 1:\n/data/media/med_a.mov: Invalid data found when processing input";
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/review-cut" ? reply(res, { state: "preparing", renderIds: ["rnd_bad"] })
       : req.path === "/projects/prj_test/renders/rnd_bad" ? reply(res, { render: { id: "rnd_bad", state: "failed",
-        error: "Scarlet can’t read “Interview” in this project’s files: export the logs from Settings → Advanced to report it.", errorDetail: detail } }) : false;
+        error: "Scarlet can’t read “Interview” in this project’s files.", errorDetail: detail } }) : false;
     const c = await connect();
     try {
       const r = await call(c, "change_review_cut", { changeId: "chg_1" });
       expect(r.isError).toBe(true);
       expect(textOf(r)).toContain(detail);
-      expect(textOf(r)).not.toContain("Settings → Advanced");
+      expect(textOf(r)).not.toContain("in this project’s files");
     } finally { await c.close(); }
   });
 });

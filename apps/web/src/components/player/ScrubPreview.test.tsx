@@ -79,6 +79,9 @@ it("shows the time and a frame for where the pointer is, asking for one frame at
   // A quarter of the way along 100 seconds. The bubble carries the note for what the pointer is over.
   expect(bubble().hidden).toBe(false);
   expect(stamp()).toBe("0:25.000");
+  // The time is set in the interface's face, as every other time is, not the mono face.
+  expect(bubble().querySelector("span")!.className).toContain("var(--font-time)");
+  expect(bubble().querySelector("span")!.className).not.toContain("font-mono");
   expect(bubble().querySelector("em")?.textContent).toBe("Edit 2");
   expect(bubble().style.transform).toBe("translateX(90px)");
   // The frame is asked for at twice the bubble's width, ahead of background work, and stays hidden until it has loaded.

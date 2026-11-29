@@ -99,6 +99,6 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
         if (active && !hidden && resume.current) player.play();
         resume.current = false;
       }} />
-    {failed && <button className="absolute inset-0 m-auto h-fit w-fit btn-ghost" onClick={() => { setFailed(false); reloaded.current = []; if (video.current) loadAgain(video.current, "retry"); }}>Retry cached video</button>}
+    {failed && <button className="absolute inset-0 m-auto h-fit w-fit btn-ghost" onClick={() => { setFailed(false); reloaded.current = []; if (video.current) loadAgain(video.current, "retry"); }}>Retry</button>}
   </div>;
 }

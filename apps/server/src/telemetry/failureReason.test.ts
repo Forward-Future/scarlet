@@ -104,9 +104,9 @@ describe("a failed export's reason", () => {
   it.each<[{ error?: string; errorDetail?: string }, FailureReason]>([
     [{ error: "There isn’t enough free disk space to render this: free some space, then try again." }, "out_of_disk"],
     [{ error: "Interrupted render has no saved settings. Request a new render." }, "interrupted"],
-    [{ error: "Scarlet can’t find “Interview.mov” in this project’s files: export the logs from Settings → Advanced to report it." }, "media_unreadable"],
-    [{ error: "Scarlet can’t read “Interview.mov” in this project’s files: export the logs from Settings → Advanced to report it." }, "media_unreadable"],
-    [{ error: "Scarlet couldn’t render the video: try once more, or export the logs from Settings → Advanced to report it.",
+    [{ error: "Scarlet can’t find “Interview.mov” in this project’s files." }, "media_unreadable"],
+    [{ error: "Scarlet can’t read “Interview.mov” in this project’s files." }, "media_unreadable"],
+    [{ error: "Scarlet couldn’t render the video. Try once more.",
       errorDetail: "ffmpeg exited with code 1" }, "crashed"],
     [{ error: "render produced an empty file" }, "crashed"],
     [{ error: "A source changed during the render. Request a new render." }, "other"],

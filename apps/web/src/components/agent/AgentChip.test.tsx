@@ -71,7 +71,7 @@ it("refreshes the open picker and shares one discovery with Settings while prese
   const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
   await act(() => trigger.click());
   const picker = container.querySelector('[aria-label="Model selector"]')!;
-  await act(() => picker.querySelector<HTMLButtonElement>('[aria-label="Model actions"]')!.click());
+  await act(() => picker.querySelector<HTMLButtonElement>('[aria-label="Model settings"]')!.click());
   const refreshPicker = refreshButton(picker);
   const refreshSettings = refreshButton(container.querySelector("section")!);
   try {
@@ -551,7 +551,7 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
     await click(button("Codex · Shared"));
     expect(picker().textContent).toContain("Shared");
     expect(container.querySelector('[aria-label="Models"] [role="radio"]')?.textContent).toContain("New model");
-    await click(button("Model actions"));
+    await click(button("Model settings"));
     await click(container.querySelector<HTMLAnchorElement>('a[href="/settings#models"]')!);
     await click(button("Show Codex · Shared in selector"));
     await click(button("Claude Code"));
@@ -765,10 +765,10 @@ it("reflects each selected model's actual available efforts and speeds in the tu
     expect(byLabel("Gemini · Gemini 2.5 Pro")).toBeTruthy();
 
     // Layered Escape closes gear menu -> search -> picker in order.
-    await click(byLabel("Model actions"));
-    expect(container.querySelector('[role="menu"][aria-label="Model actions"]')).toBeTruthy();
+    await click(byLabel("Model settings"));
+    expect(container.querySelector('[role="menu"][aria-label="Model settings"]')).toBeTruthy();
     await press("Escape");
-    expect(container.querySelector('[role="menu"][aria-label="Model actions"]')).toBeNull();
+    expect(container.querySelector('[role="menu"][aria-label="Model settings"]')).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
 
     // Typing a printable character jumps straight into inline search.

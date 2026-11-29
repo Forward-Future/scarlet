@@ -141,9 +141,9 @@ describe("editRowTooltip", () => {
   it("prefers what the review says over the bare check while it waits, and drops checks and general reasons when revised or done", () => {
     const row = edit({ label: "Tightened", kind: "cut", check: "Listen at the join", reviewSays: "The breath might clip", reason: "Long breath", beforeCut: { version: "v1", removed: { start: 10, end: 11 } } });
     expect(editRowTooltip(row).detail).toBe("The breath might clip");
-    expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut −1.0 s · Done" });
-    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut −1.0 s" });
-    expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut −1.0 s");
+    expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut · 1.0 s · Done" });
+    expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut · 1.0 s" });
+    expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut · 1.0 s");
     // A reason is the title when there's a summary, and never repeated underneath.
     expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
     // A reason of only spaces still makes the summary the title, and says nothing underneath.
@@ -362,7 +362,7 @@ describe("callRowTooltip", () => {
   it("says a cut by its tag when it has no length, and a call's own word while open", () => {
     expect(callRowTooltip({ summary: "Pause", tag: "−0.8 s", state: "open", version: 1, word: "Needs your answer", reason: "pause." })).toEqual({
       tip: "Pause",
-      meta: "Cut −0.8 s · Needs your answer",
+      meta: "Cut · 0.8 s · Needs your answer",
     });
     expect(callRowTooltip({ summary: "Pause", tag: "Cut", length: 0, state: "skipped", version: 1 })).toEqual({ tip: "Pause", meta: "Cut · Rejected" });
     expect(callRowTooltip({ summary: "Laugh", tag: "Check", state: "revising", version: 2, earlier: {} })).toEqual({

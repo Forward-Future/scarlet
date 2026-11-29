@@ -75,7 +75,7 @@ export function PlaybackSpeed({ playable }: { playable: boolean }) {
       <div className="playback-speed-shortcut"
         onPointerDown={() => { pointerSelect.current = true; }}
         onKeyDown={() => { pointerSelect.current = false; }}>
-        <label className="playback-speed-shortcut-label" htmlFor={shortcutId}>{upHint ? <Kbd>{upHint}</Kbd> : null} shortcut</label>
+        <label className="playback-speed-shortcut-label" htmlFor={shortcutId}>{upHint ? <><Kbd>{upHint}</Kbd> plays at</> : "Fast speed"}</label>
         <PreferenceSelect id={shortcutId} compact label="Speed-up shortcut speed" value={speedUpRate} options={SPEED_UP_OPTIONS}
           onChange={setSpeedUpRate}
           onClose={() => {

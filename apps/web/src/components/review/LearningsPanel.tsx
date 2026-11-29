@@ -81,7 +81,7 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
   }, []);
 
   return <div ref={panel} className="learn-panel" role="dialog" aria-label="Learnings" tabIndex={-1} data-shortcut-overlay>
-    <h2 className="learn-title">Learnings</h2>
+    <h2 className="mt-2.5 mb-0.5 text-[13px] font-semibold tracking-[-.01em] text-fg">Learnings</h2>
     {list.length > 0 && skillsError !== null && <p className="learn-problem" role="alert">Couldn’t load skills.{skillsError && ` ${skillsError}`}{" "}
       <button type="button" className="simple-link" onClick={() => void loadSkills()}>Retry</button></p>}
     {list.length ? <ol className="learn-list">{list.map(l => <LearningRow key={l.id} learning={l} rewording={rewording} focused={l.id === focus} onOpenDecision={onOpenDecision} />)}</ol>

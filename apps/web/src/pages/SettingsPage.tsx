@@ -116,7 +116,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   // Restart to update asks the page before it restarts, so an unsaved change or pending save holds it.
   useBeforeUnloadGuard(dirty || savingImmediate);
 
-  if (error) return <ErrorState title="Couldn’t load server settings" body={error} onRetry={() => void load()} />;
+  if (error) return <ErrorState title="Couldn’t load settings" body={error} onRetry={() => void load()} />;
   if (!settings || !tr) return <Loading label="Loading settings…" />;
 
   const modelChoice = tr.provider === "whispercpp" ? localModel : tr.provider;
@@ -297,7 +297,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
 const tabs = [
   { id: "general", label: "General", to: "/settings" },
   { id: "models", label: "Models", to: "/settings#models" },
-  { id: "tools", label: "Tools & skills", to: "/settings/skills" },
+  { id: "tools", label: "Skills", to: "/settings/skills" },
   { id: "style-guides", label: "Style guides", to: "/settings/style-guides" },
   { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
   { id: "usage", label: "Usage", to: "/settings#usage" },
@@ -309,7 +309,6 @@ const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#stor
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
-  const setShortcutsOpen = useUiStore(s => s.setShortcutsOpen);
   const { hash } = useLocation();
   const navigate = useNavigate();
   const skills = useMatch("/settings/skills");
@@ -325,20 +324,22 @@ export function SettingsPage() {
   const tab = skills ? "tools" : styleGuides ? "style-guides" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? "general";
   const backLabel = returnTo ? "Back to project" : "Projects";
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
+      <div className="window-drag-strip" data-tauri-drag-region aria-hidden />
+      <div className="flex-1 overflow-y-auto">
       <div className="page-wrap settings-page space-y-5">
-        <PageHeading title="Settings">
+        <PageHeading title="Settings" back={
           <Link className="btn-quiet" to={returnTo ?? "/"} replace={!!returnTo} aria-label={backLabel} aria-keyshortcuts="Escape" title={`${backLabel} (Esc)`}>
             ← {backLabel}
-          </Link>
+          </Link>}>
           <nav className="control-tabs" aria-label="Settings sections">
             {tabs.map((t) => (
-              <Link key={t.id} to={t.to} aria-current={tab === t.id} className={`rounded-md px-2.5 py-1.5 text-[13px] whitespace-nowrap ${tab === t.id ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}>
+              <Link key={t.id} to={t.to} aria-current={tab === t.id} className={`rounded-md px-2 py-1.5 text-[13px] whitespace-nowrap ${tab === t.id ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}>
                 {t.label}
               </Link>
             ))}
           </nav>
-          <button className="btn-quiet" title="Shortcut: ?" onClick={() => setShortcutsOpen(true)}>Keyboard shortcuts</button>
           <WindowActions inSettings />
         </PageHeading>
         {tab === "general" && (
@@ -384,6 +385,7 @@ export function SettingsPage() {
             <DesktopDiagnostics />
           </>
         )}
+      </div>
       </div>
     </div>
   );

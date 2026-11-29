@@ -105,11 +105,11 @@ export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: str
   if (named && !present(named.file)) {
     return named.linked
       ? `Scarlet can’t find “${named.name}” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it.`
-      : `Scarlet can’t find “${named.name}” in this project’s files: export the logs from Settings → Advanced to report it.`;
+      : `Scarlet can’t find “${named.name}” in this project’s files.`;
   }
   if (named && /invalid data|moov atom not found|error opening input|permission denied/i.test(said))
-    return `Scarlet can’t read “${named.name}” in this project’s files: export the logs from Settings → Advanced to report it.`;
-  return `Scarlet couldn’t render ${what}: try once more, or export the logs from Settings → Advanced to report it.`;
+    return `Scarlet can’t read “${named.name}” in this project’s files.`;
+  return `Scarlet couldn’t render ${what}. Try once more.`;
 }
 
 export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean {

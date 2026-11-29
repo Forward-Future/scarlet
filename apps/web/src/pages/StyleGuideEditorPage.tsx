@@ -15,6 +15,7 @@ import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
 import { api, errorMessage } from "../lib/client";
+import { chatFailure } from "./skills/chatFailure";
 import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
 import { desktop, isDesktop } from "../lib/desktop";
@@ -437,19 +438,28 @@ export function StyleGuideEditorPage() {
     return "Updating the style guide…";
   }, [activeEvents]);
 
+  const back = (
+    <button className="btn-quiet" aria-keyshortcuts="Escape" title="Style guides (Esc)" onClick={() => navigate("/settings/style-guides")}>
+      ← Style guides
+    </button>
+  );
+  // A style guide that can't be read, or is still being read, has the way back, and its top row still moves the window.
   if (!isNew && loadError) {
     return (
       <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar">
-          <button className="btn-quiet" aria-keyshortcuts="Escape" title="Style guides (Esc)" onClick={() => navigate("/settings/style-guides")}>
-            ← Style guides
-          </button>
-        </div>
+        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
         <ErrorState title="Couldn’t load style guide" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
       </div>
     );
   }
-  if (!isNew && !guide) return <Loading label="Loading style guide…" />;
+  if (!isNew && !guide) {
+    return (
+      <div className="flex-1 min-h-0 flex flex-col">
+        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
+        <Loading label="Loading style guide…" />
+      </div>
+    );
+  }
 
   const previewUrl = guide?.preview ? api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
   const fallbackPreset = !previewUrl && guide ? builtinStyleGuideByName(guide.name) : undefined;
@@ -457,10 +467,8 @@ export function StyleGuideEditorPage() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="skill-editor-toolbar">
-        <button className="btn-quiet" aria-keyshortcuts="Escape" title="Style guides (Esc)" onClick={() => navigate("/settings/style-guides")}>
-          ← Style guides
-        </button>
+      <div className="skill-editor-toolbar" data-tauri-drag-region="deep">
+        {back}
         <span className="style-guide-name-wrap">
           <span className="text-dim font-mono text-[13px]" aria-hidden="true">@</span>
           <input
@@ -518,10 +526,7 @@ export function StyleGuideEditorPage() {
           <div className="simple-chat" ref={threadRef}>
             {edits.length === 0 && (
               <div className="style-guide-chat-empty">
-                <p>Describe your look for captions, lower thirds, boxes, graphics, transitions, sound effects, or camera color — or drop a style settings file (.json, .md, .yaml, .pdf), logo, font, audio clip, or .cube file anywhere.</p>
-                <p className="text-dim mt-2 text-[12px]">
-                  Scarlet updates the live preview beside you and applies this style automatically across projects.
-                </p>
+                <p>Describe the look you want for captions, graphics, transitions, sounds or color, or drop a style file, logo, font, audio clip or .cube file anywhere. Scarlet shows it in the preview beside you and uses this style across your projects.</p>
               </div>
             )}
             {edits.map(e => {
@@ -595,7 +600,7 @@ export function StyleGuideEditorPage() {
                   ) : e.state === "failed" && e.error ? (
                     <div className="req" data-state="failed">
                       <div className="req-said">
-                        <p className="req-say is-note is-bad">{e.error}</p>
+                        <p className="req-say is-note is-bad">{chatFailure(e.error)}</p>
                       </div>
                     </div>
                   ) : null}
@@ -673,7 +678,7 @@ export function StyleGuideEditorPage() {
                     id={askId}
                     disabled={boxOff}
                     ariaLabel={question ? "Answer Scarlet" : "Describe captions, graphics, transitions, sounds, or color look, or drop files"}
-                    placeholder={question ? "Answer Scarlet…" : "Ask for captions, graphics, transitions, SFX, or color — or drop files…"}
+                    placeholder={question ? "Answer Scarlet…" : "Describe the look, or drop a file…"}
                     onChange={text => { setAsk(text); setAskErr(null); }}
                     onSubmit={() => void send()}
                   />

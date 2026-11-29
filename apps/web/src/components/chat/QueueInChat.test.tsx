@@ -263,6 +263,11 @@ it("shows a run as one bubble that opens to each request, and its × takes them 
   expect(container.querySelectorAll(".queue-bubble").length).toBe(2);
   const open = container.querySelector<HTMLButtonElement>(".queue-batch-open")!;
   expect(open.textContent).toBe("Edit at 8:53, 9:26 +3");
+  // Its tag sits in the bubble's one line of words, as a single request's does, never a box on a line of its own.
+  const shape = (bubble: Element) => [bubble.tagName, ...[...bubble.children].map(c => c.className), ...[...bubble.querySelector(".queue-bubble-text")!.children].map(c => c.classList[0])];
+  const [single, run] = [...container.querySelectorAll(".queue-bubble")];
+  expect(shape(run!)).toEqual(["DIV", "queue-bubble-text", "queue-target", "queue-text"]);
+  expect(shape(single!).slice(0, 2)).toEqual(shape(run!).slice(0, 2));
   await act(async () => open.click());
   expect(container.querySelectorAll(".queue-bubble").length).toBe(6);
   await act(async () => container.querySelector<HTMLButtonElement>(".queue-batch-close")!.click());

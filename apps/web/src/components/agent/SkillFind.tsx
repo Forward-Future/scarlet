@@ -181,7 +181,7 @@ export function useSkillFind({ text, readOnly, onChange, scope, editor }: {
           e.preventDefault();
           step(e.shiftKey ? -1 : 1);
         }} />
-      <span className="skill-find-count" role="status">{query && (matches.length ? `${activeIndex + 1} of ${matches.length}` : "No matches")}</span>
+      <span className="skill-find-count" role="status">{query && (matches.length ? `${activeIndex + 1} of ${matches.length}` : "No matches.")}</span>
       <button type="button" className="btn-icon" aria-label="Previous match" title="Previous match (Shift+Enter)"
         disabled={matches.length < 2} onClick={() => step(-1)}><span className="rotate-180"><Icon name="down" size={14} /></span></button>
       <button type="button" className="btn-icon" aria-label="Next match" title="Next match (Enter)"
@@ -199,7 +199,7 @@ export function useSkillFind({ text, readOnly, onChange, scope, editor }: {
             apply(false);
           }} />
         <button type="button" className="btn-ghost" title="Replace the highlighted match" disabled={!active} onClick={() => apply(false)}>Replace</button>
-        <button type="button" className="btn-ghost" disabled={!active} onClick={() => apply(true)}>Replace All</button>
+        <button type="button" className="btn-ghost" disabled={!active} onClick={() => apply(true)}>Replace all</button>
       </div>}
     </div>}
   </div> : <button ref={openButton} type="button" className="btn-quiet skill-find-trigger" aria-label="Find in skill"

@@ -5,6 +5,7 @@ import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
 import { editKey, keepEdits, unkeepEdits, type KeptRef } from "./keptEdits";
 import { lastAttempt } from "./requestRuns";
+import { failureReason } from "./threads";
 import { isActiveTask } from "./taskRun";
 
 /**
@@ -156,6 +157,24 @@ export function dismissUndoNotice(id: number) {
 }
 
 const noticeWord = (word: string) => word.toLowerCase();
+
+/** What ⌘Z says of a step: while it takes it back, once it has, and when it couldn't. */
+export interface UndoPhrases { doing: string; done: string; failed: string }
+const PHRASES: Record<string, UndoPhrases> = {
+  keep: { doing: "Undoing keep…", done: "Undid keep", failed: "Couldn’t undo keep" },
+  reject: { doing: "Undoing reject…", done: "Undid reject", failed: "Couldn’t undo reject" },
+  // Taking back an Unkeep keeps the edit again, and taking back a drag puts the edge where it was: said as what happens.
+  unkeep: { doing: "Keeping again…", done: "Kept again", failed: "Couldn’t keep it again" },
+  done: { doing: "Undoing done…", done: "Undid done", failed: "Couldn’t undo done" },
+  adjust: { doing: "Putting the edge back…", done: "Put the edge back", failed: "Couldn’t put the edge back" },
+  add: { doing: "Taking back Add…", done: "Took back Add", failed: "Couldn’t take back Add" },
+  revision: { doing: "Taking back the revision…", done: "Took back the revision", failed: "Couldn’t take back the revision" },
+};
+/** The words for a step's kind ("reject", "unkeep", "adjust"…), whatever its case. One not listed reads "Undoing keep all…". */
+export function undoPhrases(word: string): UndoPhrases {
+  const plain = noticeWord(word);
+  return PHRASES[plain] ?? { doing: `Undoing ${plain}…`, done: `Undid ${plain}`, failed: `Couldn’t undo ${plain}` };
+}
 /** The edit or call a step puts back on its card. */
 const restoredBy = (step: UndoStep) => step.kind === "keep" ? editKey(step.edit)
   : step.kind === "revision" && step.edit ? editKey(step.edit)
@@ -260,7 +279,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     // It goes from the list all the same: pressed again, ⌘Z goes on to the step before it rather than failing again.
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id),
       notice: s.notice?.id === noticeId ? undefined : s.notice,
-      error: { projectId, text: `Couldn’t undo ${step.kind === "keep" || step.kind === "keepAll" || step.kind === "unkeep" || step.word ? stepWord(step) : "the revision"}: ${reason(error)}` } }));
+      error: { projectId, text: failedText(stepWord(step), error) } }));
   } finally {
     useUndoStore.setState(s => s.undoing === step.id ? { undoing: undefined } : s);
   }
@@ -306,8 +325,12 @@ async function undoRevision(taskId: string, project: { changes: readonly Change[
   if (replaced) await api.reopenChange(replaced.id);
 }
 
-function reason(error: unknown) {
-  const text = errorMessage(error);
+/** "Couldn’t undo reject: its pass has been applied since." With no reason that reads as a sentence, the first part alone. */
+function failedText(word: string, error: unknown) {
+  const said = undoPhrases(word).failed;
+  // A command, a path or a code says nothing to the editor, so it isn't shown.
+  const why = failureReason(errorMessage(error));
+  if (!why) return `${said}.`;
   // The reason follows a colon, so it starts small. A name keeps its capital.
-  return text.startsWith("Scarlet") ? text : text.charAt(0).toLowerCase() + text.slice(1);
+  return `${said}: ${why.startsWith("Scarlet") ? why : why.charAt(0).toLowerCase() + why.slice(1)}`;
 }

@@ -148,6 +148,19 @@ it("keeps a model that isn't signed in now, saying so, and offers no Add at the 
   }
 });
 
+it("never shows a model's internal key while the models are still being read", async () => {
+  const { container, cleanup } = await setup([{ id: "t0", name: "Cutting", description: "", model: "claude:claude-opus-5-5" }]);
+  try {
+    await act(async () => useHostsStore.setState({ status: "loading", hosts: [] }));
+    const field = container.querySelector("#task-model-t0")!;
+    expect(field.textContent).not.toContain("claude:claude-opus-5-5");
+    expect(field.textContent).not.toContain("not signed in");
+    expect(field.textContent).toContain("…");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("keeps a task added while a rename is still being saved, whichever answer comes back first", async () => {
   const { container, update, cleanup } = await setup();
   try {

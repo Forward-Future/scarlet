@@ -2,7 +2,7 @@ import { BROLL_CONTIGUOUS_GAP, matchesEdit, stretchesContiguous, type BatchSumma
 import { cutKindOfRow, cutSummary, type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { editKey } from "../../lib/editMoments";
-import { lengthLabel, removedSeconds as formatRemovedSeconds } from "../../lib/format";
+import { lengthLabel } from "../../lib/format";
 import { ReviewLinger, type HeldFrom, type RowPlace } from "./beta/reviewTabsBeta";
 import type { HoveredReviewRow, Nest } from "./types";
 
@@ -101,7 +101,7 @@ export interface RailRow {
   /** Whether a nested request under this row waits on the editor (stopped early or asking). */
   hasNeedNest: boolean;
   isCall?: boolean;
-  /** True when this row belongs to a dialogue pass (used to name cut batches "N Dialogue Cuts"). */
+  /** True when this row belongs to a dialogue pass (used to name cut batches "N dialogue cuts"). */
   isDialoguePass?: boolean;
   /** AI-authored group title saved directly on the Change by the editing agent. */
   batchTitle?: string;
@@ -475,28 +475,28 @@ const byNewestRequestThenTime = (a: UnifiedRailRow, b: UnifiedRailRow) =>
   || a.key.localeCompare(b.key);
 
 const BATCH_TITLE_PLURAL: Partial<Record<EditKind, string>> = {
-  cut: "Cuts",
-  restore: "Passages Put Back",
-  insert: "Inserts",
-  audio: "Audio Edits",
-  dip: "Music Dips",
-  voice: "Voice Cleanups",
-  zoom: "Zooms",
-  reframe: "Reframes",
-  text: "Text Edits",
-  broll: "B-roll Shots",
-  overlay: "Overlays",
-  graphic: "Graphics",
-  speed: "Speed Changes",
-  transition: "Transitions",
-  split: "Split Edits",
+  cut: "cuts",
+  restore: "passages put back",
+  insert: "inserts",
+  audio: "audio edits",
+  dip: "music dips",
+  voice: "voice cleanups",
+  zoom: "zooms",
+  reframe: "reframes",
+  text: "text edits",
+  broll: "B-roll shots",
+  overlay: "overlays",
+  graphic: "graphics",
+  speed: "speed changes",
+  transition: "transitions",
+  split: "split edits",
 };
 
 const DIALOGUE_KIND_PLURAL: Record<NonNullable<ReturnType<typeof cutKindOfRow>>, [title: string, words: string]> = {
-  pause: ["Pause Cuts", "pauses"],
-  filler: ["Filler Word Cuts", "filler words"],
-  retake: ["False Start Cuts", "false starts"],
-  coaching: ["Crew Note Cuts", "crew notes"],
+  pause: ["pause cuts", "pauses"],
+  filler: ["filler word cuts", "filler words"],
+  retake: ["false start cuts", "false starts"],
+  coaching: ["crew note cuts", "crew notes"],
 };
 
 const KIND_GENERIC_WORDS: Partial<Record<EditKind, readonly string[]>> = {
@@ -588,7 +588,7 @@ function batchBucket(row: UnifiedRailRow): string {
   return changeId ? `${threadKey}:change:${changeId}` : `${threadKey}:key:${row.key}`;
 }
 
-/** Short count + kind heading for a collapsed batch (e.g. "110 Dialogue Cuts", "3 Graphics", "2 Cuts"). */
+/** Short count + kind heading for a collapsed batch, in sentence case (e.g. "110 dialogue cuts", "3 graphics", "2 cuts"). */
 export function batchBaseName(items: readonly UnifiedRailRow[]): string {
   const first = items[0]!;
   const count = items.length;
@@ -598,17 +598,17 @@ export function batchBaseName(items: readonly UnifiedRailRow[]): string {
       if (kinds.every(Boolean) && new Set(kinds).size === 1) {
         return `${count} ${DIALOGUE_KIND_PLURAL[kinds[0]!]![0]}`;
       }
-      return `${count} Dialogue Cuts`;
+      return `${count} dialogue cuts`;
     }
-    return `${count} Cuts`;
+    return `${count} cuts`;
   }
-  const noun = (first.editKind && BATCH_TITLE_PLURAL[first.editKind]) ?? "Edits";
+  const noun = (first.editKind && BATCH_TITLE_PLURAL[first.editKind]) ?? "edits";
   return `${count} ${noun}`;
 }
 
 /**
  * Expanded human-readable group name for a collapsed batch, combining its count and kind with what is inside
- * (e.g. "110 Dialogue Cuts · −4:12", "2 Cuts: music bed, wrap", "3 Graphics: Opus title, Fable title, Haiku title").
+ * (e.g. "110 dialogue cuts · 4:12", "2 cuts: music bed, wrap", "3 graphics: Opus title, Fable title, Haiku title").
  */
 export function batchLabel(items: readonly UnifiedRailRow[], totalRemoved?: number): string {
   const first = items[0]!;
@@ -619,7 +619,7 @@ export function batchLabel(items: readonly UnifiedRailRow[], totalRemoved?: numb
 
   // Dialogue passes avoid leaking one random speech quote into the batch name; show cut length or cut kinds instead.
   if (isCutBatch && items.some(r => r.isDialoguePass)) {
-    if (removed > 0) return `${base} · ${formatRemovedSeconds(removed)}`;
+    if (removed > 0) return `${base} · ${lengthLabel(removed)}`;
     const kinds = items.map(r => cutKindOfRow(r.label));
     if (kinds.every(Boolean)) {
       const distinctKinds = [...new Set(kinds as NonNullable<ReturnType<typeof cutKindOfRow>>[])];
@@ -652,7 +652,7 @@ export function batchLabel(items: readonly UnifiedRailRow[], totalRemoved?: numb
   const context = rawContext ? cleanBatchContext(rawContext, items.length, isCutBatch, kind) : undefined;
   if (context) return `${base}: ${context}`;
 
-  if (isCutBatch && removed > 0) return `${base} · ${formatRemovedSeconds(removed)}`;
+  if (isCutBatch && removed > 0) return `${base} · ${lengthLabel(removed)}`;
   return base;
 }
 
@@ -798,7 +798,7 @@ function collapseSectionBatches(
     const authoredTitle = sharedBatchTitle(ordered);
     const label = aiTitle ?? authoredTitle ?? batchLabel(ordered, totalRemoved);
     const metaParts: string[] = [];
-    if (isCutBatch && totalRemoved > 0) metaParts.push(`Cut ${formatRemovedSeconds(totalRemoved)}`);
+    if (isCutBatch && totalRemoved > 0) metaParts.push("Cut", lengthLabel(totalRemoved));
     else if (aiTitle || authoredTitle) metaParts.push(base);
     if (section === "done" || first.decided) metaParts.push("Kept");
     const tipMeta = metaParts.length > 0 ? metaParts.join(" · ") : undefined;

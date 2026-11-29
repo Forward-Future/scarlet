@@ -563,7 +563,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       const row = rail.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
       expect(row.getAttribute("title")).toBeNull();
       expect(row.dataset.rowTip).toBe(longLabel);
-      expect(row.dataset.rowMeta).toBe("Cut −1.8 s");
+      expect(row.dataset.rowMeta).toBe("Cut · 1.8 s");
       vi.useFakeTimers();
       try {
         await act(async () => {
@@ -573,7 +573,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
         const tip = rail.querySelector<HTMLElement>('[role="tooltip"].review-rail-tip')!;
         expect(tip).not.toBeNull();
         expect(tip.querySelector(".review-rail-tip-title")?.textContent).toBe(longLabel);
-        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut −1.8 s");
+        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut · 1.8 s");
         expect(tip.querySelector(".review-rail-tip-detail")?.textContent).toBe("Needs graphic from Alex.");
         expect(row.getAttribute("aria-describedby")).toBe(tip.id);
 
@@ -933,7 +933,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => {});
 
     // One unified <ol> inside Safe edits, ordered newest request first, combining add+move on Opus AND collapsing
-    // moveThread's 2 graphics (Opus + Fable) into one "2 Graphics" batch row while addThread's Haiku stays its own row.
+    // moveThread's 2 graphics (Opus + Fable) into one "2 graphics" batch row while addThread's Haiku stays its own row.
     const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
     expect(lowBody.querySelectorAll("ol")).toHaveLength(1);
     const lowRows = [...lowBody.querySelectorAll<HTMLButtonElement>("ol > li > button")];
@@ -943,7 +943,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       r.dataset.batchCount ?? null,
       r.querySelector(".simple-edit-value")?.textContent,
     ])).toEqual([
-      ["0:18", "2 Graphics: Opus 5.5 title, Fable 5.2 title", "2", "Graphic"],
+      ["0:18", "2 graphics: Opus 5.5 title, Fable 5.2 title", "2", "Graphic"],
       ["1:59", "Haiku 5.5 title", null, "Graphic"],
     ]);
     expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
@@ -952,7 +952,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-tier-sep.is-first .review-tier-label")?.textContent).toBe("Safe edits (3)");
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
 
-    // Clicking the "2 Graphics" batch row opens the card with a 1 of 2 stepper and "Keep all 2", keeping all underlying thread edits together.
+    // Clicking the "2 graphics" batch row opens the card with a 1 of 2 stepper and "Keep all 2", keeping all underlying thread edits together.
     await act(async () => lowRows[0]!.click());
     await act(async () => {});
     expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 2");
@@ -1059,21 +1059,21 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     // edits (the editor took it out on 2026-11-28).
     expect(container.querySelector(".simple-made-line")).toBeNull();
 
-    // Needs you stays individual (2 rows, ungrouped); Safe edits (3 graphics) collapses to 1 "3 Graphics" row.
+    // Needs you stays individual (2 rows, ungrouped); Safe edits (3 graphics) collapses to 1 "3 graphics" row.
     const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
     expect(needRows).toHaveLength(2);
     expect(needRows.every(r => !r.dataset.batchCount)).toBe(true);
 
     const safeRows = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
     expect(safeRows).toHaveLength(1);
-    expect(safeRows[0]!.querySelector(".simple-pass-words")?.textContent).toBe("3 Graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
+    expect(safeRows[0]!.querySelector(".simple-pass-words")?.textContent).toBe("3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
     expect(safeRows[0]!.dataset.batchCount).toBe("3");
     expect(safeRows[0]!.querySelector(".edit-batch-plus")).toBeNull();
     expect(safeRows[0]!.querySelector(".simple-edit-value")?.textContent).toBe("Graphic");
     expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
 
-    // Click the "3 Graphics" row: opens card with stepper 1 of 3, Keep all 3, Reject just this edit, and shows all 3 batch marks on the timeline.
+    // Click the "3 graphics" row: opens card with stepper 1 of 3, Keep all 3, Reject just this edit, and shows all 3 batch marks on the timeline.
     await act(async () => safeRows[0]!.click());
     await act(async () => {});
     expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 3");
@@ -1091,7 +1091,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("2 of 3");
     expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Sonnet 5.5 title");
 
-    // Click Keep all 3 -> the "3 Graphics" batch lingers in place marked Kept, then moves to Done as one collapsed Kept row beside the individual Rejected row.
+    // Click Keep all 3 -> the "3 graphics" batch lingers in place marked Kept, then moves to Done as one collapsed Kept row beside the individual Rejected row.
     const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -1115,25 +1115,25 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       r.dataset.batchCount ?? null,
       r.querySelector(".simple-edit-value")?.textContent,
     ])).toEqual([
-      ["3 Graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title", "3", "Kept"],
+      ["3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title", "3", "Kept"],
       ["Rejected Neon title", null, "Rejected"],
     ]);
 
-    // Clicking the Done "3 Graphics" row opens the stepped card (1 of 3) with "Keep" (not "Keep all 3").
+    // Clicking the Done "3 graphics" row opens the stepped card (1 of 3) with "Keep" (not "Keep all 3").
     await act(async () => doneRows[0]!.click());
     await act(async () => {});
     expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 3");
     expect([...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].some(b => b.textContent?.trim() === "Keep all 3")).toBe(false);
     expect([...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].some(b => b.textContent?.trim() === "Keep")).toBe(true);
 
-    // Clicking Unkeep on the Done "3 Graphics" row unkeeps all 3 at once and restores the "3 Graphics" row to Safe edits.
+    // Clicking Unkeep on the Done "3 graphics" row unkeeps all 3 at once and restores the "3 graphics" row to Safe edits.
     const unkeepBtn = container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Done"] .simple-unkeep')!;
     expect(unkeepBtn.getAttribute("title")).toBe("Unkeep all 3");
-    expect(unkeepBtn.getAttribute("aria-label")).toBe("Unkeep 3 Graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
+    expect(unkeepBtn.getAttribute("aria-label")).toBe("Unkeep 3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
     await act(async () => unkeepBtn.click());
     await act(async () => {});
     expect(unkeepSpy).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent).toBe("3 Graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
+    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent).toBe("3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
     expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
   });
@@ -1370,11 +1370,13 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(rail).not.toBeNull();
     expect(rail.hidden).toBe(false);
     expect(rail.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-    expect(rail.querySelector(".simple-review-empty")?.textContent).toBe("No edits yet.");
+    expect(rail.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
     expect(rail.querySelector(':scope > [role="separator"]')).not.toBeNull();
     const sections = [...rail.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
     expect(sections.every(b => b.disabled)).toBe(true);
+    // With nothing in it a section has nothing to open, so it draws no arrow.
+    expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
   });
 
   it("never flashes stale saved edits in the beta rail or default dock while threadEdits loads on project open", async () => {

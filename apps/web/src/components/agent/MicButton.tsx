@@ -139,12 +139,12 @@ export function MicButton({ onResult, onStart, onRecording, onError, disabled, d
           </span>
           <button
             type="button"
-            aria-label="Cancel recording"
+            aria-label="Discard recording"
             title="Discard recording (Esc)"
             onClick={discard}
             className="btn-quiet shrink-0 text-[12px] text-muted hover:text-fg"
           >
-            Cancel
+            Discard
           </button>
         </>
       )}

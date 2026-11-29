@@ -141,12 +141,12 @@ it.each([false, true])("marks the joined audition as loading through its last re
   } finally { await act(async () => release?.()); }
 });
 
-it("says why a stream that couldn't open didn't, logs it as a failure, and opens one again on Retry playback", async () => {
+it("says why a stream that couldn't open didn't, logs it as a failure, and opens one again on Retry", async () => {
   const open = vi.spyOn(cutStream, "openCutStream").mockImplementation(() => { throw new Error("This device cannot play segmented previews."); });
   await show();
   await act(async () => player.play());
   expect(alert()).toBe("This device cannot play segmented previews.");
-  expect(button()?.textContent?.trim()).toBe("Retry playback");
+  expect(button()?.textContent?.trim()).toBe("Retry");
   // The stream never existed to log its own failure, so the player does: once, at a level a search for failures finds.
   expect(streamLines()).toEqual([["warn", `stream open-failed version=${project.head} sections=${open.mock.calls[0]![1].length} error="Error: This device cannot play segmented previews."`]]);
   // Retry is play: it asks for a stream again.
@@ -164,7 +164,7 @@ it("says why a stream that failed part-way did, without logging what the stream 
   await act(async () => player.play());
   await act(async () => opened[0]!.fail(new Error("Couldn’t load the preview file.")));
   expect(alert()).toBe("Couldn’t load the preview file.");
-  expect(button()?.textContent?.trim()).toBe("Retry playback");
+  expect(button()?.textContent?.trim()).toBe("Retry");
   expect(streamLines()).toEqual([]);
   await act(async () => button()!.click());
   expect(opened).toHaveLength(2);

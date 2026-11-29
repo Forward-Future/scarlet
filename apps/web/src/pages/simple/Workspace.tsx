@@ -3483,7 +3483,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                       ? reportReviewMarkers : undefined} reportEvery={showEvery} />))
                 : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
                 : caching ? <p className="simple-empty" role="status">You can start editing while the video caches.</p>
-                : activeBranch !== "main" && (
+                : activeBranch !== "main" ? (
                   <div className="simple-version-empty">
                     <div className="simple-version-empty-head">
                       <AspectGlyph aspect={current.project.settings.aspect} size={14} />
@@ -3496,7 +3496,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                       Ready to edit on its own timeline. Tell Scarlet how to adapt this version — like reframing for vertical or cutting down to highlights.
                     </p>
                   </div>
-                )}
+                )
+                // Footage and no request yet: one dim line says where to begin, so the chat isn't blank.
+                : <p className="simple-empty">Describe an edit below, or type / to pick a skill.</p>}
               {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
               {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}
                 <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>}

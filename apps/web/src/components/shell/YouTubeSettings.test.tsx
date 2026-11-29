@@ -37,7 +37,49 @@ const typeInto = (input: HTMLInputElement, value: string) => act(async () => {
 });
 
 describe("YouTubeSettings", () => {
-  it("guides setup when unconfigured, saves custom OAuth Client ID, connects via browser, and disconnects", async () => {
+  it("connects in one press with the Google app built into Scarlet, and asks before disconnecting", async () => {
+    const ready: YouTubeConnectionStatus = { state: "disconnected", configured: true, configSource: "env" };
+    const connecting: YouTubeConnectionStatus = { ...ready, state: "connecting", authUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=builtin" };
+    const connected: YouTubeConnectionStatus = { ...ready, state: "connected", channel: { id: "UC_1", title: "Forward Future", handle: "@forwardfuture" } };
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: ready });
+    const startConnect = vi.spyOn(api, "youtubeConnect").mockResolvedValue({ authUrl: connecting.authUrl!, status: connecting });
+    const disconnect = vi.spyOn(api, "youtubeDisconnect").mockResolvedValue({ status: ready });
+    const openWin = vi.spyOn(window, "open").mockReturnValue(null);
+
+    await mount();
+    // At rest the card says only where it stands, in plain words, with one button and no form.
+    expect(el.textContent).toContain("Not connected");
+    expect(el.textContent).toContain("upload finished videos with their chapters straight to YouTube Studio");
+    for (const word of ["OAuth", "Client ID", "PKCE", "oken"]) expect(el.textContent).not.toContain(word);
+    expect(el.querySelector("input")).toBeNull();
+    expect(buttonByText("Use your own Google app")?.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => buttonByText("Connect YouTube")!.click());
+    expect(startConnect).toHaveBeenCalledTimes(1);
+    expect(openWin).toHaveBeenCalledWith(connecting.authUrl, "_blank", "noopener,noreferrer");
+    expect(el.textContent).toContain("Waiting for Google sign-in in your browser…");
+
+    await act(async () => dispatchWsEvent({ type: "youtube.connection.updated", status: connected }));
+    expect(el.textContent).toContain("Forward Future");
+    expect(el.textContent).toContain("Your sign-in stays on this computer");
+    expect(buttonByText("Use your own Google app")).toBeUndefined();
+
+    // Disconnect asks first, and Cancel leaves the channel connected.
+    await act(async () => buttonByText("Disconnect")!.click());
+    expect(disconnect).not.toHaveBeenCalled();
+    const dialog = () => document.querySelector("dialog");
+    expect(dialog()?.textContent).toContain("Disconnect YouTube?");
+    expect(dialog()?.textContent).toContain("Scarlet signs out of Forward Future on this computer.");
+    await act(async () => [...dialog()!.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click());
+    expect(dialog()).toBeNull();
+    expect(disconnect).not.toHaveBeenCalled();
+    await act(async () => buttonByText("Disconnect")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find(b => b.textContent?.trim() === "Disconnect")!.click());
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(el.textContent).toContain("Not connected");
+  });
+
+  it("asks for the editor's own Google app when the build has none, then connects, and asks before removing it", async () => {
     const unconfigured: YouTubeConnectionStatus = {
       state: "disconnected",
       configured: false,
@@ -72,15 +114,29 @@ describe("YouTubeSettings", () => {
     const openWin = vi.spyOn(window, "open").mockReturnValue(null);
 
     await mount();
-    expect(el.textContent).toContain("No Google OAuth Client ID is set yet");
+    expect(el.textContent).toContain("Not connected");
+    expect(el.querySelector("input")).toBeNull();
+    expect(buttonByText("Use your own Google app")).toBeUndefined();
 
-    // Open setup form and save a custom Client ID
-    await act(async () => buttonByText("Set up OAuth")!.click());
-    const idField = el.querySelector<HTMLInputElement>('input[aria-label="Google OAuth Client ID"]')!;
+    // The one button opens the own-app form here, since there is nothing to sign in with yet.
+    await act(async () => buttonByText("Connect YouTube")!.click());
+    expect(startConnect).not.toHaveBeenCalled();
+    expect(el.textContent).toContain("This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID below.");
+    const idField = el.querySelector<HTMLInputElement>('input[aria-label="Client ID"]')!;
+    expect(idField.className).not.toContain("border");
     await typeInto(idField, "123456789-abc.apps.googleusercontent.com");
-    await act(async () => buttonByText("Save Client ID")!.click());
+    await act(async () => buttonByText("Save")!.click());
     expect(saveConfig).toHaveBeenCalledWith({ clientId: "123456789-abc.apps.googleusercontent.com" });
-    expect(el.textContent).toContain("Ready to sign in");
+    expect(el.querySelector("input")).toBeNull();
+
+    // Remove saved client asks first.
+    await act(async () => buttonByText("Your own Google app")!.click());
+    await act(async () => buttonByText("Remove saved client")!.click());
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("dialog")?.textContent).toContain("Remove your Google app?");
+    await act(async () => [...document.querySelectorAll("dialog button")].find(b => b.textContent === "Cancel")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    await act(async () => buttonByText("Cancel")!.click());
 
     // Start OAuth sign-in -> opens browser and shows waiting state
     await act(async () => buttonByText("Connect YouTube")!.click());
@@ -94,8 +150,9 @@ describe("YouTubeSettings", () => {
     expect(el.textContent).toContain("@forwardfuture");
     expect(buttonByText("Disconnect")).toBeDefined();
 
-    // Disconnect clears the connected channel
+    // Disconnect clears the connected channel, once confirmed
     await act(async () => buttonByText("Disconnect")!.click());
+    await act(async () => [...document.querySelectorAll("dialog button")].find(b => b.textContent?.trim() === "Disconnect")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(disconnect).toHaveBeenCalledTimes(1);
     expect(el.textContent).toContain("Not connected");
   });

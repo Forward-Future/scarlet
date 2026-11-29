@@ -175,7 +175,7 @@ export function StyleGuidesPage() {
             <EmptyState
               icon="image"
               title="No style guides yet"
-              body="Describe the look for captions, lower thirds, callout boxes, and graphics — plus transitions, sound effects, and camera color — or drop a style file here. Your default style applies automatically; type @name in chat or in a skill to use another."
+              body="Describe the look for captions, lower thirds, callout boxes, and graphics — plus transitions, sounds, and camera color — or drop a style file here. Your default style applies automatically; type @name in chat or in a skill to use another."
               action={
                 <Link className="btn-primary" to="/settings/style-guides/new">
                   <Icon name="plus" size={12} /> New style guide

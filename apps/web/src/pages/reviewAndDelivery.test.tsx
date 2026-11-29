@@ -84,6 +84,8 @@ const show = (element: ReactNode) => act(async () => root.render(element));
 const click = (element: HTMLElement) => act(async () => element.click());
 const labeled = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
 const zoomLevel = () => container.querySelector<HTMLOutputElement>(".timeline-zoom-level")!;
+// The label says what is in view ("Fit", "50 s"); how far the timeline is zoomed is kept on it for these checks.
+const zoomPct = () => `${zoomLevel().dataset.zoom}%`;
 const zoomSlider = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
 // Dragging the zoom slider to its left end shows the whole video: there is no Fit button.
 const fitBySlider = () => act(() => {
@@ -374,7 +376,9 @@ it("keeps zoom controls in the row under the timeline and draws no edit points, 
   expect(controls?.contains(zoomIn)).toBe(true);
   expect(labeled("Timeline controls")).toBeNull();
   expect(labeled("Zoom out").disabled).toBe(true);
-  expect(zoomLevel().textContent).toBe("100%");
+  expect(zoomPct()).toBe("100%");
+  // The label says what is in view, not a percentage: "Fit" for the whole video, with the same words on hover.
+  expect([zoomLevel().textContent, zoomLevel().title, zoomLevel().getAttribute("aria-label")]).toEqual(["Fit", "Showing the whole video", "Showing the whole video"]);
   expect(zoomSlider().value).toBe("0");
   expect(button("Show edit points")).toBeUndefined();
   const ruler = container.querySelector(".timeline-ruler")!;
@@ -385,12 +389,17 @@ it("keeps zoom controls in the row under the timeline and draws no edit points, 
   await click(zoomIn);
   expect(rail()).toBeNull();
   await act(() => zoomIn.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true, cancelable: true })));
-  expect(zoomLevel().textContent).toBe("400%");
+  expect(zoomPct()).toBe("400%");
+  // A quarter of this 3:20 video is in view.
+  expect([zoomLevel().textContent, zoomLevel().title]).toEqual(["50 s", "Showing 50 s of 3:20 · 0 fits"]);
+  expect(zoomSlider().getAttribute("aria-valuetext")).toBe("Showing 50 s of 3:20 · 0 fits");
   await act(() => zoomIn.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true, cancelable: true })));
-  expect(zoomLevel().textContent).toBe("200%");
+  expect(zoomPct()).toBe("200%");
+  expect(zoomLevel().textContent).toBe("1:40");
   expect(Number(zoomSlider().value)).toBeGreaterThan(0);
   await fitBySlider();
-  expect(zoomLevel().textContent).toBe("100%");
+  expect(zoomPct()).toBe("100%");
+  expect(zoomLevel().textContent).toBe("Fit");
   expect(seek).not.toHaveBeenCalled();
   expect(scrub).not.toHaveBeenCalled();
   expect(selectRange).not.toHaveBeenCalled();
@@ -612,9 +621,9 @@ it("anchors wheel and pinch zoom to the pointer and defers new media samples unt
     });
     frameAt.mockClear();
     await wheel(-50);
-    expect(zoomLevel().textContent).toBe("135%");
+    expect(zoomPct()).toBe("135%");
     await wheel(-50, true);
-    expect(zoomLevel().textContent).toBe("246%");
+    expect(zoomPct()).toBe("246%");
     expect(parseFloat(playheadX()!)).toBeCloseTo(25);
     expect(frameAt).not.toHaveBeenCalled();
     await act(() => { vi.advanceTimersByTime(150); });
@@ -626,18 +635,18 @@ it("anchors wheel and pinch zoom to the pointer and defers new media samples unt
       await act(() => track.dispatchEvent(event));
       expect(event.defaultPrevented).toBe(true);
     }
-    expect(zoomLevel().textContent).toBe("300%");
+    expect(zoomPct()).toBe("300%");
     expect(parseFloat(playheadX()!)).toBeCloseTo(25);
     const key = (value: string) => act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: value, cancelable: true })));
     await key("+");
     await act(() => vi.advanceTimersByTime(550));
-    expect(zoomLevel().textContent).toBe("600%");
+    expect(zoomPct()).toBe("600%");
     await key("-");
     await act(() => vi.advanceTimersByTime(550));
-    expect(zoomLevel().textContent).toBe("300%");
+    expect(zoomPct()).toBe("300%");
     await key("0");
     await act(() => vi.advanceTimersByTime(550));
-    expect(zoomLevel().textContent).toBe("100%");
+    expect(zoomPct()).toBe("100%");
     expect(seek).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
@@ -1715,20 +1724,20 @@ it("adds a second zoom step to the one under way, and turns a zoom back from whe
   await render(50);
   const slider = container.querySelector(".timeline-slider");
   await click(labeled("Zoom in"));
-  expect(zoomLevel().textContent).toBe("100%");
+  expect(zoomPct()).toBe("100%");
   await advance(130);
-  const halfway = parseFloat(zoomLevel().textContent!);
+  const halfway = parseFloat(zoomPct());
   expect(halfway).toBeGreaterThan(100);
   expect(halfway).toBeLessThan(200);
   await render(51); // An unrelated playback tick must not pull the view back.
   expect(container.querySelector(".timeline-slider")).toBe(slider);
   await click(labeled("Zoom in")); // A second step compounds the pending destination.
   await advance(500);
-  expect(zoomLevel().textContent).toBe("400%");
+  expect(zoomPct()).toBe("400%");
   await click(labeled("Zoom out"));
   await advance(60);
   await fitBySlider(); // Reverse an in-flight zoom from its current pose.
   await advance(500);
-  expect(zoomLevel().textContent).toBe("100%");
+  expect(zoomPct()).toBe("100%");
   expect(seek).not.toHaveBeenCalled();
 });

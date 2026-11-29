@@ -215,7 +215,7 @@ describe("choosing a transcription provider", () => {
   });
 
   it("says in plain words that a recording couldn't be transcribed when ffmpeg or whisper-cli fails on it, and logs what they said", async () => {
-    const plain = "Scarlet couldn’t transcribe this recording: export the logs from Settings → Advanced to report it.";
+    const plain = "Scarlet couldn’t transcribe this recording.";
     const local = engine({ provider: "whispercpp" }, { whisperCli: "/app/whisper-cli" });
     vi.spyOn(ffmpeg, "run").mockRejectedValue(new ffmpeg.FfmpegError("/app/whisper-cli exited with code 3: error: failed to read audio data as wav", [], "error: failed to read audio data as wav"));
     await expect(getTranscriptionProvider(local.ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} })).rejects.toMatchObject({ message: plain });

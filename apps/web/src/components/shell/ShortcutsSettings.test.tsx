@@ -160,7 +160,7 @@ it("updates Keep and PlaybackSpeed buttons and handlers live when switching to J
 
   await click(el.querySelector<HTMLButtonElement>(".playback-speed-trigger")!);
   expect(el.querySelector('[aria-label="Decrease playback speed"]')?.getAttribute("title")).toBe("Decrease playback speed ([)");
-  expect(el.querySelector(".playback-speed-shortcut-label")?.textContent).toBe("] shortcut");
+  expect(el.querySelector(".playback-speed-shortcut-label")?.textContent).toBe("] plays at");
 });
 
 it("says Shift + a step key is taken by that step, and records a macOS Option dead key", async () => {

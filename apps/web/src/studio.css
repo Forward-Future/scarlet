@@ -21,7 +21,7 @@
   grid-template-rows: auto 1fr;
   min-height: 100dvh;
 }
-.library-welcome .library-heading { margin-bottom: 0; padding-bottom: 18px; border-bottom: 1px solid #292929; }
+.library-welcome .library-heading { margin-bottom: 0; padding-bottom: 18px; border-bottom: 1px solid var(--color-seam); }
 /* The FFmpeg notice takes a row of its own, at its own height, so what the page opens on keeps the middle. */
 .library-welcome:has(> .ffmpeg-banner) { grid-template-rows: auto auto 1fr; }
 .library-welcome > .ffmpeg-banner { margin: 18px 0 0; }
@@ -60,6 +60,9 @@
   color: var(--color-dim);
   border-radius: 5px;
 }
+.view-switch button { transition: color .12s ease, background .12s ease; }
+.view-switch button:hover { color: var(--color-fg); }
+.view-switch button:not([aria-pressed="true"]):hover { background: var(--color-hi-dim); }
 .view-switch button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .view-switch.library-filter button { width: auto; padding-inline: 9px; font-size: 12px; }
 /* How many are selected and what can be done with them. It lies over the words of the row that holds the box for every
@@ -83,6 +86,10 @@
    over a project. Its room at the window's edge is its own padding, which takes a press as the row does: none reaches
    a project under it. */
 .project-columns, .library-heading:has(.library-select-all) { position: sticky; top: 0; z-index: 4; background: var(--color-bg); }
+/* While the update shows at the window's top right, the heading that stays in view starts under it, as the skill
+   toolbar does, so Settings and New project stay clear of it. The room is taken back out of its margin, so nothing
+   moves while the page is at its top. */
+:root:has(.update-corner) .library-heading:has(.library-select-all) { margin-top: -34px; padding-top: 34px; }
 /* The box that selects every project: beside the layout switch in the grid, in the heading row in the list. */
 .library-select-all { display: grid; place-items: center; width: 32px; height: 32px; cursor: pointer; }
 .library-select-all input, .project-selector input { width: 16px; height: 16px; accent-color: var(--color-hi); cursor: pointer; }
@@ -93,6 +100,14 @@
 .project-actions { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); }
 .project-actions:focus-within, .project-actions:has([aria-expanded="true"]) { z-index: 5; }
 .grid .project-actions { top: 8px; right: 8px; transform: none; background: var(--color-panel); border-radius: 6px; }
+/* In the grid the box and the menu lie over the picture, so they show only while the pointer or the keyboard is on
+   the card, while its menu is open, and, for the box, while any project is selected. At rest the picture is clear. */
+@media (hover: hover) {
+  .grid .project-selector, .grid .project-actions { opacity: 0; transition: opacity .12s ease; }
+  .grid .project-card:is(:hover, :focus-within, .is-selected) :is(.project-selector, .project-actions),
+  .grid:has(.is-selected) .project-selector,
+  .grid .project-actions:has([aria-expanded="true"]) { opacity: 1; }
+}
 .project-collection { --row-columns: 92px minmax(0, 1fr) minmax(120px, 16%) minmax(84px, 11%) 28px; }
 .project-columns, .list .project-link {
   display: grid;
@@ -118,7 +133,7 @@
 .project-still {
   position: relative;
   overflow: hidden;
-  background: #070707;
+  background: #0b0b0b;
   border-radius: 5px;
   aspect-ratio: 16 / 9;
 }
@@ -205,6 +220,9 @@
 .studio-dialog { border-radius: 16px; }
 .studio-dialog::backdrop, .studio-drawer::backdrop { background: #0008; }
 .studio-dialog h2, .studio-drawer h2 { font-size: 17px; letter-spacing: -.035em; }
+/* A drawer (Media, Project settings) is headed as the columns and the Transcript are. */
+.studio-drawer .drawer-head { border-bottom: 1px solid var(--color-seam); }
+.studio-drawer .drawer-head h2 { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .studio-dialog > div { padding-left: 20px; padding-right: 20px; }
 .studio-dialog > div:first-child { min-height: 57px; }
 .page-wrap { max-width: 1100px; margin: auto; padding: clamp(22px, 3.4vw, 48px) clamp(16px, 4.2vw, 58px) 40px; }
@@ -223,6 +241,10 @@
   letter-spacing: -.045em;
 }
 .heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The way back leads the heading's row, before the title, its arrow at the page's edge. */
+.page-heading-lead { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.page-heading-lead > .btn-quiet { margin-left: -12px; }
+.page-heading-lead h1 { white-space: nowrap; }
 .control-tabs {
   gap: 2px;
   display: inline-flex;
@@ -279,7 +301,7 @@
   border-radius: 7px;
   background: rgb(16 16 16 / 86%);
 }
-.monitor-controls button:enabled { color: #f4f0e8; }
+.monitor-controls button:enabled { color: var(--color-fg); }
 .playback-speed-trigger {
   width: auto; height: 28px; padding: 0 7px; gap: 4px; font: 12px/1 var(--font-time);
 }
@@ -287,28 +309,28 @@
 .playback-speed button:focus-visible { outline-offset: -2px; }
 .playback-speed-panel {
   position: absolute; bottom: calc(100% + 4px); right: 0; display: flex; flex-direction: column; align-items: stretch;
-  width: max-content; min-width: 178px; max-width: calc(100cqw - 12px); padding: 4px; border: 1px solid #4b4a48; border-radius: 7px;
-  background: #1c1c1b; box-shadow: 0 3px 12px #0005;
+  width: max-content; min-width: 178px; max-width: calc(100cqw - 12px); padding: 4px; border: 1px solid var(--color-line); border-radius: 10px;
+  background: var(--color-panel); box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 .playback-speed-stepper { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 0 2px 3px; }
 .playback-speed-panel .btn-icon { width: 28px; min-width: 0; height: 28px; font-size: 16px; }
-.playback-speed-panel .btn-icon:disabled { color: #969693; opacity: 1; }
-.playback-speed-panel output { flex: 1; text-align: center; color: #f4f0e8; font: 12px/1 var(--font-time); font-variant-numeric: tabular-nums; }
+.playback-speed-panel .btn-icon:disabled { color: var(--color-dim); opacity: 1; }
+.playback-speed-panel output { flex: 1; text-align: center; color: var(--color-fg); font: 12px/1 var(--font-time); font-variant-numeric: tabular-nums; }
 .playback-speed-shortcut {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  margin-top: 2px; padding: 6px 6px 3px; border-top: 1px solid #353533;
+  margin-top: 2px; padding: 6px 6px 3px; border-top: 1px solid var(--color-line);
 }
 .playback-speed-shortcut-label {
   display: inline-flex; align-items: center; gap: 6px;
-  color: #d6d3cd; font-size: 12px; line-height: 1; white-space: nowrap;
+  color: var(--color-muted); font-size: 12px; line-height: 1; white-space: nowrap;
 }
 .playback-speed-shortcut .preference-select.compact {
   min-height: 24px; padding: 2px 7px; gap: 5px; font: 12px/1 var(--font-time); font-variant-numeric: tabular-nums;
-  background: #272726; border-color: #424240; color: #f4f0e8;
+  background: var(--color-raised); border-color: var(--color-line); color: var(--color-fg);
 }
 .playback-speed-shortcut .preference-select.compact:enabled:hover,
 .playback-speed-shortcut .preference-select.compact[aria-expanded="true"] {
-  background: #323230;
+  background: var(--color-line);
 }
 @container (max-width: 280px) {
   .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
@@ -361,8 +383,8 @@
 .media-transcription-tip {
   position: absolute; z-index: 5; right: 0; bottom: 100%; display: grid; gap: 2px;
   width: max-content; max-width: min(260px, 75vw); padding: 5px 9px; overflow-wrap: anywhere;
-  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-raised);
-  box-shadow: 0 3px 12px #0005; font-size: 12px; line-height: 1.4; color: var(--color-muted);
+  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 40%); font-size: 12px; line-height: 1.4; color: var(--color-muted);
 }
 .media-transcription-tip strong { font-weight: 500; color: var(--color-fg); }
 /* A file Scarlet couldn't read ends in a small × that takes it out of the project. The × has the right end of the
@@ -377,7 +399,15 @@
 .media-thumb { flex: none; width: 68px; height: 40px; border-radius: 5px; }
 .media-glyph { display: grid; place-items: center; background: var(--color-raised); color: var(--color-muted); }
 .settings-page { max-width: 980px; }
-.settings-page .heading-actions { gap: 6px; }
+/* The way back, the title and every tab share one row at the window's narrowest (1100px). */
+.settings-page .page-heading { column-gap: 16px; }
+.settings-page .page-heading h1 { font-size: clamp(24px, 2.4vw, 36px); }
+.settings-page .heading-actions { flex-wrap: nowrap; gap: 6px; }
+/* macOS: Settings scrolls under a strip that doesn't, so the window still moves by its top edge once the heading has
+   scrolled away. Windows and Linux keep their own title bar, and full screen has none to move. */
+.window-drag-strip { display: none; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip { display: block; flex: none; height: 28px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .page-wrap { padding-top: 10px; }
 .transcription-preferences { container-type: inline-size; }
 .transcription-header {
   display: grid;
@@ -397,7 +427,8 @@
   border-radius: 10px;
   background: var(--color-raised);
 }
-.transcription-heading h2 { font-size: 18px; line-height: 1.25; font-weight: 600; letter-spacing: -.025em; }
+/* Every Settings card's title is the 15px title step (index.css), semibold, as SectionTitle and Usage's are. */
+.transcription-heading h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
 .transcription-heading p { margin-top: 3px; font-size: 12px; color: var(--color-muted); }
 .transcription-status {
   display: flex;
@@ -504,7 +535,7 @@
 }
 .about-sidebar { display: grid; gap: 16px; min-width: 0; }
 .about-changelog, .about-telemetry { min-width: 0; padding: 20px; }
-.about-changelog h2, .about-telemetry h2 { font-size: 17px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
+.about-changelog h2, .about-telemetry h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
 .about-changelog-head {
   display: flex;
   align-items: baseline;
@@ -1917,10 +1948,12 @@
 .preference-select > span:last-child { flex: none; color: var(--color-muted); }
 .preference-select:enabled:hover, .preference-select[aria-expanded="true"] { background: var(--color-raised); }
 .preference-select:disabled { color: var(--color-dim); cursor: not-allowed; }
+/* Every menu is drawn on this one surface: the panel's colour, a line round it, 10px corners, this shadow and 13px rows
+   (.version-menu). */
 .preference-options {
   position: fixed; z-index: 60; width: max-content; max-width: min(36rem, calc(100vw - 16px)); overflow-y: auto;
   overscroll-behavior: contain; padding: 4px; border: 1px solid var(--color-line); color: var(--color-fg); font-size: 13px;
-  border-radius: 10px; background: var(--color-panel); box-shadow: 0 8px 24px #0006;
+  border-radius: 10px; background: var(--color-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
 }
 .preference-options [role="option"] {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

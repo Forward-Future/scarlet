@@ -114,7 +114,8 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
             if (e.key.length !== 1) return;
             const match = options.findIndex(option => option.label.toLowerCase().startsWith(e.key.toLowerCase()));
             if (match < 0) return;
-            if (open) setActive(match); else choose(match);
+            // On the closed field a letter only opens the list on its match: it never changes the value by itself.
+            setActive(match);
           }
         }
         e.preventDefault();

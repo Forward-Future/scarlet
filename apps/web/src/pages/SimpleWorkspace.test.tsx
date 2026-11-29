@@ -4337,7 +4337,7 @@ it("keeps saying a call's save failed while that call is undecided, though a lat
   const approve = vi.fn().mockResolvedValue({ outcome: "applied" });
   useProjectStore.setState({ approve });
   save.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  const NOT_SAVED = "Couldn’t save this call: Scarlet can’t reach its engine right now. Press Keep or Reject edit again.";
+  const NOT_SAVED = "Couldn’t save this call: Scarlet isn’t responding right now. Press Keep or Reject edit again.";
   await show();
   await reviewCalls();
   const alert = () => passCard().querySelector('[role="alert"]')?.textContent;
@@ -7139,7 +7139,7 @@ it("says why ⌘Z can't take back a call once its pass has gone in, and leaves t
   // The pass is in the video with every cut of it: ⌘Z says so in the timeline's bottom row, and takes nothing else back.
   await undoKey();
   await act(async () => {});
-  expect(container.querySelector(".timeline-foot .timeline-undo-error")?.textContent).toBe("Couldn’t undo Keep: its pass has been applied since.");
+  expect(container.querySelector(".timeline-foot .timeline-undo-error")?.textContent).toBe("Couldn’t undo keep: its pass has been applied since.");
   expect(unkeep).not.toHaveBeenCalled();
   // It says so once for the whole pass, not once a call: the next ⌘Z goes on to the Keep made before the calls.
   await undoKey();
@@ -7507,7 +7507,7 @@ const moreTitle = () => moreButton().querySelector<HTMLElement>(".simple-more")!
 it("opens Media, Export and the model selector from the header and keeps project tools in the menu", async () => {
   await show();
   const back = container.querySelector<HTMLAnchorElement>('a[href="/"]');
-  expect(back?.getAttribute("aria-label")).toBe("All projects");
+  expect(back?.getAttribute("aria-label")).toBe("Projects");
   const tools = container.querySelector(".simple-tools")!;
   expect([...tools.querySelectorAll(":scope > button, :scope > .media-hover > button, :scope > div > .simple-model")].map(b => b.textContent?.trim()))
     .toEqual(["Media", "Export", modelButton().textContent?.trim()]);
@@ -7579,7 +7579,7 @@ it("shows the whole transcript, places the playhead on a clicked word, lights th
   await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect(seek).toHaveBeenCalledTimes(1);
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "zzzz"); field.dispatchEvent(new Event("input", { bubbles: true })); });
-  expect(pane.querySelector(".transcript-search-count")!.textContent).toBe("No matches");
+  expect(pane.querySelector(".transcript-search-count")!.textContent).toBe("No matches.");
 });
 
 it("keeps the chat in view beside the Transcript, and closes the Transcript on Esc but not on a sent message", async () => {
@@ -7815,11 +7815,11 @@ it("says in an empty chat that editing can start while the video caches, and sto
   await act(async () => {});
   const said = () => container.querySelector(".simple-chat .simple-empty")?.textContent;
   expect(said()).toBe("You can start editing while the video caches.");
-  // Once every video is cached there is nothing to wait for, so nothing is said.
+  // Once every video is cached there is nothing to wait for: the chat says where to begin instead of standing blank.
   caches.mockResolvedValue({ caches: data.media.filter(m => m.kind === "video").map(m => ({ mediaId: m.id, state: "ready" as const })) });
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { [first!.id]: 1 } } })));
   await act(async () => {});
-  expect(said()).toBeUndefined();
+  expect(said()).toBe("Describe an edit below, or type / to pick a skill.");
 });
 
 it("draws a line under the Media button's word only while videos cache, and never on the menu's button", async () => {
@@ -8136,7 +8136,7 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   // Each is said once in the chat, under the request it came from.
   const from = container.querySelector<HTMLElement>(`.unit[data-run="${data.tasks[0]!.id}"]`)!;
   expect([...from.querySelectorAll(".simple-learned")].map(l => l.textContent))
-    .toEqual(["Learned for dialogue-pass: “Leave the breath before a punchline.” Review Decline", "Learned for frame-screen: “Keep a laugh in.” Review Decline"]);
+    .toEqual(["Learned for dialogue-pass “Leave the breath before a punchline.” Review Decline", "Learned for frame-screen “Keep a laugh in.” Review Decline"]);
   expect(container.querySelectorAll(".simple-learned")).toHaveLength(2);
   await openMenu();
   expect(menuRow("Learnings").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 rules to review");
@@ -8195,8 +8195,12 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   // The chat's line is one line: the skill and the rule, whole on hover. What it was learned from is said in Learnings.
   const lines = [...container.querySelectorAll<HTMLElement>(".simple-learned")].map(l => l.textContent);
   expect(container.querySelector(".simple-learned .simple-learned-rule")?.getAttribute("title")).toBe("Leave a pause between sentences under about a second.");
-  expect(lines).toEqual(["Learned for dialogue-pass: “Leave a pause between sentences under about a second.” Review Decline",
-    "Learned for dialogue-pass: “Keep a laugh in.” Review Decline"]);
+  // The skill and the rule are each a line's own part (the stylesheet puts the rule on the second line, under the
+  // skill with Review and Decline at its right), so a long rule is cut short there and never pushes the links away.
+  expect([...container.querySelector(".simple-learned")!.children].map(part => part.getAttribute("class") ?? part.tagName))
+    .toEqual(["svg", "simple-learned-lead", "simple-learned-rule", "simple-learned-review", "simple-learned-decline"]);
+  expect(lines).toEqual(["Learned for dialogue-pass “Leave a pause between sentences under about a second.” Review Decline",
+    "Learned for dialogue-pass “Keep a laugh in.” Review Decline"]);
   await openMenu();
   await click(menuRow("Learnings"));
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
@@ -8269,7 +8273,7 @@ it("declines a rule from Decline on its line in the chat, and says why when that
     .toEqual([["Review", "simple-learned-review"], ["Decline", "simple-learned-decline"]]);
   await click(buttonIn(line()!, "Decline")!);
   expect(declineLearning).toHaveBeenCalledWith("lrn_a");
-  expect(line()!.querySelector('[role="alert"]')?.textContent).toBe("Couldn't decline. Scarlet is offline.");
+  expect(line()!.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t decline. Scarlet is offline.");
   await click(buttonIn(line()!, "Decline")!);
   expect(line()!.querySelector('[role="alert"]')).toBeNull();
   // Declined, the line leaves the chat.
@@ -9108,12 +9112,12 @@ it("waits for the latest version with captions when opening an older cut, and re
   await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
   const monitor = container.querySelector<HTMLElement>(".watch-monitor")!;
   const alerts = () => [...monitor.querySelectorAll('[role="alert"]')].filter(el => !el.closest('[aria-hidden="true"]')).map(el => el.textContent);
-  expect(alerts()).toContain("Couldn’t load the version for After.");
+  expect(alerts()).toContain("Couldn’t open After.");
   expect(audition).not.toHaveBeenCalled();
   expect(monitor.querySelector('video[src*="without-later-captions"]')).toBeNull();
   failing = false;
-  await click(buttonIn(monitor, "Retry")!);
-  expect(alerts()).not.toContain("Couldn’t load the version for After.");
+  await click(monitor.querySelector<HTMLButtonElement>(".cut-load-error button")!);
+  expect(alerts()).not.toContain("Couldn’t open After.");
   expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(cache.id));
   expect(player.mediaTime(13)).toBeCloseTo(10.6, 6);
 
@@ -13277,8 +13281,10 @@ it("says so in a cut's words when the version before it can't be loaded, offers 
   for (let i = 0; i < 4; i++) await act(async () => {});
   expect(version.mock.calls.filter(([, v]) => v === "v_before").length).toBeGreaterThan(0);
   const monitor = container.querySelector<HTMLElement>(".watch-monitor")!;
-  expect(monitor.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t load the earlier version.");
-  expect(buttonIn(monitor, "Retry")).toBeDefined();
+  expect(monitor.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t open Before.");
+  // Every retry on the picture reads just "Retry", so this one is told apart by the bar it is on.
+  const loadRetry = () => monitor.querySelector<HTMLButtonElement>(".cut-load-error button");
+  expect(loadRetry()?.textContent).toBe("Retry");
   // A cut's card has no Before/After switch: its one icon waits for a version to play it on, as while that loads,
   // and \ plays no Before of anyone else's meanwhile.
   const card = editPanel()!;
@@ -13302,7 +13308,7 @@ it("says so in a cut's words when the version before it can't be loaded, offers 
   await click(buttonIn(passage(), "Retry transcript")!);
   for (let i = 0; i < 4; i++) await act(async () => {});
   expect(buttonIn(passage(), "Retry transcript")).toBeUndefined();
-  expect(buttonIn(monitor, "Retry")).toBeUndefined();
+  expect(loadRetry()).toBeNull();
   expect(editPanel()!.querySelector<HTMLButtonElement>(".edit-card-before")!.disabled).toBe(false);
   expect(audition).toHaveBeenLastCalledWith({ start: 8, end: 15.4, skips: [{ start: 10, end: 12.4, removed: true }], beyond: waitingCallCuts }, expect.any(Number));
 });
@@ -13868,7 +13874,8 @@ it("shows only the video in full screen, hides the transport and marking tools, 
   expect(container.querySelector(".picture-marks")).not.toBeNull();
   expect(container.querySelector(".picture-mark-point")).not.toBeNull();
   const zoomBefore = zoomText();
-  expect(zoomBefore).toMatch(/^\d+%$/);
+  // The label says what is in view: the stretch shown while an edit is open, or "Fit".
+  expect(zoomBefore).toMatch(/^(?:Fit|[\d.]+ s|[\d:]+)$/);
 
   vi.useFakeTimers();
   try {

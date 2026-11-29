@@ -25,6 +25,12 @@ vi.mock("../privateStorage.js", () => ({
     if (windowsAccess.fail) throw windowsAccess.fail;
   },
 }));
+// The Google app built into a packaged build (`youtubeClient.ts`) is empty in the source: a test fills it in to stand in for one.
+const builtIn = vi.hoisted(() => ({ id: "", secret: "" }));
+vi.mock("./youtubeClient.js", () => ({
+  get DEFAULT_YOUTUBE_CLIENT_ID() { return builtIn.id; },
+  get DEFAULT_YOUTUBE_CLIENT_SECRET() { return builtIn.secret; },
+}));
 const realPlatform = process.platform;
 /** Has the engine take this computer for Windows until the test ends. Gives the files it made owner-only, in order. */
 function onWindows(fail?: Error): string[] {
@@ -150,6 +156,8 @@ beforeEach(() => {
 afterEach(async () => {
   Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
   windowsAccess.fail = undefined;
+  builtIn.id = "";
+  builtIn.secret = "";
   while (opened.length) await opened.pop()!.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -247,6 +255,37 @@ it("reads a custom client saved as a plain object and removes the file once ever
   expect(logs).toContain("[youtube] updated OAuth client configuration");
 });
 
+it("signs in with the Google app built into the build when nothing else is set, after the environment's and the editor's own", async () => {
+  // Nothing built in, nothing saved: Connect has no app to sign in with, and says so plainly.
+  const bare = makeApp({});
+  expect(getYouTubeStatus(bare.ctx)).toMatchObject({ configured: false, configSource: "none" });
+  const refused = await bare.api<{ error: { code: string; message: string } }>("POST", "/settings/youtube/connect", {});
+  expect(refused.status).toBe(400);
+  expect(JSON.stringify(refused.json)).toContain("This build can’t sign in to YouTube by itself yet.");
+
+  // A build with its own app is ready at once, and reads as Scarlet's own, as the environment's does.
+  builtIn.id = "builtin-client-0123456789.apps.googleusercontent.com";
+  builtIn.secret = "builtin-secret";
+  const app = makeApp({});
+  expect(getYouTubeStatus(app.ctx)).toMatchObject({ configured: true, configSource: "env", clientIdHint: "builtin-…sercontent.com", hasCustomClientId: false });
+  const { authUrl, redirectUri, state } = await startSignIn(app);
+  expect(authUrl.searchParams.get("client_id")).toBe(builtIn.id);
+  await callback(redirectUri, `code=good-code&state=${encodeURIComponent(state)}`);
+  const exchange = calls.find(c => c.url.pathname === "/token")!;
+  expect(exchange.form.get("client_id")).toBe(builtIn.id);
+  expect(exchange.form.get("client_secret")).toBe("builtin-secret");
+  expect(getYouTubeStatus(app.ctx).state).toBe("connected");
+
+  // The editor's own app, once saved, is used in its place, and removing it goes back to the built-in one.
+  const own = await app.api("PUT", "/settings/youtube/config", { clientId: "own-client-0123456789.apps.googleusercontent.com" });
+  expect(own.json.status).toMatchObject({ configured: true, configSource: "custom", clientIdHint: "own-clie…sercontent.com" });
+  const removed = await app.api("PUT", "/settings/youtube/config", { clientId: null, clientSecret: null });
+  expect(removed.json.status).toMatchObject({ configured: true, configSource: "env", hasCustomClientId: false });
+
+  // The environment's still comes first.
+  expect(getYouTubeStatus(makeApp().ctx).clientIdHint).toBe("env-clie…sercontent.com");
+});
+
 it("ignores requests to other paths on the sign-in listener and keeps waiting", async () => {
   const app = makeApp();
   const { redirectUri } = await startSignIn(app);
@@ -304,7 +343,7 @@ it("tells the editor when Google rejects the OAuth client", async () => {
   reply = google({ token: () => json(401, { error: "invalid_client" }) });
   const { redirectUri, state } = await startSignIn(app);
   const res = await callback(redirectUri, `code=c&state=${state}`);
-  const message = "Google rejected the OAuth Client ID or secret. Check your OAuth settings and try again.";
+  const message = "Google didn’t accept this Google app. Check its Client ID and secret in Settings and try again.";
   expect(res.html).toContain(message);
   expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "error", error: message });
   expect(logs).toContain("[youtube] oauth token exchange failed: youtube_invalid_client");
@@ -459,7 +498,7 @@ it("can't refresh once the OAuth client id has gone from Settings", async () => 
   const app = makeApp({});
   seedLegacyTokens(app, { accessToken: "ya29.stale", refreshToken: "1//r", expiresAt: Date.now() - 1000 });
   const err = await rejection(getValidYouTubeAccessToken(app.ctx));
-  expect(err).toMatchObject({ status: 401, code: "youtube_not_configured", message: "Google OAuth Client ID is missing. Check Settings and reconnect YouTube." });
+  expect(err).toMatchObject({ status: 401, code: "youtube_not_configured", message: "YouTube sign-in isn’t set up any more. Check Settings and reconnect YouTube." });
   expect(calls).toHaveLength(0);
 });
 

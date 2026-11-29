@@ -157,7 +157,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
             )}
             {renderAffecting && (
               <div className="rounded-md border border-warn/40 bg-warn/5 text-warn text-[12px] p-2 mb-3">
-                Changing frame rate, aspect, or resolution invalidates existing renders. Previews will re-render on next use.
+                Scarlet prepares the video again the next time it plays.
               </div>
             )}
           </div>
@@ -215,7 +215,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         })()}
       </div>
       <div className="mt-6 pt-4 border-t border-line">
-        <div className="eyebrow mb-2">Danger zone</div>
+        <div className="eyebrow mb-2">Trash</div>
         <p className="text-muted mb-2">Moving to Trash hides the project for 30 days. Restore it from the Projects page with everything in it; after 30 days it is deleted for good.</p>
         <button className="btn-danger" onClick={() => setConfirm(true)}>
           Move to Trash

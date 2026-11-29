@@ -395,6 +395,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
               <span className="simple-pass-words simple-edit-words">{row.label}</span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
+              {/* A group whose name doesn't lead with its count says how many edits it holds, as a moment's row does. */}
+              {batchCount > 1 && !moment && !row.label.trim().startsWith(String(batchCount)) && <span className="simple-pass-more is-count">{batchCount} edits</span>}
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
@@ -451,7 +453,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
         <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
           <span className="review-sec-num">{count}</span>
         </b>
-        <Icon name="chevron" size={10} /></button>
+        {/* With nothing in it there is nothing to open, so it has no arrow. */}
+        {count > 0 && <Icon name="chevron" size={10} />}</button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
     </>;
   };
@@ -479,7 +482,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
             onClick={letGo(onDoneLow)}>Keep {optional} safe {optional === 1 ? "edit" : "edits"}</button>}
         </div>}
         <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>{renderSectionList("low")}</div>
-        {!hasYouRows && !showConfident && <p className="simple-review-empty">{nothing ? "No edits yet." : "Nothing waits on you."}</p>}
+        {!hasYouRows && !showConfident && <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>}
         {/* A quiet end to the list, so the room under it reads as meant. */}
         {(hasYouRows || showConfident) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
       </div>

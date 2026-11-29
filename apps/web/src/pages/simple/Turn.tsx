@@ -35,15 +35,16 @@ import { ReportLink } from "../../components/shell/ReportLink";
 /** What the chat says of how a run ended that a request's block doesn't read out: its heading says it stopped or couldn't finish. */
 const UNSAID = /^(?:Edit stopped\.|Edit resumed\.|Scarlet couldn’t finish this edit\.)$/;
 
-/** "Learned for <skill>: ". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not on the chat's one line. */
+/** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
 function learnedLead(skill: string | undefined): string {
-  return skill ? `Learned for ${skill}: ` : "Learned: ";
+  return skill ? `Learned for ${skill}` : "Learned";
 }
 
 /**
- * A rule Scarlet picked up from this request, under what the request did, on one line: the skill it is for and the rule
- * in quotes, cut short with an ellipsis when long and whole on hover, then Review, which opens Learnings at it, and
- * Decline, which turns the rule down from here. The line goes once the editor decides, here or in Learnings.
+ * A rule Scarlet picked up from this request, under what the request did, on two lines: the skill it is for, with
+ * Review, which opens Learnings at it, and Decline, which turns the rule down from here, at the right; under it the rule
+ * in quotes on one line, cut short with an ellipsis when long and whole on hover. They are read in that order (skill,
+ * rule, Review, Decline); the stylesheet places them. It goes once the editor decides, here or in Learnings.
  */
 function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id: string): void }) {
   const skill = useSkillsStore(s => s.skills.find(k => k.id === learning.skillId)?.name);
@@ -62,13 +63,13 @@ function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id:
   };
   return <p className="simple-learned">
     <Icon name="bulb" size={13} />
-    <span className="simple-learned-line"><span className="simple-learned-lead">{learnedLead(skill)}</span>
-      <span className="simple-learned-rule" title={learning.rule}>“{learning.rule}”</span>
-      {onReview && <>{" "}<button type="button" className="simple-learned-review" onClick={() => onReview(learning.id)}
-        title="Approve or revise it in Learnings">Review</button></>}
-      {" "}<button type="button" className="simple-learned-decline" disabled={declining} onClick={decline}
-        title="Don't learn this">Decline</button></span>
-    {failed && <span className="simple-learned-failed" role="alert">Couldn't decline. {failed}</span>}
+    <span className="simple-learned-lead" title={skill}>{learnedLead(skill)}</span>
+    {" "}<span className="simple-learned-rule" title={learning.rule}>“{learning.rule}”</span>
+    {onReview && <>{" "}<button type="button" className="simple-learned-review" onClick={() => onReview(learning.id)}
+      title="Approve or revise it in Learnings">Review</button></>}
+    {" "}<button type="button" className="simple-learned-decline" disabled={declining} onClick={decline}
+      title="Don’t learn this">Decline</button>
+    {failed && <span className="simple-learned-failed" role="alert">Couldn’t decline. {failed}</span>}
   </p>;
 }
 

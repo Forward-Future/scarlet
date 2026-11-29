@@ -120,8 +120,8 @@ describe("RailStore", () => {
     const view = store.view();
     expect(view.optional).toBe(4);
     expect(view.sections.low.map(r => [r.label, r.batch?.map(b => b.label)])).toEqual([
-      ["2 Graphics: New title at 1:30, New title at 3:00", ["New title at 1:30", "New title at 3:00"]],
-      ["2 Cuts: Old cut at 0:05, Old cut at 0:20", ["Old cut at 0:05", "Old cut at 0:20"]],
+      ["2 graphics: New title at 1:30, New title at 3:00", ["New title at 1:30", "New title at 3:00"]],
+      ["2 cuts: Old cut at 0:05, Old cut at 0:20", ["Old cut at 0:05", "Old cut at 0:20"]],
     ]);
   });
 
@@ -151,10 +151,10 @@ describe("RailStore", () => {
 
     const view = store.view();
     expect(view.optional).toBe(2);
-    // Both distinct combined graphics belong to t_hold and collapse into one expanded "2 Graphics: …" batch row.
+    // Both distinct combined graphics belong to t_hold and collapse into one expanded "2 graphics: …" batch row.
     expect(view.sections.low).toHaveLength(1);
     const batchRow = view.sections.low[0]!;
-    expect(batchRow.label).toBe("2 Graphics: Opus 5.5 title, Muse Ember title");
+    expect(batchRow.label).toBe("2 graphics: Opus 5.5 title, Muse Ember title");
     expect(batchRow.value).toBe("Graphic");
     expect(batchRow.members).toHaveLength(6);
     expect(batchRow.batch?.map(r => [r.label, r.value, r.at, r.members.length])).toEqual([
@@ -179,12 +179,12 @@ describe("RailStore", () => {
         // Working: never batched.
         makeRow({ key: "w/0", threadId: "t1", threadOrder: 0, at: 30, label: "Revising gfx 1", place: "working", editKind: "graphic", value: "Graphic" }),
         makeRow({ key: "w/1", threadId: "t1", threadOrder: 0, at: 40, label: "Revising gfx 2", place: "working", editKind: "graphic", value: "Graphic" }),
-        // Safe edits: 3 graphics collapse into 1 "3 Graphics" row, while 1 v2 graphic stays its own row.
+        // Safe edits: 3 graphics collapse into 1 "3 graphics" row, while 1 v2 graphic stays its own row.
         makeRow({ key: "s/0", threadId: "t1", threadOrder: 0, at: 50, label: "Opus title", place: "optional", editKind: "graphic", value: "Graphic" }),
         makeRow({ key: "s/1", threadId: "t1", threadOrder: 0, at: 70, label: "Fable title", place: "optional", editKind: "graphic", value: "Graphic" }),
         makeRow({ key: "s/2", threadId: "t1", threadOrder: 0, at: 90, label: "Haiku title", place: "optional", editKind: "graphic", value: "Graphic" }),
         makeRow({ key: "s/3", threadId: "t1", threadOrder: 0, at: 60, label: "Revised title", place: "optional", editKind: "graphic", value: "Graphic", version: 2 }),
-        // Done: 2 kept cuts collapse into 1 "2 Cuts" row, while rejected, marker, and v2 stay individual.
+        // Done: 2 kept cuts collapse into 1 "2 cuts" row, while rejected, marker, and v2 stay individual.
         makeRow({ key: "d/0", threadId: "t1", threadOrder: 0, at: 100, label: "Cut silence 1", place: "done", editKind: "cut", value: "Kept", decision: "Kept" }),
         makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 120, label: "Cut silence 2", place: "done", editKind: "cut", value: "Kept", decision: "Kept" }),
         makeRow({ key: "d/2", threadId: "t1", threadOrder: 0, at: 110, label: "Rejected cut", place: "done", editKind: "cut", value: "Rejected", decision: "Rejected", decided: false, rejected: true }),
@@ -202,22 +202,22 @@ describe("RailStore", () => {
     // Safe edits: total count = 4, rendered rows = 2 (1 batch of 3 + 1 v2 row).
     expect(view.optional).toBe(4);
     expect(view.sections.low.map(r => [r.label, r.batch?.length ?? 1, r.version])).toEqual([
-      ["3 Graphics: Opus title, Fable title, Haiku title", 3, 0],
+      ["3 graphics: Opus title, Fable title, Haiku title", 3, 0],
       ["Revised title", 1, 2],
     ]);
-    expect(view.sections.low[0]!.tipText).toBe("3 Graphics");
+    expect(view.sections.low[0]!.tipText).toBe("3 graphics");
     expect(view.sections.low[0]!.tipMeta).toBeUndefined();
     expect(view.sections.low[0]!.tipDetail).toBe("Opus title\nFable title\nHaiku title");
 
     // Done: total count = 5, rendered rows = 4 (1 batch of 2 + 1 rejected + 1 marker + 1 v2).
     expect(view.done).toBe(5);
     expect(view.sections.done.map(r => [r.label, r.batch?.length ?? 1, r.rejected, !!r.isMarker, r.unkeepTip])).toEqual([
-      ["2 Cuts: silence 1, silence 2", 2, false, false, "Unkeep all 2"],
+      ["2 cuts: silence 1, silence 2", 2, false, false, "Unkeep all 2"],
       ["Rejected cut", 1, true, false, undefined],
       ["Add B-roll marker", 1, false, true, undefined],
       ["Kept v2 cut", 1, false, false, undefined],
     ]);
-    expect(view.sections.done[0]!.tipText).toBe("2 Cuts");
+    expect(view.sections.done[0]!.tipText).toBe("2 cuts");
     expect(view.sections.done[0]!.tipMeta).toBe("Kept");
     expect(view.sections.done[0]!.tipDetail).toBe("Cut silence 1\nCut silence 2");
   });
@@ -242,11 +242,11 @@ describe("RailStore", () => {
       ],
     });
     const [pauseRow, row] = store.view().sections.low;
-    expect(pauseRow!.label).toBe("3 Pause Cuts · −4.5 s");
-    expect(pauseRow!.tipText).toBe("3 Pause Cuts");
-    expect(row!.label).toBe("4 Dialogue Cuts · −5.0 s");
-    expect(row!.tipText).toBe("4 Dialogue Cuts");
-    expect(row!.tipMeta).toBe("Cut −5.0 s");
+    expect(pauseRow!.label).toBe("3 pause cuts · 4.5 s");
+    expect(pauseRow!.tipText).toBe("3 pause cuts");
+    expect(row!.label).toBe("4 dialogue cuts · 5.0 s");
+    expect(row!.tipText).toBe("4 dialogue cuts");
+    expect(row!.tipMeta).toBe("Cut · 5.0 s");
     expect(row!.tipDetail).toBe("Cut “I can only compare this…”\nCut “um, wait”\nand 2 more");
   });
 
@@ -274,18 +274,18 @@ describe("RailStore", () => {
       ],
     });
     const [bareRow, descRow, namedRow] = store.view().sections.low;
-    expect(namedRow!.label).toBe("2 Cuts: false start, tangent");
-    expect(namedRow!.tipText).toBe("2 Cuts");
-    expect(namedRow!.tipMeta).toBe("Cut −3.5 s");
+    expect(namedRow!.label).toBe("2 cuts: false start, tangent");
+    expect(namedRow!.tipText).toBe("2 cuts");
+    expect(namedRow!.tipMeta).toBe("Cut · 3.5 s");
     expect(namedRow!.tipDetail).toBe("Cut false start\nCut tangent");
 
-    expect(descRow!.label).toBe("2 Cuts: the false start and the tangent at 14 s");
-    expect(descRow!.tipText).toBe("2 Cuts");
+    expect(descRow!.label).toBe("2 cuts: the false start and the tangent at 14 s");
+    expect(descRow!.tipText).toBe("2 cuts");
     expect(descRow!.tipDetail).toBe("Cut the false start and the tangent at 14 s");
 
-    expect(bareRow!.label).toBe("2 Cuts · −3.5 s");
-    expect(bareRow!.tipText).toBe("2 Cuts");
-    expect(bareRow!.tipMeta).toBe("Cut −3.5 s");
+    expect(bareRow!.label).toBe("2 cuts · 3.5 s");
+    expect(bareRow!.tipText).toBe("2 cuts");
+    expect(bareRow!.tipMeta).toBe("Cut · 3.5 s");
     expect(bareRow!.tipDetail).toBeUndefined();
   });
 
@@ -320,7 +320,7 @@ describe("RailStore", () => {
     // Working thread waits until finished before emitting batchSummaryInput.
     expect(working!.batchSummaryInput).toBeUndefined();
     // Settled batch without batchTitle emits batchSummaryInput and upgrades live when setBatchSummaries supplies an AI title.
-    expect(settled!.label).toBe("2 Cuts: false start, tangent");
+    expect(settled!.label).toBe("2 cuts: false start, tangent");
     expect(settled!.batchSummaryInput?.request).toBe("Tighten the opening");
     const key = settled!.batchSummaryKey!;
     const heard = vi.fn();
@@ -376,11 +376,11 @@ describe("RailStore", () => {
     });
     const updated = store.view();
     expect(updated.sections.low[0]!.label).toBe("2 warm color grades");
-    expect(updated.sections.low[0]!.tipMeta).toBe("2 Edits");
+    expect(updated.sections.low[0]!.tipMeta).toBe("2 edits");
     expect(updated.sections.low[1]!.label).toBe("3 zooms on demo screens");
-    expect(updated.sections.low[1]!.tipMeta).toBe("3 Zooms");
+    expect(updated.sections.low[1]!.tipMeta).toBe("3 zooms");
     expect(updated.sections.done[0]!.label).toBe("2 B-roll studio cutaways");
-    expect(updated.sections.done[0]!.tipMeta).toBe("2 B-roll Shots · Kept");
+    expect(updated.sections.done[0]!.tipMeta).toBe("2 B-roll shots · Kept");
   });
 
   it("keeps a combined row in Low risk when an older request was kept but a follow-up request has not been kept yet", () => {
@@ -570,7 +570,7 @@ describe("RailStore", () => {
         ],
       });
       expect(store.view().display.sections.low.map(r => [r.label, r.batch?.length ?? 1, r.word ?? r.value])).toEqual([
-        ["2 Graphics: Gfx 1, Gfx 3", 2, "Graphic"],
+        ["2 graphics: Gfx 1, Gfx 3", 2, "Graphic"],
         ["Gfx 2", 1, "Revising…"],
       ]);
       expect(store.view().display.working).toBe(0);

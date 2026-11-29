@@ -32,8 +32,9 @@
 
 /* macOS: the window's three buttons sit over the page's top-left corner (lib/titleBar.ts), centred on the 54px heading
    row. Whatever heading is in that corner starts after them; in full screen macOS hides them and the room comes back. */
-:root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar) { padding-left: 100px; }
-:root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar { min-height: 54px; }
+/* An editor opened in a dialog (Create a skill, inside a project) is not in that corner, and keeps its own padding. */
+:root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar:not(dialog *)) { padding-left: 100px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar:not(dialog *) { min-height: 54px; }
 
 /* Every time label is set in --font-time; even-width digits keep a running clock from jittering. */
 :where(.composer-aim-time, .monitor-clock, .ruler-major > span, .timeline-clock, .timeline-zoom-level, .timeline-playhead-time,
@@ -123,7 +124,10 @@ input[type="range"] {
  * Shared component classes live in the components layer so per-element
  * utilities (w-auto, py-1, text-sm …) can still override them.
  *
- * Type scale: 11 (meta) · 12 (secondary) · 13 (body) · 15 (titles) · 18 (page).
+ * Type scale, as the interface is really set, and the rule for new work: 11 (meta) · 11.5 (small notes) ·
+ * 12 (secondary) · 12.5 (chat and rows) · 13 (body, buttons, menus) · 15 (titles) · 18 (page). Pick one of these.
+ * Corners: 4 (keys, tags) · 6 (rows, hover notes, small buttons) · 8 (buttons, fields) · 10 (menus, the picture) ·
+ * 14 (bubbles, cards) · 999 (pills). Older rules that use other sizes stay as they are until their part is next touched.
  */
 @layer components {
   .btn-primary {
@@ -155,7 +159,10 @@ input[type="range"] {
     @apply inline-flex flex-wrap items-baseline gap-x-1 text-[12px] text-muted;
   }
   .report-status.is-bad { @apply text-bad; }
-  .report-status button { @apply text-muted underline underline-offset-2 hover:text-fg; }
+  /* Its follow-up links rest as the chat's quiet links do (`.simple-link`): muted, medium, Retry's size, no rule until pointed at. */
+  .report-status button { color: var(--color-muted); font-size: 12.5px; font-weight: 500; cursor: pointer; text-decoration: underline;
+    text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
+  .report-status button:hover { color: var(--color-fg); text-decoration-color: var(--color-dim); }
   .chip {
     @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap;
   }
@@ -187,8 +194,8 @@ input[type="range"] {
   /* What hovering the update says, under it and in line with its right edge. Built like the toolbar's hints. */
   .update-hint { @apply absolute right-0 top-full w-max max-w-[280px] pt-[5px]; }
   .update-hint > span {
-    @apply flex flex-col gap-0.5 rounded-md border border-line bg-raised px-[9px] py-[5px] text-[12px] leading-[1.4] text-muted;
-    box-shadow: 0 3px 12px rgb(0 0 0 / 30%);
+    @apply flex flex-col gap-0.5 rounded-md border border-line bg-panel px-[9px] py-[5px] text-[12px] leading-[1.4] text-muted;
+    box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
   }
   .update-hint:has(.update-hint-news) { max-width: 320px; }
   .update-hint-news { @apply mt-1 flex flex-col gap-0.5 border-t border-line pt-1.5; }

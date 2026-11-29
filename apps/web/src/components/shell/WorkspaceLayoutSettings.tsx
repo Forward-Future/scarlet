@@ -10,7 +10,7 @@ export function WorkspaceLayoutSettings() {
     <section className="card p-5" aria-label="Workspace layout">
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-sm font-medium">Classic workspace layout</div>
+          <div className="text-[15px] leading-tight font-semibold tracking-[-.02em]">Classic workspace layout</div>
           <p className="mt-1 text-xs text-muted">
             Use the previous two-column layout with the edits dock under the chat instead of the three-column edits panel. Switch back any time.
           </p>

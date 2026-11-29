@@ -56,7 +56,12 @@ it("opens shortcut help from Settings and dismisses its modal", async () => {
   await mount(<><SettingsPage /><ShortcutsModal /></>, "/settings/skills");
   expect(named("Projects").getAttribute("href")).toBe("/");
   expect(el.querySelector(".studio-topbar")).toBeNull();
-  await click([...el.querySelectorAll("button")].find(b => b.textContent === "Keyboard shortcuts")!);
+  // The heading has the Shortcuts tab and no second button for it: the list opens from that tab's page or with ?.
+  expect([...el.querySelectorAll("button")].some(b => b.textContent === "Keyboard shortcuts")).toBe(false);
+  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models", "Skills", "Style guides", "Shortcuts", "Usage", "Advanced", "About"]);
+  // The way back leads the heading's row, before the title.
+  expect(el.querySelector(".page-heading-lead")!.firstElementChild).toBe(named("Projects"));
+  await act(async () => useUiStore.getState().setShortcutsOpen(true));
   const dialog = el.querySelector("dialog")!;
   expect(dialog.open).toBe(true);
   expect(dialog.textContent).toContain("Apply the suggestion");
@@ -132,7 +137,7 @@ it("searches skills across projects and agents even from an old project-filtered
   await mount(<Routes><Route path="/settings" element={<SettingsPage />}>
     <Route path="skills" element={<SkillsPage />} />
   </Route></Routes>, "/settings/skills?project=a");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="true"]')?.textContent).toBe("Tools & skills");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="true"]')?.textContent).toBe("Skills");
   const secondSkill = () => el.querySelector('a[href="/settings/skills/qa-b"]');
   expect(secondSkill()?.textContent).toContain("two-skill");
   expect(el.querySelector('[aria-label="Agent filter"]')).toBeNull();
@@ -166,7 +171,7 @@ it("reviews cache cleanup separately from permanent project deletion", async () 
   // The Trash has one name, and a project in it reads as it does in the Trash opened from the project list.
   const trash = el.querySelector('section[aria-label="Trash"]')!;
   expect(trash.querySelector("h3")?.textContent).toBe("Trash");
-  expect(trash.textContent).toContain("Deleted 2d ago · gone for good in 28 days");
+  expect(trash.textContent).toContain("Moved to Trash 2d ago · deleted for good in 28 days");
   await click(button("Clear cache"));
   expect(document.querySelector("dialog")?.textContent).toContain("Working cut");
   await click(button("Cancel"));
@@ -255,11 +260,11 @@ it("previews an older skill version, restores it into the draft, and protects un
   expect(editor().readOnly).toBe(false);
   expect(words(editor().value)).toBe(olderBody);
   expect(button("Save").disabled).toBe(false);
-  await click(button("← Skill library"));
+  await click(button("← Skills"));
   expect(el.querySelector("dialog")?.textContent).toContain("Save your skill changes?");
   await click(button("Stay"));
   expect(words(editor().value)).toBe(olderBody);
-  await click(button("← Skill library"));
+  await click(button("← Skills"));
   await click(button("Discard changes"));
   expect(el.textContent).toBe("Skill library");
   router.dispose();
@@ -295,13 +300,13 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   // re-render, and a Save that only renames doesn't put the old format back.
   await act(() => { useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...project, settings: { ...project.settings, fps: 23.976 } } } })); });
   expect(el.querySelector("#ps-fps")!.textContent).toContain("23.976 fps");
-  expect(el.textContent).not.toContain("invalidates existing renders");
+  expect(el.textContent).not.toContain("Scarlet prepares the video again the next time it plays.");
   await act(() => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(updateProject).toHaveBeenLastCalledWith({ name: project.name });
   await act(() => { useProjectStore.setState(s => ({ current: { ...s.current!, project } })); useUiStore.setState({ projectSettingsOpen: true }); });
   await selectOption(el.querySelector("#ps-aspect")!, /^9:16 vertical/);
   await selectOption(el.querySelector("#ps-fps")!, "24 fps");
-  expect(el.textContent).toContain("invalidates existing renders");
+  expect(el.textContent).toContain("Scarlet prepares the video again the next time it plays.");
   await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(updateProject).toHaveBeenCalledWith(expect.objectContaining({
     settings: expect.objectContaining({ fps: 24, aspect: "9:16", width: 1080, height: 1920 }),
@@ -335,7 +340,7 @@ it("keeps a 4K project's resolution class when switching aspect and lets you cho
   await click(aspectOpts[1]!);
   expect(el.querySelector("#ps-aspect")!.textContent).toBe("9:16 vertical");
   expect(el.querySelector("#ps-resolution")!.textContent).toBe("4K · 2160×3840");
-  expect(el.textContent).toContain("invalidates existing renders");
+  expect(el.textContent).toContain("Scarlet prepares the video again the next time it plays.");
 
   const resOpts = await openOptions(el.querySelector("#ps-resolution")!);
   expect(resOpts.map(o => o.textContent)).toEqual([
@@ -366,7 +371,7 @@ it("lets a 1080p project switch up to 4K or down to 720p via the Resolution pick
   await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
 
   await selectOption(el.querySelector("#ps-resolution")!, /^4K · 3840×2160$/);
-  expect(el.textContent).toContain("invalidates existing renders");
+  expect(el.textContent).toContain("Scarlet prepares the video again the next time it plays.");
   await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(updateProject).toHaveBeenLastCalledWith(expect.objectContaining({
     settings: expect.objectContaining({ aspect: "16:9", width: 3840, height: 2160 }),
@@ -395,7 +400,7 @@ it("keeps an existing custom-aspect project as-is without showing Resolution unt
 
   expect(el.querySelector("#ps-aspect")!.textContent).toBe("Custom · 2560×1080");
   expect(el.querySelector("#ps-resolution")).toBeNull();
-  expect(el.textContent).not.toContain("invalidates existing renders");
+  expect(el.textContent).not.toContain("Scarlet prepares the video again the next time it plays.");
 
   await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(updateProject).toHaveBeenLastCalledWith({ name: project.name });
@@ -418,7 +423,7 @@ it("lists a project matched to NTSC footage at its own rate once, in place of th
   expect(twins).toHaveLength(1);
   expect(twins[0]!.getAttribute("aria-selected")).toBe("true");
   await click(twins[0]!);
-  expect(el.textContent).not.toContain("invalidates existing renders");
+  expect(el.textContent).not.toContain("Scarlet prepares the video again the next time it plays.");
 });
 
 it("takes a rate picked while the first clip's format lands as the footage's rate when they read the same", async () => {
@@ -436,7 +441,7 @@ it("takes a rate picked while the first clip's format lands as the footage's rat
   await click((await openOptions(trigger)).find(o => o.textContent === "29.97 fps")!);
   // The first clip matches the project to its 29.97 footage while the drawer is still open.
   await act(async () => useProjectStore.setState({ current: { ...data, project: { ...data.project, settings: { ...data.project.settings, fps: 30000 / 1001 } } } }));
-  expect([trigger.textContent, el.textContent?.includes("invalidates existing renders")]).toEqual(["29.97 fps", false]);
+  expect([trigger.textContent, el.textContent?.includes("Scarlet prepares the video again the next time it plays.")]).toEqual(["29.97 fps", false]);
 });
 
 it("keeps what was typed in Project settings, with the reason, when the save fails", async () => {
@@ -507,8 +512,8 @@ it("restores one project from Trash at a time and never says a project is gone i
   vi.spyOn(api, "restoreProject").mockReturnValue(new Promise(() => {}));
   await mount(<TrashButton />);
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (2)"))!);
-  expect(el.textContent).toContain("gone for good today");
-  expect(el.textContent).toContain("gone for good in 2 days");
+  expect(el.textContent).toContain("deleted for good today");
+  expect(el.textContent).toContain("deleted for good in 2 days");
   expect(el.textContent).not.toContain("0 days");
   const restore = () => [...el.querySelectorAll<HTMLButtonElement>("button")].filter(b => b.textContent?.trim() === "Restore");
   await click(restore()[0]!);

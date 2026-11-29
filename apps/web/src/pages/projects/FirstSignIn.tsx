@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import type { AgentAvailability } from "@scarlet/shared";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { canSignIn, SignInWith, signInProvider, useLocalHost } from "../../components/shell/AgentSignIn";
-import { InlineError, Loading } from "../../components/ui/primitives";
+import { InlineError, Loading, Spinner } from "../../components/ui/primitives";
 
 export const SIGN_IN_ORDER = ["claude", "codex", "gemini"];
 
@@ -35,7 +35,8 @@ export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = fal
           : <SignInWith key={a.id} agent={a} />)
           : <p className="text-muted text-[13px]">Looking for Claude Code, Codex and Gemini on this computer…</p>}
       </div>
-      <button type="button" className="first-sign-in-later" disabled={laterBusy} onClick={later}>{laterLabel}</button>
+      {/* While the sample is being made the button says so, as the empty library's does. */}
+      <button type="button" className="first-sign-in-later" disabled={laterBusy} onClick={later}>{laterBusy ? <><Spinner className="size-3 mr-1.5 align-[-1px]" />Creating sample…</> : laterLabel}</button>
     </section>
   );
 }

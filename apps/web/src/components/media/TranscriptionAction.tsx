@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
+import { failureReason } from "../../lib/threads";
 import { isRunningTranscriptionTask, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
 import { isPreparingMedia } from "../../lib/upload";
 import { absTime } from "../../lib/format";
@@ -177,14 +178,14 @@ export function TranscriptLine({ asset, available, cloud = false }: { asset: Med
       setStarting(false);
     }
   }
-  const failure = error || (latest?.state === "failed" ? latest.error || "Transcription failed." : "");
+  const failure = error || (latest?.state === "failed" ? failureReason(latest.error) ?? "Transcription failed." : "");
   const blocked = available === undefined || mediaPaused;
   const status = failure ? { text: failure, tone: "bad" as const } : savedStatus;
-  return <MediaStatusLine name={name} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · caching paused" } : status}>
+  return <MediaStatusLine name={name} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · paused" } : status}>
     {transcriptId && !blocked ? <ReplaceTranscript asset={asset} retry={!!failure} cloud={cloud} start={start} />
-      : transcriptId && !failure ? <RetranscribeIcon asset={asset} blockedReason={mediaPaused ? "Resume caching to re-transcribe this file." : "Checking transcription settings…"} />
+      : transcriptId && !failure ? <RetranscribeIcon asset={asset} blockedReason={mediaPaused ? "Resume media processing to re-transcribe this file." : "Checking transcription settings…"} />
       : <button type="button" className="simple-link" disabled={blocked}
-          title={mediaPaused ? "Resume caching to transcribe this file." : undefined} onClick={() => void start()}>{failure ? "Retry" : "Transcribe"}</button>}
+          title={mediaPaused ? "Resume media processing to transcribe this file." : undefined} onClick={() => void start()}>{failure ? "Retry" : "Transcribe"}</button>}
   </MediaStatusLine>;
 }
 

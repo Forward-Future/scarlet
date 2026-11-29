@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Task, TaskEvent, UsageTotals } from "@scarlet/shared";
+import { modelDisplayName, type AgentHost, type Task, type TaskEvent, type UsageTotals } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
 import { tokenBreakdown, tokenLabel } from "../../lib/format";
 import { isWorkingTask, workTime, workTimeLabel } from "../../lib/taskRun";
 import { useFloatingPosition } from "../../lib/uiHooks";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 
@@ -113,15 +114,25 @@ export function Tokens({ usage, className, time, details = [], quiet = false }: 
         {parts.filter(([label, n]) => n || label === "Input" || label === "Output").map(([label, n]) =>
           <span key={label}><span>{label}</span><b>{n.toLocaleString()}</b></span>)}
         <span className="tokens-tip-total"><span>Total</span><b>{usage.totalTokens.toLocaleString()}</b></span>
-        <span title={costDescription} style={mode === "pinned" ? { pointerEvents: "auto" } : undefined}><span>Est Cost</span><b>{cost}</b></span>
+        <span title={costDescription} style={mode === "pinned" ? { pointerEvents: "auto" } : undefined}><span>Estimated cost</span><b>{cost}</b></span>
       </>}
     </span>, document.body)}</>;
 }
 
-function runModelName(id: string) {
-  // Format versioned Claude IDs without resolving aliases against today's catalog.
+/** What the note says for a run whose model wasn't reported. */
+const NO_MODEL = "Not recorded";
+
+/**
+ * A run's model by the name the editor knows it by, through the shared display-name function: the name a signed-in
+ * host gives it, the run's own agent's first. A versioned Claude id no host names now still reads as a name, without
+ * resolving aliases against today's catalog.
+ */
+function runModelName(hosts: readonly AgentHost[], agent: string, id: string) {
+  const agents = hosts.flatMap(host => host.agents);
+  const label = [...agents.filter(a => a.id === agent), ...agents].find(a => a.modelLabels?.[id])?.modelLabels?.[id];
   const [, family, major, minor] = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)$/.exec(id) ?? [];
-  return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}` : id;
+  return modelDisplayName({ agent, model: id,
+    label: label ?? (family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}` : undefined) });
 }
 
 /**
@@ -132,6 +143,7 @@ export function RequestMetrics({ attempts, events, quiet }: { attempts: readonly
   /** A finished request's figures show only when the pointer rests on its heading. */
   quiet?: boolean }) {
   const show = useUiStore(s => s.showRunTokens);
+  const hosts = useHostsStore(s => s.hosts);
   const reports = useProjectStore(useShallow(s => show ? attempts.map(task => s.current?.taskUsage?.[task.id]) : []));
   const working = attempts.some(task => isWorkingTask(task.state));
   const [now, setNow] = useState(Date.now);
@@ -162,8 +174,10 @@ export function RequestMetrics({ attempts, events, quiet }: { attempts: readonly
   for (const [i, task] of attempts.entries()) {
     const report = reports[i];
     if (!report) continue;
-    for (const model of report.models?.length ? report.models : [task.model ?? "Unknown"]) models.add(runModelName(model));
-    efforts.add(task.effort ? task.effort.charAt(0).toUpperCase() + task.effort.slice(1) : "Provider default");
+    const ran = report.models?.length ? report.models : task.model ? [task.model] : [];
+    for (const model of ran) models.add(runModelName(hosts, task.agent, model));
+    if (!ran.length) models.add(NO_MODEL);
+    efforts.add(task.effort ? task.effort.charAt(0).toUpperCase() + task.effort.slice(1) : "Default");
   }
   return <Tokens usage={usage} time={time} quiet={quiet} className="unit-tokens" details={[
     [models.size > 1 ? "Models" : "Model", [...models].join(", ")],

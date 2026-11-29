@@ -34,7 +34,7 @@ const opens = (duration: number) => act(async () => {
   Object.defineProperty(video(), "duration", { configurable: true, value: duration });
   video().dispatchEvent(new Event("loadedmetadata"));
 });
-const retry = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Retry cached video");
+const retry = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Retry");
 
 const fails = () => act(async () => { video().dispatchEvent(new Event("error")); });
 

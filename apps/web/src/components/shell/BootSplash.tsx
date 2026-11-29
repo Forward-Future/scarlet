@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import "./boot-splash.css";
 
 /**
@@ -7,14 +7,8 @@ import "./boot-splash.css";
  */
 export const startup = { done: false };
 
-const LINES = [
-  "Warming up the engine",
-  "Scanning frames",
-  "Listening to the audio",
-  "Finding the best takes",
-  "Lining up the timeline",
-];
-const LINE_MS = 1800;
+/** What the screen says while the window opens: the one thing Scarlet is doing. */
+const OPENING = "Opening Scarlet…";
 
 // Clip widths (in track units). The two marked `cut` get trimmed out as the playhead passes, then come back.
 const CLIPS: { w: number; cut?: boolean }[] = [
@@ -26,29 +20,22 @@ const BARS = 48;
 // project list or the project being reopened). Each one picks the animation up where the last left it.
 const shownAt = Date.now();
 const elapsed = () => Date.now() - shownAt;
-const lineAt = () => Math.floor(elapsed() / LINE_MS) % LINES.length;
 
 /**
  * The one screen the window shows from the moment it opens until its first page is ready: a playhead sweeps a
- * timeline and two clips are cut out. Given a line, it says that instead of the startup lines.
+ * timeline and two clips are cut out, over one line that says Scarlet is opening. Given a line, it says that instead.
  */
-export function BootSplash({ line }: { line?: string }) {
+export function BootSplash({ line = OPENING }: { line?: string }) {
   const [since] = useState(elapsed);
-  const [at, setAt] = useState(lineAt);
-  // The line that was showing when the screen was drawn again stays where it is, without coming in again.
-  const [held, setHeld] = useState(() => (since > 250 ? at : -1));
-  useEffect(() => {
-    if (line) return;
-    let id: ReturnType<typeof setTimeout>;
-    const next = () => { id = setTimeout(() => { setAt(lineAt()); setHeld(-1); next(); }, LINE_MS - (elapsed() % LINE_MS)); };
-    next();
-    return () => clearTimeout(id);
-  }, [line]);
+  // Drawn again by the next part of the window that waits, the line stays where it is, without coming in again.
+  const continued = since > 250;
 
   let offset = 0;
   return (
-    <main className={`boot-splash${since > 250 ? " is-continued" : ""}`} aria-busy="true"
+    <main className={`boot-splash${continued ? " is-continued" : ""}`} aria-busy="true"
       style={{ "--since": `${(-since / 1000).toFixed(3)}s` } as React.CSSProperties}>
+      {/* The window has no title bar of its own on the Mac: this strip moves it. */}
+      <div className="absolute inset-x-0 top-0 z-10 h-[54px]" data-tauri-drag-region="deep" aria-hidden />
       <div className="boot-glow" aria-hidden />
       <section className="boot-stage">
         <div className="boot-wordmark" aria-hidden>Scarlet</div>
@@ -64,7 +51,7 @@ export function BootSplash({ line }: { line?: string }) {
                   className={`boot-clip${clip.cut ? " is-cut" : ""}`}
                   style={{
                     "--w": clip.w,
-                    "--hue": i % 3,
+                    "--shade": i % 3,
                     // Light each clip up the moment the playhead crosses it.
                     "--at": `${(start / 88) * 2.8}s`,
                   } as React.CSSProperties}
@@ -84,7 +71,7 @@ export function BootSplash({ line }: { line?: string }) {
         </div>
 
         <p role="status" className="boot-line">
-          <span key={line ?? at} className={`boot-line-text${!line && at === held ? " is-held" : ""}`}>{line ?? `${LINES[at]}…`}</span>
+          <span key={line} className={`boot-line-text${continued ? " is-held" : ""}`}>{line}</span>
         </p>
       </section>
     </main>

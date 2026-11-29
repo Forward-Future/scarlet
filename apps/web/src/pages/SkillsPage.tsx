@@ -49,7 +49,7 @@ export function SkillsPage() {
           <Icon name="plus" size={12} /> New skill
         </Link>
       }>
-        Editing skills
+        Skills
       </SectionTitle>
       <p className="mb-3 text-muted">Type / in an edit message to choose one.</p>
       <div className="skill-search relative">

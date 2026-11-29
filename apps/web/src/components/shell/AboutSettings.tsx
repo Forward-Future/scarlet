@@ -90,8 +90,8 @@ function TelemetrySwitch() {
       <span>Send usage reports</span>
       <Toggle label="Send usage reports" checked={!state.unavailable && state.enabled} disabled={saving || !!state.unavailable} onChange={change} />
     </div> : !error && <Loading label="Loading telemetry setting…" />}
-    {state?.unavailable === "environment" && <p>Usage reporting is turned off by the engine environment.</p>}
-    {state?.unavailable === "unconfigured" && <p>This build has no telemetry project configured.</p>}
+    {state?.unavailable === "environment" && <p>Usage reports are turned off on this computer.</p>}
+    {state?.unavailable === "unconfigured" && <p>Usage reports are turned off for this build.</p>}
     <InlineError>{error}</InlineError>
     {error && !state && <button className="btn-quiet" onClick={() => void load()}>Retry</button>}
   </>;

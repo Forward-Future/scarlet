@@ -19,7 +19,7 @@ import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
 import { isRecheck, type Thread } from "../../lib/threads";
 import { useClippedExpand } from "../../lib/uiHooks";
-import { dismissUndoNotice, finishUndoNotice, useUndoStore } from "../../lib/undo";
+import { dismissUndoNotice, finishUndoNotice, undoPhrases, useUndoStore } from "../../lib/undo";
 import type { AgentContext } from "../../stores/ui";
 import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } from "./types";
 
@@ -127,7 +127,8 @@ const UNDO_NOTICE_FADE_MS = 220;
 
 /**
  * Over the picture, from the moment ⌘Z is pressed: "Undoing reject…" while the step is taken back, then "Undid reject"
- * with the cut or edit it was about, which fades a moment later. Nothing of it is in the timeline's bottom row.
+ * with the cut or edit it was about, which fades a moment later. Each kind of step has its own words (`undoPhrases`):
+ * an Unkeep taken back says "Kept again". Nothing of it is in the timeline's bottom row.
  */
 export function UndoNotice({ projectId }: { projectId: string }) {
   const notice = useUndoStore(s => s.notice?.projectId === projectId ? s.notice : undefined);
@@ -142,7 +143,7 @@ export function UndoNotice({ projectId }: { projectId: string }) {
   if (!notice) return null;
   return <div className="undo-notice" data-phase={notice.phase} data-leaving={leaving === notice.id || undefined} role="status">
     {done ? <Icon name="undo" size={12} /> : <span className="undo-notice-ring" aria-hidden="true" />}
-    <span>{done ? `Undid ${notice.word}` : `Undoing ${notice.word}…`}</span>
+    <span>{done ? undoPhrases(notice.word).done : undoPhrases(notice.word).doing}</span>
     {notice.name && <span className="undo-notice-name">· {notice.name}</span>}
   </div>;
 }

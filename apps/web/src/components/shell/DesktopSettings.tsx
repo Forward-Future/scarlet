@@ -112,7 +112,7 @@ export function DesktopDiagnostics() {
   return (
     <section className="card p-5 diag-card" id="desktop" aria-labelledby="diagnostics-heading">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
-        <h3 id="diagnostics-heading" className="text-[14px] font-semibold text-fg">Diagnostics</h3>
+        <h3 id="diagnostics-heading" className="text-[15px] font-semibold text-fg">Diagnostics</h3>
         {engine && (
           <span className="text-dim text-[12px] tnum">
             Scarlet {engine.version}{kind ? ` · ${kind}` : ""}

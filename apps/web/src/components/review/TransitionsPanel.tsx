@@ -259,7 +259,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
 
         {filter === "packs" && !loading && packs.length === 0 && (
           <div className="tx-empty">
-            <p className="tx-empty-title">No custom packs yet</p>
+            <p className="tx-empty-title">No custom packs yet.</p>
             <p className="tx-empty-copy">
               Drop or import .mov alpha swipes, .mp4 light leaks &amp; film burns, or black-and-white luma matte videos.
             </p>

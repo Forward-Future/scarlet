@@ -20,12 +20,12 @@ it("words a project in the Trash one way: when it was deleted, then when it goes
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2030-01-10T12:00:00Z"));
   const hours = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
-  expect(trashedLine(hours(-1), hours(30 * 24 - 1))).toBe("Deleted 1h ago · gone for good in 30 days");
-  expect(trashedLine(hours(-72), hours(20))).toBe("Deleted 3d ago · gone for good in 1 day");
+  expect(trashedLine(hours(-1), hours(30 * 24 - 1))).toBe("Moved to Trash 1h ago · deleted for good in 30 days");
+  expect(trashedLine(hours(-72), hours(20))).toBe("Moved to Trash 3d ago · deleted for good in 1 day");
   // Past its date a project waits for the next sweep: never "in 0 days".
-  expect(trashedLine(hours(-72), hours(-1))).toBe("Deleted 3d ago · gone for good today");
+  expect(trashedLine(hours(-72), hours(-1))).toBe("Moved to Trash 3d ago · deleted for good today");
   // An older engine's storage list doesn't say the day.
-  expect(trashedLine(hours(-72))).toBe("Deleted 3d ago");
+  expect(trashedLine(hours(-72))).toBe("Moved to Trash 3d ago");
 });
 
 it("says how much a cut took out to a tenth under ten seconds and whole above, with no \"10.0\" between, and in minutes from a minute up", () => {

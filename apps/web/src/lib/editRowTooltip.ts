@@ -2,7 +2,7 @@ import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Cli
 import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
 import { editKindWord } from "./editKind";
-import { lengthLabel, removedSeconds } from "./format";
+import { lengthLabel } from "./format";
 import type { Revision } from "./passCalls";
 
 export interface RowTooltipInfo {
@@ -481,10 +481,10 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   const parts: string[] = [];
 
   if (isCut) {
-    // The cut and how much it took out read as one ("Cut −10 s"), with no dot between them.
+    // How much a cut took is written one way everywhere, as on the timeline's band: "Cut · 10 s".
     const cutWord = edit.rejected ? "Rejected cut" : "Cut";
     const removed = cutRemovedSeconds(edit, ctx.change);
-    if (removed !== undefined) parts.push(`${cutWord} ${removedSeconds(removed)}`);
+    if (removed !== undefined) parts.push(cutWord, lengthLabel(removed));
     else parts.push(cutWord, ...(edit.rejected && hasSpan ? [lengthLabel(span)] : []));
   } else if (edit.marker) {
     parts.push("To do");
@@ -559,8 +559,8 @@ export function callRowTooltip(call: {
   const isCutProposal = call.tag === "Cut" || call.tag.startsWith("−");
   const parts: string[] = [];
   if (isCutProposal) {
-    if (call.length && call.length > 0) parts.push(`Cut ${removedSeconds(call.length)}`);
-    else if (call.tag.startsWith("−")) parts.push(`Cut ${call.tag}`);
+    if (call.length && call.length > 0) parts.push("Cut", lengthLabel(call.length));
+    else if (call.tag.startsWith("−")) parts.push("Cut", call.tag.slice(1));
     else parts.push("Cut");
   } else {
     parts.push("Keep");

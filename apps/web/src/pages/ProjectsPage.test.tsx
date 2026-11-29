@@ -114,7 +114,9 @@ it("offers New project in an empty library, names the project for the first vide
     // Choosing videos with no name typed names the project for the first, as dropping them on the library does.
     await act(async () => buttons("Choose files…")[0]!.click());
     expect(name.value).toBe("Sam interview");
-    expect(buttons("Create and import")[0]!.disabled).toBe(false);
+    // The button reads the same with files as without: the files are listed right above it.
+    expect(buttons("Create project")[0]!.disabled).toBe(false);
+    expect(container.querySelector("#new-project legend")?.textContent).toBe("Files");
     // Videos are added one pick at a time: each pick joins the list, once each.
     picked.mockResolvedValue(["/clips/Dana interview.mov", "/clips/b-roll.mov"]);
     await act(async () => buttons("Add files…")[0]!.click());
@@ -236,7 +238,7 @@ it("creates a named project from a drop, handles a bad file, and matches the fir
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(create).not.toHaveBeenCalled();
-    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Create and import"))!.click());
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Create project"))!.click());
     expect(create).toHaveBeenCalledExactlyOnceWith({ name: "First interview" });
     expect(transfer).toHaveBeenCalledTimes(2);
     expect(format).not.toHaveBeenCalled();
@@ -285,7 +287,7 @@ it("remembers a new project's chosen files as the ones that set its format, unti
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => button("Choose files…").click());
-    await act(async () => button("Create and import").click());
+    await act(async () => button("Create project").click());
     expect(container.textContent).toContain("Project workspace");
     expect(imports.mock.calls.map(call => call[1].path)).toEqual(["/clips/take-one.mov"]);
     expect(saved()).toEqual([["/clips/take-one.mov", true], ["/clips/take-two.mov", true]]);
@@ -368,6 +370,8 @@ it("manages a project from either library layout", async () => {
     await tap(textButton("Cancel"));
     await actions(); await tap(textButton("Move to Trash"));
     expect(remove).not.toHaveBeenCalled();
+    // One sentence for the Trash's promise, here and for several projects.
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("You can restore it from Trash for 30 days.");
     trash.mockResolvedValue({ projects: [{ id: PRJ, name: summary.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() }] });
     await tap(textButton("Move to Trash"));
     expect(remove).toHaveBeenCalledWith(PRJ);
@@ -494,6 +498,7 @@ it("selects visible projects across layouts and retries only failed bulk actions
     await click(check("Select A"), { shiftKey: true });
     await click(button("Move to Trash"));
     expect(container.querySelector("dialog")?.textContent).toContain("Move 3 projects to Trash?");
+    expect(container.querySelector("dialog")?.textContent).toContain("You can restore them from Trash for 30 days.");
     await shortcut("a", { metaKey: true });
     await click(button("Cancel"));
     expect(remove).not.toHaveBeenCalled();

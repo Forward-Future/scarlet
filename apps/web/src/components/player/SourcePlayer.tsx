@@ -27,7 +27,7 @@ export function SourcePlayer({ id, name, duration, autoPlay, hidden, original }:
     <FramedVideo ref={ref} poster={poster} aria-label={name} playsInline preload={hidden ? "none" : "metadata"} data-waiting={state === "loading" || undefined}
       onClick={() => player.toggle()} />
     {state === "failed" && <div className="absolute inset-0 grid place-items-center">
-      <button className="btn-ghost" onClick={() => player.play()}>Retry this section</button>
+      <button className="btn-ghost" onClick={() => player.play()}>Retry</button>
     </div>}
   </div>;
 }

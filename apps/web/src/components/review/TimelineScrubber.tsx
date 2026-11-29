@@ -361,7 +361,12 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     setAimed(false);
     open();
   };
+  // What is in view, in place of a zoom percentage that ran to six digits on a long video: "Fit" for the whole video,
+  // otherwise the stretch shown ("12 s", "2:30").
   const zoomPercent = span ? Math.round(total / span * 100) : 100;
+  const fitted = !total || !span || span >= total - 1e-6;
+  const zoomShown = fitted ? "Fit" : lengthLabel(span);
+  const zoomSays = fitted ? "Showing the whole video" : `Showing ${lengthLabel(span)} of ${lengthLabel(total)} · 0 fits`;
   const handleZoomKey = (e: KeyboardEvent) => {
     if (!total || ignorePageShortcut(e, track.current)) return;
     if (e.key === "+" || e.key === "=") zoomBy(2);
@@ -458,7 +463,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       <button type="button" className="timeline-zoom-step" aria-label="Zoom out" aria-keyshortcuts="-" title="Zoom out (−)"
         disabled={shownSpan >= total} onClick={e => { blurOnPointerClick(e); zoomBy(.5); }}>−</button>
       <input type="range" className="timeline-zoom-slider" aria-label="Zoom" aria-keyshortcuts="0" title="Zoom (0 to fit)"
-        min={0} max={ZOOM_STEPS} step={1} value={zoomValue} disabled={!zoomRange} aria-valuetext={`${zoomPercent}%`}
+        min={0} max={ZOOM_STEPS} step={1} value={zoomValue} disabled={!zoomRange} aria-valuetext={zoomSays}
         style={{ "--zoom-at": `${zoomValue / ZOOM_STEPS * 100}%` } as CSSProperties}
         onChange={e => {
           const next = total / Math.exp(Number(e.currentTarget.value) / ZOOM_STEPS * zoomRange);
@@ -468,7 +473,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         onPointerUp={e => e.currentTarget.blur()} />
       <button type="button" className="timeline-zoom-step" aria-label="Zoom in" aria-keyshortcuts="plus =" title="Zoom in (+)"
         disabled={shownSpan <= minSpan} onClick={e => { blurOnPointerClick(e); zoomBy(2); }}>+</button>
-      <output className="timeline-zoom-level" aria-label={`${zoomPercent}% zoom`}>{zoomPercent}%</output>
+      <output className="timeline-zoom-level" data-zoom={zoomPercent} aria-label={zoomSays} title={zoomSays}>{zoomShown}</output>
     </div>
   </div>;
 
