@@ -278,6 +278,11 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
   // The project's own settings and nothing else: the model is the same for every project, and is picked in the menu.
   expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect", "Resolution"]);
+  // The name is the one field in view: the format matches the footage, so it is folded behind More options, which
+  // says what it is (the editor's decision, 2026-11-28).
+  expect([...el.querySelectorAll(".label")].filter(label => !label.closest("details")).map(label => label.textContent)).toEqual(["Name"]);
+  expect(el.querySelector<HTMLDetailsElement>("form details")!.open).toBe(false);
+  expect(el.querySelector("form details summary")!.textContent).toMatch(/^More options16:9 · \d+×\d+ · [\d.]+ fps$/);
   const name = el.querySelector<HTMLInputElement>("#ps-name")!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed cut");
