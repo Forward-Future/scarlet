@@ -68,6 +68,21 @@ export function ProviderSettings() {
       setBusy(false);
     }
   };
+  /** A switch moves at once and stays usable, as do the others; the host is looked at again behind it. It moves back if the save fails. */
+  const setUse = async (id: ExtraProvider, on: boolean) => {
+    const mark = (disabled: boolean) => setSettings(s => s && ({ ...s, [id]: { ...s[id], disabled } }) as ProviderSettingsView);
+    mark(!on);
+    setError(null);
+    if (!on && editing === id) setEditing(null);
+    try {
+      setSavedHost(await desktop.saveProviderSettings({ provider: id, disabled: !on }));
+      setSettings(await desktop.providerSettings());
+      void useHostsStore.getState().load();
+    } catch (err) {
+      mark(on);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
   const open = (id: ExtraProvider) => {
     setEditing(editing === id ? null : id);
     setError(null);
@@ -112,7 +127,7 @@ export function ProviderSettings() {
                 {on && <button type="button" className="btn-quiet text-[12px]" aria-expanded={editing === id} onClick={() => open(id)}>
                   {isKey ? (hasKey ? "Change key" : "Add key") : "Address"}
                 </button>}
-                <Toggle checked={on} disabled={busy || !settings} label={`Use ${AGENT_LABEL[id]}`} onChange={v => void save({ provider: id, disabled: !v })} />
+                <Toggle checked={on} disabled={busy || !settings} label={`Use ${AGENT_LABEL[id]}`} onChange={v => void setUse(id, v)} />
               </div>
               {editing === id && (
                 <form className="mt-2 flex flex-wrap items-center gap-2 pl-7" onSubmit={submit(id)} onKeyDown={onFormKeyDown}>
