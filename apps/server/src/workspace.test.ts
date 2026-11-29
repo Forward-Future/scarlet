@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -4091,18 +4091,18 @@ it("hands a request held by a dialogue pass to a waiting host as soon as the edi
   expect((answer as { task: Task | null }).task?.id).toBe(zoom.id);
 });
 
-it("tells a dialogue pass how many of its cuts the editor's setting asks them to check", async () => {
+it("tells a dialogue pass which kinds of its cuts the editor's setting asks them to check", async () => {
   const { ctx } = workspace;
   const pass = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction: "/dialogue-pass" })).json()).task as Task;
   const asked = async () => ((await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).systemPrompt as string)
-    .match(/The editor asked to check (.*) of them: flag that many from the top of your order/)?.[1];
-  // Balanced until the editor says otherwise in Settings. The setting is the same for every project.
+    .match(/the kinds of cut the editor asked to check, and no others: (.*?)\. They asked for kinds of cut, not a number of them/)?.[1];
+  // Balanced until the editor says otherwise in Settings. The setting is the same for every project (#903: kinds, not a share).
   expect(ctx.settings().checkIn).toBe("balanced");
-  expect(await asked()).toBe("about one in four");
+  expect(await asked()).toBe(CHECK_IN_REASONS.balanced);
   expect((await api("PATCH", "/settings", { checkIn: "more" })).status).toBe(200);
-  expect(await asked()).toBe("about half");
+  expect(await asked()).toBe(CHECK_IN_REASONS.more);
   expect((await api("PATCH", "/settings", { checkIn: "less" })).status).toBe(200);
-  expect(await asked()).toBe("about one in ten");
+  expect(await asked()).toBe(CHECK_IN_REASONS.less);
   ctx.repos.settings.update({ checkIn: "balanced" });
 });
 
