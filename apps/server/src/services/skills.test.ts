@@ -69,7 +69,8 @@ describe("the skills Scarlet comes with", () => {
   };
   /** The stock dialogue guide as an earlier release shipped it, before its header said which commands it guides. */
   const seedBeforeRuns = () => seedSkillList(app.ctx, [{ folder: "dialogue-pass",
-    content: BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content.replace(`${RUNS}\n`, "") }]);
+    content: BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content.replace(new RegExp(`${RUNS}\\r?\\n`), "") }]);
+  // (A Windows checkout ends the bundled skill's lines with \r\n: the line is taken out whichever it ends with.)
   const oldSettings = (dialogue: unknown) => app.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)")
     .run(JSON.stringify({ dialogue, render: { handleSeconds: 4 } }));
 

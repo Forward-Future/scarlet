@@ -463,10 +463,18 @@ class Offer:
                         temp = intent.with_suffix(".tmp")
                         temp.write_text(self.commit)
                         temp.replace(intent)
+                        # Recorded before the window hears "accepted", so a poll after that answer finds the restart,
+                        # ahead of any check: the window was told it took before the worker could see it (CI, 2026-11-29).
+                        with self._lock:
+                            previous, self._action = self._action, "restart"
+                            self._cond.notify_all()
                         try:
                             client.sendall(b"accepted\n")
                         except OSError:
                             intent.unlink(missing_ok=True)
+                            with self._lock:
+                                if self._action == "restart":
+                                    self._action = previous
                             raise
                         return "restart"
                     client.sendall(b"stale\n")
