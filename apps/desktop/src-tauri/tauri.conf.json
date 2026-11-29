@@ -25,7 +25,10 @@
         "theme": "Dark",
         "backgroundColor": "#101010",
         "visible": true,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 18, "y": 29 }
       }
     ],
     "security": {

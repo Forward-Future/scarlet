@@ -22,6 +22,26 @@
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
+/* Times (timeline, clocks, rows) read in the interface's own face with even-width digits; code keeps the mono face.
+   Outside @theme so it is always emitted: only the plain stylesheets use it. */
+:root {
+  --font-time: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* The faint seam between the workspace's columns and under their headings: the columns' shades do most of the separating. */
+  --color-seam: rgb(255 255 255 / 6%);
+}
+
+/* macOS: the window's three buttons sit over the page's top-left corner (lib/titleBar.ts), centred on the 54px heading
+   row. Whatever heading is in that corner starts after them; in full screen macOS hides them and the room comes back. */
+:root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar) { padding-left: 100px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar { min-height: 54px; }
+
+/* Every time label is set in --font-time; even-width digits keep a running clock from jittering. */
+:where(.composer-aim-time, .monitor-clock, .ruler-major > span, .timeline-clock, .timeline-zoom-level, .timeline-playhead-time,
+  .scrub-loupe-time, .other-take-time, .reading-time, .simple-pass-time, .composer-ask-time, .rev-target-time, .edit-row-time,
+  .playback-speed-trigger, .playback-speed-panel output) {
+  font-variant-numeric: tabular-nums;
+}
+
 html,
 body,
 #root {

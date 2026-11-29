@@ -66,9 +66,10 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       near(monitor.width, viewport.width, "landscape monitor width");
       near(monitor.height, viewport.height, "landscape monitor height");
       near(layout.timelineTop - monitor.bottom, 8, "gutter above timeline");
-      const [red, green, blue, opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
-      expect(Math.max(red!, green!, blue!), `${context}: dark monitor backing`).toBeLessThan(40);
-      expect(opacity, `${context}: visible monitor backing`).toBeGreaterThanOrEqual(0.4);
+      // The picture floats: the landscape monitor has no box of its own round the picture, so the ambient light shows
+      // through (the editor chose this on 2026-11-28).
+      const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
+      expect(opacity, `${context}: no monitor backing`).toBe(0);
       expect(layout.surroundTargetsVideo, `${context}: surround targets playback`).toBe(true);
       if (!layout.wide) {
         expect(layout.playback.top, context).toBeGreaterThan(picture.bottom);
