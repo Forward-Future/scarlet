@@ -16466,3 +16466,37 @@ it("tells the message box to leave focus where it is when ← or → steps a mar
     }
   });
 });
+
+it("keeps a call's timeline and its pictures while a dragged edge's revision comes back", async () => {
+  appliedPart();
+  // Calls keep the order they reached the editor in across a revision, which carries the open call onto it.
+  const ordered = (cuts: Staged[]) => askAll(cuts).map((a, i) => ({ ...a, askOrder: i + 1 }));
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_ready" ? { ...c, cutAssessments: ordered(STAGED) } : c) };
+  useProjectStore.setState({ current: data });
+  const moved = STAGED.map((c, i) => i === 1 ? { ...c, start: 5.8 } : c);
+  const revise = vi.spyOn(api, "reviseStagedCut").mockImplementation(async () => {
+    const old = useProjectStore.getState().current!.changes.find(c => c.id === "chg_ready")!;
+    return { change: { ...old, id: "chg_ready_moved", toVersion: "ver_moved_review", cutReasons: moved, cutAssessments: ordered(moved), createdAt: new Date().toISOString() }, index: 1 };
+  });
+  await show();
+  await act(async () => {});
+  await openCall("Breath before the price.");
+  await act(async () => {});
+  // The call is shown on the version that still has the footage of the cut beside it.
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+  const panel = container.querySelector(".timeline-panel");
+  const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+  slider.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 100, right: 800, bottom: 100 }) as DOMRect;
+  const handle = container.querySelector<HTMLElement>('[data-cut-handle="start"]')!;
+  const x = parseFloat(handle.style.left) * 8;
+  await act(async () => { handle.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 7, button: 0, isPrimary: true, clientX: x, bubbles: true })); });
+  await act(async () => { document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: x - 20, bubbles: true })); await new Promise(requestAnimationFrame); });
+  await act(async () => { document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7, clientX: x - 20, bubbles: true })); });
+  await act(async () => {});
+  await act(async () => {});
+  expect(revise).toHaveBeenCalledTimes(1);
+  // The pass's edits are read again for the revised proposal. Meanwhile the call stays on that version: the timeline
+  // isn't built again for the working cut and back, which loaded every still on it twice.
+  expect(container.querySelector(".timeline-panel")).toBe(panel);
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+});
