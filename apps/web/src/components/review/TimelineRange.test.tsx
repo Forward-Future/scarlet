@@ -363,3 +363,24 @@ it("cancels drawing a range on Esc without closing an open edit card, and closes
   await escape();
   expect(closeEdit).toHaveBeenCalledTimes(1);
 });
+
+it("scales the magnified strip cleanly on narrower timelines so both sides stay in view", async () => {
+  const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(582);
+  try {
+    await show();
+    await press(".timeline-range-zone", 100);
+    await act(async () => { await new Promise(done => setTimeout(done, HOLD_MS + 50)); });
+    const loupe = container.querySelector<HTMLElement>(".timeline-range-loupe")!;
+    const base = parseFloat(loupe.style.getPropertyValue("--loupe-picture"));
+    expect(base).toBeGreaterThan(50);
+    expect(base).toBeLessThan(88);
+    const held = 300 * 30;
+    const width = (frame: number) => parseFloat(loupe.querySelector<HTMLElement>(`.timeline-range-loupe-picture[data-frame="${frame}"]`)!.style.width);
+    expect(width(held)).toBeCloseTo(base * 2.4, 2);
+    expect(width(held)).toBeGreaterThan(width(held + 1));
+    expect(width(held - 1)).toBeCloseTo(width(held + 1), 2);
+    await release(100);
+  } finally {
+    clientWidth.mockRestore();
+  }
+});
