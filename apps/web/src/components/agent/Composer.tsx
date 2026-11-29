@@ -102,11 +102,13 @@ interface ComposerProps {
   askedSubject?: { time?: string; label: string };
   /** Specific waiting question task to display/answer when a thread has multiple open questions. */
   askedTask?: Task;
+  /** A project with nothing asked yet: the box glows softly until the editor starts typing or speaking. */
+  welcome?: boolean;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
   dropTarget?: boolean;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, dropTarget = true }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -115,8 +117,12 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const setContext = useUiStore((s) => s.setAgentContext);
   const draft = useUiStore((s) => s.agentDraft);
   const setDraft = useUiStore((s) => s.setAgentDraft);
-  const firstEditHint = useUiStore(s => s.firstEditHint === project.id);
-  const dismissFirstEditHint = useUiStore(s => s.dismissFirstEditHint);
+  const firstProjectHint = useUiStore(s => s.firstEditHint === project.id);
+  const dismissFirstProjectHint = useUiStore(s => s.dismissFirstEditHint);
+  // A project opened with nothing asked yet glows too, until the editor starts a message here.
+  const [welcomed, setWelcomed] = useState(false);
+  const firstEditHint = firstProjectHint || (!!welcome && !welcomed);
+  const dismissFirstEditHint = () => { setWelcomed(true); dismissFirstProjectHint(); };
   const owner = useUiStore(s => s.draftOwner);
   const clearSentDraft = useUiStore(s => s.clearSentDraft);
   // What was said into the mic always waits in the message box to be read and sent.

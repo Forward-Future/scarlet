@@ -195,14 +195,22 @@ it("pulls up from a scrub to jog consecutive frames and commits the release fram
   await pointer("pointermove", 400, 40);
   await act(async () => { await new Promise(requestAnimationFrame); });
   expect(lens()?.dataset.frame).toBe(String(frame));
+  expect(lens()?.classList.contains("timeline-range-loupe")).toBe(true);
+  expect(lens()?.hasAttribute("data-inside")).toBe(false);
   expect(container.querySelector(".timeline-playhead-time")).toBeNull();
-  expect(lens()?.querySelector(".scrub-loupe-picture img")?.getAttribute("src")).toBe(`/frame/${frame}`);
-  // One quiet card: the frame and its time, with no strip of neighbouring frames behind it.
-  expect(lens()?.querySelectorAll("img")).toHaveLength(1);
+  expect(lens()?.querySelector(".timeline-range-loupe-picture.is-now img")?.getAttribute("src")).toBe(`/frame/${frame}`);
+  // Magnified centre frame with stepped smaller neighbours on each side, matching the range/edge close-up.
+  const picWidth = (f: number) => parseFloat(lens()!.querySelector<HTMLElement>(`.timeline-range-loupe-picture[data-frame="${f}"]`)!.style.width);
+  expect(picWidth(frame)).toBeGreaterThan(picWidth(frame + 1));
+  expect(picWidth(frame + 1)).toBeGreaterThan(picWidth(frame + 2));
+  expect(picWidth(frame - 1)).toBe(picWidth(frame + 1));
+  const anchoredAt = lens()!.style.left;
   await pointer("pointermove", 410, 80);
   await act(async () => { await new Promise(requestAnimationFrame); });
   expect(lens()?.dataset.frame).toBe(String(frame + 1));
-  expect(lens()?.querySelector(".scrub-loupe-picture img")?.getAttribute("src")).toBe(`/frame/${frame + 1}`);
+  expect(lens()?.querySelector(".timeline-range-loupe-picture.is-now img")?.getAttribute("src")).toBe(`/frame/${frame + 1}`);
+  expect(picWidth(frame + 1)).toBeGreaterThan(picWidth(frame));
+  expect(lens()!.style.left).toBe(anchoredAt);
   expect(seeks.at(-1)).toBeCloseTo((frame + 1) / rate, 8);
   expect(picks).toEqual([]);
   await pointer("pointerup", 420, 40);
@@ -245,7 +253,7 @@ it("keeps the final partial frame inside the clip and drops the loupe if capture
   await act(async () => { await new Promise(requestAnimationFrame); });
   const lens = container.querySelector<HTMLElement>(".scrub-loupe")!;
   expect(lens.dataset.frame).toBe("275");
-  const sheet = new URL(lens.querySelector<HTMLImageElement>(".scrub-loupe-picture img")!.src);
+  const sheet = new URL(lens.querySelector<HTMLImageElement>(".timeline-range-loupe-picture.is-now img")!.src);
   expect(sheet.searchParams.get("frames")!.split(",").at(-1)).toBe("275");
   await pointer("pointermove", 1100, 12);
   await pointer("lostpointercapture", 1100, 12);

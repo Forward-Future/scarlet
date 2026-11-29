@@ -42,7 +42,7 @@ const it = partedIt(vitestIt);
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the tray it is given. */
 type BoxProps = { onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
   messageClock?: import("../lib/messageTimestamps").MessageClock; pausedAt?: import("../components/agent/Composer").PausedAt;
-  rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void } };
+  rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }; welcome?: boolean };
 const composer = vi.hoisted(() => ({ props: undefined as BoxProps | undefined }));
 vi.mock("../components/agent/Composer", () => ({ Composer: (props: BoxProps) => { composer.props = props; return props.tray ?? null; } }));
 // The new layout has a message box of its own, recorded the same way.
@@ -7860,11 +7860,13 @@ it("says in an empty chat that editing can start while the video caches, and sto
   await act(async () => {});
   const said = () => container.querySelector(".simple-chat .simple-empty")?.textContent;
   expect(said()).toBe("You can start editing while the video caches.");
-  // Once every video is cached there is nothing to wait for: the chat says where to begin instead of standing blank.
+  // Once every video is cached there is nothing to wait for: the chat stays clear and the message box glows softly
+  // to say where to begin (Composer's own tests check the glow).
   caches.mockResolvedValue({ caches: data.media.filter(m => m.kind === "video").map(m => ({ mediaId: m.id, state: "ready" as const })) });
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { [first!.id]: 1 } } })));
   await act(async () => {});
-  expect(said()).toBe("Describe an edit below, or type / to pick a skill.");
+  expect(said()).toBeUndefined();
+  expect(composer.props?.welcome).toBe(true);
 });
 
 it("draws a line at the foot of Media only while videos cache, and shows its status on hover", async () => {
