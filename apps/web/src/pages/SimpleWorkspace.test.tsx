@@ -16627,7 +16627,8 @@ it("lets the editor pick what the player shows, and opens Notes mode on a raw fi
   expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(true);
   expect(container.querySelector<HTMLElement>(".simple-chat")?.hidden).toBe(true);
   const notesList = container.querySelector(".notes-list")!;
-  expect(notesList.textContent).toContain(`Notes on ${file.name}`);
+  expect(notesList.textContent).toContain("You’re in Notes mode");
+  expect(notesList.textContent).toContain(file.name);
   expect(notesList.querySelector(".notes-list-row")?.textContent).toContain("Best take");
   await click(notesList.querySelector(".notes-list-row")!);
   expect(usePlayerStore.getState().time).toBeCloseTo(4);

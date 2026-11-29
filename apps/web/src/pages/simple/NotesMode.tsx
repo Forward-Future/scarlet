@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { MediaAsset, Note } from "@scarlet/timeline";
 import { clock, plural } from "../../lib/format";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
@@ -67,9 +67,15 @@ export function NotesModeHeader({ picker, onBack }: { picker: React.ReactNode; o
   </header>;
 }
 
+/** Notes in the order they were written, as a chat's messages are, the newest last. */
+const byWriting = (notes: readonly Note[]) => notes.map((note, i) => ({ note, i }))
+  .sort((a, b) => (a.note.createdAt && b.note.createdAt ? a.note.createdAt.localeCompare(b.note.createdAt) : 0) || a.i - b.i)
+  .map(({ note }) => note);
+
 /**
- * Notes mode's left column, in place of the chat: the notes on the file that's open, in time order. A press on one goes
- * to its moment; its × takes it off. The chat and the edits column come back with the video.
+ * Notes mode's left column, in place of the chat: a plain notice that this is Notes mode, then the notes on the open file
+ * as the editor's bubbles from the foot up, the newest last, as a chat's are. A press on one goes to its moment; its ×
+ * takes it off. The chat and the edits column come back with the video.
  */
 export function NotesList({ name, notes, onSeek, onRemove }: {
   name: string;
@@ -77,26 +83,38 @@ export function NotesList({ name, notes, onSeek, onRemove }: {
   onSeek(time: number): void;
   onRemove(note: Note): void;
 }) {
+  const shown = byWriting(notes);
   // The note the playhead last passed is lit, as the transcript lights its sentence.
   const hereId = usePlayerStore(s => notes.findLast(n => n.time <= s.time + 0.05)?.id);
+  // A new note lands at the foot, in view, as a sent message does.
+  const scroll = useRef<HTMLDivElement>(null);
+  const newest = shown.at(-1)?.id;
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [newest]);
   return <section className="notes-list" aria-label={`Notes on ${name}`}>
-    <header className="notes-list-head">
-      <Icon name="note" size={14} />
-      <h2><span>Notes on</span> <b title={name}>{name}</b></h2>
-      {notes.length > 0 && <span className="notes-list-count">{notes.length}</span>}
-    </header>
-    <p className="notes-list-about">Say or type what you notice as you watch. Nothing gets edited now: Scarlet reads these notes when you ask for an edit.</p>
-    {notes.length ? <ol className="notes-list-rows">
-      {notes.map(note => <li key={note.id} className={note.id === hereId ? "is-here" : undefined}>
-        <button type="button" className="notes-list-row" title={`Go to ${clock(note.time)}`} onClick={() => onSeek(note.time)}>
-          <span className="notes-list-time">{clock(note.time)}{note.end !== undefined && note.end > note.time ? `–${clock(note.end)}` : ""}</span>
-          <span className="notes-list-text">{note.text}</span>
-        </button>
-        <button type="button" className="notes-list-remove" aria-label={`Remove the note at ${clock(note.time)}`} title="Remove" onClick={() => onRemove(note)}>
-          <Icon name="x" size={11} />
-        </button>
-      </li>)}
-    </ol> : <p className="notes-list-empty">No notes on this file yet.</p>}
+    <div className="notes-banner" role="note">
+      <span className="notes-banner-icon" aria-hidden="true"><Icon name="note" size={16} /></span>
+      <div className="notes-banner-text">
+        <b>You’re in Notes mode</b>
+        <span className="notes-banner-file" title={name}>Watching {name}{notes.length ? ` · ${plural(notes.length, "note")}` : ""}</span>
+        <p>What you say or type is saved as a note on this file. Nothing gets edited now: Scarlet reads your notes when you ask for an edit.</p>
+      </div>
+    </div>
+    <div ref={scroll} className="notes-list-scroll">
+      {shown.length ? <ol className="notes-list-rows">
+        {shown.map(note => <li key={note.id} className={note.id === hereId ? "is-here" : undefined}>
+          <button type="button" className="notes-list-remove" aria-label={`Remove the note at ${clock(note.time)}`} title="Remove" onClick={() => onRemove(note)}>
+            <Icon name="x" size={11} />
+          </button>
+          <button type="button" className="notes-list-row" title={`Go to ${clock(note.time)}`} onClick={() => onSeek(note.time)}>
+            <span className="notes-list-time">{clock(note.time)}{note.end !== undefined && note.end > note.time ? `–${clock(note.end)}` : ""}</span>
+            <span className="notes-list-text">{note.text}</span>
+          </button>
+        </li>)}
+      </ol> : <p className="notes-list-empty">No notes on this file yet. Play it, and say or type what you notice.</p>}
+    </div>
   </section>;
 }
 
