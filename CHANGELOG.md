@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 28, 2026
 
+- The Needs review heading now shows only the count of edits that need review, without the total number of edits beside it.
 - The buttons on the review card above the timeline (Before/After, the transcript, Revise, Keep and the ×) now show their name and key the moment you point at them, instead of after a pause.
 - Scarlet's reply in the chat no longer ends with a line of counts ("Took out 32:44 in 121 cuts, and made…"), since the edits column already lists them, and the reply now shows up to four lines before you need to click it.
 - You can now favorite editing skills with a star from the `/` skills list, Settings › Tools & skills, or a skill's page, pinning your favorites to the top of the list above the message box.

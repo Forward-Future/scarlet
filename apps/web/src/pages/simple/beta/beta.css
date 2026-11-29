@@ -188,8 +188,6 @@
 [data-new-layout] .review-rail[hidden] { display: none; }
 [data-new-layout] .review-rail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 54px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--color-seam); }
 [data-new-layout] .review-rail-head h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--color-fg); white-space: nowrap; }
-[data-new-layout] .review-rail-total { font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; font-size: 12px; }
-[data-new-layout] .review-rail-sep { color: var(--color-dim); font-size: 12px; }
 [data-new-layout] .review-rail-count { font-weight: 500; color: var(--color-warn); font-variant-numeric: tabular-nums; font-size: 12px; }
 /* "Keep N safe edits" is a soft pill, the one action on the Safe edits row. */
 [data-new-layout] .review-head-keep { flex: none; height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%); color: var(--color-fg);
