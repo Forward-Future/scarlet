@@ -575,10 +575,12 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
   font-size: 11.5px; font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; list-style: none; }
 .simple-review-dock .review-tier-sep.is-first { margin-top: 2px; padding-top: 2px; border-top: 0; }
 .simple-review-dock .review-tier-sep-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
-/* "Keep N safe edits" is a soft pill, the one action on the Safe edits row. */
-.simple-review-dock .review-tier-sep .review-head-keep { flex: none; height: 22px; padding: 0 9px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%);
-  color: var(--color-fg); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease; }
-.simple-review-dock .review-tier-sep .review-head-keep:is(:hover, :focus-visible) { background: rgb(255 255 255 / 12%); }
+/* "Keep N safe edits" is a quiet checkmark action at rest; a soft rounded box appears on hover or focus. */
+.simple-review-dock .review-tier-sep .review-head-keep { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; margin-right: -7px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: background-color .12s ease, color .12s ease; }
+.simple-review-dock .review-tier-sep .review-head-keep:is(:hover, :focus-visible) { background: rgb(255 255 255 / 9%); color: var(--color-fg); }
+.simple-review-dock .review-tier-sep .review-head-keep svg { flex: none; }
 .simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) { color: var(--color-muted); }
 .simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) :is(.simple-pass-time, .simple-pass-value) { color: var(--color-dim); }
 .simple-review-dock .simple-pass-list > li[data-flash] > button { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }

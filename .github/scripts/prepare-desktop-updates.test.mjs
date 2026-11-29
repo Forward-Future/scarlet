@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { prepareDesktopUpdates, updatePlatforms } from "./prepare-desktop-updates.mjs";
 
-test("verifies all four signed payloads and their versions before producing the public manifest", t => {
+test("verifies all five signed payloads and their versions before producing the public manifest", t => {
   const directory = mkdtempSync(join(tmpdir(), "scarlet-test-update-feed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const key = join(directory, "test.key");
@@ -45,4 +45,7 @@ test("verifies all four signed payloads and their versions before producing the 
   }
   assert.ok(manifest.platforms["windows-x86_64-msi"].url.endsWith(".msi"));
   assert.ok(manifest.platforms["windows-x86_64-nsis"].url.endsWith("-Setup.exe"));
+  // The Ubuntu app updates from its .deb, under the target it asks for by name.
+  assert.deepEqual(Object.keys(manifest.platforms).filter(target => target.startsWith("linux-")), ["linux-x86_64-deb"]);
+  assert.ok(manifest.platforms["linux-x86_64-deb"].url.endsWith("-Ubuntu-24.04-amd64.deb"));
 });

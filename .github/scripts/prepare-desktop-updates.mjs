@@ -13,6 +13,8 @@ export const updatePlatforms = {
   "darwin-x86_64": "macOS-Intel.app.tar.gz",
   "windows-x86_64-nsis": "Windows-x64-Setup.exe",
   "windows-x86_64-msi": "Windows-x64.msi",
+  // The Ubuntu app asks for this target by name: the package it installs from is the .deb (release_updates.rs).
+  "linux-x86_64-deb": "Ubuntu-24.04-amd64.deb",
 };
 
 // Check the same Minisign signature the app verifies, including which file and version the signer approved.
@@ -43,7 +45,7 @@ export function prepareDesktopUpdates(directory, version, repository, pubkey = p
     }
     const manifest = { version, notes: readFileSync(changelog, "utf8"), platforms };
     writeFileSync(join(directory, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-    // The client gets its signatures in the manifest. Only its seven public assets go to the publisher.
+    // The client gets its signatures in the manifest. Only its eight public assets go to the publisher.
     for (const sidecar of sidecars) rmSync(sidecar);
     return manifest;
   } finally {
