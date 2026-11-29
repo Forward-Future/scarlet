@@ -26,6 +26,7 @@ import { sourceCacheStatuses, sourcePreviews } from "../services/sourcePreviews.
 import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
+import { findAttachment } from "../services/graphics.js";
 import { ingestMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -36,8 +37,17 @@ import { jsonBody, numberParam, optionalNumberParam, requireMedia, requireProjec
 import { editorFirst } from "../services/editorFirst.js";
 
 const ImportRequest = z
-  .object({ path: z.string().optional(), url: z.string().url().optional(), kind: MediaKind.optional(), name: z.string().optional(), importId: z.string().uuid().optional(), deferFormat: z.boolean().optional() })
-  .refine((b) => !!b.path || !!b.url, { message: "provide `path` or `url`" });
+  .object({
+    path: z.string().optional(),
+    url: z.string().url().optional(),
+    attachmentId: z.string().optional(),
+    kind: MediaKind.optional(),
+    name: z.string().optional(),
+    importId: z.string().uuid().optional(),
+    deferFormat: z.boolean().optional(),
+    provenance: Provenance.optional(),
+  })
+  .refine((b) => [b.path, b.url, b.attachmentId].filter(Boolean).length === 1, { message: "provide `path`, `url`, or `attachmentId`" });
 
 /** How large a captured page can be. A full-page capture of a long article is a few megabytes. */
 const CAPTURE_BYTES = 32 * 1024 * 1024;
@@ -289,12 +299,20 @@ export function mediaRoutes(ctx: Ctx) {
       const saved = ctx.repos.projects.importedMedia(project.id, importId);
       if (saved) return c.json({ media: saved }, 201);
     }
-    const source = body.path ? ({ type: "path", path: body.path, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
+    let sourcePath = body.path;
+    let sourceName = body.name;
+    if (body.attachmentId) {
+      const found = await findAttachment(ctx, project.id, body.attachmentId);
+      if (!found) throw notFound("attachment");
+      sourcePath = found.path;
+      sourceName = sourceName ?? found.attachment.name;
+    }
+    const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const importing = ingestMedia(ctx, project, source, {
-      name: body.name, transcription, deferFormat: body.deferFormat,
+      name: sourceName, transcription, deferFormat: body.deferFormat,
       checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
       kind: body.kind,
-      by: { by: "human", name: c.var.user.name, createdAt: now() },
+      by: body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human", name: c.var.user.name, createdAt: now() },
       uploadedBy: c.var.user.id,
     });
     if (importId) imports.set(key, importing);

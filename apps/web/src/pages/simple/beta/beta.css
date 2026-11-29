@@ -85,7 +85,7 @@
 [data-new-layout] .unit-bubble,
 [data-new-layout] .simple-turn > .simple-msg.from-you,
 [data-new-layout] .req-say.is-yours { --bubble: #2a2a2a; }
-[data-new-layout] .unit-bubble { position: relative; display: flex; max-width: 86%; min-width: 0; padding: 7px 12px; border-radius: 12px; background: var(--bubble); }
+[data-new-layout] .unit-bubble { position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 86%; min-width: 0; padding: 7px 12px; border-radius: 12px; background: var(--bubble); }
 [data-new-layout] .unit > .unit-msg .unit-bubble > p,
 [data-new-layout] .simple-pin .unit > .unit-msg .unit-bubble > p { display: block; -webkit-line-clamp: unset; overflow: visible; color: var(--color-fg); }
 
@@ -150,8 +150,9 @@
 [data-new-layout] .queue-row:hover,
 [data-new-layout] .queue-row:focus-within { background: none; color: inherit; }
 [data-new-layout] .queue-row.is-rewording { background: none; color: inherit; }
-[data-new-layout] .queue-bubble { display: block; -webkit-line-clamp: unset; overflow: visible; margin: 0; padding: 7px 12px; border-radius: 12px;
+[data-new-layout] .queue-bubble { display: flex; flex-direction: column; gap: 6px; -webkit-line-clamp: unset; overflow: visible; margin: 0; padding: 7px 12px; border-radius: 12px;
   background: #2a2a2a; font-size: 13px; line-height: 1.45; color: var(--color-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-new-layout] .queue-bubble-text { margin: 0; }
 [data-new-layout] .queue-target { flex: none; margin-right: 7px; padding: 0 6px; border: 1px solid var(--color-line); border-radius: 4px; font-size: 12px; line-height: inherit; color: var(--color-muted); }
 [data-new-layout] .queue-text { flex: none; overflow: visible; text-overflow: clip; white-space: inherit; }
 [data-new-layout] .queue-foot { display: flex; align-items: center; gap: 2px; min-height: 20px; }

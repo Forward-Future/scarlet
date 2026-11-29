@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
 import { desktop } from "./desktop";
-import { dropTargets, listenForFileDrops } from "./dropTargets";
+import { dropTargets, isFileDragActive, listenForFileDrops, subscribeFileDrag } from "./dropTargets";
 
 afterEach(() => { stopAppLog(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
@@ -41,4 +41,29 @@ it.each(["macos", "linux", "windows"] as const)("gives a native drop on %s to th
     expect.stringContaining(`file-drop count=1 outcome=${outcome}`)));
   expect(lines.join("\n")).not.toContain("/footage/");
   stop();
+});
+
+it("tracks window-wide native drag state across enter, leave, drop, and cleanup", () => {
+  type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
+  let fire!: (event: Drop) => void;
+  vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(null);
+  const changes: boolean[] = [];
+  const off = subscribeFileDrag(() => changes.push(isFileDragActive()));
+  const stop = listenForFileDrops("macos");
+  expect(isFileDragActive()).toBe(false);
+  fire({ type: "enter", paths: ["/a.png"], position: { x: 1, y: 1 } } as Drop);
+  expect(isFileDragActive()).toBe(true);
+  fire({ type: "over", position: { x: 2, y: 2 } } as Drop);
+  expect(isFileDragActive()).toBe(true);
+  fire({ type: "leave" } as Drop);
+  expect(isFileDragActive()).toBe(false);
+  fire({ type: "enter", paths: ["/a.png"], position: { x: 1, y: 1 } } as Drop);
+  fire({ type: "drop", paths: ["/a.png"], position: { x: 1, y: 1 } } as Drop);
+  expect(isFileDragActive()).toBe(false);
+  fire({ type: "enter", paths: ["/a.png"], position: { x: 1, y: 1 } } as Drop);
+  stop();
+  expect(isFileDragActive()).toBe(false);
+  expect(changes).toEqual([true, false, true, false, true, false]);
+  off();
 });

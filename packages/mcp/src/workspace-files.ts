@@ -82,9 +82,9 @@ export async function removeSessionFiles(dir: string, keep: ReadonlySet<string>)
 
 export function guessKind(name: string): "video" | "audio" | "image" | "graphic" {
   const ext = name.toLowerCase().split(".").pop() ?? "";
-  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mxf"].includes(ext)) return "video";
-  if (["wav", "mp3", "aac", "m4a", "flac", "ogg", "aif", "aiff"].includes(ext)) return "audio";
-  if (["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"].includes(ext)) return "image";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "mxf"].includes(ext)) return "video";
+  if (["wav", "mp3", "aac", "m4a", "flac", "ogg", "oga", "aif", "aiff", "opus", "caf", "wma", "weba"].includes(ext)) return "audio";
+  if (["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico"].includes(ext)) return "image";
   if (["svg", "json", "lottie"].includes(ext)) return "graphic";
   return "video";
 }

@@ -23,7 +23,7 @@ import { safeFileName } from "./fileName.js";
 import { previewPictures } from "./previewPictures.js";
 import { resolveTimeline } from "./timeline.js";
 
-/** An attachment is a document, a font or a picture. Footage is imported as media instead. */
+/** An attachment is a file dropped or pasted into chat: an image, sound, clip, font, or document. */
 export const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 /** The files a page links to that come with it in one request. */
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
@@ -88,9 +88,15 @@ export async function checkAttachments(ctx: Ctx, projectId: string, attachments:
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".html": "text/html", ".htm": "text/html", ".css": "text/css",
   ".json": "application/json", ".yaml": "text/yaml", ".yml": "text/yaml", ".toml": "text/plain", ".xml": "text/xml", ".csv": "text/csv",
+  ".srt": "text/plain", ".vtt": "text/vtt", ".ass": "text/plain", ".ssa": "text/plain", ".lrc": "text/plain",
   ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-  ".gif": "image/gif", ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
-  ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac",
+  ".gif": "image/gif", ".heic": "image/heic", ".heif": "image/heif", ".avif": "image/avif", ".bmp": "image/bmp",
+  ".tif": "image/tiff", ".tiff": "image/tiff", ".ico": "image/x-icon",
+  ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
+  ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".oga": "audio/ogg",
+  ".flac": "audio/flac", ".aif": "audio/aiff", ".aiff": "audio/aiff", ".opus": "audio/opus", ".caf": "audio/x-caf", ".wma": "audio/x-ms-wma", ".weba": "audio/webm",
+  ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska", ".m4v": "video/x-m4v",
+  ".avi": "video/x-msvideo", ".mts": "video/mp2t", ".mxf": "application/mxf",
   ".cube": "text/plain", ".3dl": "text/plain",
 };
 export const mimeFor = (name: string): string | undefined => MIME[extname(name).toLowerCase()];
@@ -409,8 +415,10 @@ async function listFiles(folder: string, prefix = ""): Promise<string[]> {
 // Reading an attachment or the style guide
 // ---------------------------------------------------------------------------
 
-const TEXT_TYPES = /^text\/|json|svg/;
+const TEXT_TYPES = /^text\/|json|svg|xml|yaml/;
 const IMAGE_TYPES = /^image\/(png|jpeg|webp|gif)$/;
+const CONVERTIBLE_IMAGE_TYPES = /^image\/(heic|heif|avif|bmp|tiff)$/;
+const MEDIA_TYPES = /^(audio|video)\/|application\/mxf/;
 /** Pages drawn in one read. */
 export const MAX_DOCUMENT_PAGES = 8;
 
@@ -425,9 +433,11 @@ export interface DocumentRead {
   pageCount?: number;
   pages?: Array<{ page: number; jpeg: string }>;
   image?: { mime: string; data: string };
+  /** Probed details for an attached audio or video file. */
+  media?: { kind: string; duration?: number; width?: number; height?: number; fps?: number; hasAudio?: boolean };
 }
 
-/** Read a file on disk as something a model can inspect: text, image, PDF pages, or metadata + path. */
+/** Read a file on disk as something a model can inspect: text, image, PDF pages, probed audio/video, or metadata + path. */
 export async function readFileDocument(ctx: Ctx, path: string, name: string, pages?: number[], signal?: AbortSignal): Promise<DocumentRead> {
   const info = await stat(path);
   const mime = mimeFor(name);
@@ -438,10 +448,29 @@ export async function readFileDocument(ctx: Ctx, path: string, name: string, pag
     const jpeg = await ctx.render.extractFrame(path, 0, { width: 1600, signal });
     return { ...base, image: { mime: "image/jpeg", data: jpeg.toString("base64") } };
   }
+  if (mime && CONVERTIBLE_IMAGE_TYPES.test(mime)) {
+    const jpeg = await ctx.render.extractFrame(path, 0, { width: 1600, signal }).catch(() => null);
+    return jpeg ? { ...base, image: { mime: "image/jpeg", data: jpeg.toString("base64") } } : base;
+  }
   if (mime === "application/pdf") {
     const wanted = pages?.length ? pages.filter(n => Number.isInteger(n) && n >= 1).slice(0, MAX_DOCUMENT_PAGES) : [1, 2, 3, 4, 5, 6];
     const { pageCount, pages: rendered } = await renderPdfDocument(path, wanted, { signal });
     return { ...base, pageCount, pages: rendered.map(({ page, jpeg }) => ({ page, jpeg: jpeg.toString("base64") })) };
+  }
+  if (mime && MEDIA_TYPES.test(mime)) {
+    const probed = await ctx.render.probeMedia(path, signal).catch(() => null);
+    if (!probed) return base;
+    const media = {
+      kind: probed.kind,
+      ...(probed.duration !== undefined && { duration: probed.duration }),
+      ...(probed.width !== undefined && { width: probed.width }),
+      ...(probed.height !== undefined && { height: probed.height }),
+      ...(probed.fps !== undefined && { fps: probed.fps }),
+      hasAudio: probed.hasAudio,
+    };
+    const previewAt = probed.duration > 0 ? Math.min(1, probed.duration * 0.25) : 0;
+    const frame = probed.kind === "video" ? await ctx.render.extractFrame(path, previewAt, { width: 960, signal }).catch(() => null) : null;
+    return { ...base, media, ...(frame && { image: { mime: "image/jpeg", data: frame.toString("base64") } }) };
   }
   return base;
 }

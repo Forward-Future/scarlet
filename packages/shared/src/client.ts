@@ -220,7 +220,7 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; kind?: string; importId?: string; deferFormat?: boolean }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
@@ -642,10 +642,11 @@ export class ScarletClient extends ClientTransport {
   saveStyleGuide(projectId: string, body: SaveStyleGuideRequest) {
     return this.put<{ styleGuide: unknown }>(`/projects/${apiPathId(projectId)}/style-guide`, body);
   }
-  /** Read an attachment or the style guide: text as text, a picture as itself, a PDF as pictures of its `pages`. */
+  /** Read an attachment or the style guide: text as text, a picture as itself, a PDF as pictures of its `pages`, or probed audio/video details. */
   readDocument(projectId: string, body: { attachmentId?: string; styleGuide?: boolean; pages?: number[] }) {
     return this.post<{ name: string; path: string; size: number; mime?: string; text?: string; pageCount?: number;
-      pages?: Array<{ page: number; jpeg: string }>; image?: { mime: string; data: string } }>(`/projects/${apiPathId(projectId)}/documents/read`, body);
+      pages?: Array<{ page: number; jpeg: string }>; image?: { mime: string; data: string };
+      media?: { kind: string; duration?: number; width?: number; height?: number; fps?: number; hasAudio?: boolean } }>(`/projects/${apiPathId(projectId)}/documents/read`, body);
   }
 
   // Attachments: files the editor drops on the message box, which ride on the next request

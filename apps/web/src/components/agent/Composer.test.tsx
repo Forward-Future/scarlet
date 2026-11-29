@@ -2336,3 +2336,28 @@ it("lets ⌘Z put back a chosen transcript range that Esc took off an empty box,
     window.removeEventListener("keydown", checkEscape);
   }
 });
+
+it("lets an enclosing chat rail own file drops when dropTarget is false, and tags attached images and sounds by kind", async () => {
+  vi.spyOn(api, "uploadAttachment").mockImplementation(async (_project, file, name) => {
+    const fileName = name ?? (file as { path: string }).path.split("/").pop()!;
+    const mime = fileName.endsWith(".png") ? "image/png" : "audio/mpeg";
+    return { attachment: { id: `att_${fileName}`, name: fileName, size: 12, mime } };
+  });
+  await show({ dropTarget: false });
+  const dock = container.querySelector<HTMLElement>(".composer-dock")!;
+  expect(dock.hasAttribute("data-file-drop")).toBe(false);
+  expect(dropTargets.get(dock)).toBeUndefined();
+  const field = container.querySelector("textarea")!;
+  const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  paste.clipboardData = {
+    files: [
+      new File(["png"], "thumb.png", { type: "image/png" }),
+      new File(["mp3"], "ding.mp3", { type: "audio/mpeg" }),
+    ],
+  };
+  await act(async () => { field.dispatchEvent(paste); });
+  const rows = Array.from(container.querySelectorAll<HTMLElement>(".composer-files .composer-file"));
+  expect(rows.map(r => r.dataset.kind)).toEqual(["image", "audio"]);
+  expect(rows[0]!.querySelector(".composer-file-icon.is-thumb img")).not.toBeNull();
+  expect(rows[1]!.querySelector(".composer-file-icon svg")).not.toBeNull();
+});

@@ -131,11 +131,12 @@ function fileSize(bytes: number) {
 
 const FILE_KINDS: Array<[RegExp, string]> = [
   [/pdf/, "PDF"],
-  [/^image\//, "image"],
-  [/^font\/|ttf|otf|woff/, "font file"],
-  [/^audio\/|\.(?:wav|mp3|m4a|aac|ogg|flac)$/i, "audio file"],
+  [/^image\/|\.(?:png|jpe?g|webp|gif|svg|heic|heif|avif|bmp|tiff?|ico)$/i, "image"],
+  [/^font\/|\.(?:ttf|otf|woff2?)$/i, "font file"],
+  [/^audio\/|\.(?:wav|mp3|m4a|aac|ogg|oga|flac|aiff?|opus|caf|wma|weba)$/i, "audio file"],
+  [/^video\/|application\/mxf|\.(?:mp4|mov|webm|mkv|m4v|avi|mts|mxf)$/i, "video file"],
   [/\.(?:cube|3dl)$/i, "LUT file"],
-  [/^text\/|json/, "text"],
+  [/^text\/|json|xml|yaml|\.(?:srt|vtt|ass|ssa|lrc)$/i, "text"],
 ];
 const fileKind = (mime: string | undefined, name: string) => FILE_KINDS.find(([test]) => test.test(mime ?? "") || test.test(name.toLowerCase()))?.[1] ?? "file";
 
@@ -676,6 +677,14 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     if (c.reviewAllCuts) ctxLines.push("- The editor requested individual review of every cut.");
     for (const file of ctx.attachments ?? []) {
       ctxLines.push(`- File the editor attached: "${file.name}" (${fileKind(file.mime, file.name)}, ${fileSize(file.size)}), attachment ${file.id}, at ${file.path}`);
+    }
+    const importableAttachments = (ctx.attachments ?? []).filter(file => {
+      if (file.id === c.pictureMarks?.attachmentId) return false;
+      const kind = fileKind(file.mime, file.name);
+      return kind === "image" || kind === "audio file" || kind === "video file";
+    });
+    if (caps.files && importableAttachments.length) {
+      ctxLines.push("- To place an attached image, sound, or video clip onto the timeline, import it into project media with `asset_add` using its `attachmentId`, then place the returned `mediaId` with `timeline_propose`. Inspect attachments with `attachment_read`.");
     }
     // What the editor drew on the picture. What the marks are for is in their words, for the model to read.
     const drawn = c.pictureMarks;

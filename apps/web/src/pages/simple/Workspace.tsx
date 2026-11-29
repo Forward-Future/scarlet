@@ -50,7 +50,9 @@ import { callRevisions, decidedPassCalls, isOpenPass, keepGoesTo, noRevisions, o
   type Call, type CutChoice, type PassForYouItem } from "../../lib/passCalls";
 import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/carriedCuts";
 import { canPreviewMedia } from "../../lib/upload";
+import { useFileDragActive, useFileDropTarget } from "../../lib/uiHooks";
 import { showingWorkingCut, takeUpLatest, useShownCut } from "../../stores/shownCut";
+import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
 import { insertInDraft, markedRangeOf, playheadPoints, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
@@ -125,6 +127,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const setupOpen = useUiStore(s => s.agentSetupOpen);
   const openDraft = useUiStore(s => s.openDraft);
   const uploads = useUploader(current.id);
+  const attachFiles = useAttachmentsStore(s => s.add);
+  const dragActive = useFileDragActive();
+  const { over: chatDropping, dropProps: chatDropProps } = useFileDropTarget(
+    paths => attachFiles(current.id, paths.map(path => ({ path }))),
+    files => attachFiles(current.id, Array.from(files)),
+    { ignoreChildLeave: true },
+  );
   const importing = useImportCount(current.id);
   const importFailed = uploads.items.some(item => item.state === "error");
   // What the menu is marked for: a rule to review in Learnings. Media, Export and Model mark their own header buttons.
@@ -3076,7 +3085,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       };
     })() : undefined;
     return { id: t.id, text: isRedo(t) ? redoWords(t, tasks, changes) : requestText(t), target: shortTag,
-      ...(revTarget && { revisionTarget: revTarget }), fixed: t.createdBy.type !== "human" };
+      ...(revTarget && { revisionTarget: revTarget }),
+      ...(t.context.attachments?.length && { attachments: t.context.attachments, excludeAttachmentId: t.context.pictureMarks?.attachmentId }),
+      fixed: t.createdBy.type !== "human" };
   }), [beta, queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueHint = !editingPaused && queued[0] ? waitHint(queued[0]) : undefined;
   const queueWaitsOn = !editingPaused && queued[0] ? waitsOnEditor(queued[0]) : undefined;
@@ -3282,7 +3293,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const { effective } = useAgentAvailability();
   const resumeRunWith = resumeRunChoice(tasks, effective);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
-  const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
+  const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}
@@ -3296,7 +3307,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
   const composerProps = {
-    newEdit: !replyTo, playerVersion, mediaId: source?.id, thread: replyThread,
+    newEdit: !replyTo, playerVersion, mediaId: source?.id, thread: replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. A cut or an edit that's open stays open.
     onCreated: () => { follow.current = true; }, onSent: sentUnder(aims.current),
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
@@ -3350,11 +3361,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     onDecideCall: choice => { if (openCall) void decideCut(choice); },
   });
 
+  const chatDropHint = dragActive && !chatDropping && !panel && !document.querySelector("dialog[open]");
   const page = <>
     <main className="min-h-0 flex flex-1 flex-col" data-new-layout={beta ? "" : undefined}>
-      <Dropzone className="edit-workspace simple-workspace" label="Add footage to this project" notice={notice}
-        onPaths={paths => { void uploads.startPaths(paths); setPanel("media"); }}
-        onFiles={files => { uploads.start(files); setPanel("media"); }}>
+      <div className="edit-workspace simple-workspace">
         <ChatRail compact={compact} id="simple-chat" className="simple-rail" label="Chat" storageKey="scarlet.simpleChatWidth" initialWidth={beta ? sideRailWidth : simpleRailWidth} minWidth={SIMPLE_RAIL_MIN}
           // With the Transcript open the chat leaves it its narrowest, so the two never take the player's room between them.
           // The new layout also leaves room for its column of edits at its narrowest.
@@ -3370,7 +3380,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             <span>{menuError || "Some files need attention."}</span>
             {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}
           </div>}
-          <div className="simple-thread" onClick={beta ? undefined : letGoOnChatPress}>
+          <div {...chatDropProps} className="simple-thread" onClick={beta ? undefined : letGoOnChatPress}>
             <div ref={chat} className="simple-chat" onScroll={beta ? e => {
               const pane = e.currentTarget;
               follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
@@ -3389,7 +3399,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                     list={listOf(thread.id)} laterRequests={ordered.length - 1 - i}
                     reportReviewMarkers={(showOtherFlags || showEvery) && thread.id !== focusThread?.id && thread.id !== passThread?.id
                       ? reportReviewMarkers : undefined} reportEvery={showEvery} />))
-                : !media.length ? <p className="simple-empty">Say what you want to make, or drop footage here anytime.</p>
+                : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
                 : caching && <p className="simple-empty" role="status">You can start editing while the video caches.</p>}
               {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
               {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}
@@ -3407,13 +3417,22 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
               <span>{aimLabel}</span>
             </div>}
             {composer}
+            {chatDropping && <div className="chat-drop-overlay" aria-hidden="true">
+              <span>Attach to your message</span>
+              <small>Images, sounds, video, or documents</small>
+            </div>}
+            {chatDropHint && <div className="drop-zone-hint" aria-hidden="true">
+              <span className="drop-zone-hint-pill">Drop in chat to attach</span>
+            </div>}
           </div>
         </ChatRail>
         {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}
           open={railOpen} onOpen={(section, open) => setRailOpen(was => ({ ...was, [section]: open }))}
           selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined}
           onDoneLow={keepLowRisk} onHover={lightMark} />}
-        <div className="workspace-stage simple-stage">
+        <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
+          onPaths={paths => { void uploads.startPaths(paths); setPanel("media"); }}
+          onFiles={files => { uploads.start(files); setPanel("media"); }}>
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ seekFromMessage, typedTimes, marks: source ? [] : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
@@ -3447,10 +3466,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             <span className="simple-decide-text"><small>Source clip</small>{chosenSource.name}</span>
             <button type="button" className="btn-ghost" onClick={backToVideo}>Back to the video</button>
           </div>}
-        </div>
+        </Dropzone>
         {transcript && <TranscriptRail compact={compact} paneKey={source?.id ?? previewVersion ?? head}
           draft={previewTimeline} source={source} beside={beta ? ["simple-chat", "simple-review-rail"] : undefined} onAsk={askAbout} onClose={() => setTranscript(false)} />}
-      </Dropzone>
+      </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}

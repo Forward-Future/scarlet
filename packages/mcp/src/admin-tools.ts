@@ -167,9 +167,10 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "asset_add",
-    `Upload an existing file from this task’s artifact directory (for example an animation, graphic or music bed) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic (guessed from the extension when omitted). \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
+    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic (guessed from the extension when omitted). \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
     {
-      path: z.string().describe("File inside the task artifact directory (relative or absolute path)"),
+      path: z.string().optional().describe("File inside the task artifact directory (relative or absolute path)"),
+      attachmentId: z.string().optional().describe("An attachment id the editor dropped or pasted in chat to import into project media"),
       kind: z.enum(["video", "audio", "image", "graphic"]).optional(),
       provenance: z.object({ prompt: z.string().optional(), model: z.string().optional(), name: z.string().optional() }).optional(),
       // Only a run that can reach the web has anything to say of where a file came from.
@@ -182,18 +183,22 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
         clip: z.object({ start: z.number().min(0), end: z.number().min(0) }).optional().describe("For a clip of a video on the web: the part of that video it is, in its seconds"),
       }).optional() } : {}),
     },
-    async ({ path, kind, provenance, ...rest }) => {
+    async ({ path, attachmentId, kind, provenance, ...rest }) => {
       const source = (rest as { source?: { url: string; capturedAt?: string; capture?: string; region?: { left: number; top: number; right: number; bottom: number }; clip?: { start: number; end: number } } }).source;
-      const data = await readArtifact(await artifactDir(), path);
-      const name = basename(path);
+      if (Boolean(path) === Boolean(attachmentId)) return errorText("Provide either `path` (inside the task artifact directory) or `attachmentId` (a chat attachment), not both.");
+      const by = { by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() };
+      if (attachmentId) {
+        if (source) return errorText("`source` is only for web assets uploaded from the task artifact directory.");
+        const { media } = await client.importMedia(projectId, { attachmentId, ...(kind && { kind }), provenance: by });
+        return json(media);
+      }
+      const data = await readArtifact(await artifactDir(), path!);
+      const name = basename(path!);
       const guessed = kind ?? guessKind(name);
       const fd = new FormData();
       fd.append("file", new Blob([data]), name);
       fd.append("kind", guessed);
-      fd.append(
-        "provenance",
-        JSON.stringify({ by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() }),
-      );
+      fd.append("provenance", JSON.stringify(by));
       if (source) {
         const { capture, ...rest } = source;
         fd.append("source", JSON.stringify({ ...rest, capturedAt: rest.capturedAt ?? new Date().toISOString() }));
