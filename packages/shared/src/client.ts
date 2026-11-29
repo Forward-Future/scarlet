@@ -11,7 +11,7 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageProject } from "./storage.js";
 import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
-import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
+import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
@@ -316,10 +316,16 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
   branches(projectId: string) {
-    return this.get<{ branches: { name: string; head: string | null }[] }>(`/projects/${projectId}/branches`);
+    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings }[] }>(`/projects/${projectId}/branches`);
   }
-  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string) {
-    return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch });
+  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
+    return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
+  }
+  renameBranch(projectId: string, currentName: string, name: string) {
+    return this.patch<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(currentName)}`, { name });
+  }
+  deleteBranch(projectId: string, name: string) {
+    return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
   }
   historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string) {
     return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/versions/${version}/${action}`, { expectedHead, branch });

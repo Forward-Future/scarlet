@@ -70,6 +70,8 @@ const FEATURES = [
   ["GET", "/projects/:id/versions/:v/export.vtt", "timeline.export_vtt"],
   ["POST", "/projects/:id/versions/:v/handoff", "timeline.export_handoff"],
   ["POST", "/projects/:id/branches", "branch.create"],
+  ["PATCH", "/projects/:id/branches/:name", "branch.rename"],
+  ["DELETE", "/projects/:id/branches/:name", "branch.delete"],
   ["POST", "/projects/:id/versions/:v/restore", "version.restore"],
   ["POST", "/projects/:id/versions/:v/revert", "version.revert"],
   ["POST", "/projects/:id/rejected-edits", "edit.reject"],

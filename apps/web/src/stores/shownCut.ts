@@ -16,6 +16,7 @@ import { usePlayerStore } from "./player";
  */
 export interface ShownCut {
   projectId?: string;
+  branch?: string;
   head: string | null;
   timeline: Timeline | null;
 }
@@ -24,7 +25,7 @@ export const SETTLE_MS = 300;
 
 function latest(): ShownCut {
   const cur = useProjectStore.getState().current;
-  return { projectId: cur?.id, head: cur?.project.head ?? null, timeline: cur?.timeline ?? null };
+  return { projectId: cur?.id, branch: cur?.project.branch ?? "main", head: cur?.project.head ?? null, timeline: cur?.timeline ?? null };
 }
 
 export const useShownCutStore = create<ShownCut>(() => latest());
@@ -56,7 +57,7 @@ function stillOf(video: HTMLVideoElement | undefined) {
 }
 
 function holds(shown: ShownCut, now: ShownCut) {
-  if (!usePlayerStore.getState().playing || shown.projectId !== now.projectId) return false;
+  if (!usePlayerStore.getState().playing || shown.projectId !== now.projectId || shown.branch !== now.branch) return false;
   // Only a whole working cut is held: one whose timeline has been read.
   return !!shown.head && shown.timeline?.version === shown.head;
 }
@@ -64,7 +65,7 @@ function holds(shown: ShownCut, now: ShownCut) {
 function sync(force = false) {
   const shown = useShownCutStore.getState();
   const now = latest();
-  if (now.projectId === shown.projectId && now.head === shown.head && now.timeline === shown.timeline) {
+  if (now.projectId === shown.projectId && now.branch === shown.branch && now.head === shown.head && now.timeline === shown.timeline) {
     // The working cut went back to the one on screen, as when an edit saved meanwhile was undone: nothing waits.
     heldBack = false;
     if (useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: false });

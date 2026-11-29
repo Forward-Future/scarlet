@@ -15,6 +15,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   const video = useRef<HTMLVideoElement>(null);
   const parkedFrame = useRef<number>(undefined);
   const wasActive = useRef(false);
+  const formatKey = `${project.settings.width}x${project.settings.height}@${project.settings.fps}`;
   // Planned from the frame rate alone. Any other update to the project, such as media processing pausing or a
   // reconnect, brings a new settings object, and reopening the stream for it would stop playback on a still.
   const plan = useMemo(() => {
@@ -31,7 +32,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   const [status, setStatus] = useState<"idle" | "waiting" | "ready">("idle");
   const [preroll, setPreroll] = useState<AbortSignal>();
   const [prerollProgress, setPrerollProgress] = useState<{ done: number; total: number }>();
-  const poster = usePoster(project, timeline, version, joins);
+  const poster = usePoster(project, timeline, version, formatKey, joins);
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
@@ -47,7 +48,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       session.current?.dispose();
       session.current = undefined;
     };
-  }, [project.id, ranges, version]);
+  }, [project.id, ranges, version, formatKey]);
 
   useLayoutEffect(() => {
     const el = video.current!;
@@ -113,8 +114,8 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       if (player.element() === el) player.detach();
       if (!el.paused) el.pause();
     };
-  }, [project.id, ranges, plan.error, version, onStart, draft, parkedAt]);
-  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, project.id, ranges, version, onStart, draft, parkedAt]);
+  }, [project.id, ranges, plan.error, version, formatKey, onStart, draft, parkedAt]);
+  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, project.id, ranges, version, formatKey, onStart, draft, parkedAt]);
 
   // A section on its way is marked on the video. The monitor's play button and load overlay read it from here.
   const waiting = (status === "waiting" || !!preroll) && !error;
@@ -144,7 +145,7 @@ let shownPoster: { project: string; time: number; url: string } | undefined;
  * frame, so the picture changed while the editor watched it paused, each time a pass saved (2026-11-20). A new
  * version shows the last picture until its own is in, so a save doesn't flash the monitor black.
  */
-function usePoster(project: Project, timeline: Timeline, version: string, joins?: JoinClock) {
+function usePoster(project: Project, timeline: Timeline, version: string, formatKey: string, joins?: JoinClock) {
   const wanted = useMemo(() => {
     const time = usePlayerStore.getState().time;
     const at = joins ? joins.toMedia(time) : time;
@@ -152,7 +153,7 @@ function usePoster(project: Project, timeline: Timeline, version: string, joins?
     // The version the stream plays, which the engine has whatever copy of its timeline this is.
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
-  }, [timeline, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [timeline, version, formatKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [shown, setShown] = useState(() => shownPoster?.project === project.id && Math.abs(shownPoster.time - wanted.time) < 1e-3
     ? shownPoster.url : wanted.url);
   useEffect(() => {

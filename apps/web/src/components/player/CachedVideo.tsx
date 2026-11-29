@@ -7,7 +7,7 @@ import { FramedVideo } from "./FramedVideo";
 import type { CutPlaybackWindow } from "../review/usePrepareNextCut";
 
 /** The completed preview uses one seekable local file and the same timeline clock. */
-export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed }: { url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number;
+export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect }: { url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
   windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void } }) {
   const video = useRef<HTMLVideoElement>(null);
   const outside = useRef(windowed?.outOfRange);
@@ -56,7 +56,7 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
   }, [parkedAt, fps, start, end, duration]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, parkedAt]);
   return <div hidden={hidden} className="absolute inset-0">
-    <FramedVideo ref={video} src={url} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
+    <FramedVideo ref={video} src={url} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
       onClick={() => player.toggle()} onError={() => setFailed(true)} onPause={() => { resume.current = false; }}
       onEnded={e => {
         if (parkedAt === undefined && end !== undefined && duration !== undefined && player.endOfWindow(e.currentTarget, end) && end < duration - 0.5 / fps)

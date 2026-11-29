@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
+  ensureBranchSettings,
   ensureColumn,
   ensureGraphics,
   ensureLookupIndexes,
@@ -176,6 +177,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
     PRIMARY KEY (project_id, batch_key)
   );`);
   ensureProjectRowRevision(db);
+  ensureBranchSettings(db);
   ensureColumn(db, "projects", "editing_paused", "ALTER TABLE projects ADD COLUMN editing_paused INTEGER NOT NULL DEFAULT 0;");
   return db;
 }

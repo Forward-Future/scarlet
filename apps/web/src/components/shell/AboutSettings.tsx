@@ -1,67 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { FEATURE_NAMES, type TelemetryUnavailable } from "@scarlet/shared";
 import appIcon from "../../../../desktop/src-tauri/icons/128x128@2x.png";
-import { api, errorMessage, IS_MOCK } from "../../lib/client";
-import { desktop, isDesktop } from "../../lib/desktop";
-import { fileBaseName } from "../../lib/format";
-import { useUiStore } from "../../stores/ui";
+import { api, errorMessage } from "../../lib/client";
+import { desktop } from "../../lib/desktop";
 import { Icon, InlineError, Loading, Toggle } from "../ui/primitives";
 import { Changelog } from "./Changelog";
 import { ReportProblemCard } from "./ReportProblem";
 import { UpdateSettings } from "./UpdateSettings";
-
-/** Hidden 5-click unlock on the version number: looks like plain text to everyone else, unlocks Settings → Advanced → Alpha features. */
-function VersionRow() {
-  const alphaUnlocked = useUiStore(s => s.alphaUnlocked);
-  const unlockAlpha = useUiStore(s => s.unlockAlpha);
-  const taps = useRef<{ count: number; last: number }>({ count: 0, last: 0 });
-  const [notice, setNotice] = useState<{ kind: "counting"; left: number } | { kind: "unlocked" | "already" } | null>(null);
-
-  function onTap() {
-    const now = Date.now();
-    const next = now - taps.current.last < 2000 ? taps.current.count + 1 : 1;
-    taps.current = { count: next, last: now };
-    if (next >= 5) {
-      taps.current.count = 0;
-      if (alphaUnlocked) {
-        setNotice({ kind: "already" });
-      } else {
-        unlockAlpha();
-        setNotice({ kind: "unlocked" });
-      }
-      return;
-    }
-    if (!alphaUnlocked && next >= 3) {
-      setNotice({ kind: "counting", left: 5 - next });
-    }
-  }
-
-  return <>
-    <div>
-      <dt>Version</dt>
-      <dd>
-        <button
-          type="button"
-          className="border-0 bg-transparent p-0 font-inherit text-inherit cursor-default select-none focus:outline-none"
-          onClick={onTap}
-        >
-          {__SCARLET_VERSION__}
-        </button>
-      </dd>
-    </div>
-    {notice && (
-      <div className="basis-full text-[11.5px] text-dim mt-1" role="status">
-        {notice.kind === "counting"
-          ? `${notice.left} more ${notice.left === 1 ? "click" : "clicks"} to unlock Alpha features.`
-          : <>
-              {notice.kind === "unlocked" ? "Alpha features unlocked. " : "Alpha features are unlocked. "}
-              <Link className="underline text-muted hover:text-fg" to="/settings#advanced">Open in Advanced</Link>
-            </>}
-      </div>
-    )}
-  </>;
-}
 
 export function AboutSettings() {
   return (
@@ -72,7 +17,7 @@ export function AboutSettings() {
           <div>
             <h2>Scarlet</h2>
             <dl>
-              <VersionRow />
+              <div><dt>Version</dt><dd>{__SCARLET_VERSION__}</dd></div>
               {__SCARLET_REVISION__ && (
                 <div><dt>Commit</dt><dd><code title={__SCARLET_REVISION__}>{__SCARLET_REVISION__.slice(0, 7)}</code></dd></div>
               )}
