@@ -38,6 +38,8 @@ export interface ChangeAndAssetToolsDeps {
 /** Changes still waiting on someone: change_list lists them with the request's own thread. */
 const PENDING_CHANGE_STATES: ReadonlySet<string> = new Set(["proposed", "rendering", "ready", "revising"]);
 
+const LUT_FILE = /\.(cube|3dl)$/i;
+
 /** Registers changes, notes, renders, and asset_add (immediately preceding registerGraphics). */
 export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
   const { tool, client, projectId, task, author, caps, authoring, artifactDir, localPausesMode, readApprovedExample } = deps;
@@ -167,11 +169,11 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "asset_add",
-    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic (guessed from the extension when omitted). \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
+    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic|lut (guessed from the extension when omitted). A LUT (\`.cube\` or \`.3dl\`, kind lut) is checked and kept in the project, outside the media list, and comes back as the \`file\` and \`effect\` to put on clips (\`{ "type": "lut", "params": { "file" } }\`); Log footage Scarlet recognises is already converted to normal colour, so a LUT is for a look, or for Log it doesn't recognise. \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
     {
       path: z.string().optional().describe("File inside the task artifact directory (relative or absolute path)"),
       attachmentId: z.string().optional().describe("An attachment id the editor dropped or pasted in chat to import into project media"),
-      kind: z.enum(["video", "audio", "image", "graphic"]).optional(),
+      kind: z.enum(["video", "audio", "image", "graphic", "lut"]).optional(),
       provenance: z.object({ prompt: z.string().optional(), model: z.string().optional(), name: z.string().optional() }).optional(),
       // Only a run that can reach the web has anything to say of where a file came from.
       ...(caps.shell ? { source: z.object({
@@ -187,6 +189,12 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       const source = (rest as { source?: { url: string; capturedAt?: string; capture?: string; region?: { left: number; top: number; right: number; bottom: number }; clip?: { start: number; end: number } } }).source;
       if (Boolean(path) === Boolean(attachmentId)) return errorText("Provide either `path` (inside the task artifact directory) or `attachmentId` (a chat attachment), not both.");
       const by = { by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() };
+      // A LUT isn't footage: it goes in the project's LUTs, for \`lut\` effects.
+      if (kind === "lut" || (path && LUT_FILE.test(path))) {
+        if (source) return errorText("`source` is for footage from the web, not a LUT.");
+        const body = attachmentId ? { attachmentId } : { name: basename(path!), text: (await readArtifact(await artifactDir(), path!)).toString("utf8") };
+        return json(await client.post<{ file: string; effect: unknown }>(`/projects/${projectId}/luts`, body));
+      }
       if (attachmentId) {
         if (source) return errorText("`source` is only for web assets uploaded from the task artifact directory.");
         const { media } = await client.importMedia(projectId, { attachmentId, ...(kind && { kind }), provenance: by });

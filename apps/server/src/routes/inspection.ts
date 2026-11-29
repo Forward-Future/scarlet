@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -128,8 +128,11 @@ export function inspectionRoutes(ctx: Ctx) {
       const info = await stat(file);
       const picture = input.media && !options.review ? await sourcePicture(project, input.media, local, options.mode) : undefined;
       const copy = picture && await stat(picture.file).catch(() => undefined);
+      // A camera Log file's pictures are converted to ordinary colour, from its original or its preview copy alike.
+      const log = logConversionOf(input.media?.color);
       const key = JSON.stringify([project.id, plan.id, file, info.size, info.ctimeMs, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs,
-        origin, local, plan.focus, fps, options, input.media?.color?.hdr, input.media && heardAudioKey(heardAudio(input.media))]);
+        origin, local, plan.focus, fps, options, input.media?.color?.hdr, input.media && heardAudioKey(heardAudio(input.media)),
+        ...log ? [log, LOG_CONVERSION_REVISION] : []]);
       const analysis = await cache.get(key, () => ctx.track((async () => {
         const sheetOptions = { ...options, focus: plan.focus, fps, sourceWidth: input.sourceWidth, signal };
         // Decodes take turns in the engine's picture lane.
@@ -137,7 +140,7 @@ export function inspectionRoutes(ctx: Ctx) {
         if (options.review) return lane.run(() => reviewWindow(file, local, { ...sheetOptions, origin, tempDir: ctx.paths.tmp, audio: input.media && heardAudio(input.media) }), { signal });
         // The copy's clock runs `start` seconds behind the source. Timestamps stay in source seconds.
         const fromCopy = picture && copy && await lane.run(() => contactSheet(picture.file, { start: local.start - picture.start, end: local.end - picture.start },
-          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD }), { signal }).catch((err: Error) => {
+          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log }), { signal }).catch((err: Error) => {
             signal.throwIfAborted();
             ctx.log(`[inspection] Reading ${plan.id} from its original: ${err.message}`);
             return undefined;
@@ -146,7 +149,7 @@ export function inspectionRoutes(ctx: Ctx) {
         // segments are small enough for the CPU.
         const decoder = fromCopy || !input.media ? undefined : await pictureDecoder(ctx.settings().render.hwaccel);
         // An HDR original's pictures are tone-mapped to SDR, as its preview copy's already are.
-        return fromCopy || lane.run(() => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: input.media?.color?.hdr }), { signal });
+        return fromCopy || lane.run(() => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: input.media?.color?.hdr, log }), { signal });
       })(), project.id));
       return { ...plan, range: { start: origin + local.start, end: origin + local.end }, ...analysis };
     }));

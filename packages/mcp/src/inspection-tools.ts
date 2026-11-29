@@ -108,7 +108,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), every media asset (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, provenance of generated assets, for a graphic Scarlet drew the page it was drawn from, relative to the project's folder, and color when the file declares HDR, which Scarlet already tone-maps to SDR, a camera Log curve, which stays flat as shot until a look is applied with the lut effect, or other colour tags), the head version, the edit's duration, and a per-track summary. For an assigned task, editContext contains the editor’s recorded selection, change or cut index, and note IDs when supplied. Media ids are what transcript, waveform and clip tools take as mediaId. For clip-level detail use timeline_get.",
+    "Get the project: settings (fps, width x height, aspect), every media asset (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, provenance of generated assets, for a graphic Scarlet drew the page it was drawn from, relative to the project's folder, and color when the file declares HDR, which Scarlet already tone-maps to SDR, a camera Log curve (and gamut), which Scarlet already converts to normal colour when it knows the curve, or other colour tags), the head version, the edit's duration, and a per-track summary. For an assigned task, editContext contains the editor’s recorded selection, change or cut index, and note IDs when supplied. Media ids are what transcript, waveform and clip tools take as mediaId. For clip-level detail use timeline_get.",
     {},
     async () => {
       const asked = nextBaseAsk();
