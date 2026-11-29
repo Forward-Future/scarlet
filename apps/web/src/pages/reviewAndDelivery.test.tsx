@@ -417,7 +417,7 @@ it("brings the playhead part of the way to the middle with each zoom in, and lea
   vi.spyOn(window, "matchMedia").mockReturnValue(Object.create(reduced, { matches: { value: true } }));
   await show(<TimelineScrubber activeShortcuts duration={200} playhead={190} frameAt={() => undefined} onSeek={() => {}} />);
   const key = (name: string) => act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })));
-  const at = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.left);
+  const at = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.transform.slice("translate3d(".length));
   expect(at()).toBeCloseTo(95, 0);
   const seen = [];
   for (let i = 0; i < 4; i++) {
@@ -609,7 +609,7 @@ it("anchors wheel and pinch zoom to the pointer and defers new media samples unt
   const track = container.querySelector<HTMLElement>(".timeline-track")!;
   vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 400, 120));
   const slider = labeled("Position in the video");
-  const playheadX = () => slider.querySelector<HTMLElement>(".timeline-playhead")?.style.left;
+  const playheadX = () => slider.querySelector<HTMLElement>(".timeline-playhead")?.style.transform.slice("translate3d(".length);
   vi.useFakeTimers();
   try {
     // x=200 is one quarter of this nonzero-based timeline, directly over its playhead.
@@ -679,7 +679,7 @@ it("samples the visible range once and seeks between its stills during a capture
   expect(onSeek).toHaveBeenLastCalledWith(14);
   await show(scrubber(14));
   expect(slider.getAttribute("aria-valuenow")).toBe("14");
-  expect(container.querySelector<HTMLElement>(".timeline-playhead")?.style.left).toBe("50%");
+  expect(container.querySelector<HTMLElement>(".timeline-playhead")?.style.transform).toBe("translate3d(50%, 0, 0)");
   expect(frameAt).toHaveBeenCalledTimes(2);
   expect(onSelectTime).not.toHaveBeenCalled();
   point("pointermove", 300);

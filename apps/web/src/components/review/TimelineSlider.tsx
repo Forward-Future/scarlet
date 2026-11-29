@@ -1,62 +1,163 @@
-import { useLayoutEffect, useRef, type ComponentProps, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type ComponentProps, type Ref, type RefObject } from "react";
 import type { TimeRange } from "@scarlet/timeline";
 import { clock, playbackClock } from "../../lib/format";
 import { arrowSeekTime } from "../../lib/hotkeys";
 import { usePlayerStore } from "../../stores/player";
-import { DimMs } from "../ui/primitives";
 import { timelinePosition } from "./useTimelineZoom";
 import { GLIDE_FROM_SECONDS, GLIDE_FROM_SHARE, GLIDE_MS } from "./timelineMarkerLayout";
 
-/** Only the slider value, label and playhead change on an ordinary playback tick. */
-export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, children, ...props }: ComponentProps<"div"> & {
+/** Where the playhead and its time sit. Each moves as a transform of a layer as wide as the timeline (workspace.css),
+ *  so N% is N% of the timeline, as `left` was, and moving it takes no layout. The playhead is its own compositing
+ *  layer (translate3d), so its move is the compositor's alone; the time, which changes every frame anyway, is drawn
+ *  with the timeline as before (a 2D translate), so its text is rasterised exactly as it was. */
+export function playheadTransforms(percent: number, width: number, zoomSpace: number) {
+  const rulerWidth = width - zoomSpace;
+  const anchor = rulerWidth > 0 ? Math.min(100, percent * width / rulerWidth) : percent;
+  return {
+    playhead: `translate3d(${percent}%, 0, 0)`,
+    stamp: `translateX(min(${percent}%, calc(100% - ${zoomSpace}px)))`,
+    label: `translateX(-${anchor}%)`,
+  };
+}
+
+/**
+ * The slider's value, the playhead and its time follow the video straight from the player store: a playback tick
+ * moves two layers and writes the time without drawing this component again. It is drawn again only when the playhead
+ * enters or leaves the stretch in view, or the timeline itself changes.
+ */
+export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, children, ref, ...props }: ComponentProps<"div"> & {
   playhead?: number; start: number; end: number; from: number; span: number; selectPosition(time: number): void;
   width: number; zoomSpace: number;
   drag: RefObject<unknown>; skippedRanges?: TimeRange[]; loupe: boolean; fps?: number;
 }) {
-  const position = usePlayerStore(s => timelinePosition(playhead ?? s.time, start, end));
-  const percent = span ? (position - from) / span * 100 : 0;
-  const stamp = playbackClock(position);
-  const rulerWidth = width - zoomSpace;
-  const stampAnchor = rulerWidth > 0 ? Math.min(100, percent * width / rulerWidth) : percent;
+  const inView = usePlayerStore(s => {
+    const position = timelinePosition(playhead ?? s.time, start, end);
+    return position >= from && position <= from + span;
+  });
+  const slider = useRef<HTMLDivElement | null>(null);
+  const head = useRef<HTMLDivElement>(null);
+  const stamp = useRef<HTMLSpanElement>(null);
+  const label = useRef<HTMLSpanElement>(null);
+  const text = useRef<{ value: string; whole: Text; ms: Text }>(null);
   // Navigation can glide. At a cut, even a glide already in flight must land with the first frame after the join.
-  const motion = useRef({ position, glideUntil: 0 });
-  const previous = motion.current.position;
-  const now = Date.now();
-  const jump = Math.abs(position - previous) > Math.max(GLIDE_FROM_SECONDS, span * GLIDE_FROM_SHARE);
-  let glideUntil = jump ? now + GLIDE_MS : motion.current.glideUntil;
-  if (glideUntil > now && position !== previous) {
-    const low = Math.min(previous, position), high = Math.max(previous, position);
-    if (drag.current || skippedRanges?.some(range => low < range.end && range.start < high)) glideUntil = 0;
-  }
-  useLayoutEffect(() => { motion.current = { position, glideUntil }; }, [position, glideUntil]);
-  const gliding = glideUntil > now;
-  return <div {...props} role="slider" aria-valuemin={start} aria-valuemax={end} aria-valuenow={position} aria-valuetext={stamp}
+  const motion = useRef({ position: Number.NaN, glideUntil: 0, value: Number.NaN });
+  const current = useRef({ playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges });
+  current.current = { playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges };
+  const position = () => {
+    const { playhead, start, end } = current.current;
+    return timelinePosition(playhead ?? usePlayerStore.getState().time, start, end);
+  };
+
+  /** Puts the playhead, its time and the slider's value at `at`. While the video plays on, the value read out to
+   *  assistive tech changes once a second, as the clock under the timeline does; `exact` writes it at once. */
+  const paint = (at: number, exact: boolean) => {
+    const { from, span, width, zoomSpace, drag, skippedRanges } = current.current;
+    const m = motion.current;
+    const previous = Number.isNaN(m.position) ? at : m.position;
+    const now = Date.now();
+    const jump = Math.abs(at - previous) > Math.max(GLIDE_FROM_SECONDS, span * GLIDE_FROM_SHARE);
+    let glideUntil = jump ? now + GLIDE_MS : m.glideUntil;
+    if (glideUntil > now && at !== previous) {
+      const low = Math.min(previous, at), high = Math.max(previous, at);
+      if (drag.current || skippedRanges?.some(range => low < range.end && range.start < high)) glideUntil = 0;
+    }
+    m.position = at;
+    m.glideUntil = glideUntil;
+    const gliding = glideUntil > now;
+    const stampText = playbackClock(at);
+    const place = playheadTransforms(span ? (at - from) / span * 100 : 0, width, zoomSpace);
+    if (head.current) {
+      head.current.style.transform = place.playhead;
+      setClass(head.current, gliding ? "timeline-playhead is-gliding" : "timeline-playhead");
+    }
+    if (stamp.current && label.current) {
+      stamp.current.style.transform = place.stamp;
+      setClass(stamp.current, gliding ? "timeline-playhead-time is-gliding" : "timeline-playhead-time");
+      label.current.style.transform = place.label;
+      text.current ??= { value: "", whole: document.createTextNode(""), ms: document.createTextNode("") };
+      const t = text.current;
+      if (label.current.firstChild !== t.whole) {
+        const dim = document.createElement("span");
+        dim.className = "time-ms";
+        dim.append(t.ms);
+        label.current.replaceChildren(t.whole, dim);
+      }
+      if (t.value !== stampText) {
+        // As DimMs draws it: the whole seconds, then a dimmed ".123". Only the part that changed is written.
+        const dot = stampText.indexOf(".");
+        const whole = dot < 0 ? stampText : stampText.slice(0, dot), ms = dot < 0 ? "" : stampText.slice(dot);
+        if (t.whole.nodeValue !== whole) t.whole.nodeValue = whole;
+        if (t.ms.nodeValue !== ms) t.ms.nodeValue = ms;
+        t.value = stampText;
+      }
+    }
+    const el = slider.current;
+    if (el && (exact || jump || Number.isNaN(m.value) || Math.floor(at) !== Math.floor(m.value))) {
+      el.setAttribute("aria-valuenow", String(at));
+      el.setAttribute("aria-valuetext", stampText);
+      m.value = at;
+    }
+  };
+
+  // Drawn again (a new view, zoom, cut or playhead, or the playhead coming into view): everything, exactly.
+  useLayoutEffect(() => paint(position(), true));
+  useLayoutEffect(() => {
+    if (playhead !== undefined) return;
+    return usePlayerStore.subscribe((state, before) => {
+      const at = position();
+      // A seek, or a video that isn't playing, writes the value at once.
+      const exact = !state.playing || state.seeks !== before.seeks;
+      if (at !== motion.current.position || (exact && at !== motion.current.value)) paint(at, exact);
+    });
+  }, [playhead]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setRef = useCallback((node: HTMLDivElement | null) => {
+    slider.current = node;
+    return assignRef(ref, node);
+  }, [ref]);
+
+  return <div {...props} ref={setRef} role="slider" aria-valuemin={start} aria-valuemax={end}
     onKeyDown={e => {
       // With ⌘, Ctrl or Alt held the key isn't the timeline's, as it isn't the page's.
       if (end <= start || e.metaKey || e.ctrlKey || e.altKey) return;
+      const at = position();
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         e.stopPropagation();
-        selectPosition(arrowSeekTime(position, e.key, e.shiftKey, fps));
+        selectPosition(arrowSeekTime(at, e.key, e.shiftKey, fps));
         return;
       }
-      const target = { Home: start, End: end, PageDown: position + span, PageUp: position - span }[e.key];
+      const target = { Home: start, End: end, PageDown: at + span, PageUp: at - span }[e.key];
       if (target === undefined) return;
       e.preventDefault();
       e.stopPropagation();
       selectPosition(target);
     }}>
     {children}
-    {position >= from && position <= from + span && <>
-      {!loupe && <span aria-hidden="true" className={gliding ? "timeline-playhead-time is-gliding" : "timeline-playhead-time"}
-        style={{ left: `min(${percent}%, calc(100% - ${zoomSpace}px))`, transform: `translateX(-${stampAnchor}%)` }}><DimMs text={stamp} /></span>}
-      <div aria-hidden="true" className={gliding ? "timeline-playhead is-gliding" : "timeline-playhead"} style={{ left: `${percent}%` }} />
+    {inView && <>
+      {!loupe && <span ref={stamp} aria-hidden="true" className="timeline-playhead-time"><span ref={label} className="timeline-playhead-label" /></span>}
+      <div ref={head} aria-hidden="true" className="timeline-playhead" />
     </>}
   </div>;
 }
 
-/** Where the playhead is, out of the video's length. Only this re-renders on a playback tick. */
+/** Writes a class only when it changes: even an unchanged write is a DOM mutation the page has to look at. */
+function setClass(el: HTMLElement, name: string) {
+  if (el.className !== name) el.className = name;
+}
+
+function assignRef<T>(ref: Ref<T> | undefined, node: T | null): (() => void) | undefined {
+  if (typeof ref === "function") {
+    const cleanup = ref(node);
+    return typeof cleanup === "function" ? cleanup : () => { ref(null); };
+  }
+  if (!ref) return undefined;
+  ref.current = node;
+  return () => { ref.current = null; };
+}
+
+/** Where the playhead is, out of the video's length, in whole seconds: it draws again only when that changes. */
 export function TimelineClock({ playhead, start, end, total }: { playhead?: number; start: number; end: number; total: number }) {
-  const position = usePlayerStore(s => timelinePosition(playhead ?? s.time, start, end));
-  return <span className="timeline-clock" aria-label="Playhead time">{clock(Math.floor(position - start))} <span>/ {clock(Math.floor(total))}</span></span>;
+  const seconds = usePlayerStore(s => Math.floor(timelinePosition(playhead ?? s.time, start, end) - start));
+  return <span className="timeline-clock" aria-label="Playhead time">{clock(seconds)} <span>/ {clock(Math.floor(total))}</span></span>;
 }
