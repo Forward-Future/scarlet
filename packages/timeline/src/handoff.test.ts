@@ -281,6 +281,31 @@ describe("what doesn't carry over", () => {
     expect(readMe).toContain("0:05  Rounded corners on “cam.mov”");
   });
 
+  it("says which transitions the files leave a straight cut or change", () => {
+    const project = project30();
+    const tl = emptyTimeline(project.id);
+    const main = tl.tracks.find(t => t.kind === "video")!;
+    main.clips = [
+      makeMediaClip("cam", 0, 5, 0),
+      makeMediaClip("cam", 10, 14, 5, { label: "White", transitionIn: { type: "dip", duration: 1, direction: "left", color: "#ffffff" } }),
+      // After a gap nothing ends at its join: Scarlet plays a straight cut there too, so nothing is lost.
+      makeMediaClip("cam", 20, 24, 12, { label: "Alone", transitionIn: { type: "dissolve", duration: 1, direction: "left" } }),
+    ];
+    const upper = { ...main, id: "v2", name: "V2", clips: [
+      makeMediaClip("cam", 30, 32, 1, { label: "Over A" }),
+      makeMediaClip("cam", 40, 42, 3, { label: "Over B", transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }),
+    ] };
+    tl.tracks.splice(tl.tracks.indexOf(main) + 1, 0, upper);
+    expect(handoffLosses(project, tl)).toEqual([
+      { what: "In Premiere every transition comes in as a dissolve" },
+      { at: 3, what: "Dissolve into “Over B” (a straight cut in Resolve and Final Cut, which take transitions on the main video track only)" },
+      { at: 5, what: "The #ffffff of the dip into “White” (it dips through the app's own colour)" },
+    ]);
+    // What the list says is what the Final Cut file does: one transition, on the main track.
+    const xml = toFcpxml(project, tl, new Map([["cam", source()]]));
+    expect(xml.match(/<transition /g)).toHaveLength(1);
+  });
+
   it("carries standard transitions natively and reports fallbacks for stylized ones", () => {
     const project = project30();
     const tl = emptyTimeline(project.id);
@@ -292,9 +317,15 @@ describe("what doesn't carry over", () => {
       makeMediaClip("cam", 40, 44, 17, { transitionIn: { type: "pack", duration: 0.6, direction: "left", packId: "txp_1", packName: "Ink sweep", packMode: "alpha" } }),
     ];
     expect(handoffLosses(project, tl)).toEqual([
+      { what: "Which way a push, slide or wipe moves: set it on the join" },
+      { what: "In Premiere every transition comes in as a dissolve" },
       { at: 13, what: "Whip pan into “Punch” (exported as Slide)" },
       { at: 17, what: "Ink sweep into “cam.mov” (exported as Cross Dissolve; its video file is in the Media folder)" },
     ]);
+    // A video of dissolves alone loses nothing.
+    const dissolves = emptyTimeline(project.id);
+    dissolves.tracks[0]!.clips = tl.tracks[0]!.clips.slice(0, 2);
+    expect(handoffLosses(project, dissolves)).toEqual([]);
 
     const xml = toFcpxml(project, tl, new Map([["cam", source()]]));
     expect(xml).toContain('name="Cross Dissolve" uid="FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"');

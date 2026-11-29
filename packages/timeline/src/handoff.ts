@@ -8,7 +8,8 @@ import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
-import { clock } from "./time.js";
+import { trackLayers } from "./otio.js";
+import { clipEnd, clock } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
 
 /** A frame rate as a fraction: `num / den` frames a second. 29.97 is 30000/1001. */
@@ -156,22 +157,43 @@ const NATIVE_HANDOFF_TRANSITIONS = new Set<Transition["type"]>(["dissolve", "dip
 
 /**
  * What the timeline files can't carry cleanly: stylized transitions (exported as their closest native equivalent),
- * effects, rounded corners, eased zooms, caption styling and recordings with several audio streams.
+ * transitions the files leave a straight cut, effects, rounded corners, eased zooms, caption styling and recordings
+ * with several audio streams.
  */
 export function handoffLosses(project: Project, timeline: Timeline, sources?: Map<string, HandoffSource>): HandoffLoss[] {
   const media = new Map(project.media.map(m => [m.id, m]));
   const losses: HandoffLoss[] = [];
+  // The Final Cut file, which Resolve opens too, writes a transition only between two clips that touch on its main
+  // storyline: the bottom layer of the first video track, as `toFcpxml` lays it out.
+  const { rate } = exactRate(project.settings.fps);
+  const frameOf = (t: number) => Math.round(t * rate.num / rate.den);
+  const firstVideo = timeline.tracks.find(t => t.kind === "video");
+  const storyline = firstVideo && !firstVideo.hidden ? trackLayers(firstVideo.clips, true)[0] ?? [] : [];
+  const touches = (clips: readonly Clip[], clip: Clip) => clips.some(c => c !== clip && c.kind !== "caption" && c.enabled !== false &&
+    frameOf(c.timelineIn) < frameOf(clipEnd(c)) && frameOf(clipEnd(c)) === frameOf(clip.timelineIn));
+  let directions = false, premiere = false;
   const clips: Array<{ track: Track; clip: Clip }> = timeline.tracks.flatMap(track => track.clips.map(clip => ({ track, clip })));
   for (const { track, clip } of clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
     const name = clipName(clip, media);
     // Standard transitions (dissolve, dip, push, slide, wipe) export natively in FCPXML and OTIO.
     // Stylized Scarlet transitions export as their nearest native fallback and are noted here.
-    if (clip.transitionIn && track.kind === "video" && !track.hidden && !NATIVE_HANDOFF_TRANSITIONS.has(clip.transitionIn.type)) {
-      const label = transitionKindLabel(clip.transitionIn) ?? clip.transitionIn.type;
-      const fallback = clip.transitionIn.type === "whip" || clip.transitionIn.type === "spin" ? "Slide" : "Cross Dissolve";
-      const extra = clip.transitionIn.type === "pack" ? `; its video file is in the Media folder` : "";
-      losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (exported as ${fallback}${extra})` });
+    // Scarlet plays a transition only where a picture ends at the join on the clip's own track (a dip also fades up
+    // from its colour alone), so only those are something to lose.
+    const t = clip.transitionIn;
+    if (t && track.kind === "video" && !track.hidden && (t.type === "dip" || touches(track.clips, clip))) {
+      const label = transitionKindLabel(t) ?? t.type;
+      const extra = t.type === "pack" ? `; its video file is in the Media folder` : "";
+      if (!storyline.includes(clip) || !touches(storyline, clip)) {
+        losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (a straight cut in Resolve and Final Cut, which take transitions on the main video track only${extra})` });
+      } else if (!NATIVE_HANDOFF_TRANSITIONS.has(t.type)) {
+        const fallback = t.type === "whip" || t.type === "spin" ? "Slide" : "Cross Dissolve";
+        losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (exported as ${fallback}${extra})` });
+      } else if (t.type === "dip" && !/^#?0{6}(ff)?$|^black$/i.test(t.color ?? "#000000")) {
+        losses.push({ at: clip.timelineIn, what: `The ${t.color} of the dip into “${name}” (it dips through the app's own colour)` });
+      }
+      if (t.type === "push" || t.type === "slide" || t.type === "wipe") directions = true;
+      if (t.type !== "dissolve") premiere = true;
     }
     for (const effect of clip.effects.filter(e => e.enabled !== false)) {
       losses.push({ at: clip.timelineIn, what: `${EFFECT_NAMES[effect.type] ?? effect.type} on “${name}”` });
@@ -203,6 +225,8 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
       if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: "Drop shadow on a color card" });
     }
   }
+  if (directions) losses.push({ what: "Which way a push, slide or wipe moves: set it on the join" });
+  if (premiere) losses.push({ what: "In Premiere every transition comes in as a dissolve" });
   for (const effect of (timeline.audioEffects ?? []).filter(e => e.enabled !== false)) {
     losses.push({ what: `Master ${EFFECT_NAMES[effect.type] ?? effect.type} on the final audio mix` });
   }
