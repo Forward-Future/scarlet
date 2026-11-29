@@ -285,6 +285,25 @@ function toolName(bin: string): string {
 /** A process that runs this long leaves a line when it ends, whatever the outcome. */
 const LONG_RUN_MS = 60_000;
 
+/**
+ * What an FFmpeg run was doing, as fields for the line a long one leaves: what it wrote (`makes=image2`, a frame;
+ * `rawvideo`, pictures for a reading; `mp4`, a copy or a render), where it decoded (`decode=cuda`, or `cpu`) and what
+ * it encoded with. On 2026-11-29 an editor's log held dozens of "ffmpeg finished after 1m 20s" lines and nothing
+ * saying which work any of them was. Empty for ffprobe.
+ */
+export function runFields(bin: string, args: readonly string[]): string {
+  if (/ffprobe/i.test(toolName(bin))) return "";
+  const output = args.lastIndexOf("-i") + 2;
+  const after = (flags: string[], from = 0) => {
+    for (let i = args.length - 2; i >= from; i--) if (flags.includes(args[i]!)) return args[i + 1];
+  };
+  const word = (text: string | undefined) => text && /^[A-Za-z0-9_]{1,24}$/.test(text) ? text : undefined;
+  const last = args.at(-1) ?? "";
+  const makes = word(after(["-f"], output)) ?? word(/\.([A-Za-z0-9]{1,8})$/.exec(last)?.[1]?.toLowerCase());
+  const encode = word(after(["-c:v", "-vcodec", "-codec:v"], output));
+  return [makes && `makes=${makes}`, `decode=${word(after(["-hwaccel"])) ?? "cpu"}`, encode && `encode=${encode}`].filter(Boolean).join(" ");
+}
+
 function countSpawn(bin: string): void {
   if (/ffprobe/i.test(bin)) spawnStats.ffprobe++;
   else spawnStats.ffmpeg++;
@@ -333,7 +352,10 @@ function spawnManaged<T>(
       if (killedBy && !aborted && !hooks.stoppedByCaller?.()) {
         logRender(() => `[render] ${toolName(bin)} was stopped by ${killedBy} after ${logElapsed(ms)}`, `signal:${bin}:${killedBy}`);
       } else if (ms >= LONG_RUN_MS) {
-        logRender(() => `[render] ${toolName(bin)} ${aborted ? "cancelled" : code === 0 ? "finished" : `exited with code ${code ?? killedBy}`} after ${logElapsed(ms)}`);
+        logRender(() => {
+          const what = runFields(bin, args);
+          return `[render] ${toolName(bin)} ${aborted ? "cancelled" : code === 0 ? "finished" : `exited with code ${code ?? killedBy}`} after ${logElapsed(ms)}${what ? `: ${what}` : ""}`;
+        });
       }
       Promise.resolve()
         .then(() => hooks.onSettled?.())

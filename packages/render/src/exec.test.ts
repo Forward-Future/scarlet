@@ -24,6 +24,7 @@ import {
   resolveFfprobe,
   runCapture,
   runFfmpeg,
+  runFields,
   stderrTail,
   withStreamInfoFallback,
 } from "./exec.js";
@@ -370,4 +371,12 @@ describe("renderLog", () => {
     expect(logElapsed(850)).toBe("850ms");
     expect(logElapsed(62_000)).toBe("1m 2s");
   });
+});
+
+it("says what a long FFmpeg run made, where it decoded and what it encoded with", () => {
+  expect(runFields("C:\\Scarlet\\ffmpeg.exe", ["-y", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-ss", "1", "-i", "C:\\clip.MP4",
+    "-vf", "scale_cuda=320:-2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"])).toBe("makes=image2 decode=cuda encode=mjpeg");
+  // An input's own format is not what the run made; a file's extension says it when no format is given.
+  expect(runFields("/usr/bin/ffmpeg", ["-f", "lavfi", "-i", "anullsrc", "-c:v", "libx264", "/tmp/out part.mp4"])).toBe("makes=mp4 decode=cpu encode=libx264");
+  expect(runFields("/usr/bin/ffprobe", ["-show_streams", "clip.mp4"])).toBe("");
 });

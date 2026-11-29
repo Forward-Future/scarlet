@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { TranscriptSegment } from "@scarlet/timeline";
 import { SAMPLE_RATE } from "./ctcAlign.js";
-import { filterDictationText, isSilenceHallucination } from "./dictation.js";
+import { filterDictationText, isSilenceHallucination, readDictation } from "./dictation.js";
+import { editorFirst } from "../services/editorFirst.js";
+import type { TranscriptionProvider } from "./index.js";
 
 const seg = (text: string, start = 0, end = 1): TranscriptSegment => ({
   id: "seg_1",
@@ -99,4 +101,38 @@ it("keeps genuinely spoken words, including \"Thank you\" when voice is actually
   await writeWav(spoken, 1.5, speechLike(0.25));
   expect(await filterDictationText({ audioPath: spoken, wavPath: spoken, segments: [seg("Trim the intro.", 0.2, 1.2)], tmpDir: dir })).toBe("Trim the intro.");
   expect(await filterDictationText({ audioPath: spoken, wavPath: spoken, segments: [seg("Thank you.", 0.2, 1.2)], tmpDir: dir })).toBe("Thank you.");
+});
+
+it("reads a dictation as the one thing the editor waits on, and logs how long each step took without its words", async () => {
+  const spoken = join(dir, "spoken.wav");
+  await writeWav(spoken, 1.5, speechLike(0.25));
+  const lines: string[] = [];
+  const ctx = { paths: { tmp: dir }, log: (line: string) => lines.push(line) };
+  let waitedOn = false;
+  const whisper = (timing?: { decodeMs: number; recognizeMs: number; build?: "GPU" | "CPU" }, text = "Trim the intro."): TranscriptionProvider => ({
+    name: "whispercpp",
+    async transcribe() {
+      // Background work yields for as long as the words are read.
+      waitedOn = editorFirst.waiting();
+      return { segments: text ? [seg(text, 0.2, 1.2)] : [], timing };
+    },
+  });
+  expect(await readDictation(ctx, whisper({ decodeMs: 310.4, recognizeMs: 1870.2, build: "GPU" }), { audioPath: spoken, wavPath: spoken })).toBe("Trim the intro.");
+  expect(waitedOn).toBe(true);
+  expect(editorFirst.waiting()).toBe(false);
+  expect(lines).toEqual([expect.stringMatching(
+    /^\[transcribe\] dictation outcome=read provider=whispercpp seconds=1\.5 chars=15 ms=\d+ decode_ms=310 whisper_ms=1870 whisper_build=GPU check_ms=\d+ (cpu_busy=\d+ )?free_gb=\d+\.\d background=\d+$/)]);
+  expect(lines.join("\n")).not.toContain("Trim");
+
+  // A provider that times nothing itself, and a recording with no words.
+  lines.length = 0;
+  expect(await readDictation(ctx, whisper(undefined, ""), { audioPath: spoken, wavPath: spoken })).toBe("");
+  expect(lines).toEqual([expect.stringMatching(/^\[transcribe\] dictation outcome=empty provider=whispercpp seconds=1\.5 chars=0 ms=\d+ read_ms=\d+ check_ms=\d+ /)]);
+
+  // One that couldn't be read still lets background work go on, and leaves its line.
+  lines.length = 0;
+  const broken: TranscriptionProvider = { name: "whispercpp", async transcribe() { throw new Error("whisper-cli exited with code 3"); } };
+  await expect(readDictation(ctx, broken, { audioPath: spoken, wavPath: spoken })).rejects.toThrow("code 3");
+  expect(editorFirst.waiting()).toBe(false);
+  expect(lines).toEqual([expect.stringMatching(/^\[transcribe\] dictation outcome=failed provider=whispercpp seconds=1\.5 chars=0 ms=\d+ (cpu_busy=\d+ )?free_gb/)]);
 });

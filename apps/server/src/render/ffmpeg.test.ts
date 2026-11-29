@@ -165,3 +165,17 @@ it("passes on messages from a Node worker beside its result", async () => {
   expect(messages).toEqual([{ done: 0.5 }]);
   expect(out.toString()).toBe("result");
 });
+
+it("starts no background process while the editor waits on a dictation, and the editor's own at once", async () => {
+  const { editorFirst } = await import("../services/editorFirst.js");
+  const heard = editorFirst.wait("dictation");
+  try {
+    let background = false;
+    const held = editorFirst.run(() => true, () => node("process.stdout.write('background')")).then(out => { background = true; return out.toString(); });
+    // What the editor waits on isn't background work: it runs.
+    expect((await node("process.stdout.write('dictation')")).toString()).toBe("dictation");
+    expect(background).toBe(false);
+    heard();
+    expect(await held).toBe("background");
+  } finally { heard(); }
+});

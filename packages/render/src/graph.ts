@@ -68,7 +68,7 @@ import {
   type Placement,
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
-import { hasIndexedAvc, isImagePath, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
+import { cudaDecodes, hasIndexedAvc, isImagePath, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 export {
@@ -664,9 +664,11 @@ async function writeFilterGraph(
     try { return await probeAsset(asset); }
     catch { opts.signal?.throwIfAborted(); return; }
   };
-  const assetStoredAsShown = async (asset: MediaAsset) => {
+  // CUDA keeps a clip's frames on the GPU, where a clip stored sideways is not turned, and only in a format it reads:
+  // one it failed on goes to the CPU (`cudaDecodes`).
+  const assetOnCuda = async (asset: MediaAsset) => {
     const probe = await verifiedProbe(asset);
-    return !!probe && storedAsShown(probe);
+    return !!probe && storedAsShown(probe) && cudaDecodes(probe);
   };
   // The HDR transfer of a moving picture: from its import, or read from the file for one imported before colour was.
   const hdrOf = async (asset: MediaAsset) => asset.color ? asset.color.hdr : (await verifiedProbe(asset))?.color?.hdr;
@@ -737,7 +739,7 @@ async function writeFilterGraph(
       const cudaScale = !!accelerate && opts.decoder === "cuda" && asset.hasAlpha === false &&
         !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
         !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
-        (!clip.blendMode || clip.blendMode === "normal") && !hdr && await assetStoredAsShown(asset);
+        (!clip.blendMode || clip.blendMode === "normal") && !hdr && await assetOnCuda(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       // A clip a transition moves reads its own picture: the shared read assumes plain cuts.
