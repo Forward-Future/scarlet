@@ -300,12 +300,21 @@ describe("dialogue plan", () => {
       windows.push([from, to]);
       return recorded.filter(w => w.start >= from && w.end <= to);
     };
+    // The word no transcript has still sounds in the recording, so a cut typed after it starts in the quiet after it.
+    const heard = [...voice, { start: 1.48, end: 1.64 }];
+    const rms = Array.from({ length: 250 }, (_, i) => heard.some(v => v.start <= i/50 && i/50 < v.end) ? .12 : .001);
+    const sounding = () => [{ ...page, edges: joinEvidence(words, { from: 0, to: 5, peaks: rms, rms, speechActivity: voice }) }];
+    sources.pages = sounding;
     const plan = (start: number, keepRepeat?: string) => planDialogueCuts({ tl, localPauses: false,
       cuts: [cut({ start, end: 3.2, keepRepeat })] }, sources);
     expect(await plan(1.7)).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ repeat: { words: "next",
       before: { start: 1.48, end: 1.64 }, after: { start: 3.4, end: 3.86 } } }] });
-    expect(windows).toEqual([[0, 1.7], [3.2, 5]]);
+    // The end went to the pace's place before the second “next”, and the audio that survives is read from there.
+    expect(windows).toEqual([[0, 1.7], [100 / 30, 5]]);
+    // A cut from before the extra word takes it out (levels that miss it too, so the start has quiet to sit in).
+    sources.pages = () => [page];
     expect(await plan(1.45)).toMatchObject({ outcome: "ready" });
+    sources.pages = sounding;
     expect(await plan(1.7, "next")).toMatchObject({ outcome: "ready" });
   });
 
@@ -331,13 +340,19 @@ describe("dialogue plan", () => {
     sources.pages = () => [{ mediaId: "mic", start: 0, end: 5, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms,
       speechActivity: [{ start: 1, end: 1.4 }, { start: 2.32, end: 2.8 }, { start: 4, end: 4.5 }] }) }];
     sources.words = async () => said;
-    const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3.97, end: 4.9 })] }, sources);
+    const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3.97, end: 4.9, leave: 1.2, voiceIn: .05 })] }, sources);
     if (plan.outcome !== "ready") throw new Error(plan.outcome);
+    // With leave saying how long the pause before it plays, the start goes on the quiet frame before “end”.
     expect(plan.decisions[0]!.start).toBeCloseTo(119 / 30);
     expect(plan.decisions[0]!.review).toBe(false);
     const gate = dialogueGate(plan);
     expect(gate.unchangedCuts).toBe(0);
-    expect(gate.decisions[0]).toMatchObject({ cut: 0, outcome: "cut", from: [3.97, 4.9], evidence: expect.stringContaining("onto a quiet frame") });
+    expect(gate.decisions[0]).toMatchObject({ cut: 0, outcome: "cut", from: [3.97, 4.9] });
+    // Without it the pause after “next” comes down to the pace: the cut starts as “next” (to 2.8 s) ends.
+    const tight = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 3.97, end: 4.9 })] }, sources);
+    if (tight.outcome !== "ready") throw new Error(tight.outcome);
+    expect(tight.decisions[0]!.start).toBeCloseTo(85 / 30);
+    expect(dialogueGate(tight).decisions[0]!.evidence).toContain("start moved 1.14 s earlier in its quiet, for the pause pace asks");
   });
 
   it("refuses a word reference the version plays twice, naming where it plays", async () => {
@@ -746,7 +761,7 @@ describe("dialogue plan", () => {
     await expect(resolveCutRange(tl, { mediaId: "mic", afterWord: 1, leave: .4 }, "cut", sources)).resolves.toMatchObject({ plays: .6, source: { start: 2.9, end: 3.3 } });
   });
 
-  it("places a range in seconds by the pause leave asks for, in the quiet either side, and as typed without it", async () => {
+  it("places a range in seconds by the pause leave asks for, in the quiet either side, and by the pace without it", async () => {
     // “finish” [1–1.38] sounds to 1.44, “first” 1.8–2.26, “next” from 3.4. A retake of “first” typed in seconds.
     const { tl, sources } = fixture();
     const plan = async (c: Partial<DialogueCutInput>) => {
@@ -754,8 +769,17 @@ describe("dialogue plan", () => {
       if (planned.outcome !== "ready") throw new Error(planned.outcome);
       return planned;
     };
-    // As typed, both edges are in quiet and stay: the join plays 0.06 s of quiet before the cut and 0.5 s after it.
-    expect((await plan({})).decisions[0]).toMatchObject({ start: 1.5, end: 2.9, review: false });
+    // Without leave the pace places both edges, as it does for named words: typed, the join played 0.5 s of quiet
+    // between the cut and “next”. A cut typed from a word's start left the 0.7 s pause before it playing (2026-11-28).
+    const unasked = await plan({});
+    expect(unasked.decisions[0]).toMatchObject({ review: false });
+    expect(unasked.decisions[0]!.start).toBeLessThan(1.5 + 1e-6);
+    expect(unasked.decisions[0]!.start).toBeGreaterThan(1.44);
+    expect(unasked.decisions[0]!.end).toBeGreaterThan(3.3);
+    expect(unasked.decisions[0]!.end).toBeLessThan(3.4);
+    expect(dialogueGate(unasked).decisions[0]!.evidence).toContain("in its quiet, for the pause pace asks (leave keeps more)");
+    // A range typed inside one pause takes out part of that pause. How much stays is the model's: it stays as typed.
+    expect((await plan({ start: 2.5, end: 3 })).decisions[0]).toMatchObject({ start: 2.5, end: 3, review: false });
     // With leave, the quiet either side comes down to it: 0.19 s after “finish” and 0.06 s before “next”, on frames.
     const paced = await plan({ leave: .25, voiceIn: .06 });
     expect(paced.decisions[0]).toMatchObject({ review: false });

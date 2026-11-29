@@ -102,7 +102,7 @@ export const WordRef = {
 
 export const PauseRef = {
   afterWord: z.number().int().nonnegative().optional().describe("Pause reference, with mediaId: the index of the word the pause follows. Scarlet trims the pause to the next word within the measured quiet."),
-  leave: z.number().finite().min(0.05).max(10).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in measured quiet moves within it to play this pause; one on sound stays. Leave it off where the quiet beside an edge matters, such as a result appearing.`),
+  leave: z.number().finite().min(0.05).max(10).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in the quiet beside a kept word plays this pause, or pace's if omitted; one on sound stays. Give it where that quiet matters: a result appearing.`),
   voiceIn: z.number().finite().min(LEAST_VOICE_IN).max(2).optional().describe(`Seconds of quiet from the cut to the next word (with a word or pause reference, or start/end); the rest of the pause plays before the cut. pace's before when omitted (${AIR_BEFORE_SPEECH} s by default); 0 cuts on the word's first sound. A voice takes about 0.04 s more to reach speaking level, so 0.03 plays as about two frames. Yours to judge at each cut.`),
 };
 
@@ -115,7 +115,7 @@ export const paceInput = z.object({
 export const breathInput = (refs: string, found: string) => z.enum(["cut", "keep"]).optional().describe(`A breath after the last kept word, before the quiet, on a cut placed from words (${refs}): cut (the default) takes it out; keep plays it. ${found} Your skill says which.`);
 export const unsureJoinsInput = z.enum(["ask", "cut"]).optional().describe("A cut whose join Scarlet can't place cleanly (no quiet at an edge, an edge moving more than a few frames, both edges in running speech, a production aside with no silence at its edges, a restart resuming on the word it broke off on): ask (the default) stages it for the editor with what Scarlet measured; cut applies it as placed and reports the evidence. Your skill says which.");
 
-export const cutCoordinates = `Give edges as word indices with mediaId (fromWord/toWord, the first and last removed words; or afterWord, the word before a pause, with leave), and Scarlet places them in the measured quiet with pace's room tone either side. Or give start/end in TIMELINE seconds: an edge already in quiet keeps that padding.`;
+export const cutCoordinates = `Give edges as word indices with mediaId (fromWord/toWord, the first and last removed words; or afterWord, the word before a pause, with leave), and Scarlet places them in the measured quiet with pace's room tone either side. Or give start/end in TIMELINE seconds: an edge in quiet beside a kept word is placed likewise.`;
 
 export const crossfadeFrames = CrossfadeFrames.optional()
   .describe("Total audio-only overlap at the new dialogue joins, in project frames; 0 or omitted cuts straight.");

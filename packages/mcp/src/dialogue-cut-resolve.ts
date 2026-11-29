@@ -16,6 +16,7 @@ import {
   splitLeave,
   wordCutRange,
   type Breath,
+  type JoinAir,
   type JoinPace,
   type JoinPage,
   type ReadKeptWords,
@@ -444,7 +445,7 @@ export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources:
   return found;
 }
 
-type CutRef = { occurrence?: RepeatOccurrence; start?: number; end?: number; mediaId?: string; fromWord?: number; toWord?: number; afterWord?: number; leave?: number; voiceIn?: number };
+type CutRef = { kind?: DialogueCutKind; occurrence?: RepeatOccurrence; start?: number; end?: number; mediaId?: string; fromWord?: number; toWord?: number; afterWord?: number; leave?: number; voiceIn?: number };
 
 /** A cut given in timeline seconds, as removed words, or as the pause after a word, resolved to timeline seconds on `tl`. */
 export async function resolveCutRange(tl: Timeline, c: CutRef, label: string, sources: DialoguePlanSources, compareTakes = false, duration?: number) {
@@ -474,8 +475,13 @@ export async function resolveCutRange(tl: Timeline, c: CutRef, label: string, so
     // range to that end is a range to the end of the edit, not one that runs past it.
     const total = duration ?? timelineDuration(tl);
     // The pause its join plays, as on a word reference: the edges that sit in quiet go where it puts them (checkEdge).
+    // With no `leave` that is the pace, as it is for named words. Typed seconds used to keep their quiet unless `leave`
+    // was given, and passes never gave it (0 of 61 such cuts in one pass): a cut typed from a word's start played the
+    // whole 0.7 s pause before that word, after the last kept one (2026-11-28). A pause is the exception: how much of
+    // it plays is the model's to say, so one typed in seconds without `leave` stays as typed.
     const pace = sources.pace ?? DEFAULT_PACE;
-    const air = c.leave !== undefined ? splitLeave(c.leave, pace, c.voiceIn) : c.voiceIn !== undefined ? { after: pace.after, before: c.voiceIn } : undefined;
+    const air: JoinAir | undefined = c.leave !== undefined ? splitLeave(c.leave, pace, c.voiceIn) : c.voiceIn !== undefined ? { after: pace.after, before: c.voiceIn }
+      : c.kind === "pause" ? undefined : { ...pace, unasked: true };
     return { start: c.start, end: c.end > total && c.end - total <= 0.001 ? total : c.end, ...(air && { air }) };
   }
   if (!c.mediaId || c.fromWord === undefined || c.toWord === undefined) throw new Error(`${label}: a word reference needs mediaId, fromWord and toWord.`);
