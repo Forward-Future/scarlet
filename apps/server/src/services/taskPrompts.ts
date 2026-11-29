@@ -9,6 +9,7 @@ import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { learningCheckContext } from "./learnings.js";
 import { assistantSkills } from "./skills.js";
+import { listTransitionPacks } from "./transitions.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from "./styleGuides.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
@@ -161,6 +162,10 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
     capabilities: { ...(aside && !listens ? agentCapabilities(task.agent) : workspaceCapabilities(agentCapabilities(task.agent, undefined, task.model))), plan: plans },
     ...graphicsContext(ctx, project, task, activeSkills),
+    ...(!aside && ctx.settings().alphaFeatures.transitions && (() => {
+      const packs = listTransitionPacks(ctx);
+      return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
+    })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
       request: requestText(requestOf(ctx, task)) } }

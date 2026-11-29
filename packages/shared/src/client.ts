@@ -11,7 +11,8 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageProject } from "./storage.js";
 import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
-import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord } from "@scarlet/timeline";
+import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
+import type { TransitionPack } from "./transitions.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
@@ -660,6 +661,27 @@ export class ScarletClient extends ClientTransport {
   // Skills
   skills(q: { projectId?: string; taskId?: string; view?: "prompt" | "assistant" } = {}) {
     return this.get<{ skills: Skill[] }>(withQuery("/skills", q));
+  }
+
+  // Transitions: global imported custom video packs shared across all projects
+  transitions() {
+    return this.get<{ packs: TransitionPack[] }>("/transitions");
+  }
+  importTransitionPack(file: Blob | { path: string }, opts?: { name?: string; mode?: TransitionPackMode }) {
+    if (!(file instanceof Blob)) {
+      return this.post<{ pack: TransitionPack }>("/transitions/import", { path: file.path, ...opts });
+    }
+    const fd = new FormData();
+    fd.append("file", file, opts?.name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "transition.mov"));
+    if (opts?.name) fd.append("name", opts.name);
+    if (opts?.mode) fd.append("mode", opts.mode);
+    return this.post<{ pack: TransitionPack }>("/transitions/import", fd);
+  }
+  deleteTransitionPack(packId: string) {
+    return this.delete<Record<string, never>>(`/transitions/${apiPathId(packId)}`);
+  }
+  transitionPackMediaUrl(packId: string) {
+    return this.fileUrl(`/transitions/${apiPathId(packId)}/media`);
   }
   createSkill(body: UpsertSkillRequest) {
     return this.post<{ skill: Skill }>("/skills", body);

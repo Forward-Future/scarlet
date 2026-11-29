@@ -1,305 +1,141 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { createProject, newId, timelineFromKeepRanges, type MediaAsset, type Project, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
-import type { Task, User } from "@scarlet/shared";
+import { z } from "zod/v3";
+import { createProject, emptyTimeline, makeMediaClip, MediaAsset, newId, Transcript, videoFormat, type Project } from "@scarlet/timeline";
+import type { User } from "@scarlet/shared";
+import { localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { badRequest } from "../errors.js";
-import { clip, humanDuration, logId } from "../logText.js";
-import { ffmpeg } from "../render/ffmpeg.js";
+import { HttpError } from "../errors.js";
+import { clip, logId } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { proposeChange } from "./changes.js";
-import { storeVersion } from "./timeline.js";
+import { cloneOrSteadyCopy } from "./steadyCopy.js";
+import { createTask, saveTask } from "./tasks.js";
+import { ensureProjectHead, storeVersion } from "./timeline.js";
 import { getWaveform } from "./waveforms.js";
 
-const SAMPLE_DURATION = 12;
-const SAMPLE_FPS = 30;
-const SAMPLE_WIDTH = 1280;
-const SAMPLE_HEIGHT = 720;
-const SAMPLE_FILENAME = "sample-talking-head.mp4";
-
-interface SampleBeat {
-  start: number;
-  end: number;
-  text: string;
-}
-
-const SAMPLE_BEATS: SampleBeat[] = [
-  { start: 0.4, end: 2.6, text: "Welcome to Scarlet, where you describe the edit you want." },
-  { start: 2.8, end: 3.5, text: "Wait, let me—" },
-  { start: 5.1, end: 7.6, text: "Scarlet removes false starts, tightens pauses, and keeps every cut easy to review." },
-  { start: 9.2, end: 11.4, text: "Press backslash anytime to compare Before and After." },
-];
-
-function buildSampleWords(beat: SampleBeat): TranscriptWord[] {
-  const tokens = beat.text.split(/\s+/).filter(Boolean);
-  const span = beat.end - beat.start;
-  const totalWeight = tokens.reduce((sum, token) => sum + Math.max(2, token.length), 0);
-  let cursor = beat.start;
-  return tokens.map((word, index) => {
-    const share = (Math.max(2, word.length) / totalWeight) * span;
-    const start = Math.round(cursor * 1000) / 1000;
-    const end = index === tokens.length - 1 ? beat.end : Math.round((cursor + share * 0.92) * 1000) / 1000;
-    cursor += share;
-    return { text: word, start, end, confidence: 0.98 };
-  });
-}
-
-function buildSampleSegments(): TranscriptSegment[] {
-  return SAMPLE_BEATS.map((beat, index) => ({
-    id: `seg_sample_${index + 1}`,
-    start: beat.start,
-    end: beat.end,
-    text: beat.text,
-    words: buildSampleWords(beat),
-  }));
-}
-
 /**
- * Synthesize a self-contained 12-second 720p H.264/AAC clip using only built-in FFmpeg filters
- * (no font dependencies). Distinct visual framing cards and speech-like tone envelopes align with
- * the four transcript beats so waveforms, cuts, zoom punch-ins, and Before/After playback all show
- * clearly right away.
+ * The sample a new editor can open before signing in: a short public-domain clip that comes with Scarlet, already
+ * transcribed, with one finished request whose cuts can be played, compared and kept or rejected. Nothing in it runs a
+ * model. `sample.json` beside the video holds what the engine would have read from it, so no FFmpeg is needed either.
  */
-async function generateSampleVideo(outputPath: string): Promise<void> {
-  // Visual framing: studio backdrop, centered presenter frame, and beat-specific status bars so
-  // the false start (red bar, 2.8-3.5 s), dead air, and main takeaway (bright accent) are visually clear.
-  const videoFilter = [
-    `color=c=0x14151a:s=${SAMPLE_WIDTH}x${SAMPLE_HEIGHT}:r=${SAMPLE_FPS}:d=${SAMPLE_DURATION}`,
-    // Subtle outer studio frame & presenter card
-    `drawbox=x=160:y=84:w=960:h=552:color=0x1d2028:t=fill`,
-    `drawbox=x=160:y=84:w=960:h=552:color=0x323746:t=3`,
-    // Stylized silhouette so the 1.15x punch-in zoom is immediately legible
-    `drawbox=x=560:y=196:w=160:h=160:color=0x2d3240:t=fill`,
-    `drawbox=x=470:y=380:w=340:h=256:color=0x252a36:t=fill`,
-    // Beat 1: intro accent
-    `drawbox=x=200:y=120:w=220:h=12:color=0xe4e4e7:t=fill:enable='between(t,0.4,2.6)'`,
-    // Beat 2: false start indicator (amber/red bar)
-    `drawbox=x=200:y=120:w=180:h=12:color=0xef4444:t=fill:enable='between(t,2.8,3.5)'`,
-    // Dead air indicator (dim neutral bar)
-    `drawbox=x=200:y=120:w=120:h=8:color=0x52525b:t=fill:enable='between(t,3.5,5.0)'`,
-    // Beat 3: main takeaway (crisp white bar + bottom framing rule)
-    `drawbox=x=200:y=120:w=320:h=12:color=0xffffff:t=fill:enable='between(t,5.1,7.6)'`,
-    `drawbox=x=200:y=588:w=880:h=6:color=0xa1a1aa:t=fill:enable='between(t,5.1,7.6)'`,
-    // Beat 4: outro wrap-up
-    `drawbox=x=200:y=120:w=260:h=12:color=0xd4d4d8:t=fill:enable='between(t,9.2,11.4)'`,
-    `format=yuv420p`,
-  ].join(",");
+const SampleFile = z.object({
+  name: z.string().min(1),
+  /** The video, beside sample.json. */
+  video: z.string().min(1),
+  media: MediaAsset.pick({ kind: true, hash: true, previewClock: true, originalPlaybackType: true, previewMode: true, duration: true,
+    fps: true, width: true, height: true, hasAudio: true, hasAlpha: true, color: true, lastTranscription: true }),
+  transcript: Transcript.omit({ id: true, mediaId: true }).passthrough(),
+  request: z.object({ message: z.string().min(1), summary: z.string().min(1) }),
+  /** In the video's own clock, in order. */
+  cuts: z.array(z.object({ start: z.number().nonnegative(), end: z.number().positive(), label: z.string().min(1), reason: z.string().min(1) })).min(1),
+});
+export type SampleFile = z.infer<typeof SampleFile>;
 
-  // Audio: clean speech-cadence harmonic bursts aligned to the 4 beats, with quiet room tone (-60 dB) between them.
-  const activeMask = SAMPLE_BEATS
-    .map(b => `between(t,${b.start.toFixed(2)},${b.end.toFixed(2)})`)
-    .join("+");
-  const audioExpr = `0.001*sin(2*PI*90*t) + (${activeMask})*(0.14*sin(2*PI*220*t) + 0.08*sin(2*PI*440*t))*(0.55 + 0.45*sin(2*PI*3.5*t))`;
+export interface SampleProject { project: Project; threadId: string }
 
-  try {
-    await ffmpeg([
-      "-y",
-      "-f", "lavfi", "-i", videoFilter,
-      "-f", "lavfi", "-i", `aevalsrc='${audioExpr}':s=48000:d=${SAMPLE_DURATION}:c=stereo`,
-      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
-      "-c:a", "aac", "-b:a", "128k",
-      "-movflags", "+faststart",
-      "-shortest",
-      outputPath,
-    ]);
-  } catch (err) {
-    const message = errorMessage(err);
-    if (/FFmpeg wasn't found|ENOENT|not found/i.test(message)) {
-      throw badRequest("ffmpeg_missing", "Install FFmpeg first to create the sample project.");
-    }
-    throw err;
-  }
+function readSample(dir: string | undefined): SampleFile & { dir: string } {
+  const file = dir && join(dir, "sample.json");
+  if (!file || !existsSync(file)) throw new HttpError(404, "sample_missing", "This copy of Scarlet doesn’t include the sample project.");
+  return { ...SampleFile.parse(JSON.parse(readFileSync(file, "utf8"))), dir: dir! };
 }
 
-/**
- * Create a self-contained sample project with a generated clip, transcript, initial timeline,
- * and a completed sample editing pass (two dialogue cuts + a 1.15x punch-in) so new users can
- * explore playback, review cards, and Before/After immediately without uploading footage or signing in.
- */
-export async function createSampleProject(ctx: Ctx, user: User): Promise<Project> {
-  const existingNames = new Set(ctx.repos.projects.summaries().map(p => p.name));
-  let name = "Sample project";
-  for (let n = 2; existingNames.has(name); n++) name = `Sample project ${n}`;
+/** The sample made before, while it is still in the library (archived or not), with its request. */
+function existingSample(ctx: Ctx): SampleProject | null {
+  const marker = ctx.paths.sampleProject;
+  if (!existsSync(marker)) return null;
+  const { projectId, threadId } = JSON.parse(readFileSync(marker, "utf8")) as { projectId?: string; threadId?: string };
+  if (!projectId || !threadId || !ctx.repos.projects.header(projectId)) return null;
+  const header = ctx.repos.projects.header(projectId)!;
+  if (header.archived) ctx.repos.projects.update(projectId, { archived: false });
+  return { project: ctx.repos.projects.get(projectId)!, threadId };
+}
 
-  const project = ctx.repos.projects.insert(
-    createProject(name, { width: SAMPLE_WIDTH, height: SAMPLE_HEIGHT, fps: SAMPLE_FPS, aspect: "16:9", sampleRate: 48000, audioChannels: 2 }),
-    true,
-  );
-  ctx.paths.ensureProject(project.id);
+const making = new WeakMap<Ctx, Promise<SampleProject>>();
 
+/** Opens the sample, making it first when the library doesn't have it. A second press while it is made gets the same one. */
+export function openSampleProject(ctx: Ctx, user?: User): Promise<SampleProject> {
+  const found = existingSample(ctx);
+  if (found) return Promise.resolve(found);
+  const pending = making.get(ctx);
+  if (pending) return pending;
+  const made = makeSampleProject(ctx, user ?? localUser(ctx)).finally(() => making.delete(ctx));
+  making.set(ctx, made);
+  return made;
+}
+
+/** The sample project, as the library's Try a sample project button opens it. */
+export async function createSampleProject(ctx: Ctx, user?: User): Promise<Project> {
+  return (await openSampleProject(ctx, user)).project;
+}
+
+async function makeSampleProject(ctx: Ctx, user: User): Promise<SampleProject> {
+  const sample = readSample(ctx.options.sampleDir);
   const mediaId = newId("med");
-  const relPath = `${mediaId}.mp4`;
-  const mediaPath = join(ctx.paths.media(project.id), relPath);
-  const began = performance.now();
-
+  const asset: MediaAsset = {
+    ...sample.media,
+    id: mediaId,
+    name: sample.video,
+    path: `${mediaId}${sample.video.slice(sample.video.lastIndexOf("."))}`,
+    transcriptId: newId("trs"),
+    lastTranscription: { ...sample.media.lastTranscription, completedAt: now() },
+  };
+  const project = ctx.repos.projects.insert(createProject(sample.name, videoFormat(asset) ?? {}), true);
+  ctx.paths.ensureProject(project.id);
+  const destination = join(ctx.paths.media(project.id), asset.path);
   try {
-    await generateSampleVideo(mediaPath);
-    const [probe, hash] = await Promise.all([
-      ctx.render.probeMedia(mediaPath),
-      ctx.render.hashFile(mediaPath),
-    ]);
-    const transcriptId = newId("trn");
-    const createdAt = now();
-
-    const asset: MediaAsset = {
-      id: mediaId,
-      kind: "video",
-      name: SAMPLE_FILENAME,
-      path: relPath,
-      hash,
-      duration: probe.duration || SAMPLE_DURATION,
-      fps: probe.fps ?? SAMPLE_FPS,
-      width: probe.width ?? SAMPLE_WIDTH,
-      height: probe.height ?? SAMPLE_HEIGHT,
-      hasAudio: probe.hasAudio,
-      originalPlaybackType: probe.originalPlaybackType,
-      previewClock: probe.previewClock,
-      color: probe.color,
-      transcriptId,
-      provenance: { by: "scarlet", name: "Scarlet", createdAt },
-    };
-
-    const media = ctx.repos.projects.putMedia(project.id, asset, "ready");
-
-    ctx.repos.transcripts.put({
-      id: transcriptId,
-      projectId: project.id,
-      mediaId,
-      language: "en",
-      provider: "sample",
-      modelLabel: "Sample transcript",
-      segments: buildSampleSegments(),
-      createdAt,
-    });
-
-    const duration = asset.duration ?? SAMPLE_DURATION;
-    const initial = storeVersion(
-      ctx,
-      project.id,
-      timelineFromKeepRanges(project.id, mediaId, [{ start: 0, end: duration }]),
-      { parent: null, author: { type: "scarlet", name: "Scarlet" }, description: "Original sample clip" },
-    );
-    ctx.repos.projects.update(project.id, { head: initial.version });
-
-    const taskId = newId("tsk");
-    const runningTask: Task = ctx.repos.tasks.put({
-      id: taskId,
-      projectId: project.id,
-      kind: "edit",
-      agent: "claude",
-      instruction: "Remove the false start and long pauses, and punch in on the main point.",
-      context: {
-        message: "Remove the false start and long pauses, and punch in on the main point.",
-        branch: project.branch,
-        threadId: taskId,
-      },
-      state: "running",
-      createdBy: { type: "human", id: user.id, name: user.name },
-      hostId: null,
-      changeIds: [],
-      question: null,
-      summary: null,
-      startedAt: createdAt,
-      createdAt,
-    });
-
-    const agentAuthor = { type: "agent" as const, id: "claude", name: "Scarlet Sample" };
-
-    // Pass edit 1: dialogue cuts (apply the later removal first so the earlier timestamps stay unchanged).
-    const cutsResult = proposeChange(ctx, user, project.id, {
-      fromVersion: initial.version,
-      taskId: runningTask.id,
-      intent: "requested",
-      autoApprove: true,
-      skipRender: true,
-      author: agentAuthor,
-      description: "Cut false start and tighten pauses",
-      reason: "Removed the false start and dead air so the clip flows directly into the main point.",
-      ops: [
-        { op: "rippleDelete", start: 7.7, end: 9.1 },
-        { op: "rippleDelete", start: 2.7, end: 5.0 },
-      ],
-      timelineEdits: [
-        {
-          label: "Cut false start and dead air",
-          range: { start: 2.7, end: 2.7 },
-          reason: "Removed the false start (\"Wait, let me—\") and the 1.6 s silence after it.",
-          check: "Listen across the cut into the main takeaway",
-          summary: "Removed 2.3 s false start and pause.",
-        },
-        {
-          label: "Tighten pause before wrap-up",
-          range: { start: 5.4, end: 5.4 },
-          reason: "Trimmed the 1.4 s pause before the closing line.",
-          summary: "Trimmed 1.4 s pause.",
-        },
-      ],
-    });
-
-    // Pass edit 2: subtle 1.15x punch-in zoom on the main takeaway clip (now at 2.7-5.4 s).
-    const videoTrack = cutsResult.timeline.tracks.find(t => t.kind === "video");
-    const takeawayClip = videoTrack?.clips.find(c => c.kind === "media" && Math.abs(c.timelineIn - 2.7) < 0.15);
-    if (takeawayClip && takeawayClip.kind === "media") {
-      proposeChange(ctx, user, project.id, {
-        fromVersion: cutsResult.change.appliedVersion ?? cutsResult.timeline.version,
-        taskId: runningTask.id,
-        intent: "requested",
-        autoApprove: true,
-        skipRender: true,
-        author: agentAuthor,
-        description: "Punch in 1.15× on the main point",
-        reason: "Added a subtle punch-in during the main takeaway to give the cut visual energy.",
-        ops: [
-          {
-            op: "updateClip",
-            clipId: takeawayClip.id,
-            patch: {
-              transform: {
-                x: 0,
-                y: 0,
-                scale: 1.15,
-                rotation: 0,
-                cropLeft: 0,
-                cropRight: 0,
-                cropTop: 0,
-                cropBottom: 0,
-              },
-            },
-          },
+    await cloneOrSteadyCopy(join(sample.dir, sample.video), destination);
+    const result = ctx.db.transaction(() => {
+      ctx.repos.transcripts.put({ ...sample.transcript, id: asset.transcriptId!, mediaId, projectId: project.id, createdAt: now() });
+      ctx.repos.projects.putMedia(project.id, asset, "ready");
+      // The whole clip, as Scarlet puts a recording on the timeline, is what the request's edits are made on.
+      const { head } = ensureProjectHead(ctx, project.id);
+      const whole = storeVersion(ctx, project.id, {
+        ...emptyTimeline(project.id),
+        tracks: [
+          { id: "v1", kind: "video", name: "V1", muted: false, hidden: false,
+            clips: [makeMediaClip(mediaId, 0, asset.duration!, 0)] },
+          { id: "a1", kind: "audio", name: "A1", muted: false, hidden: false, clips: [] },
         ],
-        timelineEdits: [
-          {
-            label: "Punch in 1.15× on the main point",
-            range: { start: takeawayClip.timelineIn, end: takeawayClip.timelineIn + (takeawayClip.sourceOut - takeawayClip.sourceIn) },
-            reason: "Subtle 1.15× zoom highlights the core point after the cut.",
-            summary: "Added a 1.15× zoom on the main point.",
-          },
-        ],
-      });
-    }
+      }, { parent: head, author: { type: "scarlet", name: "Scarlet" }, description: "Put the video on the timeline" });
+      ctx.repos.projects.update(project.id, { head: whole.version });
 
-    const latestTask = ctx.repos.tasks.get(runningTask.id) ?? runningTask;
-    const finished = ctx.repos.tasks.put({
-      ...latestTask,
-      state: "done",
-      summary: "Removed the false start and two long pauses, and added a subtle 1.15× punch-in on the main point.",
-      finishedAt: now(),
+      const { message } = sample.request;
+      // Already done, and its words already read: no host claims it and no rule is looked for in it.
+      return createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: message, context: { message },
+        createdBy: { type: "human", id: user.id, name: user.name }, state: "running", wordsRead: true });
+    }, "immediate")();
+    // The engine lands removals on whole frames. Put them there first, so each name sits on the join its cut leaves.
+    const fps = project.settings.fps;
+    const onFrame = (t: number) => t >= asset.duration! ? asset.duration! : Math.round(t * fps) / fps;
+    const cuts = [...sample.cuts].sort((a, b) => a.start - b.start).map(cut => ({ ...cut, start: onFrame(cut.start), end: onFrame(cut.end) }));
+    let removed = 0;
+    // Each cut is named at its join in the finished video.
+    const timelineEdits = cuts.map(cut => {
+      const at = cut.start - removed;
+      removed += cut.end - cut.start;
+      return { label: cut.label, reason: cut.reason, range: { start: at, end: at } };
     });
-    ctx.bus.publish({ type: "task.updated", projectId: project.id, task: finished });
-
-    // Pre-build waveform in the background (12 s clip finishes in milliseconds).
+    proposeChange(ctx, user, project.id, { intent: "requested", taskId: result.id, description: sample.request.message,
+      ops: [...cuts].reverse().map(cut => ({ op: "rippleDelete" as const, start: cut.start, end: cut.end })), timelineEdits });
+    const task = ctx.repos.tasks.get(result.id)!;
+    saveTask(ctx, { ...task, state: "done", summary: sample.request.summary, startedAt: task.createdAt, finishedAt: now() });
+    const threadId = task.context.threadId ?? task.id;
+    writeFileSync(ctx.paths.sampleProject, JSON.stringify({ projectId: project.id, threadId }));
+    // The waveform is made ahead when FFmpeg is there, so the timeline draws it at once.
+    const media = ctx.repos.projects.listMedia(project.id)[0]!;
     void getWaveform(ctx, { ...media, projectId: project.id }, true)
       .catch(error => ctx.log(`[project] the sample's waveform couldn't be made ahead: ${clip(errorMessage(error))}`));
-
     const saved = ctx.repos.projects.get(project.id)!;
-    ctx.bus.publish({ type: "project.updated", projectId: saved.id, project: saved });
-    ctx.log(`[project] sample project ${logId(project.id)} made in ${humanDuration(performance.now() - began)}`);
-    return saved;
-  } catch (err) {
-    ctx.log(`[project] sample project ${logId(project.id)} couldn't be made after ${humanDuration(performance.now() - began)}: ${clip(errorMessage(err))}`);
-    ctx.repos.projects.softDelete(project.id);
-    await rm(ctx.paths.project(project.id), { recursive: true, force: true }).catch(() => {});
-    throw err;
+    ctx.bus.publish({ type: "project.updated", projectId: project.id, project: saved });
+    ctx.log(`[project] made the sample project ${logId(project.id)} from ${sample.dir}`);
+    return { project: saved, threadId };
+  } catch (error) {
+    // A half-made sample would be a broken project in the library.
+    ctx.repos.projects.remove(project.id);
+    await rm(ctx.paths.project(project.id), { recursive: true, force: true });
+    throw error;
   }
 }

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentAvailability, AgentHost } from "@scarlet/shared";
 import { api } from "../../lib/client";
@@ -46,10 +46,15 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const show = () => act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+function Opened() {
+  return <p className="opened">{useParams().id}</p>;
+}
+const show = () => act(async () => root.render(<MemoryRouter><Routes>
+  <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Opened />} />
+</Routes></MemoryRouter>));
 const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
 
-it("opens on signing in while no model is ready, and lets the editor look around first", async () => {
+it("opens on signing in while no model is ready, and lets the editor try a sample project first", async () => {
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("gemini", { installed: false }), agent("claude"), agent("codex", { installed: false })]));
   await show();
   const screen = container.querySelector(".first-sign-in")!;
@@ -59,9 +64,12 @@ it("opens on signing in while no model is ready, and lets the editor look around
   expect([...screen.querySelectorAll(".first-sign-in-choice > button")].map(b => b.textContent)).toEqual(["Sign in with Claude", "Sign in with ChatGPT", "Sign in with Google"]);
   expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Sign in to start editing");
 
-  await act(async () => button("Look around first")!.click());
+  // A sample that can't be made still gets past signing in, to the library, and says why.
+  vi.spyOn(api, "createSampleProject").mockRejectedValue(new Error("This copy of Scarlet doesn’t include the sample project."));
+  await act(async () => button("Try a sample project")!.click());
   expect(container.querySelector(".first-sign-in")).toBeNull();
   expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Make your first edit");
+  expect(container.textContent).toContain("This copy of Scarlet doesn’t include the sample project.");
   expect(localStorage.getItem("scarlet.signInLater")).toBe("1");
 
   // Quick start's first step brings the sign-in back.
@@ -134,4 +142,26 @@ it("keeps Add another plan open while it reads the models again", async () => {
   await act(async () => read({ hosts }));
   expect(container.querySelector(".first-sign-in h2")?.textContent).toBe("Add another plan");
   expect(hostsRead).toHaveBeenCalledTimes(1);
+});
+
+// Last: it leaves FFmpeg reported missing for the rest of the file.
+it("opens the sample project from signing in, and offers to look around until FFmpeg is there", async () => {
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("claude")]));
+  const project = { ...buildDb().projects[0]!, id: "prj_sample", name: "Sample: Scott Kelly on bullying" };
+  const opened = vi.spyOn(api, "createSampleProject").mockResolvedValue({ project });
+  await show();
+  await act(async () => button("Try a sample project")!.click());
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(container.querySelector(".opened")?.textContent).toBe("prj_sample");
+  expect(localStorage.getItem("scarlet.signInLater")).toBe("1");
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  localStorage.clear();
+  useUiStore.setState({ signInLater: false });
+  // FFmpeg plays the sample. Until it is installed, signing in offers to look around instead.
+  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: true, installDir: "/Users/editor/.local/bin", ffmpegPath: null, ffprobePath: null });
+  await show();
+  await vi.waitFor(() => expect(button("Look around first")).toBeTruthy());
+  expect(button("Try a sample project")).toBeUndefined();
 });

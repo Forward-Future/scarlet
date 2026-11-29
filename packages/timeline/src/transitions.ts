@@ -1,8 +1,11 @@
 /**
- * Where each transition plays. A clip's `transitionIn` says how the picture moves from the clip before it on its track.
+ * Where each transition plays, plus the shared catalog of built-in transition styles and plain-English naming helpers.
+ * A clip's `transitionIn` says how the picture moves from the clip before it on its track.
  *
  * Both clips stay as they are, sound and all; the transition adds what it needs around the join:
  * - a dip fades the outgoing picture to a colour over the half before the join and the incoming one from it after;
+ * - light leaks, film burns and alpha/screen overlay packs use handles when available for a smooth overlap, and still
+ *   play cleanly across the join without spare handles;
  * - the others play both pictures at once across the join, so each clip shows a little more of its own footage there
  *   (the incoming clip's lead-in before the join, the outgoing clip's run-on after it) as a picture-only layer, and
  *   the two move or fade over each other.
@@ -11,7 +14,175 @@
  */
 import { firstIndexBy } from "./intervals.js";
 import { clipEnd, JOIN_SLACK, meets } from "./time.js";
-import type { Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionType } from "./timelineSchema.js";
+import type {
+  Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionPackMode, TransitionType,
+} from "./timelineSchema.js";
+
+export type TransitionCategory = "motion" | "smooth" | "light";
+
+export interface BuiltinTransitionInfo {
+  id: Exclude<TransitionType, "pack">;
+  name: string;
+  category: TransitionCategory;
+  defaultDuration: number;
+  defaultDirection?: TransitionDirection;
+  supportsDirection?: boolean;
+  supportsColor?: boolean;
+  description: string;
+  aliases: readonly string[];
+}
+
+/** Shared catalog of Scarlet's built-in transitions: UI preview, MCP tools, cards, and export all read from here. */
+export const BUILTIN_TRANSITIONS: readonly BuiltinTransitionInfo[] = [
+  {
+    id: "whip",
+    name: "Whip pan",
+    category: "motion",
+    defaultDuration: 0.3,
+    defaultDirection: "left",
+    supportsDirection: true,
+    description: "Fast directional push with speed-matched motion blur.",
+    aliases: ["whip", "whip pan", "whip-pan", "swish pan"],
+  },
+  {
+    id: "zoom",
+    name: "Smooth zoom",
+    category: "motion",
+    defaultDuration: 0.4,
+    defaultDirection: "in",
+    supportsDirection: true,
+    description: "Optical zoom punch-through with radial blur and mirrored edges.",
+    aliases: ["zoom", "smooth zoom", "zoom in", "zoom out", "zoom blur", "crash zoom"],
+  },
+  {
+    id: "dissolve",
+    name: "Dissolve",
+    category: "smooth",
+    defaultDuration: 0.5,
+    description: "Color-accurate blend from one shot into the next.",
+    aliases: ["dissolve", "cross dissolve", "crossfade", "cross fade", "fade"],
+  },
+  {
+    id: "blur",
+    name: "Blur dissolve",
+    category: "smooth",
+    defaultDuration: 0.4,
+    description: "Soft optical defocus ramp across the cut.",
+    aliases: ["blur", "blur dissolve", "defocus", "gaussian dissolve", "focus blur"],
+  },
+  {
+    id: "light",
+    name: "Light leak",
+    category: "light",
+    defaultDuration: 0.5,
+    description: "Warm organic exposure bloom sweeping over the cut.",
+    aliases: ["light", "light leak", "flare", "lens flare", "glow", "flash"],
+  },
+  {
+    id: "burn",
+    name: "Film burn",
+    category: "light",
+    defaultDuration: 0.5,
+    description: "Amber-red analog flash sweep between shots.",
+    aliases: ["burn", "film burn", "analog burn", "burn flash"],
+  },
+  {
+    id: "push",
+    name: "Push",
+    category: "motion",
+    defaultDuration: 0.4,
+    defaultDirection: "left",
+    supportsDirection: true,
+    description: "Slides the old shot out as the new shot pushes in.",
+    aliases: ["push", "swipe"],
+  },
+  {
+    id: "slide",
+    name: "Slide",
+    category: "motion",
+    defaultDuration: 0.4,
+    defaultDirection: "left",
+    supportsDirection: true,
+    description: "New shot glides smoothly over the held previous shot.",
+    aliases: ["slide", "cover"],
+  },
+  {
+    id: "dip",
+    name: "Dip to black",
+    category: "smooth",
+    defaultDuration: 0.6,
+    supportsColor: true,
+    description: "Smooth fade through black or any color you name.",
+    aliases: ["dip", "dip to black", "dip to white", "dip to color", "fade to black", "fade through black"],
+  },
+  {
+    id: "wipe",
+    name: "Diagonal wipe",
+    category: "motion",
+    defaultDuration: 0.4,
+    defaultDirection: "left",
+    supportsDirection: true,
+    description: "Angled soft-feathered reveal sweeping across the cut.",
+    aliases: ["wipe", "diagonal wipe", "linear wipe", "edge wipe"],
+  },
+  {
+    id: "spin",
+    name: "Whip spin",
+    category: "motion",
+    defaultDuration: 0.35,
+    defaultDirection: "left",
+    supportsDirection: true,
+    description: "Fast rotational whip with blur and reflected edges.",
+    aliases: ["spin", "whip spin", "swirl", "rotate"],
+  },
+];
+
+const BUILTIN_BY_ID = new Map(BUILTIN_TRANSITIONS.map(t => [t.id, t]));
+
+/** Friendly colour word for Dip transitions ("black", "white", or the hex colour). */
+export function dipColorWord(color: string | undefined): string | undefined {
+  if (!color) return "black";
+  const c = color.trim().toLowerCase();
+  if (c === "black" || c === "#000" || c === "#000000" || c === "#000000ff") return "black";
+  if (c === "white" || c === "#fff" || c === "#ffffff" || c === "#ffffffff") return "white";
+  return color.trim();
+}
+
+/** Short human name for a transition, suitable for row tags, badges, and tooltips (e.g. "Whip pan", "Dip to white", "Ink sweep"). */
+export function transitionKindLabel(t: Partial<Transition> | undefined): string | undefined {
+  if (!t?.type) return undefined;
+  if (t.type === "pack") return t.packName?.trim() || "Custom transition";
+  if (t.type === "dip") {
+    const color = dipColorWord(t.color);
+    return color ? `Dip to ${color}` : "Dip";
+  }
+  return BUILTIN_BY_ID.get(t.type)?.name ?? (t.type[0]!.toUpperCase() + t.type.slice(1));
+}
+
+/** Detailed plain-English description of a transition for edit cards and hover tooltips (e.g. "Whip pan left, 0.3 s"). */
+export function transitionDetailLabel(t: Partial<Transition> | undefined, separator: ", " | " · " = ", "): string | undefined {
+  if (!t?.type) return undefined;
+  const base = transitionKindLabel(t)!;
+  let way = "";
+  if (t.type === "push" || t.type === "slide" || t.type === "whip" || t.type === "wipe") {
+    way = ` ${t.direction && t.direction !== "in" && t.direction !== "out" ? t.direction : "left"}`;
+  } else if (t.type === "spin") {
+    way = ` ${t.direction === "right" ? "right" : "left"}`;
+  } else if (t.type === "zoom") {
+    way = ` ${t.direction === "out" ? "out" : "in"}`;
+  }
+  if (typeof t.duration === "number") {
+    const secs = `${Math.round(t.duration * 10) / 10} s`;
+    return `${base}${way}${separator}${secs}`;
+  }
+  return `${base}${way}`;
+}
+
+/** Default duration (seconds) for a built-in transition type. */
+export function defaultTransitionDuration(type: TransitionType): number {
+  if (type === "pack") return 0.5;
+  return BUILTIN_BY_ID.get(type)?.defaultDuration ?? 0.5;
+}
 
 /** A clip's movement across one transition, in timeline seconds. */
 export interface TransitionMotion {
@@ -20,6 +191,8 @@ export interface TransitionMotion {
   type: TransitionType;
   direction: TransitionDirection;
   color: string;
+  packId?: string;
+  packMode?: TransitionPackMode;
   /** `out` is the picture leaving, `in` the one arriving. */
   role: "out" | "in";
 }
@@ -80,6 +253,11 @@ function layer(clip: MediaClip | ColorClip, id: string, start: number, length: n
   };
 }
 
+/** True when this transition can overlay across the cut even if clips have no spare source handles. */
+function worksWithoutHandles(t: Transition): boolean {
+  return t.type === "light" || t.type === "burn" || (t.type === "pack" && (t.packMode === "alpha" || t.packMode === "screen"));
+}
+
 export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, TransitionSource>, fps: number): TransitionPlan {
   const motions = new Map<string, TransitionMotion[]>();
   const layers = new Set<string>();
@@ -108,7 +286,8 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
       const t = clip.transitionIn;
       const at = clip.timelineIn;
       const color = t.color ?? "#000000";
-      const direction = t.direction ?? "left";
+      const direction: TransitionDirection = t.direction ?? (t.type === "zoom" ? "in" : "left");
+      const packMeta = t.type === "pack" ? { packId: t.packId, packMode: t.packMode ?? ("alpha" as const) } : {};
       const outgoing = endingAt(at, clip);
       const join = { clipId: clip.id, ...(outgoing && { outgoingClipId: outgoing.id }), trackId: track.id, at, transition: t };
       const half = t.duration / 2;
@@ -133,6 +312,19 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
       const lead = Math.max(0, Math.min(half, incoming.before, at - outgoing.timelineIn));
       const run = Math.max(0, Math.min(half, leaving.after, clipEnd(clip) - at));
       if (lead + run < 2 / fps) {
+        if (worksWithoutHandles(t)) {
+          // Overlay-based transitions (light leak, film burn, transparent/screen packs) can still play cleanly across the join.
+          const down = Math.min(half, at - outgoing.timelineIn);
+          const up = Math.min(half, clipEnd(clip) - at);
+          const start = at - down, end = at + up;
+          if (down + up >= 2 / fps) {
+            move(outgoing.id, { start, end, type: t.type, direction, color, ...packMeta, role: "out" });
+            move(clip.id, { start, end, type: t.type, direction, color, ...packMeta, role: "in" });
+            joins.push({ ...join, start, end,
+              note: down + up < t.duration - 1e-6 ? `A clip either side is shorter than half the transition, so it runs ${seconds(down + up)}.` : undefined });
+            continue;
+          }
+        }
         joins.push({ ...join, start: at, end: at, note: "Neither clip has footage to spare at this join, so it stays a straight cut." });
         continue;
       }
@@ -141,16 +333,16 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
         const pre = layer(clip, clip.id + LEAD_IN, start, lead, -lead);
         before.set(clip.id, pre);
         layers.add(pre.id);
-        move(pre.id, { start, end, type: t.type, direction, color, role: "in" });
+        move(pre.id, { start, end, type: t.type, direction, color, ...packMeta, role: "in" });
       }
       if (run > 0) {
         const post = layer(outgoing, outgoing.id + RUN_ON, at, run, at - outgoing.timelineIn);
         after.set(outgoing.id, post);
         layers.add(post.id);
-        move(post.id, { start, end, type: t.type, direction, color, role: "out" });
+        move(post.id, { start, end, type: t.type, direction, color, ...packMeta, role: "out" });
       }
-      move(outgoing.id, { start, end, type: t.type, direction, color, role: "out" });
-      move(clip.id, { start, end, type: t.type, direction, color, role: "in" });
+      move(outgoing.id, { start, end, type: t.type, direction, color, ...packMeta, role: "out" });
+      move(clip.id, { start, end, type: t.type, direction, color, ...packMeta, role: "in" });
       const short = lead + run < t.duration - 1e-6;
       joins.push({ ...join, start, end, note: short
         ? `Only ${seconds(lead)} of the next clip's footage before the join and ${seconds(run)} of the last one's after it, so it runs ${seconds(lead + run)}.`
@@ -164,4 +356,3 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
   });
   return { timeline: changed ? { ...timeline, tracks } : timeline, motions, layers, joins };
 }
-

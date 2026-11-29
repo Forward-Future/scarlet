@@ -1,18 +1,9 @@
 import type { TimeRange } from "./schemaBase.js";
-import type { MediaClip, TransformKeyframe, VolumeKeyframe } from "./timelineSchema.js";
+import type { MediaClip, VolumeKeyframe } from "./timelineSchema.js";
 import { clipEnd } from "./time.js";
+import { eased } from "./easing.js";
 
-/** Where an eased move is, from 0 to 1, a share `p` of the way through it: the curves a transform keyframe moves on. */
-export function eased(ease: TransformKeyframe["ease"], p: number): number {
-  const x = Math.min(1, Math.max(0, p));
-  switch (ease) {
-    case "easeIn": return x * x;
-    case "easeOut": return 1 - (1 - x) * (1 - x);
-    case "easeInOut": return x * x * (3 - 2 * x);
-    case "hold": return 0;
-    default: return x;
-  }
-}
+export { eased };
 
 /** The level in dB a clip's volume keyframes give it `time` seconds from its start: 0 with none. */
 export function volumeDbAt(keys: readonly VolumeKeyframe[] | undefined, time: number): number {

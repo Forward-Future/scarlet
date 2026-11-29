@@ -58,6 +58,7 @@
       "binaries/uhm-runtime/": "uhm-runtime/",
       "binaries/speaker-runtime/": "speaker-runtime/",
       "binaries/chrome-headless-shell/": "chrome-headless-shell/",
+      "../../../samples/first-project/": "sample/",
       "../../../integrations/transcription/crisperwhisper/install.py": "crisperwhisper-setup/install.py",
       "../../../integrations/transcription/crisperwhisper/crisper_cli.py": "crisperwhisper-setup/crisper_cli.py",
       "../../../integrations/transcription/crisperwhisper/checkpoint.json": "crisperwhisper-setup/checkpoint.json",

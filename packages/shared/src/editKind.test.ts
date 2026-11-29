@@ -350,4 +350,25 @@ describe("telling an edit that only left a marker for the editor", () => {
     expect(classifyEdits(pass, [{ start: 30, end: 30 }, { start: 80, end: 80 }], {}, [{ range: { start: 30, end: 30 } }]))
       .toMatchObject({ kinds: ["cut", "other"], markers: [false, true] });
   });
+
+  it("classifies engine upgrade effects, blendMode, reverse/freeze/speedKeyframes, track effects, and master audioEffects", () => {
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [{ type: "deesser", params: { intensity: 0.5 }, enabled: true }] } }]), [one], { before: base }))
+      .toEqual(["audio"]);
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [{ type: "spotBlur", params: { left: 0.2, top: 0.2, right: 0.5, bottom: 0.5 }, enabled: true }] } }]), [one], { before: base }))
+      .toEqual(["overlay"]);
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { blendMode: "screen" } }]), [one], { before: base }))
+      .toEqual(["overlay"]);
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { reverse: true } }]), [one], { before: base }))
+      .toEqual(["speed"]);
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { freezeFrame: true } }]), [one], { before: base }))
+      .toEqual(["speed"]);
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 3, ease: "linear" }] } }]), [one], { before: base }))
+      .toEqual(["speed"]);
+    expect(editKinds(change([{ op: "updateTrack", trackId: picture.id, patch: { effects: [{ type: "declick", params: {}, enabled: true }] } }]), [one], { before: base }))
+      .toEqual(["audio"]);
+    expect(editKinds(change([{ op: "updateTrack", trackId: picture.id, patch: { effects: [{ type: "vignette", params: { amount: 0.5 }, enabled: true }] } }]), [one], { before: base }))
+      .toEqual(["overlay"]);
+    expect(editKinds(change([{ op: "setTimeline", patch: { audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] } }]), [one], { before: base }))
+      .toEqual(["audio"]);
+  });
 });
