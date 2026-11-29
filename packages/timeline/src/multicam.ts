@@ -24,7 +24,7 @@ import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import { Timeline as TimelineSchema, type MediaClip, type Timeline, type Track } from "./timelineSchema.js";
-import { carriesAudio, clipEnd, snapToFrame, sourceAt, timelineDuration, uniqueId } from "./time.js";
+import { carriesAudio, clipEnd, snapToFrame, timelineDuration, uniqueId } from "./time.js";
 
 const EPS = 1e-6;
 const MEET = 1e-3;
@@ -635,12 +635,13 @@ export function switchCameraOps(
       const lo = Math.max(sw.from, cStart);
       const hi = Math.min(sw.to, cEnd);
       if (hi - lo <= EPS) continue;
-      const speed = c.speed ?? 1;
-      const sIn = sourceAt(c, lo);
-      const sOut = sourceAt(c, hi);
-      sliced.push(makeMediaClip(sw.mediaId, sIn, sOut, lo, {
+      const piece = trimTail(trimHead(c, lo), hi);
+      sliced.push(makeMediaClip(sw.mediaId, piece.sourceIn, piece.sourceOut, piece.timelineIn, {
         id: nextClipId(newId("clip")),
-        speed,
+        speed: piece.speed ?? 1,
+        ...(piece.speedKeyframes?.length && { speedKeyframes: piece.speedKeyframes.map(k => ({ ...k })) }),
+        ...(piece.reverse && { reverse: true }),
+        ...(piece.freezeFrame && { freezeFrame: true }),
         volume: 0,
         ...(sw.label ? { label: sw.label } : c.label ? { label: c.label } : {}),
       }));

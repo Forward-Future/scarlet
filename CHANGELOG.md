@@ -26,6 +26,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - The Read me in the folder for Resolve, Final Cut or Premiere now lists the transitions those apps won't play as Scarlet does: ones off the main video track, a dip's color, which way a push, slide or wipe moves, and that Premiere brings every transition in as a dissolve.
 - Export no longer says the video is exported when only the folder for another app was saved, and still says it after a captions file couldn't be saved.
 - A recording whose words Scarlet has trouble timing, such as a strong accent, another language or talk over music, no longer loses its whole transcript.
+- Switching to a camera angle that is speed-ramped, played in reverse, or frozen now keeps its speed, direction, and held frame instead of failing or overlapping the next shot.
 
 ## November 28, 2026
 
