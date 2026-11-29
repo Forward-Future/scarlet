@@ -1,0 +1,7 @@
+{
+  "isError": false,
+  "content": [
+    "{\"time\":1,\"version\":\"kept\",\"clips\":[{\"trackId\":\"v1\",\"trackKind\":\"video\",\"clipId\":\"clip_new1\",\"kind\":\"media\",\"timelineIn\":0,\"mediaId\":\"m1\",\"sourceIn\":0,\"sourceOut\":60,\"sourceTime\":1}]}",
+    "The editor kept this flagged edit after reading your reason to look, which settles it. When you save or list the edit again, leave its check off, unless you change the edit or find a different problem there:\n- “Kept the cube solve animation” (chg_round4, edit 2) at 830.8–832.8 s on version v16. You flagged: “The cube animates for 2.1 seconds before Matt speaks”."
+  ]
+}

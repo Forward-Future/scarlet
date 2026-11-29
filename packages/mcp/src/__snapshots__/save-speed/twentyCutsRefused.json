@@ -1,0 +1,6 @@
+{
+  "isError": true,
+  "content": [
+    "Error: ops[5] end at 11.13 s falls inside “w23”, which is sounding there (the recording is quiet at 10.97 s and at 11.33 s) [dBFS in 20 ms steps: -60 -60 -60 -60 -60 -60 -60 -60 -60 -14 -14 -14 -14 -14 -14 | -14 -14 -14 -14 -14 -14 -14 -14 -14 -60 -60 -60 -60 -60 -60]; ops[12] start at 22.27 s falls inside “w49”, which is sounding there (the recording is quiet at 22.10 s and at 22.46 s) [dBFS in 20 ms steps: -60 -60 -60 -60 -60 -60 -60 -60 -60 -14 -14 -14 -14 -14 -14 | -14 -14 -14 -14 -14 -14 -14 -14 -14 -60 -60 -60 -60 -60 -60]. Nothing was saved. Remove dialogue with dialogue_apply_cuts, where a word reference puts each edge in the recording's silence, or move the edge onto quiet (dialogue_check_join measures it)."
+  ]
+}
