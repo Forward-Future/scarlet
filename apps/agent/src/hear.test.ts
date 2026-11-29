@@ -2,13 +2,15 @@ import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-
 // `tools/hear.mjs` is one file with nothing to install, so it can be copied to any computer. It is tested here because
-// this package's tests run on Linux, macOS and Windows.
+// this package's tests run on Linux, macOS and Windows. It has no types of its own.
+// @ts-ignore
+import * as tool from "../../../tools/hear.mjs";
+
+const hear: any = tool;
 const HEAR = fileURLToPath(new URL("../../../tools/hear.mjs", import.meta.url));
-const hear = await import(pathToFileURL(HEAR).href);
 const ffmpeg: string | undefined = hear.findOnPath("ffmpeg");
 /** Always the first word of each group: "purple lanterns visited the sleepy accountant". */
 const first = () => 0;
