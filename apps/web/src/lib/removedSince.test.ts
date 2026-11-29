@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, type Timeline } from "@scarlet/timeline";
+import { applyOps, crossfadeJoins, pictureSyncOps, timelineFromKeepRanges, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import { besides, removedSince } from "./removedSince";
 
 const clip = (id: string, timelineIn: number, sourceIn: number, sourceOut: number) => ({
@@ -29,6 +29,21 @@ describe("removedSince", () => {
     const now = applyOps(base, [{ op: "rippleDelete", start: 55, end: 60 }]);
     expect(removedSince(base, now, 30).map(r => r.removed)).toEqual([{ start: 55, end: 60 }]);
     expect(removedSince(base, { ...base, version: "v2" }, 30)).toEqual([]);
+  });
+
+  it("produces no ghost sliver next to an applied cut after a later picture-sync shift", () => {
+    const media: MediaAsset[] = [{ id: "med_a", kind: "video", name: "Cam", path: "cam.mp4", duration: 120, hasAudio: true }];
+    const before = crossfadeJoins(timelineFromKeepRanges("prj", "med_a", [{ start: 0, end: 40 }, { start: 45, end: 100 }]), media, [40], 0.067).timeline;
+    const appliedCut = { start: 10, end: 22 };
+    const afterCut = crossfadeJoins(applyOps(before, [{ op: "rippleDelete", ...appliedCut }]), media, [10], 0.067).timeline;
+    const synced = applyOps(afterCut, pictureSyncOps(afterCut, media, "med_a", 0.2).ops);
+
+    const removals = removedSince(before, synced, 30);
+    expect(removals).toHaveLength(1);
+    expect(removals[0]!.removed.start).toBeCloseTo(10, 5);
+    expect(removals[0]!.removed.end).toBeCloseTo(22, 5);
+    expect(removals[0]!.at).toBeCloseTo(10, 5);
+    expect(besides(removals, [appliedCut], 30)).toEqual([]);
   });
 });
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { timelineFromKeepRanges, type Change, type TimeRange } from "@scarlet/timeline";
+import { applyOps, crossfadeJoins, pictureSyncOps, timelineFromKeepRanges, type Change, type MediaAsset, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { appliedCutClock } from "../../lib/appliedCutPlayback";
 import { cutAudition } from "../../lib/cutAudition";
@@ -134,4 +134,17 @@ it("restores the right source clock at a saved cut on the very first or last fra
     expect(clock?.toMedia((cut.start + cut.end) / 2)).toBe(join);
     expect(clock?.toView(join)).toBe(cut.end);
   }
+});
+
+it("keeps a verified join clock for an applied cut after a later picture-sync shift", () => {
+  const media: MediaAsset[] = [{ id: "camera", kind: "video", name: "Cam", path: "cam.mp4", duration: 60, hasAudio: true }];
+  const cut = { start: 10, end: 14 };
+  const afterCut = crossfadeJoins(applyOps(before, [{ op: "rippleDelete", ...cut }]), media, [10], 0.067).timeline;
+  const synced = { ...applyOps(afterCut, pictureSyncOps(afterCut, media, "camera", 0.2).ops), version: "synced" };
+  const clock = appliedCutClock(before, synced, undefined, 30, cut, cutAudition(cut, "after", 30));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(8)).toBeCloseTo(8, 5);
+  expect(clock?.toMedia(12)).toBeCloseTo(10, 5);
+  expect(clock?.toMedia(16)).toBeCloseTo(12, 5);
+  expect(clock?.toView(10)).toBeCloseTo(14, 5);
 });
