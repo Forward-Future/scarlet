@@ -90,6 +90,26 @@ it.each(["typing", "voice"])("dismisses the first-project glow for good on first
   expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
 });
 
+it.each(["typing", "voice"])("glows softly on a project with nothing asked yet, until the editor starts by %s", async (input) => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  const hint = () => container.querySelector(".composer-box.first-edit-hint");
+  await show({ welcome: true });
+  expect(hint()).not.toBeNull();
+  if (input === "typing") await type("Trim the intro");
+  else await act(() => micProps.onStart?.());
+  expect(hint()).toBeNull();
+  await type("");
+  expect(hint()).toBeNull();
+  // Only the first project ever is remembered for good; this glow is for the project as it opens.
+  expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
+});
+
+it("doesn't glow once something has been asked", async () => {
+  await show({ welcome: false });
+  expect(container.querySelector(".composer-box.first-edit-hint")).toBeNull();
+});
+
 // "There's no notice above the message box. The editor chose this design." (AGENTS.md)
 it("puts nothing above the message box on the first import, even with the dialogue pass ready", async () => {
   const guide = dialogueGuide(db.skills)!;
@@ -2469,4 +2489,43 @@ it("aligns the skills and style guides menu to the full width of the input box",
   } finally {
     style.remove();
   }
+});
+
+it("saves a note on the raw file in Notes mode, at the moment picked or on screen, and sends it to no model", async () => {
+  const source = project.media.find(m => m.kind === "video")!;
+  const onSaved = vi.fn(), onEditInstead = vi.fn();
+  usePlayerStore.setState({ time: 312.4, playing: false });
+  await show({ notes: { mediaId: source.id, name: "A-cam interview", onSaved, onEditInstead } });
+  // The box says where the note lands, and that it is a note.
+  expect(container.querySelector(".composer-aim-line")?.textContent).toContain("Note at 5:12");
+  expect(container.querySelector(".composer-aim-line")?.textContent).toContain("A-cam interview");
+  expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.placeholder).toBe("Add a note…");
+  await type("Great laugh. Keep all of it.");
+  expect(container.querySelector(".composer-send")?.getAttribute("aria-label")).toBe("Save note");
+  await submit();
+  expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, time: 312.4, text: "Great laugh. Keep all of it." }));
+  expect(vi.mocked(useProjectStore.getState().createNote).mock.calls[0]![1]).not.toHaveProperty("assignTo");
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  expect(onSaved).toHaveBeenCalledWith(db.notes[0], "Great laugh. Keep all of it.");
+  expect(useUiStore.getState().agentDraft).toBe("");
+
+  // A moment picked on the file is where the next note goes.
+  await selectPoint({ time: 42, mediaId: source.id, clipIds: [] });
+  expect(container.querySelector(".composer-aim-line")?.textContent).toContain("Note at 0:42");
+  await type("Best take of the intro");
+  await submit();
+  expect(useProjectStore.getState().createNote).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, time: 42 }));
+
+  // The tag's × sends the message as an edit instead.
+  await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-line button[aria-label='Send as an edit instead']")!.click());
+  expect(onEditInstead).toHaveBeenCalled();
+});
+
+it("saves a note with no model signed in", async () => {
+  useHostsStore.setState({ hosts: [] });
+  const source = project.media.find(m => m.kind === "video")!;
+  await show({ notes: { mediaId: source.id, name: "A-cam interview", onEditInstead: () => {} } });
+  await type("Use the wide shot here");
+  await submit();
+  expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, text: "Use the wide shot here" }));
 });

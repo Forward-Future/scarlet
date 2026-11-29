@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDb } from "../../lib/mock/fixtures";
+import { useLutsStore } from "../../stores/luts";
 import { useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { SkillCommandInput } from "./SkillCommandInput";
 
@@ -74,4 +75,23 @@ it("keeps favourites first among the skills whose names start with what was type
   expect(rows()).toEqual(["/dip-music", "/dialogue-pass", "/punch-in"]);
   await type("/d");
   expect(rows()).toEqual(["/dip-music", "/dialogue-pass", "/punch-in", "/add-captions"]);
+});
+
+it("lists the saved LUTs under the skills, and puts the one chosen in the message by name", async () => {
+  useLutsStore.setState({ status: "ready", luts: [
+    { id: "lut_1", name: "Teal orange", fileName: "teal.cube", path: "lut_1.cube", createdAt: "2026-11-29T00:00:00Z" },
+    { id: "lut_2", name: "Sony S-Log3 to 709", fileName: "slog3.cube", path: "lut_2.cube", createdAt: "2026-11-29T00:00:00Z" },
+  ] });
+  try {
+    await show([captions, dialogue]);
+    await act(() => field().focus());
+    await type("/");
+    expect(container.textContent).toContain("LUTs");
+    expect(rows()).toEqual(["/add-captions", "/dialogue-pass", "Teal orange", "Sony S-Log3 to 709"]);
+    await type("/teal");
+    expect(rows()).toEqual(["Teal orange"]);
+    await enter();
+    expect(field().value).toBe('"Teal orange" LUT ');
+    expect(onSubmit).not.toHaveBeenCalled();
+  } finally { useLutsStore.setState({ luts: [], status: "idle" }); }
 });

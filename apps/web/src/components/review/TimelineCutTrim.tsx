@@ -54,6 +54,7 @@ interface CutTrimInputs {
   frameAt?(time: number, exact?: boolean): string | undefined;
   sheet?: LoupeSheet;
   pictureAspect?: number;
+  containerWidth?: number;
   onSeek(time: number): void;
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   beforeGesture(): void;
@@ -92,7 +93,7 @@ const clampTime = (time: number, lo: number, hi: number) => Math.max(lo, Math.mi
  * word/time readout, and holding still opens Scarlet's frame-step close-up (`RangeLoupe`). Releasing commits once.
  */
 export function useCutTrim({
-  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, frameAt, sheet, pictureAspect = 16 / 9,
+  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth,
   onSeek, onScrubStart, beforeGesture,
 }: CutTrimInputs) {
   const [live, setLive] = useState<{
@@ -353,6 +354,7 @@ export function useCutTrim({
             time={live.at}
             at={live.precise}
             fps={fps}
+            first={Math.min(lastFrameBefore(end, fps), Math.max(0, Math.ceil(start * fps - 1e-6)))}
             last={lastFrameBefore(end, fps)}
             inside={live.edge === "end" ? "before" : "after"}
             snapped={false}
@@ -360,6 +362,7 @@ export function useCutTrim({
             frameAt={frameAt}
             sheet={sheet}
             pictureAspect={pictureAspect}
+            containerWidth={containerWidth}
           />
         )}
       </>

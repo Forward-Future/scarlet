@@ -3,13 +3,15 @@ import { clock, newId, type Note } from "@scarlet/timeline";
 import { cleanupNote } from "../cleanup.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { notFound } from "../errors.js";
+import { badRequest, notFound } from "../errors.js";
 import { createTask, parseAssignTo } from "./tasks.js";
 import { ensureProjectHead } from "./timeline.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 
 export interface CreateNoteInput {
   version?: string;
+  /** The raw file the note is about (Notes mode): `time` and `end` are seconds in that file. */
+  mediaId?: string;
   time: number;
   end?: number;
   clipIds?: string[];
@@ -26,6 +28,12 @@ export interface CreateNoteInput {
 /** Create a review note; optionally dispatch it to an agent as a `note` task. Never touches the timeline. */
 export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput, signal?: AbortSignal): Promise<{ note: Note; task?: Task }> {
   const project = ensureProjectHead(ctx, projectId);
+  // A note on a raw file names a file of this project, and is the editor's own: nothing is sent to a model for it.
+  if (input.mediaId) {
+    const media = ctx.repos.projects.getMedia(input.mediaId);
+    if (!media || media.projectId !== project.id) throw badRequest("unknown_media", "That file isn’t in this project.");
+    if (input.assignTo) throw badRequest("note_on_file_assigned", "A note on a raw file is kept for later, not sent to a model.");
+  }
   let text = input.text;
   if (input.voiceTranscript) {
     const cleaned = await cleanupNote(ctx, input.voiceTranscript, { time: input.time, end: input.end, clipIds: input.clipIds }, signal);
@@ -37,6 +45,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
     id: newId("note"),
     projectId: project.id,
     version: input.version ?? project.head,
+    ...(input.mediaId && { mediaId: input.mediaId }),
     time: input.time,
     end: input.end,
     clipIds: input.clipIds ?? [],
@@ -82,7 +91,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
       projectId: note.projectId,
       actor: actorFor(user),
       type: "note.added",
-      summary: `${user.name} ${input.voiceTranscript ? "said" : "noted"} at ${clock(note.time)}: ${quote(note.text, 120)}${task ? ` (sent to ${agentName(task.agent)})` : ""}`,
+      summary: `${user.name} ${input.voiceTranscript ? "said" : "noted"} at ${clock(note.time)}${note.mediaId ? ` in ${ctx.repos.projects.getMedia(note.mediaId)?.name ?? "a raw file"}` : ""}: ${quote(note.text, 120)}${task ? ` (sent to ${agentName(task.agent)})` : ""}`,
       data: { noteId: note.id, taskId: task?.id, threadId: task?.context.threadId },
     });
     return { note, task };

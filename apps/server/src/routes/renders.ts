@@ -172,7 +172,7 @@ export function renderRoutes(ctx: Ctx) {
         }
       }
       const root = ctx.paths.media(project.id);
-      const lutRoots = [ctx.paths.styleGuidesLibrary];
+      const lutRoots = ctx.paths.lutRoots;
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
       const pictures = previewPictures(root, { signal });

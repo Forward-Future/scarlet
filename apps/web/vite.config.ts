@@ -7,7 +7,7 @@ import desktopConfig from "../desktop/src-tauri/tauri.conf.json";
 
 const revision = spawnSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: import.meta.dirname, encoding: "utf8", windowsHide: true });
 const releaseChannel = process.env.SCARLET_RELEASE_CHANNEL;
-if (releaseChannel && !["stable", "early-access", "linux-preview"].includes(releaseChannel)) {
+if (releaseChannel && !["stable", "early-access"].includes(releaseChannel)) {
   throw new Error(`Unknown Scarlet release channel: ${releaseChannel}`);
 }
 

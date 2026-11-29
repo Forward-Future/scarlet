@@ -191,6 +191,31 @@ it("turns a provider off and back on, hiding its address while it's off", async 
   expect(button(row("ollama"), "Address")).toBeDefined();
 });
 
+it("moves a switch at once and leaves every switch usable while the host is looked at again", async () => {
+  // The setting is written at once; only looking at the host again takes a while.
+  let answer!: (status: HostStatus) => void;
+  const store = save.getMockImplementation()!;
+  save.mockImplementationOnce(change => { void store(change); return new Promise(resolve => { answer = resolve; }); });
+  await show();
+  await act(async () => toggle("Ollama").click());
+  expect(toggle("Ollama").getAttribute("aria-checked")).toBe("false");
+  expect(status("ollama")).toBe("Off");
+  expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter")].map(t => t.disabled)).toEqual([false, false, false]);
+  await act(async () => toggle("LM Studio").click());
+  expect(toggle("LM Studio").getAttribute("aria-checked")).toBe("false");
+  await act(async () => answer(host([claude])));
+  expect(toggle("Ollama").getAttribute("aria-checked")).toBe("false");
+  expect(toggle("LM Studio").getAttribute("aria-checked")).toBe("false");
+});
+
+it("puts a switch back when its save fails", async () => {
+  save.mockRejectedValueOnce(new Error("Could not save the settings: disk full"));
+  await show();
+  await act(async () => toggle("OpenRouter").click());
+  expect(toggle("OpenRouter").getAttribute("aria-checked")).toBe("true");
+  expect(alert()).toBe("Could not save the settings: disk full");
+});
+
 it("says Checking… and keeps everything still while a save is out", async () => {
   let answer!: (status: HostStatus) => void;
   save.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));

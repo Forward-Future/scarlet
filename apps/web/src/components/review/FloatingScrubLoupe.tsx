@@ -1,21 +1,29 @@
-import type { CSSProperties } from "react";
-import { playbackClock } from "../../lib/format";
-import { DimMs } from "../ui/primitives";
-import { LoupePicture, type LoupeSheet } from "./TimelineRange";
+import { RangeLoupe, type LoupeSheet } from "./TimelineRange";
 
-export interface ScrubLens { frame: number; at: number }
+export interface ScrubLens { frame: number; at: number; anchorAt?: number }
 
-/** Frame by frame, one quiet card over the playhead: the exact frame and its time, nothing else. */
-export function FloatingScrubLoupe({ lens, last, fps, frameAt, sheet, pictureAspect }: {
-  lens: ScrubLens; last: number; fps: number; pictureAspect: number;
+/** Frame by frame, the same magnified frame strip as range/edge close-ups: the active frame enlarged in the middle, neighbours stepping down on each side. */
+export function FloatingScrubLoupe({ lens, first, last, fps, edges, frameAt, sheet, pictureAspect, containerWidth }: {
+  lens: ScrubLens; first: number; last: number; fps: number;
+  edges?: readonly number[]; pictureAspect: number; containerWidth?: number;
   frameAt(time: number, exact?: boolean): string | undefined; sheet?: LoupeSheet;
 }) {
-  const { frame, at } = lens;
-  return <div className="scrub-loupe" data-frame={frame} aria-hidden="true" style={{
-    "--lens-aspect": pictureAspect, "--lens-at": `${at}%`,
-    "--lens-width": `${Math.min(208, 150 * pictureAspect)}px`,
-  } as CSSProperties}>
-    <span className="scrub-loupe-picture"><LoupePicture foreground frame={frame} last={last} fps={fps} frameAt={frameAt} sheet={sheet} /></span>
-    <span className="scrub-loupe-time"><DimMs text={playbackClock(frame / fps)} /></span>
-  </div>;
+  const { frame, at, anchorAt } = lens;
+  return <RangeLoupe
+    className="scrub-loupe"
+    role={undefined}
+    ariaHidden
+    frame={frame}
+    time={frame / fps}
+    at={anchorAt ?? at}
+    fps={fps}
+    first={first}
+    last={last}
+    edges={edges}
+    frameAt={frameAt}
+    sheet={sheet}
+    pictureAspect={pictureAspect}
+    containerWidth={containerWidth}
+    hint="Drag to move a frame at a time · let go to seek"
+  />;
 }

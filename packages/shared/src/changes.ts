@@ -234,6 +234,8 @@ export type BatchSummariesResponse = z.infer<typeof BatchSummariesResponse>;
 export const CreateNoteRequest = ModelTuning.extend({
   skillIds: z.array(Id).optional(),
   version: Id.optional(),
+  /** The raw file the note is about: `time` and `end` are seconds in that file. */
+  mediaId: Id.optional(),
   time: Seconds,
   end: Seconds.optional(),
   clipIds: z.array(Id).optional(),

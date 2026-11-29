@@ -16,6 +16,13 @@ export type MediaStorage = z.infer<typeof MediaStorage>;
 /** Source previews are independently playable MP4s on this fixed time grid. */
 export const SOURCE_PREVIEW_SECONDS = 8;
 
+/**
+ * The camera Log curves Scarlet converts to ordinary colour itself (`logConversion.ts` in @scarlet/render), by the names
+ * `MediaAsset.color.log` gives them.
+ */
+export const CONVERTED_LOG_CURVES: readonly string[] = ["S-Log", "S-Log2", "S-Log3", "Apple Log", "V-Log", "C-Log", "C-Log2", "C-Log3",
+  "N-Log", "F-Log", "F-Log2", "LogC", "LogC4", "D-Log"];
+
 /** Default output height for preview renders and source proxies. */
 export const DEFAULT_PREVIEW_HEIGHT = 540;
 
@@ -114,12 +121,16 @@ export const MediaAsset = z.object({
   hasAlpha: z.boolean().optional(),
   /**
    * The colour a moving picture's file declares: an HDR transfer, which every picture Scarlet makes from it tone-maps
-   * to SDR, a camera Log curve it names, and its colour tags when they aren't BT.709. `{}` for ordinary SDR. Absent on
-   * a file imported before Scarlet read colour, until it is read.
+   * to SDR, a camera Log curve it names (converted to ordinary colour when Scarlet knows it), the camera's gamut when
+   * its own metadata names it, and its colour tags when they aren't BT.709. `{}` for ordinary SDR. Absent on a file
+   * imported before Scarlet read colour, until it is read. `read` is how it was read: 2 includes the camera's own
+   * metadata (a Sony camera's XML); absent, an older read, which is read again once.
    */
   color: z.object({
     hdr: z.enum(["hlg", "pq"]).optional(),
     log: z.string().optional(),
+    gamut: z.string().optional(),
+    read: z.number().int().positive().optional(),
     primaries: z.string().optional(),
     transfer: z.string().optional(),
     bitDepth: z.number().int().positive().optional(),

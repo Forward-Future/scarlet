@@ -10,6 +10,7 @@ import { mimeFor, styleGuidePath } from "./graphics.js";
 import { learningCheckContext } from "./learnings.js";
 import { assistantSkills } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
+import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from "./styleGuides.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
@@ -141,7 +142,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
     notes,
     // A request that names no notes is told how many are open, so it needn't list them to find out.
-    openNotes: aside || notes ? undefined : ctx.repos.notes.select("project_id = ? AND state IN ('open', 'in_progress')", [task.projectId]).length,
+    openNotes: aside || notes ? undefined : ctx.repos.notes.select("project_id = ? AND state IN ('open', 'in_progress') AND json_extract(json, '$.mediaId') IS NULL", [task.projectId]).length,
+    // The editor's notes on raw files hold for every request until they take them off: each one is given them all.
+    fileNotes: aside ? undefined : ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId]),
     change,
     replacedPass: now && named?.id,
     // A resumed session already holds the earlier questions and answers.
@@ -165,6 +168,10 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     ...(!aside && ctx.settings().alphaFeatures.transitions && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
+    })()),
+    ...(!aside && (() => {
+      const luts = listLuts(ctx);
+      return luts.length ? { savedLuts: luts.map(l => ({ name: l.name, file: l.path })) } : {};
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,

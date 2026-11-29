@@ -11,6 +11,7 @@ import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
+import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
@@ -155,9 +156,13 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
       // Read from before its file's first picture, a take is moved to where that picture is.
       (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
+  // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
+  // Absent for every other clip, so their keys stay as they were.
+  const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
+  const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -168,7 +173,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

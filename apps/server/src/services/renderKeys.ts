@@ -279,7 +279,7 @@ export function computeRenderContentKey(
   const { timeline, sourceIds } = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const luts = entry.hasLut ? lutFileStamps(timeline, root) : [];
+  const luts = entry.hasLut ? lutFileStamps(timeline, root, ctx.paths.lutRoots) : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
     let file;

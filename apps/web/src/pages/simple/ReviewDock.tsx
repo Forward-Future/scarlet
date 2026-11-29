@@ -307,7 +307,7 @@ export function ReviewDock({ store, threadIds, list: listState, laterRequests = 
                 <span className="review-tier-label">{optional.length > 0 ? `Safe edits (${optional.length})` : "Safe edits"}</span>
                 {optional.length > 0 && onKeepConfident && (
                   <button type="button" className="review-head-keep" title={doneLabel(optional.length)} aria-label={doneLabel(optional.length)}
-                    onClick={letGo(onKeepConfident)}>Keep {optional.length} safe {optional.length === 1 ? "edit" : "edits"}</button>
+                    onClick={letGo(onKeepConfident)}><Icon name="check" size={12} /><span>Keep {optional.length} safe {optional.length === 1 ? "edit" : "edits"}</span></button>
                 )}
               </span>
             </li>

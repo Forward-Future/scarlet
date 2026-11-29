@@ -78,7 +78,7 @@ export function reviseChange(store: MockStore, changeId: string, body: ReviseReq
 
 export function createNote(store: MockStore, projectId: string, body: CreateNoteRequest) {
   const project = store.projectById(projectId);
-  const note: Note = { id: newId("note"), projectId, version: body.version ?? project.head ?? "draft", time: body.time, end: body.end, clipIds: body.clipIds ?? [], text: body.text, voiceTranscript: body.voiceTranscript, author: store.human(), assignedTo: body.assignTo, changeId: body.changeId, state: body.assignTo ? "in_progress" : "open", createdAt: now(), updatedAt: now() };
+  const note: Note = { id: newId("note"), projectId, version: body.version ?? project.head ?? "draft", ...(body.mediaId && { mediaId: body.mediaId }), time: body.time, end: body.end, clipIds: body.clipIds ?? [], text: body.text, voiceTranscript: body.voiceTranscript, author: store.human(), assignedTo: body.assignTo, changeId: body.changeId, state: body.assignTo ? "in_progress" : "open", createdAt: now(), updatedAt: now() };
   store.db.notes.unshift(note);
   let task: Task | undefined;
   if (body.assignTo) {

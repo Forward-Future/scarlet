@@ -12,7 +12,6 @@ const source = "https://github.com/Forward-Future";
 const versions = {
   stable: /^v(\d+\.\d+\.\d+)$/,
   "early-access": /^v(\d+\.\d+\.\d+)-early-access\.[1-9]\d*$/,
-  "linux-preview": /^v(\d+\.\d+\.\d+)-linux-preview\.[1-9]\d*$/,
 };
 
 function parts(version: string) {
@@ -30,8 +29,7 @@ function newer(left: string, right: string) {
 
 function hasInstallers(release: Release, channel: ReleaseChannel, version: string) {
   const name = (channel === "early-access" ? "Scarlet-Early-Access-" : "Scarlet-") + version + "-";
-  const required = channel === "linux-preview" ? ["Ubuntu-24.04-amd64.deb"]
-    : ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe"];
+  const required = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe"];
   if (channel === "stable") required.push("Windows-x64.msi");
   return required.every(suffix => release.assets.some(asset => asset.name === name + suffix && asset.state === "uploaded" && asset.size > 0));
 }
@@ -42,7 +40,7 @@ export async function publishedUpdate(channel: ReleaseChannel, installed: string
   const repo = stable ? "scarlet" : "scarlet-releases";
   const api = "https://api.github.com/repos/Forward-Future/" + repo + "/releases";
   let update: PublishedUpdate | null = null;
-  // The downloads repository also holds both preview editions. Follow its pages while they are full.
+  // The downloads repository also holds the old Ubuntu Preview releases. Follow its pages while they are full.
   for (let page = 1; ; page++) {
     const response = await fetch(stable ? api + "/latest" : api + "?per_page=100&page=" + page, {
       headers: { Accept: "application/vnd.github+json" }, credentials: "omit", signal: AbortSignal.timeout(15_000),

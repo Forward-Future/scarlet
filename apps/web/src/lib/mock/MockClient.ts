@@ -12,6 +12,7 @@ import type {
   BatchSummariesRequest,
   BatchSummariesResponse,
   CreateNoteRequest,
+  UpdateNoteRequest,
   ReviseRequest,
   CreateTaskRequest,
   FullRenderKeys,
@@ -351,7 +352,7 @@ export class MockClient implements ScarletApi {
     return sampleWaveform(mediaId, from, to, points);
   }
 
-  frameUrl(mediaId: string, t: number, w = 640): string {
+  frameUrl(mediaId: string, t: number, w = 640, _lut?: string): string {
     // Small stills from the 20-second sample, served only in the native demo.
     if (w === 160) return `/scrub/${Math.max(0, Math.min(19, Math.floor(t)))}.webp`;
     return `/sample-frame.jpg?m=${encodeURIComponent(mediaId)}&t=${t}&w=${w}`;
@@ -746,6 +747,14 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return this.latency({ notes: this.store.db.notes.filter((n) => n.projectId === projectId && (!state || n.state === state)) }, 150);
   }
+  async updateNote(noteId: string, body: UpdateNoteRequest): Promise<{ note: Note }> {
+    this.requireAuth();
+    const at = this.store.db.notes.findIndex(n => n.id === noteId);
+    if (at < 0) throw new ScarletApiError(404, "not_found", "note not found");
+    const note: Note = { ...this.store.db.notes[at]!, ...body, updatedAt: new Date().toISOString() };
+    this.store.db.notes[at] = note;
+    return this.latency({ note }, 120);
+  }
 
   // --- renders -------------------------------------------------------------------------
   // The demo plays a bundled sample with no fragments to prepare.
@@ -901,6 +910,25 @@ export class MockClient implements ScarletApi {
   }
   async deleteTransitionPack(): Promise<Record<string, never>> {
     this.requireAuth();
+    return this.latency({}, 40);
+  }
+  private savedLuts: import("@scarlet/shared").SavedLut[] = [];
+  async luts(): Promise<{ luts: import("@scarlet/shared").SavedLut[] }> {
+    this.requireAuth();
+    return this.latency({ luts: this.savedLuts }, 40);
+  }
+  async importLut(file: Blob | { path: string }, name?: string): Promise<{ lut: import("@scarlet/shared").SavedLut }> {
+    this.requireAuth();
+    const fileName = name ?? (file instanceof Blob ? (typeof File !== "undefined" && file instanceof File ? file.name : "look.cube") : file.path.split(/[\\/]/).pop() || "look.cube");
+    const stem = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "LUT";
+    const id = newId("lut");
+    const lut = { id, name: stem.charAt(0).toUpperCase() + stem.slice(1), fileName, path: `${id}.cube`, createdAt: new Date().toISOString() };
+    this.savedLuts = [lut, ...this.savedLuts];
+    return this.latency({ lut }, 80);
+  }
+  async deleteLut(lutId: string): Promise<Record<string, never>> {
+    this.requireAuth();
+    this.savedLuts = this.savedLuts.filter(l => l.id !== lutId);
     return this.latency({}, 40);
   }
   transitionPackMediaUrl(packId: string): string {

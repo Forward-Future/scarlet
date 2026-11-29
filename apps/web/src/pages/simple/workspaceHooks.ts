@@ -6,7 +6,7 @@ import { api, errorMessage, UNEXPLAINED } from "../../lib/client";
 import { editKindWord } from "../../lib/editKind";
 import type { Moment } from "../../lib/editMoments";
 import { distinctClock, parseTimestamp } from "../../lib/format";
-import { ignorePageShortcut, isComposing, isEditableTarget, matchesClearRangeKey } from "../../lib/hotkeys";
+import { focusRingTakesEscape, ignorePageShortcut, isComposing, isEditableTarget, matchesClearRangeKey } from "../../lib/hotkeys";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { editKey, keepEdits } from "../../lib/keptEdits";
 import { needNumbers } from "../../lib/needNumbers";
@@ -425,6 +425,8 @@ export function useOutsideClearMarkedRange(hasMarkedRange: boolean, onClear: () 
       if (e.defaultPrevented || isEditableTarget(e.target) || isComposing(e)) return;
       // An open dialog, menu, popover, full screen, or frame marking takes its own keys first.
       if (document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner], [data-shortcut-overlay]')) return;
+      // A ringed row of the edits column takes Esc first: it only loses its ring, and the stretch stays marked.
+      if (focusRingTakesEscape(e)) return;
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       const escape = plain && e.key === "Escape";
       const erase = plain && !e.shiftKey && (e.key === "Delete" || e.key === "Backspace");

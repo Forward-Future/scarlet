@@ -36,8 +36,9 @@ import {
 } from "@scarlet/timeline";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
-import { audioEffectDelay, effectFilters } from "./effects.js";
+import { audioEffectDelay, effectFilters, logConversionFilters } from "./effects.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
+import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
@@ -674,6 +675,7 @@ async function writeFilterGraph(
   };
   // The HDR transfer of a moving picture: from its import, or read from the file for one imported before colour was.
   const hdrOf = async (asset: MediaAsset) => asset.color ? asset.color.hdr : (await verifiedProbe(asset))?.color?.hdr;
+  const colorOf = async (asset: MediaAsset) => asset.color ?? (await verifiedProbe(asset))?.color;
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
   const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
@@ -737,11 +739,19 @@ async function writeFilterGraph(
       const accelerate = opts.decoder && wantVideo && asset.kind === "video" && codec &&
         (opts.decoder !== "videotoolbox-hevc" || codec === "hvc1");
       const hdr = wantVideo && !still ? await hdrOf(asset) : undefined;
+      // Camera Log converted to ordinary colour before the clip's own effects: the file's curve, or the clip's own
+      // `fromLog` (`clipLogConversion`). The effect itself is taken out of the list, so it isn't drawn twice.
+      const ownLog = clipEffects.find(e => e.type === "fromLog");
+      const logConversion = wantVideo && !still && !hdr ? clipLogConversion(await colorOf(asset), clipEffects) : undefined;
+      if (wantVideo && ownLog && ownLog.enabled !== false && !logConversion && !still && !hdr) {
+        warn(`clip ${clip.id}: fromLog with a curve or gamut Scarlet doesn't know, or on a file that names none, ignored`);
+      }
+      const pictureEffects = ownLog ? clipEffects.filter(e => e.type !== "fromLog") : clipEffects;
       // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
       const cudaScale = !!accelerate && opts.decoder === "cuda" && asset.hasAlpha === false &&
         !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
         !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
-        (!clip.blendMode || clip.blendMode === "normal") && !hdr && await assetOnCuda(asset);
+        (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       // A clip a transition moves reads its own picture: the shared read assumes plain cuts.
@@ -800,18 +810,18 @@ async function writeFilterGraph(
           filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
           // A preview copy is an MP4, on a fine clock whatever its original's.
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
-          // A preview copy of an HDR file is SDR already.
-          toneMap: proxy ? [] : await toneMapFor(hdr),
+          // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
+          toneMap: [...proxy ? [] : await toneMapFor(hdr), ...logConversionFilters(logConversion)],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
           // A single frame has no frames to share a mask with.
           opaque: !opts.singleFrame && asset.hasAlpha === false && !clipEffects.length,
-          effects: clipEffects,
+          effects: pictureEffects,
           sourceWindow: visWin,
           rampSlices,
         });
-        if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !motionsOf(clip.id).length &&
+        if (opts.directPicture && opts.pictureOnly && !opts.pictureFilter && !opts.singleFrame && firstLayer && !shared && !proxy && !still && !logConversion && !motionsOf(clip.id).length &&
             directExportPicture(clip, visible, asset, await verifiedProbe(asset), W, H, fps, D, track.effects)) {
           directPicture = { file, start: pictureSeek, frames: Math.round(D * fps) };
         }

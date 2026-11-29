@@ -1,10 +1,12 @@
 import { create } from "zustand";
-import type { TaskAttachment } from "@scarlet/shared";
+import { isLutFileName, type TaskAttachment } from "@scarlet/shared";
 import { appLog, errorName } from "../lib/appLog";
 import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKinds";
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
+import { lutMention, useLutsStore } from "./luts";
 import { usePictureMarksStore } from "./pictureMarks";
+import { insertInDraft, useUiStore } from "./ui";
 
 /** A file dropped or pasted on the message box, on its way into the project or there, waiting for the next message. */
 export interface PendingAttachment {
@@ -60,6 +62,19 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
       });
       set(state => ({ byProject: { ...state.byProject, [projectId]: [...state.byProject[projectId] ?? [], ...rows.map(r => r.row)] } }));
       for (const { file, row } of rows) {
+        // A LUT isn't a file for one message: it is saved for every project, and the message names it.
+        if (isLutFileName(row.name)) {
+          const saving = useLutsStore.getState().add(file).then(lut => {
+            get().remove(projectId, row.key);
+            const ui = useUiStore.getState();
+            if (ui.agentDraft.trim()) insertInDraft(lutMention(lut));
+            else ui.setAgentDraft(`Use the ${lutMention(lut)} `);
+            ui.focusComposer();
+          }, (e: unknown) => patch(projectId, row.key, { state: "failed", error: errorMessage(e) }))
+            .finally(() => uploads.delete(row.key));
+          uploads.set(row.key, saving);
+          continue;
+        }
         const upload = ("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
           .then(({ attachment }) => {
             if (row.previewUrl) rememberAttachmentPreview(attachment.id, row.previewUrl);
