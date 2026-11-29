@@ -6,6 +6,8 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { createNote } from "./notes.js";
+import { taskPrompt } from "./taskPrompts.js";
+import { createTask } from "./tasks.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -32,4 +34,36 @@ it("writes a note's time in the full history with hours past the first one", asy
   expect(await logged(3599)).toBe(`${user.name} noted at 59:59: “Check this”`);
   // 75 minutes in reads as the player's clock does, not as 75:03.
   expect(await logged(4503.2)).toBe(`${user.name} noted at 1:15:03: “Check this”`);
+});
+
+it("keeps a note on a raw file for every later request, at its time in the file, until the editor takes it off", async () => {
+  const user = localUser(app.ctx);
+  app.ctx.repos.projects.putMedia(project.id, { id: "acam", name: "A-cam interview.mp4", path: "acam.mp4", kind: "video", duration: 760, hasAudio: true }, "ready");
+  const { note, task } = await createNote(app.ctx, user, project.id, { mediaId: "acam", time: 312, text: "Great laugh. Keep all of it." });
+  // Kept for later: nothing is sent to a model, and the time stays the file's own.
+  expect(task).toBeUndefined();
+  expect(note).toMatchObject({ mediaId: "acam", time: 312, state: "open" });
+  expect(app.ctx.repos.activity.select("project_id = ?", [project.id]).find(e => e.data.noteId === note.id)?.summary)
+    .toBe(`${user.name} noted at 5:12 in A-cam interview.mp4: “Great laugh. Keep all of it.”`);
+  await createNote(app.ctx, user, project.id, { mediaId: "acam", time: 130, end: 185, text: "Phone rings and we start over" });
+
+  const request = () => createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Make a first cut", context: {}, createdBy: { type: "human", name: "Editor" } });
+  const prompt = taskPrompt(app.ctx, request()).systemPrompt;
+  expect(prompt).toContain("# The editor's notes on the raw files");
+  expect(prompt).toContain('- "A-cam interview.mp4" (acam):\n  - at 130.00–185.00 s: "Phone rings and we start over"\n  - at 312.00 s: "Great laugh. Keep all of it."');
+  // They aren't counted as review notes to list as well.
+  expect(prompt).toContain("The project has no open review notes.");
+
+  // Taken off, a note is no longer read.
+  app.ctx.repos.notes.put({ ...note, state: "dismissed" });
+  expect(taskPrompt(app.ctx, request()).systemPrompt).not.toContain("Great laugh");
+});
+
+it("refuses a note on a file of another project, and one sent to a model", async () => {
+  const user = localUser(app.ctx);
+  const other = app.ctx.repos.projects.insert(createProject("Other"));
+  app.ctx.repos.projects.putMedia(other.id, { id: "elsewhere", name: "b.mp4", path: "b.mp4", kind: "video", duration: 10, hasAudio: true }, "ready");
+  await expect(createNote(app.ctx, user, project.id, { mediaId: "elsewhere", time: 1, text: "Here" })).rejects.toMatchObject({ code: "unknown_media" });
+  app.ctx.repos.projects.putMedia(project.id, { id: "acam", name: "a.mp4", path: "a.mp4", kind: "video", duration: 10, hasAudio: true }, "ready");
+  await expect(createNote(app.ctx, user, project.id, { mediaId: "acam", time: 1, text: "Here", assignTo: "claude" })).rejects.toMatchObject({ code: "note_on_file_assigned" });
 });

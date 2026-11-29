@@ -141,7 +141,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
     notes,
     // A request that names no notes is told how many are open, so it needn't list them to find out.
-    openNotes: aside || notes ? undefined : ctx.repos.notes.select("project_id = ? AND state IN ('open', 'in_progress')", [task.projectId]).length,
+    openNotes: aside || notes ? undefined : ctx.repos.notes.select("project_id = ? AND state IN ('open', 'in_progress') AND json_extract(json, '$.mediaId') IS NULL", [task.projectId]).length,
+    // The editor's notes on raw files hold for every request until they take them off: each one is given them all.
+    fileNotes: aside ? undefined : ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId]),
     change,
     replacedPass: now && named?.id,
     // A resumed session already holds the earlier questions and answers.

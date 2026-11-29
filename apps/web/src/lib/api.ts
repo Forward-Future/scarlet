@@ -72,6 +72,7 @@ export type ScarletApi = Pick<
   | "createVoiceNote"
   | "speechToText"
   | "notes"
+  | "updateNote"
   | "requestRender"
   | "preparePlayback"
   | "cutPlaybackFile"

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- You can now pick what the player shows, the video or any raw file, from the top right of the player. Picking a raw file opens Notes mode: what you type or say is saved as a note at that moment of the file, nothing gets edited, and Scarlet reads your notes every time you ask for an edit. Esc or Back to the video returns to editing.
 - Scarlet's own looks at single frames now come from the small preview copy when there is one, instead of the full camera file, so they come back much sooner on large recordings. Close-up looks still use the original.
 - When Scarlet needs to look at a video whose preview copy hasn't been made yet, that copy is made next instead of waiting behind every other import.
 - When you ask Scarlet a question (like “why is this page shown here?”), it now just answers and leaves your video alone. If it sees a fix, it asks whether to make it, with a one-press Yes, instead of preparing a suggestion you didn't ask for.

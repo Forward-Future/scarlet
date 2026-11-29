@@ -42,7 +42,8 @@ const it = partedIt(vitestIt);
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the tray it is given. */
 type BoxProps = { onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
   messageClock?: import("../lib/messageTimestamps").MessageClock; pausedAt?: import("../components/agent/Composer").PausedAt;
-  rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void } };
+  rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void };
+  notes?: import("../components/agent/Composer").NotesTarget };
 const composer = vi.hoisted(() => ({ props: undefined as BoxProps | undefined }));
 vi.mock("../components/agent/Composer", () => ({ Composer: (props: BoxProps) => { composer.props = props; return props.tray ?? null; } }));
 // The new layout has a message box of its own, recorded the same way.
@@ -16590,3 +16591,45 @@ it("keeps a call's timeline and its pictures while a dragged edge's revision com
   expect(container.querySelector(".timeline-panel")).toBe(panel);
   expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
 });
+
+it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to the video to return", () => inNewLayout(async () => {
+  const file = data.media.find(m => m.kind === "video")!;
+  useProjectStore.setState({ current: { ...data, notes: [...data.notes,
+    { id: "note_raw", projectId: data.id, version: data.project.head!, mediaId: file.id, time: 4, clipIds: [], text: "Best take", author: { type: "human", name: "Ana" }, state: "open" }] } });
+  await show();
+  await act(async () => {});
+  const picker = () => container.querySelector<HTMLButtonElement>(".stage-topbar-end .preference-select, .notes-mode-head .preference-select");
+  expect(picker()?.textContent).toContain("The video");
+  expect(container.querySelector(".notes-mode-head")).toBeNull();
+  expect(composer.props!.notes).toBeUndefined();
+
+  // The raw files are listed under the video, each with how many notes it has.
+  await click(picker()!);
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes(file.name))!;
+  expect(option.textContent).toContain("1 note");
+  await click(option);
+  const heading = container.querySelector(".notes-mode-head")!;
+  expect(heading.textContent).toContain("Notes mode");
+  expect(heading.querySelector('[role="tooltip"]')?.textContent).toContain("Nothing gets edited now.");
+  expect(picker()?.textContent).toContain(file.name);
+  // The box saves notes on that file, and the file's notes are dots on its timeline.
+  expect(composer.props!.notes).toMatchObject({ mediaId: file.id, name: file.name });
+  expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThan(0);
+
+  // The tag's × makes the message an edit; another file, or sending it, puts Notes mode back.
+  await act(async () => composer.props!.notes!.onEditInstead());
+  expect(composer.props!.notes).toBeUndefined();
+  await act(async () => composer.props!.onSent!());
+  expect(composer.props!.notes).toMatchObject({ mediaId: file.id });
+
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(container.querySelector(".notes-mode-head")).toBeNull();
+  expect(composer.props!.notes).toBeUndefined();
+
+  // Esc goes back too.
+  await click(picker()!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes(file.name))!);
+  expect(container.querySelector(".notes-mode-head")).not.toBeNull();
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(container.querySelector(".notes-mode-head")).toBeNull();
+}));
