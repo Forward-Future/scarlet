@@ -838,3 +838,14 @@ it("says why a file couldn't be located, not an earlier error still on the line"
     expect(alert()).toBe("That file isn’t the same recording.");
   });
 });
+it("says on a camera Log file's row what it was shot in, and whether Scarlet shows it in normal colour", async () => {
+  const sony = fixtureVideo({ id: "sony", name: "C0001.MP4", color: { log: "S-Log3", gamut: "S-Gamut3.Cine", read: 2 } });
+  const red = fixtureVideo({ id: "red", name: "A001.mov", color: { log: "RED Log" } });
+  const phone = fixtureVideo({ id: "phone", name: "IMG_0001.mov", color: { read: 2 } });
+  await showMedia({ media: [sony, red, phone] }, async container => {
+    const row = (name: string) => [...container.querySelectorAll<HTMLElement>(".media-row")].find(r => r.textContent?.includes(name))!;
+    expect(row("C0001.MP4").querySelector(".media-color")?.textContent).toBe("S-Log3 · S-Gamut3.CineConverted to normal colour");
+    expect(row("A001.mov").querySelector(".media-color")?.textContent).toBe("RED LogFlat as shot");
+    expect(row("IMG_0001.mov").querySelector(".media-color")).toBeNull();
+  });
+});
