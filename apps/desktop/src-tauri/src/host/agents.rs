@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
 
 use super::catalog::{describe_agents, is_quota_eligible, lacks_models, take_catalog};
 use super::types::{AgentAvailability, SubscriptionQuota};
@@ -12,18 +14,53 @@ use crate::util::child_env;
 /// How long cached subscription quota stays fresh before a non-forced refresh re-probes.
 const QUOTA_TTL: Duration = Duration::from_secs(60);
 
+/// A run's CLI reports its limits several times a minute. A change reaches the engine and the window at most this often.
+pub(super) const LIVE_QUOTA_EVERY: Duration = Duration::from_secs(5);
+
+/// When the engine and the window last heard of a limit a run reported, and whether a word about one is on its way.
+#[derive(Default)]
+pub(super) struct LiveQuotaBeat {
+    last: Option<Instant>,
+    scheduled: bool,
+}
+
+/// The same limits, whenever they were read.
+fn same_quota(old: Option<&SubscriptionQuota>, new: &SubscriptionQuota) -> bool {
+    old.is_some_and(|old| SubscriptionQuota { fetched_at: String::new(), ..old.clone() } == SubscriptionQuota { fetched_at: String::new(), ..new.clone() })
+}
+
 impl HostRuntime {
     /// Startup, sign-in and the picker can all request a fresh snapshot. `env` is the host's (`agent_env`): Ollama,
     /// LM Studio and OpenRouter are asked about beside the CLIs, and come after them.
     pub(super) async fn detect_agents(&self, env: &HashMap<String, String>) -> Option<String> {
+        self.detect_agents_then(env, None).await
+    }
+
+    /// `detect_agents`, telling `detected` as soon as the CLIs and the other providers have answered, while the CLIs'
+    /// model lists are still being read. At launch the host registers then, and the lists follow (`detect_at_launch`).
+    pub(super) async fn detect_agents_then(&self, env: &HashMap<String, String>, detected: Option<oneshot::Sender<()>>) -> Option<String> {
         let _detecting = self.detecting.lock().await;
         let cli_env = providers::cli_env(env);
+        let (clis_found, clis_heard) = oneshot::channel::<()>();
+        let (extra_found, extra_heard) = oneshot::channel::<()>();
         let clis = async {
             let mut found = detect::detect(&cli_env, &self.paths.home, &self.models).await;
+            let _ = clis_found.send(());
             self.mcp.load_catalogs(&mut found, &cli_env, &self.paths.custom_claude_models(), &self.paths.custom_gemini_models()).await;
             found
         };
-        let (mut found, extra) = tokio::join!(clis, providers::detect(env, &self.models));
+        let extra = async {
+            let extra = providers::detect(env, &self.models).await;
+            let _ = extra_found.send(());
+            extra
+        };
+        let tell = async {
+            if let Some(detected) = detected {
+                let _ = tokio::join!(clis_heard, extra_heard);
+                let _ = detected.send(());
+            }
+        };
+        let (mut found, extra, ()) = tokio::join!(clis, extra, tell);
         let claude = found.iter().any(|a| a.id == "claude" && a.installed);
         found.extend(providers::through_claude(extra, claude));
         log::info!("assistants: {}", describe_agents(&found));
@@ -154,25 +191,79 @@ impl HostRuntime {
         let me = self.clone();
         let id = agent_id.to_string();
         tauri::async_runtime::spawn(async move {
-            if me.cancel.is_cancelled() {
+            me.take_live_quota(&id, quota, LIVE_QUOTA_EVERY).await;
+        });
+    }
+
+    /// Keep the limits a run reported. The same limits read again are kept without a word: the next regular heartbeat
+    /// carries the time they were read. A change reaches the engine and the window at once, unless they heard of
+    /// one less than `every` ago: then once that time is up, with the latest limits.
+    pub(super) async fn take_live_quota(&self, id: &str, quota: SubscriptionQuota, every: Duration) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        {
+            let mut agents = self.agents.write().await;
+            let Some(agent) = agents.iter_mut().find(|a| a.id == id && is_quota_eligible(a)) else {
+                return;
+            };
+            let unchanged = same_quota(agent.quota.as_ref(), &quota) && (agent.plan.is_some() || quota.plan.is_none());
+            if agent.plan.is_none() {
+                agent.plan = quota.plan.clone();
+            }
+            agent.quota = Some(quota);
+            if unchanged {
                 return;
             }
-            let updated = {
-                let mut agents = me.agents.write().await;
-                let Some(agent) = agents.iter_mut().find(|a| a.id == id && is_quota_eligible(a)) else {
-                    return;
-                };
-                if agent.plan.is_none() {
-                    agent.plan = quota.plan.clone();
-                }
-                agent.quota = Some(quota);
-                true
-            };
-            if updated {
-                me.heartbeat().await;
-                me.emit_status();
+        }
+        let wait = {
+            let mut beat = self.live_quota.lock().unwrap();
+            if beat.scheduled {
+                // A word is already on its way, and it takes the limits as they are then.
+                return;
             }
+            beat.scheduled = true;
+            beat.last.map_or(Duration::ZERO, |at| every.saturating_sub(at.elapsed()))
+        };
+        if !wait.is_zero() {
+            tokio::select! {
+                _ = self.cancel.cancelled() => {}
+                _ = tokio::time::sleep(wait) => {}
+            }
+        }
+        {
+            let mut beat = self.live_quota.lock().unwrap();
+            beat.scheduled = false;
+            beat.last = Some(Instant::now());
+        }
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        self.heartbeat().await;
+        self.emit_status();
+    }
+
+    /// Detect the assistants at launch, in the background. The receiver hears as soon as the CLIs and the other
+    /// providers have answered, so the host can register while the CLIs' model lists are read. Until those are in,
+    /// the host offers nothing, to the engine or the window: an assistant without its list would look as if its list
+    /// couldn't be read, and a task for a model nobody could check would be taken. Once they are in, the engine (when
+    /// the host has registered) and the window are told, and the claim loop is woken.
+    pub(super) fn detect_at_launch(self: Arc<Self>, env: HashMap<String, String>) -> (oneshot::Receiver<()>, tauri::async_runtime::JoinHandle<()>) {
+        let (detected, heard) = oneshot::channel();
+        let handle = tauri::async_runtime::spawn(async move {
+            let started = Instant::now();
+            let _ = self.detect_agents_then(&env, Some(detected)).await;
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            log::info!("assistants ready to take work {} ms after the host started", started.elapsed().as_millis());
+            // Not registered yet: the registration carries them.
+            self.heartbeat().await;
+            self.wake.notify_one();
+            self.emit_status();
+            tauri::async_runtime::spawn(self.clone().update_check_loop());
         });
+        (heard, handle)
     }
 
     /// Ask again for the model list of each assistant that has none. True while one is still without.

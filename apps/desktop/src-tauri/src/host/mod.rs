@@ -173,6 +173,8 @@ pub struct HostRuntime {
     detecting: Mutex<()>,
     quota_refreshing: Mutex<()>,
     last_quota_at: StdMutex<Option<std::time::Instant>>,
+    /// Holds back the limits a run reports to one word to the engine every few seconds (`take_live_quota`).
+    live_quota: StdMutex<agents::LiveQuotaBeat>,
     running: RunningTasks,
     host_id: StdMutex<Option<String>>,
     connected: AtomicBool,
@@ -238,7 +240,8 @@ impl HostRuntime {
 
     // -- registration & heartbeat -------------------------------------------
 
-    async fn register(&self) -> Result<(), api::ApiError> {
+    /// Register with the assistants as they are now. Gives the list it sent.
+    async fn register(&self) -> Result<Vec<AgentAvailability>, api::ApiError> {
         let agents = self.agents.read().await.clone();
         let host = self.api.register_host(&self.name, &platform_string(), &agents).await?;
         *self.host_id.lock().unwrap() = Some(host.id.clone());
@@ -251,7 +254,30 @@ impl HostRuntime {
             agents.iter().filter(|a| a.installed).map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")
         );
         self.set_error(None);
-        Ok(())
+        Ok(agents)
+    }
+
+    /// Register, trying again until it works. None when the host stopped first; otherwise the list it sent.
+    async fn register_until_done(&self) -> Option<Vec<AgentAvailability>> {
+        let mut delay = 2u64;
+        loop {
+            if self.cancel.is_cancelled() {
+                return None;
+            }
+            match self.register().await {
+                Ok(sent) => return Some(sent),
+                Err(e) => {
+                    log::warn!("host register failed: {e}");
+                    self.connected.store(false, Ordering::SeqCst);
+                    self.set_error(Some(format!("register failed: {e}")));
+                    tokio::select! {
+                        _ = self.cancel.cancelled() => return None,
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                    }
+                    delay = (delay * 2).min(30);
+                }
+            }
+        }
     }
 
     async fn heartbeat(&self) {
@@ -532,6 +558,15 @@ impl HostRuntime {
     }
 
     async fn run(self: Arc<Self>) {
+        let env = self.agent_env();
+        self.run_with(env).await
+    }
+
+    /// `run` with the environment the assistants are looked for in. The host registers as soon as the CLIs and the
+    /// other providers have answered, and the model lists follow with a heartbeat (`detect_at_launch`), so the engine
+    /// has the host (and the completions it carries over) a few seconds sooner after every launch.
+    async fn run_with(self: Arc<Self>, env: HashMap<String, String>) {
+        let started = std::time::Instant::now();
         let tasks_root = self.paths.work_dir.join(TASKS_DIR);
         let pids = self.paths.work_dir.join("agent-pids");
         let claude_dir = self.claude_dir.clone();
@@ -539,38 +574,28 @@ impl HostRuntime {
             spawn::stop_orphans(&pids);
             prune_task_dirs(&tasks_root, std::time::SystemTime::now(), claude_dir.as_deref());
         });
-        let env = self.agent_env();
-        let _ = tokio::join!(self.detect_agents(&env), cleanup);
-        self.emit_status();
-        tauri::async_runtime::spawn(self.clone().update_check_loop());
+        let (detected, detection) = self.clone().detect_at_launch(env);
+        let _ = tokio::join!(detected, cleanup);
         // Register (retry until it works or we are stopped).
-        let mut delay = 2u64;
-        loop {
-            if self.cancel.is_cancelled() {
-                return;
-            }
-            match self.register().await {
-                Ok(()) => break,
-                Err(e) => {
-                    log::warn!("host register failed: {e}");
-                    self.connected.store(false, Ordering::SeqCst);
-                    self.set_error(Some(format!("register failed: {e}")));
-                    tokio::select! {
-                        _ = self.cancel.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
-                    }
-                    delay = (delay * 2).min(30);
-                }
-            }
+        let Some(sent) = self.register_until_done().await else { return };
+        log::info!("host registered {} ms after it started", started.elapsed().as_millis());
+        // The model lists came in while the registration was on its way, too late for it and too soon for their heartbeat.
+        if *self.agents.read().await != sent {
+            self.heartbeat().await;
         }
         self.emit_status();
         tauri::async_runtime::spawn(self.clone().deliver_loop());
         tauri::async_runtime::spawn(self.clone().heartbeat_loop(HEARTBEAT_EVERY));
         tauri::async_runtime::spawn(self.clone().ws_loop());
-        tauri::async_runtime::spawn(self.clone().catalog_loop(&CATALOG_RETRY_WAITS));
         {
+            // A model list missing or a quota unread is asked for once the launch's lists are in.
             let bg = self.clone();
             tauri::async_runtime::spawn(async move {
+                let _ = detection.await;
+                if bg.cancel.is_cancelled() {
+                    return;
+                }
+                tauri::async_runtime::spawn(bg.clone().catalog_loop(&CATALOG_RETRY_WAITS));
                 let _ = bg.refresh_quota(false, None).await;
             });
         }
