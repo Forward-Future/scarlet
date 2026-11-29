@@ -670,6 +670,15 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 @keyframes edit-card-rise { from { opacity: 0; transform: translateY(6px); } }
 .edit-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #44423f; border-radius: 10px; background: #1f1e1c;
   max-height: 45vh; overflow: auto; }
+/* The card ⌘Z just put back lights for the moment "Undid …" shows on the picture, then settles. */
+.edit-card.is-restored { border-color: rgb(244 241 233 / 45%); box-shadow: 0 0 0 1px rgb(244 241 233 / 16%); }
+@media (prefers-reduced-motion: no-preference) {
+  .edit-card.is-restored { animation: edit-card-rise .2s cubic-bezier(.2, .8, .3, 1) both, edit-card-restored 1.6s ease-out both; }
+}
+@keyframes edit-card-restored {
+  0%, 30% { border-color: rgb(244 241 233 / 60%); box-shadow: 0 0 0 2px rgb(244 241 233 / 22%); }
+  100% { border-color: #44423f; box-shadow: none; }
+}
 .edit-card-title { margin: 0; min-width: 0; font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--color-dim); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* Scarlet's note sits in the card's row after the picker, on up to two lines. One longer than that opens in full on a

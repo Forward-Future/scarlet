@@ -86,7 +86,7 @@ beforeEach(() => {
   root = createRoot(container);
   adjust = undefined;
   transcripts = [transcript];
-  useUndoStore.setState({ steps: [], error: undefined });
+  useUndoStore.setState({ steps: [], error: undefined, notice: undefined });
   vi.spyOn(player, "pause").mockImplementation(() => {});
   vi.spyOn(player, "play").mockImplementation(() => Promise.resolve() as never);
   vi.spyOn(player, "seek").mockImplementation(() => {});

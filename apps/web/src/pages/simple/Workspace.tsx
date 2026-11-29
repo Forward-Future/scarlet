@@ -2318,7 +2318,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   undoKeys.current.undo = async () => {
     const project = useProjectStore.getState().current;
     if (!project || project.id !== current.id) return;
-    const step = await undoLast(current.id, project, version => useProjectStore.getState().historyEdit(version, "revert"), takeBackCall);
+    // Paused at the press: the player says Undoing… over a still picture, and nothing playing holds back the version
+    // the undo puts back (which said "New edits ready · pause to see them" instead).
+    player.pause();
+    const headBefore = project.project.head;
+    const step = await undoLast(current.id, project, version => useProjectStore.getState().historyEdit(version, "revert"), takeBackCall, {
+      getProject: () => useProjectStore.getState().current ?? undefined,
+      onTaskUpdated: task => useProjectStore.getState().applyEvent({ type: "task.updated", projectId: current.id, task }),
+      // A Keep, Add or Reject edit taken back opens its edit again: the notice says it's done once that card is up.
+      holdNotice: s => (s.kind === "keep" || (s.kind === "revision" && !!s.edit && !!s.threadId)) && threadsNow.current.some(t => t.id === s.threadId),
+    });
     // A call taken back is open on its card already.
     if (step?.kind === "call") return;
     if (step?.kind === "callAdjust") {
@@ -2332,7 +2341,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     // An undone version (such as taking back Reject edit or an edge adjust) takes effect right away even if the next
     // edit was already playing, so `useShownCut` doesn't hold the old head and reopen a stale rejected row.
-    if (step?.kind === "revision" && step.version) {
+    if (step && useProjectStore.getState().current?.project.head !== headBefore) {
       player.pause();
       takeUpLatest();
     }

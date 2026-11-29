@@ -109,7 +109,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   useProjectStore.setState(initialStore, true);
-  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined });
+  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -2557,13 +2557,18 @@ it("puts a rejected cut back on the engine at once, moves straight to the next e
   const head = data.project.head;
   const createTask = vi.fn();
   // The video without the cut lands with the engine's answer: its list has the cut as a rejected row.
+  let rejectedList: ReturnType<typeof withCut> | undefined;
   const rejectEdits = vi.fn(async () => {
     listed.mockRestore();
-    withCut({ rejected: true, beforeCut: undefined, at: undefined, kind: "restore" as const, range: { start: 2, end: 2.4 } });
+    rejectedList = withCut({ rejected: true, beforeCut: undefined, at: undefined, kind: "restore" as const, range: { start: 2, end: 2.4 } });
     landVersion("ver_back");
     return "ver_back";
   });
-  const historyEdit = vi.fn().mockResolvedValue(undefined);
+  // Taken back, the video with the cut lands again, a moment after the press.
+  let undone!: () => void;
+  const historyEdit = vi.fn(() => new Promise<void>(resolve => {
+    undone = () => { rejectedList?.mockRestore(); withCut(); landVersion("ver_undone"); resolve(); };
+  }));
   useProjectStore.setState({ createTask, rejectEdits: rejectEdits as never, historyEdit });
   await show();
   await click(rowNamedIn(turnFor("chg_approved_2"), "captions"));
@@ -2580,6 +2585,16 @@ it("puts a rejected cut back on the engine at once, moves straight to the next e
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
   await act(async () => {});
   expect(historyEdit.mock.calls).toEqual([["ver_back", "revert"]]);
+  // The press shows on the picture at once, before the engine has answered.
+  const notice = () => container.querySelector<HTMLElement>(".undo-notice");
+  expect([notice()?.dataset.phase, notice()?.textContent]).toEqual(["undoing", "Undoing reject…· Cut at 0:02"]);
+  await act(async () => { undone(); });
+  await act(async () => {});
+  await act(async () => {});
+  // The cut is back on its card, lit for a moment, and the picture says the undo is done. Nothing in the timeline's row.
+  expect([openTitle(), rejectedCard(), editPanel()?.classList.contains("is-restored")]).toEqual(["captions", null, true]);
+  expect([notice()?.dataset.phase, notice()?.textContent]).toEqual(["done", "Undid reject· Cut at 0:02"]);
+  expect(container.querySelector(".timeline-foot .timeline-undo")).toBeNull();
 });
 
 it("advances straight to the next safe edit even when the new timeline lands first, and closes the card on the last edit", async () => {
@@ -15936,7 +15951,7 @@ it("reopens a cut's card with Keep and Revise when ⌘Z immediately takes back R
   };
   await verify(false);
   await act(async () => root.render(null));
-  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined });
+  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
   const fresh = buildDb();
   const project = fresh.projects.find(p => p.id === PRJ)!;
   data = {

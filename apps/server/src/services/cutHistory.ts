@@ -85,7 +85,8 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
         changeId: id, target, from: head, version: saved.version, branch,
         durationBefore: timelineDuration(timeline), durationAfter: timelineDuration(saved), rangesCount: change.ranges.length,
       } });
-    return { project: updated, change };
+    // The new timeline comes back with the answer, so the window shows it without reading it again.
+    return { project: updated, change, timeline: saved };
   }, "immediate")();
 }
 
@@ -202,7 +203,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
         from: head, version: saved.version, branch,
         durationBefore: timelineDuration(timeline), durationAfter: timelineDuration(saved),
       } });
-    return { project: updated, change };
+    return { project: updated, change, timeline: saved };
   }, "immediate")();
 }
 

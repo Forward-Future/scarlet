@@ -271,6 +271,22 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 /* On a small monitor the player's controls fill its foot, so the note goes to the middle of its top. */
 @container (max-width: 640px) { .watch-monitor .caught-up-notice { top: 10px; bottom: auto; } }
 @media (prefers-reduced-motion: reduce) { .caught-up-frame { transition: none; } .caught-up-notice { animation: none; } }
+/* ⌘Z on the picture, at the middle of its top: "Undoing reject…" with a turning ring from the press, then "Undid
+   reject · Cut 0:25", which fades a moment later. A dark frosted pill, as the player's own notes are. */
+.undo-notice { position: absolute; top: 12px; left: 50%; translate: -50% 0; z-index: 17; display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100% - 24px); padding: 6px 13px 6px 10px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+  background: rgb(20 20 19 / 88%); border: 1px solid rgb(255 255 255 / 14%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 45%); color: #f4f0e8; font: 500 12.5px/1.25 var(--font-sans); transition: opacity .22s ease; }
+.undo-notice[data-leaving] { opacity: 0; }
+.undo-notice svg { flex: none; }
+.undo-notice-ring { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid rgb(244 240 232 / 24%); border-top-color: #f4f0e8; }
+.undo-notice-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #b3aea6; font-weight: 400; }
+.cut-preview[data-expanded="true"] .undo-notice { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .undo-notice { animation: monitor-load-rise .18s cubic-bezier(.22, .61, .36, 1); }
+  .undo-notice-ring { animation: monitor-load-spin .85s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .undo-notice { transition: none; } .undo-notice-ring { border-color: rgb(244 240 232 / 55%); } }
 .watch-viewport { container-type: size; flex: 1; min-height: 135px; display: grid; place-items: center; grid-template: 100% / 100%; }
 .watch-monitor { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); }
 /* The landscape picture fits inside the full monitor, including its dark surround and controls. */

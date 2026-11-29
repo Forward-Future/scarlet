@@ -12,7 +12,7 @@ import { editRowWord } from "../../lib/editKind";
 import { changeForEdit } from "../../lib/editRowTooltip";
 import { editKey, keepEdits, unkeepEdits } from "../../lib/keptEdits";
 import { isWorkingTask } from "../../lib/taskRun";
-import { recordUndo } from "../../lib/undo";
+import { beginPendingUndo, recordUndo } from "../../lib/undo";
 import { useProjectStore } from "../../stores/project";
 import { Dropdown, MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
@@ -59,6 +59,8 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     if (busy) return;
     setBusy(true);
     setError("");
+    // ⌘Z pressed before the rejection is in waits for it and takes this one back, not the step before it.
+    const settled = beginPendingUndo(projectId, { word: "Reject" });
     try {
       if (edits?.length && editsOn && editsOn === head) {
         onEngine?.(true);
@@ -81,6 +83,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      settled();
       setBusy(false);
     }
   }

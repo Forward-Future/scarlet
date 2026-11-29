@@ -328,12 +328,12 @@ export class ScarletClient extends ClientTransport {
     return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
   }
   historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string) {
-    return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/versions/${version}/${action}`, { expectedHead, branch });
+    return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/versions/${version}/${action}`, { expectedHead, branch });
   }
   /** Put back what applied edits the editor rejected changed, with no model. Refused (409) where the engine can't. */
   rejectEdits(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
     edits: { changeId: string; spot: number; label: string; range: TimeRange; revised?: boolean; marker?: boolean; at?: number; before?: { version: string; removed: TimeRange } }[] }) {
-    return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/rejected-edits`, body);
+    return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/rejected-edits`, body);
   }
   /** Adjust an applied cut's edges directly with no model. Refused (409) where another edit spans the join. */
   adjustCut(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
