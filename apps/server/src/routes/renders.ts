@@ -157,7 +157,7 @@ export function renderRoutes(ctx: Ctx) {
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
       const targetHeight = Math.min(height, ctx.settings().render.previewHeight, Math.ceil(size * height / Math.max(width, height)));
-      const preview = ctx.renders.coveringPreview(project, version, range, targetHeight);
+      const preview = await ctx.renders.withSources(project.id, version, () => ctx.renders.coveringPreview(project, version, range, targetHeight));
       const file = preview?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), preview.path);
       if (preview && file) {
         try {
@@ -225,10 +225,13 @@ export function renderRoutes(ctx: Ctx) {
     const owner = randomUUID();
     await ctx.track((async () => {
       if (signal.aborted) return;
-      const current = ctx.repos.projects.header(project.id);
-      if (!current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return;
-      // Queue every range at once: the render queue runs them side by side instead of one after another.
-      const renders = [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true }, owner));
+      const renders = await ctx.renders.withSources(project.id, version, () => {
+        const current = ctx.repos.projects.header(project.id);
+        if (signal.aborted || !current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return [];
+        // Queue every range at once: the render queue runs them side by side instead of one after another.
+        return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true }, owner));
+      });
+      if (!renders.length) return;
       try { await Promise.all(renders.map(render => waitForPlayback(ctx, render, signal))); }
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
     })(), project.id);
@@ -252,7 +255,7 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: Math.floor(desired.start * fps + 1e-6) / fps,
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     const owner = randomUUID();
-    const render = requestCutPlaybackFile(ctx, project, version, range, owner);
+    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner));
     const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
     try {
       const file = await ctx.track(waitForPlayback(ctx, render, signal), project.id);
@@ -301,7 +304,7 @@ export function renderRoutes(ctx: Ctx) {
       throw badRequest("invalid_export", "Only an owned export can be kept across a restart.");
     if (wait && c.req.raw.signal.aborted) return new Response(null, { status: 499 });
     const owner = wait ? randomUUID() : body.owner;
-    const render = ctx.db.transaction(() => {
+    const render = await ctx.renders.withSources(project.id, version, () => ctx.db.transaction(() => {
       requireProjectEditAttempt(ctx, attempt, project.id);
       return ctx.renders.request({
         projectId: project.id,
@@ -311,7 +314,7 @@ export function renderRoutes(ctx: Ctx) {
         quality: body.quality,
         exportOptions: body.exportOptions,
       }, owner, body.export);
-    }, "immediate")();
+    }, "immediate")());
     if (wait) {
       try { return await playbackFile(c.req.raw, render); }
       finally { ctx.renders.release(render.id, owner!); }
@@ -378,7 +381,7 @@ export function renderRoutes(ctx: Ctx) {
     return serveFile(c.req.raw, join(ctx.paths.renders(render.projectId), render.path), { cacheControl: "private, max-age=31536000, immutable" });
   });
 
-  r.get("/projects/:id/renders", (c) => {
+  r.get("/projects/:id/renders", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const version = c.req.query("version");
     const target = c.req.query("currentDelivery") !== "true" && version && version !== "head" ? version : project.head;
@@ -388,20 +391,21 @@ export function renderRoutes(ctx: Ctx) {
       delivery: ctx.renders.keyFor(project, { ...full, quality: "delivery" }),
       preview: ctx.renders.keyFor(project, { ...full, quality: "preview" }),
     } : undefined;
-    const currentRows = (rows: Render[]) => {
-      if (!fullRenderKeys) return rows;
+    const currentRows = async (rows: Render[]) => {
+      const checked = (row: Render) => row.state === "done" && (row.key === fullRenderKeys?.preview || row.key === fullRenderKeys?.delivery);
+      if (!target || !rows.some(checked)) return rows;
       let inputs: Project | undefined;
-      return rows.filter(row => {
-        if (row.state !== "done" || (row.key !== fullRenderKeys.preview && row.key !== fullRenderKeys.delivery)) return true;
+      return ctx.renders.withSources(project.id, target, () => rows.filter(row => {
+        if (!checked(row)) return true;
         if (!row.path || !fileInDirectory(ctx.paths.renders(project.id), row.path)) return false;
         inputs ??= frameProject(project.id).project;
         return ctx.renders.isCurrent(row, inputs);
-      });
+      }));
     };
     if (c.req.query("currentDelivery") === "true") {
       const key = fullRenderKeys?.delivery ?? null;
       const renders = key ? ctx.repos.renders.select("project_id = ? AND key = ?", [project.id, key], "created_at DESC") : [];
-      return c.json({ currentDeliveryKey: key, renders: currentRows(renders) });
+      return c.json({ currentDeliveryKey: key, renders: await currentRows(renders) });
     }
     const where = ["project_id = ?"];
     const params: unknown[] = [project.id];
@@ -415,7 +419,7 @@ export function renderRoutes(ctx: Ctx) {
       params.push(version === "head" ? project.head : version);
     }
     const rows = ctx.repos.renders.select(where.join(" AND "), params, "created_at DESC");
-    return c.json({ fullRenderKeys, renders: version && kind === "full" ? currentRows(rows) : rows });
+    return c.json({ fullRenderKeys, renders: version && kind === "full" ? await currentRows(rows) : rows });
   });
 
   return r;

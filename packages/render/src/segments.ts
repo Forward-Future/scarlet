@@ -13,7 +13,8 @@ import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
-import { renderProgramAudio } from "./programAudio.js";
+import { masterSoundEffects } from "./masterSound.js";
+import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import {
   CAPTION_RENDER_REVISION,
@@ -272,11 +273,17 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
   const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
-  warnings.push(...await fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }));
+  // With sound effects on the whole mix, the section's sound is mixed as the whole video has it there (`renderSectionSound`).
+  const [written, sound] = await Promise.all([
+    fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }),
+    renderSectionSound(project, timeline, range, cacheDir, opts),
+  ]);
+  warnings.push(...written);
   // Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
   // appending the next fragment neither drops nor repeats audio at the join.
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
-  await runFfmpeg(["-y", "-i", seg.file, "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
+  await runFfmpeg(["-y", "-i", seg.file, ...(sound ? ["-i", sound, "-map", "0:v:0", "-map", "1:a:0"] : []),
+    "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
     "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
     "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", output],
     { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
@@ -401,7 +408,8 @@ export async function renderFullCached(
     }
   });
   let sound: string | undefined;
-  const mixProgramAudio = pictureOnly || segments.length > 1;
+  // So is a preview with sound effects on the whole mix: its loudness is the whole video's (`resolveLoudness`).
+  const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0;
   // FFmpeg normally runs its video and audio encoders together. Keep one independent
   // sound worker alongside picture, draining both before a cancellation returns.
   // Multi-segment previews also mix one continuous AAC program so per-section AAC

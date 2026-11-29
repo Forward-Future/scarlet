@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  captionRendererKind,
+  clipPlacement,
   DELIVERY_AUDIO_REVISION,
+  hasVisibleCaptions,
+  holdsFrame,
   lutFileStamps,
   mediaFilePath,
   MissingFilterError,
@@ -10,12 +15,15 @@ import {
   NO_DRAWTEXT,
   PROXY_CLOCK_REVISION,
   RENDER_REVISION,
+  resolveFontFile,
+  resolveWebFontFile,
   segmentKey,
   snapRange,
   usesRevisedProxyClock,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
+  CaptionStyle,
   clipEnd,
   intervalCandidates,
   planPlaybackSegments,
@@ -254,6 +262,77 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, proj
   return rememberLast(entry.windows, key, { timeline: { ...entry.timeline, tracks }, sourceIds }, 4);
 }
 
+/**
+ * Source files looked up off the event loop just before the keys that name renders by them (`statSourceFiles`). A file
+ * a key needs that isn't here is looked up on the spot.
+ */
+export type SourceStats = ReadonlyMap<string, Stats | undefined>;
+
+/** Undefined: missing or unreadable. */
+function statNow(file: string): Stats | undefined {
+  try { return statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
+}
+
+/** A linked file on a drive that's asleep, or on a share that has gone, takes seconds to answer: this doesn't hold the engine meanwhile. */
+export async function statSourceFiles(files: Iterable<string>): Promise<Map<string, Stats | undefined>> {
+  return new Map(await Promise.all([...new Set(files)].map(async file => [file, await stat(file).catch(() => undefined)] as const)));
+}
+
+// As the render package's caption font lookup (`captionFonts` in segmentKey.ts), which it doesn't export.
+const NEEDS_WIDE_FONT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+type CaptionFace = { fontFamily: string; fontWeight?: CaptionStyle["fontWeight"]; wide: boolean };
+const captionFacesSeen = new WeakMap<Timeline, Map<string, CaptionFace[]>>();
+
+/** The faces a timeline's visible captions ask for in `range`, worked out once per immutable timeline. */
+function captionFaces(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
+  const key = JSON.stringify([range, settings.fps, settings.sampleRate]);
+  let seen = captionFacesSeen.get(timeline);
+  const known = seen?.get(key);
+  if (known) return known;
+  const faces = new Map<string, CaptionFace>();
+  for (const track of timeline.tracks) {
+    if (track.kind !== "caption" || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "caption" || clip.enabled === false) continue;
+      const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
+      if (!p || !holdsFrame(p, settings.fps)) continue;
+      const merged: Record<string, unknown> = {};
+      for (const layer of [timeline.captionStyle, track.captionStyle, clip.style]) {
+        for (const [k, v] of Object.entries(layer ?? {})) if (v !== undefined) merged[k] = v;
+      }
+      const style = CaptionStyle.parse(merged);
+      const face = { fontFamily: style.fontFamily, fontWeight: style.fontWeight,
+        wide: NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text) };
+      faces.set(JSON.stringify(face), face);
+    }
+  }
+  const list = [...faces.values()];
+  if (!seen) captionFacesSeen.set(timeline, seen = new Map());
+  rememberLast(seen, key, list, 4);
+  return list;
+}
+
+/**
+ * Who draws the captions in `range` and the font files they're drawn in, found as the render finds them: a style
+ * guide's or a project's font can arrive after a render was cached. Undefined without visible captions, so the keys of
+ * every other video stay as they were.
+ */
+function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
+  const { fps, sampleRate } = project.settings;
+  if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
+  const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
+  const fonts = { fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] };
+  const stamps = new Map<string, unknown>();
+  for (const { fontFamily, fontWeight, wide } of captionFaces(timeline, range, project.settings)) {
+    const file = renderer === "chrome" ? resolveWebFontFile(fontFamily, fonts, fontWeight) : resolveFontFile(fontFamily, fonts, wide, fontWeight)?.file;
+    if (!file) continue;
+    const info = statNow(file);
+    const stamp = [file, info ? [info.size, info.mtimeMs, info.ctimeMs] : null];
+    stamps.set(stableStringify(stamp), stamp);
+  }
+  return { renderer, fonts: [...stamps.keys()].sort().map(key => stamps.get(key)) };
+}
+
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
@@ -262,10 +341,11 @@ export function computeRenderContentKey(
   output: Pick<Render, "height" | "hwaccel"> = renderOutputFormat(ctx, project, input),
   mode?: "local" | "export",
   legacyTransitions = false,
+  sources?: SourceStats,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions);
+      output, "export", legacyTransitions, sources);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + assemblyRevision(input);
   }
   const full = input.kind === "full" && input.range === null;
@@ -277,13 +357,17 @@ export function computeRenderContentKey(
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings.height, input),
     encoder: output?.hwaccel ?? settings.hwaccel };
   const { timeline, sourceIds } = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
+  const captions = captionInputs(ctx, project, timeline, range);
+  // The section content as that renderer draws it.
+  const drawn = captions ? { ...format, captionRenderer: captions.renderer } : format;
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
   const luts = entry.hasLut ? lutFileStamps(timeline, root, ctx.paths.lutRoots) : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
-    let file;
-    try { file = statSync(mediaFilePath(root, asset), { throwIfNoEntry: false }); } catch { /* Record unavailable inputs. */ }
+    // Unavailable inputs are recorded.
+    const path = mediaFilePath(root, asset);
+    const file = sources?.has(path) ? sources.get(path) : statNow(path);
     const stamp = asset.fingerprintStamp;
     if (!asset.hash || !file?.isFile() || (stamp && !sameStamp(file, stamp))) local = true;
     return [asset.id, asset.hash ?? null, asset.path, file?.size, file?.mtimeMs, file?.ctimeMs];
@@ -296,13 +380,14 @@ export function computeRenderContentKey(
   if (full) {
     // The source files and their mutable catalog rows need checking on every use. The
     // immutable version's track serialization and digest can be reused after that check.
-    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions])).digest("hex");
+    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, captions ?? null])).digest("hex");
     const previous = entry.fullKeys.get(signature);
     if (previous) return previous;
-    const content = segmentKey(local ? originals : project, timeline, range, format, undefined, legacyTransitions);
+    const content = segmentKey(local ? originals : project, timeline, range, drawn, undefined, legacyTransitions);
     const material: unknown[] = ["full-program-v1", project.id, input.quality, content, local ? stamps : files, timeline.tracks];
     material.push(pictureInputs);
     if (local) material.push(input.version, luts);
+    if (captions) material.push(captions);
     const prefix = local ? "local-v1-" : "full-v1-";
     const assembly = mode === "export" ? "" : assemblyRevision(input);
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();
@@ -310,6 +395,7 @@ export function computeRenderContentKey(
   }
   // Playback of a newly imported recording can overlap its background hash. The source
   // path and physical stamp identify its bytes both before and after that hash arrives.
-  const content = segmentKey(originals, timeline, range, format, undefined, legacyTransitions);
-  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs])) + assemblyRevision(input) + clockSuffix();
+  const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
+  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : [])])) +
+    assemblyRevision(input) + clockSuffix();
 }

@@ -3067,30 +3067,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
   }, [beta, openItemRootKey, openItemInWorking]);
   const openWorkingRendered = beta && !!openItemRootKey && openItemInWorking && (compact || openDisplaySection === "working");
-  const resumeAfterAutoClear = useRef(false);
-  const clearWorkingSelection = useRef<() => void>(noop);
-  clearWorkingSelection.current = () => {
-    const box = useUiStore.getState();
-    if (box.agentDraft.trim() || box.speaking) return;
-    setAutoClearWorking(undefined);
-    const wasPlaying = usePlayerStore.getState().playing;
-    if (reviewingEdit && editSentBack && !answeringEdit) {
-      resumeAfterAutoClear.current = wasPlaying;
-      threadTimeline.clear();
-      setFocus(undefined);
-    } else if (openCall && openCallBack && !answeringCut) {
-      resumeAfterAutoClear.current = wasPlaying;
-      setListening(undefined);
-    }
-  };
-  useEffect(() => {
-    if (!resumeAfterAutoClear.current || openItemRootKey) return;
-    resumeAfterAutoClear.current = false;
-    player.play();
-  }, [openItemRootKey]);
+  // Only the row's light goes after a moment: the edit stays open, with the message box on it, and its card comes back
+  // on the new version (AGENTS.md; the edit had stayed closed when its revision landed, so a safe edit's came back unseen).
+  const [quietWorkingKey, setQuietWorkingKey] = useState<string>();
+  const quietWorking = beta && !!openItemRootKey && openItemInWorking && quietWorkingKey === openItemRootKey;
   useEffect(() => {
     if (!beta || !autoClearWorking || autoClearWorking.key !== openItemRootKey || !openWorkingRendered || written || speaking) return;
-    const timer = window.setTimeout(() => clearWorkingSelection.current(), WORKING_HIGHLIGHT_MS);
+    const key = openItemRootKey;
+    const timer = window.setTimeout(() => setQuietWorkingKey(key), WORKING_HIGHLIGHT_MS);
     return () => window.clearTimeout(timer);
   }, [beta, autoClearWorking, openItemRootKey, openWorkingRendered, written, speaking]);
   // In the new layout on a narrow window, what stays put above the message box: the request Scarlet is on now, else the
@@ -3578,7 +3562,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         </ChatRail>
         {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}
           open={railOpen} onOpen={(section, open) => setRailOpen(was => ({ ...was, [section]: open }))}
-          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined}
+          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined} quietWorking={quietWorking}
           onDoneLow={keepLowRisk} onHover={lightMark} />}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>

@@ -6,6 +6,13 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Sound effects on the whole video, such as a compressor, a limiter or reverb, now sound the same in the player as in the exported video, with no jumps in level where playback sections meet.
+- Loudness set on the whole video is now worked out once for the whole video, so the player and the export play at the same level.
+- A long video with loudness set on the whole mix no longer exports with sound for only its first quarter.
+- Captions in a saved preview or export now update when a style guide's font arrives or changes, or when Scarlet changes how it draws captions.
+- A recording linked from an external drive or network share no longer freezes Scarlet while the drive wakes up, when a preview or export is prepared.
+- Cancelling a YouTube upload, or closing the project, just as the last part goes up now keeps the video's link if YouTube finished it.
+- An edit you revise from Done or Working now stays open while Scarlet works on it, so its card comes back on the new version. Its row in Working just stops standing out after a moment.
 - Pressing ⌘Z right after Add on a to-do now takes back that Add, not the Keep before it.
 - Rejecting a safe edit that Scarlet has to put back itself now goes on to the next safe edit, as Keep does, instead of jumping up to Needs review.
 - Keep all safe edits and its ⌘Z message now give the same count when one row holds several edits.

@@ -31,6 +31,8 @@ const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 200;
 const MAX_CHUNK_RETRIES = 3;
+// How long a stopped upload waits for YouTube to say whether its last chunk made the video.
+const FINAL_CHECK_MS = 5000;
 
 interface ActiveUpload {
   job: YouTubeUploadJob;
@@ -547,6 +549,8 @@ async function uploadVideoResumable(
   let offset = 0;
   // Replies in a row that took none of the chunk sent.
   let stalls = 0;
+  // The last chunk has gone out, whole or in part: YouTube may make the video however the upload is stopped now.
+  let finalSent = false;
 
   try {
     while (offset < opts.fileSize) {
@@ -561,6 +565,7 @@ async function uploadVideoResumable(
       let putRes: Response | undefined;
       for (let retry = 0; retry <= MAX_CHUNK_RETRIES; retry++) {
         opts.signal.throwIfAborted();
+        if (endByte === opts.fileSize - 1) finalSent = true;
         try {
           putRes = await fetchImpl(ctx)(sessionUri, {
             method: "PUT",
@@ -636,6 +641,13 @@ async function uploadVideoResumable(
       const mapped = mapYouTubeApiError(putRes.status, parsed);
       throw new HttpError(putRes.status >= 400 && putRes.status < 600 ? putRes.status : 502, mapped.code, mapped.message);
     }
+  } catch (err) {
+    // Stopped once the last chunk went out: the session says whether YouTube made the video, on a signal of its own.
+    if (opts.signal.aborted && finalSent) {
+      const found = await queryUploadOffset(ctx, sessionUri, opts.fileSize, AbortSignal.timeout(FINAL_CHECK_MS));
+      if (found && typeof found === "object") return made(found.videoId);
+    }
+    throw err;
   } finally {
     await fh.close();
   }

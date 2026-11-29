@@ -10,6 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
+import { sectionSoundKey } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -187,7 +188,12 @@ export function segmentKey(
 ): string {
   // As the graph draws it: transitions add layers around their joins and move the clips either side.
   const transitions = planTransitions(timeline, media, project.settings.fps);
-  return plannedSegmentKey(project, transitions.timeline, range, typeof quality === "string" ? { quality } : quality, media, transitions, legacyTransitions);
+  const format = typeof quality === "string" ? { quality } : quality;
+  const key = plannedSegmentKey(project, transitions.timeline, range, format, media, transitions, legacyTransitions);
+  // What the section plays: with effects on the whole mix, its sound also depends on the sound before it, and a
+  // loudness on the whole video's (`renderSectionSound`). The encoded section itself is keyed without it.
+  const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media);
+  return sound ? sha256(stableStringify([key, sound])) : key;
 }
 
 function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRange, o: SegmentKeyOptions,

@@ -70,13 +70,15 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow, onHover, compact = false, reserve = 0 }: {
+export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onHover, compact = false, reserve = 0 }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
   onOpen(section: "working" | "done" | "low", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
   selected?: string;
+  /** The open edit's row in Working has been lit a moment: it stops standing out, and the edit stays open. */
+  quietWorking?: boolean;
   /** Keep all confident edits at once. */
   onDoneLow?(): void;
   /** Light the timeline's marker while hovering a row. */
@@ -85,6 +87,9 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
   /** Extra horizontal room to keep free beyond the player's minimum (e.g. an open Transcript column). */
   reserve?: number;
 }) {
+  // A row pressed in Working stays lit: the editor chose it there.
+  const [pressedInWorking, setPressedInWorking] = useState<string>();
+  useEffect(() => { if (!quietWorking) setPressedInWorking(undefined); }, [quietWorking]);
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   store.setLowOpen(!!open.low);
   store.setDoneOpen(open.done);
@@ -374,7 +379,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
           data-working={workingState}
           data-paused={workingState === "pending" && paused ? "" : undefined}>
           <button type="button"
-            className={["simple-edit", row.on && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
+            className={["simple-edit", row.on && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={row.on || undefined}
             data-log-control={row.logControl}
             data-log-label={batchCount > 1 ? "Edit group" : row.logLabel}
@@ -384,7 +389,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, onDoneLow
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
             aria-label={ariaLabel}
-            onClick={letGo(() => freshRow(row.key)?.open?.())}
+            onClick={letGo(() => { if (row.section === "working") setPressedInWorking(row.key); freshRow(row.key)?.open?.(); })}
             onPointerEnter={() => onHover?.(row.mark, row.hover)}
             onPointerLeave={() => onHover?.()}>
             {lead}

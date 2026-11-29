@@ -330,6 +330,32 @@ it("finishes with the link when the editor cancels or the project closes as YouT
   expect(workspace.ctx.repos.activity.select("type = ?", ["youtube.published"]).map(a => (a.data as { videoId: string }).videoId).sort()).toEqual(["vid_123", "vid_456"]);
 });
 
+it("asks YouTube whether it made the video when a cancel cuts off the last chunk, and keeps the link if it did", async () => {
+  const size = renderBytes;
+  const last = `bytes ${2 * CHUNK}-${size - 1}/${size}`;
+  let id = "";
+  let stop = () => { cancelYouTubeUpload(workspace.ctx, id); };
+  // The last chunk's request is cut off on its way: YouTube may have taken every byte and made the video by then.
+  onChunk = call => rangeOf(call) !== last ? youtubeChunk(call) : new Promise<Response>((_resolve, reject) => {
+    call.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    stop();
+  });
+  onProbe = call => call.signal?.aborted ? Promise.reject(new DOMException("aborted", "AbortError")) : json(200, { id: "vid_789" });
+  id = publish().id;
+  let job = (await settle(), getYouTubeUpload(workspace.ctx, id)!);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_789", watchUrl: "https://www.youtube.com/watch?v=vid_789", progress: 1 });
+  expect(events.at(-1)).toMatchObject({ id, phase: "done", videoId: "vid_789" });
+  expect(probes().map(rangeOf)).toEqual([`bytes */${size}`]);
+
+  // YouTube hadn't finished it when the project closed: the upload stays stopped, with no link.
+  stop = () => workspace.ctx.stopMedia(project.id, true);
+  onProbe = () => new Response(null, { status: 308, headers: { Range: `bytes=0-${2 * CHUNK - 1}` } });
+  job = await publishAndSettle();
+  expect(job.phase).toBe("cancelled");
+  expect(job.videoId).toBeUndefined();
+  expect(probes()).toHaveLength(2);
+});
+
 it("refreshes the sign-in once when YouTube turns down the first upload request", async () => {
   let n = 0;
   onInit = () => (n++ === 0 ? json(401, { error: { message: "Invalid Credentials" } }) : new Response(null, { status: 200, headers: { Location: SESSION } }));

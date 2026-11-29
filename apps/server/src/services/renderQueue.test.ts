@@ -8,6 +8,7 @@ import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFi
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { computeRenderContentKey } from "./renderKeys.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
@@ -140,6 +141,46 @@ it.each(["playback", "segment"] as const)("loads only the overlapping sources fo
   const [inputs, part] = render.mock.calls[0]!;
   expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "overlay"]);
   if (kind === "playback") expect(part.tracks[0]!.clips.map(c => c.id)).toEqual([clips[0]!.id, clips[2]!.id]);
+});
+
+it("names a whole preview, an export and a playback window by who draws the captions and the font files they're in", () => {
+  const { ctx } = workspace;
+  const plain = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  const captioned = storeVersion(ctx, project.id, { ...plain, captionStyle: { fontFamily: "Brand Sans" }, tracks: [...plain.tracks, {
+    id: "captions", kind: "caption", name: "Captions", muted: false, hidden: false,
+    clips: [{ id: "cap_1", kind: "caption", timelineIn: 1, timelineOut: 3, text: "Hello", enabled: true }],
+  }] } as typeof plain, { parent: version }).version;
+  const keys = (v: string) => {
+    const saved = ctx.repos.projects.get(project.id)!;
+    const key = (input: Omit<Parameters<typeof computeRenderContentKey>[3], "projectId" | "version">) =>
+      computeRenderContentKey(ctx, new Map(), saved, { projectId: project.id, version: v, ...input });
+    return [key({ kind: "full", quality: "preview", range: null }), key({ kind: "export", quality: "delivery", range: null }),
+      key({ kind: "playback", quality: "preview", range: { start: 0, end: 4 } })];
+  };
+  // Chrome draws them, where it's found.
+  const chrome = join(directory, "chrome");
+  writeFileSync(chrome, "");
+  ctx.options.env!.SCARLET_CHROME = chrome;
+  const before = keys(captioned), plainBefore = keys(version);
+
+  // The style guide's font arrives after the previews were named, then changes.
+  mkdirSync(ctx.paths.styleGuidesLibrary, { recursive: true });
+  const font = join(ctx.paths.styleGuidesLibrary, "brand-sans.ttf");
+  writeFileSync(font, "font");
+  const withFont = keys(captioned);
+  for (const [i, key] of withFont.entries()) expect(key).not.toBe(before[i]);
+  writeFileSync(font, "font, redrawn");
+  const byChrome = keys(captioned);
+  for (const [i, key] of byChrome.entries()) expect(key).not.toBe(withFont[i]);
+
+  // FFmpeg's text draws them instead.
+  vi.stubEnv("SCARLET_CAPTION_RENDERER", "drawtext");
+  try {
+    for (const [i, key] of keys(captioned).entries()) expect(key).not.toBe(byChrome[i]);
+    // A video without captions keeps its names whoever would draw them and whatever fonts arrive.
+    expect(keys(version)).toEqual(plainBefore);
+  } finally { vi.unstubAllEnvs(); }
+  expect(keys(captioned)).toEqual(byChrome);
 });
 
 it("hands a playback section every clip it renders when its saved endpoints aren't on a frame", async () => {

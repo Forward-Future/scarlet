@@ -106,6 +106,8 @@ export interface GraphOptions extends FontOptions {
   audioOnly?: boolean;
   /** Exact sample count for a lossless delivery mix segment. */
   audioSamples?: number;
+  /** Filters on the finished sound, after the master effects and the exact length: a pre-roll dropped, a measurement. */
+  audioFilter?: string;
   pictureOnly?: boolean;
   /** Internal analysis filters applied to the completed picture, before the output map. */
   pictureFilter?: string;
@@ -226,7 +228,7 @@ async function writeFilterGraph(
   const label = (p: string) => `[${p}${labelN++}]`;
   const media = new Map(project.media.map((m) => [m.id, m]));
   const probes = opts.probes ?? new Map<string, ProbeResult>();
-  const effectCtx = { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, nextLabel: (p: string) => `${p}${labelN++}`, warn };
+  const effectCtx = { mediaRoot: opts.mediaRoot, lutRoots: opts.lutRoots, nextLabel: (p: string) => `${p}${labelN++}`, sampleRate: SR, warn };
   // Transitions add picture-only layers around their joins and move the clips either side.
   const transitions = opts.transitions
     ? { timeline, motions: opts.transitions.motions, layers: opts.transitions.layers }
@@ -977,7 +979,7 @@ async function writeFilterGraph(
   if (includeAudio) {
     const masterAudioFilters = effectFilters(timeline.audioEffects, "audio", effectCtx);
     const masterLate = audioEffectDelay(timeline.audioEffects);
-    lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples, masterAudioFilters, masterLate));
+    lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples, masterAudioFilters, masterLate, opts.audioFilter));
   }
 
   const graph = lines.join(";\n") + "\n";
@@ -1019,11 +1021,13 @@ function audioMixLine(
   samples: number | undefined,
   masterEffects: string[] = [],
   masterLate = 0,
+  after?: string,
 ): string {
   // Recompute monotonic sample timestamps with NB_CONSUMED_SAMPLES/SR/TB: adelay leading silence can emit AV_NOPTS_VALUE through amix.
-  const tail = samples !== undefined ? `apad,atrim=end_sample=${samples},asetpts=NB_CONSUMED_SAMPLES/SR/TB[aout]` : `apad=whole_dur=${fnum(duration)},atrim=duration=${fnum(duration)},asetpts=PTS-STARTPTS[aout]`;
+  const tail = (samples !== undefined ? `apad,atrim=end_sample=${samples},asetpts=NB_CONSUMED_SAMPLES/SR/TB` : `apad=whole_dur=${fnum(duration)},atrim=duration=${fnum(duration)},asetpts=PTS-STARTPTS`) +
+    (after ? `,${after}` : "") + "[aout]";
   if (labels.length === 0) {
-    return samples === undefined ? `anullsrc=r=${sampleRate}:cl=${layout}:d=${fnum(duration)}[aout]` : `anullsrc=r=${sampleRate}:cl=${layout},${tail}`;
+    return samples === undefined ? `anullsrc=r=${sampleRate}:cl=${layout}:d=${fnum(duration)}${after ? `,${after}` : ""}[aout]` : `anullsrc=r=${sampleRate}:cl=${layout},${tail}`;
   }
   const bus: string[] = [];
   if (masterEffects.length) {

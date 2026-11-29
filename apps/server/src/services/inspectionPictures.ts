@@ -81,12 +81,14 @@ export function inspectionPictures(ctx: Ctx) {
     const first = Math.round(range.start * fps), end = Math.round(range.end * fps);
     const height = Math.min(Math.max(mode === "activity" ? 540 : 180, ctx.settings().render.previewHeight), project.settings.height);
     const mediaRoot = ctx.paths.media(project.id);
-    const identity = ctx.renders.inspectionKey(project, timeline.version);
+    const inspectionKey = () => ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.inspectionKey(project, timeline.version));
+    const identity = await inspectionKey();
     if (!identity) throw new Error("No stable timeline pictures.");
     const key = JSON.stringify([identity, first, end, mode, count, focus]);
     const analysis = await sheets.get(key, demand => ctx.track((async () => {
       const signal = AbortSignal.any([projectSignal, demand]);
-      const cached = ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180));
+      const cached = await ctx.renders.withSources(project.id, timeline.version, () =>
+        ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180)));
       const file = cached?.path && fileInDirectory(ctx.paths.renders(project.id), cached.path);
       if (file) {
         try {
@@ -164,7 +166,7 @@ export function inspectionPictures(ctx: Ctx) {
       const sheet = await packSheet(frames, indices.map(i => i / fps), raw, signal);
       return { ...sheet, changedFrames: activity ? changes.size : undefined };
     })(), project.id), { signal: subscriber });
-    if (identity !== ctx.renders.inspectionKey(project, timeline.version)) throw new Error("Timeline inputs changed during inspection.");
+    if (identity !== await inspectionKey()) throw new Error("Timeline inputs changed during inspection.");
     return { label: "Composite", clock: "timeline", id: timeline.version, range, focus, ...analysis };
   };
 }

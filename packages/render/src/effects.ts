@@ -18,6 +18,8 @@ export interface EffectContext {
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
   nextLabel?: (prefix: string) => string;
+  /** The rate the sound is mixed at, where an effect has to return to it (a measured loudness's true-peak limit). */
+  sampleRate?: number;
   warn: (message: string) => void;
 }
 
@@ -92,6 +94,47 @@ function pick(params: Record<string, unknown>, keys: string[], fallback: number)
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const dbToLinear = (db: number) => Math.pow(10, db / 20);
+
+/** The limit a measured loudness ends on: its lookahead and release, in ms. */
+const PEAK_LIMIT = { attack: 5, release: 100 };
+
+/**
+ * Seconds of the sound before a moment that still shape what each sound effect plays then (`memory`): the reach of a
+ * compressor's, a gate's or a limiter's envelope (FFmpeg's settle to a millionth in three times their attack or
+ * release), an echo's longest delay, a cleaner's adapting; the speech model's runs for many seconds. And seconds of
+ * the sound after it that they look ahead to (`ahead`): a limiter's attack, a declicker's window, the speech model's
+ * frame. A section of playback mixed from that far before it to that far after it plays as the whole video does
+ * there (`renderSectionSound`).
+ */
+const AUDIO_REACH: Record<string, { memory: (p: Record<string, unknown>) => number; ahead?: (p: Record<string, unknown>) => number }> = {
+  compressor: { memory: p => 3 * Math.max(clamp(pick(p, ["attack"], 20), 0.01, 2000), clamp(pick(p, ["release"], 250), 0.01, 9000)) / 1000 },
+  expander: { memory: p => 3 * Math.max(clamp(pick(p, ["attack"], 5), 0.01, 9000), clamp(pick(p, ["release"], 150), 0.01, 9000)) / 1000 },
+  limiter: {
+    memory: p => (clamp(pick(p, ["attack"], 5), 0.1, 80) + 3 * clamp(pick(p, ["release"], 50), 1, 8000)) / 1000,
+    ahead: p => clamp(pick(p, ["attack"], 5), 0.1, 80) / 1000,
+  },
+  // Measured, its gain holds still and only its limit, oversampled, remembers. (FFmpeg's single pass, unmeasured,
+  // hears seconds back and nothing matches it.)
+  loudnorm: { memory: () => (PEAK_LIMIT.attack + 3 * PEAK_LIMIT.release) / 1000, ahead: () => (PEAK_LIMIT.attack + 2) / 1000 },
+  reverb: { memory: p => Math.min(1000, Math.round(clamp(pick(p, ["delay", "delayMs"], 60), 15, 500) * 1.8)) / 1000 },
+  deesser: { memory: () => 0.05 },
+  declick: { memory: p => 2 * clamp(pick(p, ["window", "w"], 55), 10, 100) / 1000, ahead: p => clamp(pick(p, ["window", "w"], 55), 10, 100) / 1000 },
+  denoise: { memory: () => 1 },
+  voiceCleanup: { memory: () => Infinity, ahead: () => 480 / 48000 },
+  eq: { memory: () => 0.05 },
+};
+
+/** Seconds of earlier sound, and of later sound, a chain of enabled audio effects hears, together (`AUDIO_REACH`). */
+export function audioEffectReach(effects: readonly Effect[] | undefined): { memory: number; ahead: number } {
+  let memory = 0, ahead = 0;
+  for (const e of effects ?? []) {
+    const reach = e.enabled === false || registry.get(e.type)?.kind !== "audio" ? undefined : AUDIO_REACH[e.type];
+    if (!reach) continue;
+    memory += reach.memory(e.params ?? {});
+    ahead += reach.ahead?.(e.params ?? {}) ?? 0;
+  }
+  return { memory, ahead };
+}
 
 /**
  * Filters for a clip's effects of the given kind, in order. Effects registered
@@ -574,12 +617,29 @@ registerEffect("limiter", "audio", (p) => {
   ];
 });
 
-/** loudnorm { i (LUFS, default -16), tp (dBTP, default -1.5), lra (LU, default 11) } — single pass */
-registerEffect("loudnorm", "audio", (p) => {
+/**
+ * loudnorm { i (LUFS, default -16), tp (dBTP, default -1.5), lra (LU, default 11), measured (LUFS) }
+ * The whole video's loudness: `measured` is the integrated loudness of the sound that reaches it, measured over the
+ * whole video once (`resolveLoudness`), and it plays as one gain that brings that to `i`, then a true-peak limit at
+ * `tp` (the sound four times oversampled). One gain is the same in every section of playback and in the export,
+ * which FFmpeg's single-pass loudnorm, rising and falling with the last few seconds, never is. LRA is accepted and
+ * left alone: one gain doesn't change a loudness range. Without a measurement it is FFmpeg's single pass, as it was.
+ */
+registerEffect("loudnorm", "audio", (p, ctx) => {
   const i = clamp(pick(p, ["i", "I", "target"], -16), -70, -5);
   const tp = clamp(pick(p, ["tp", "TP", "truePeak"], -1.5), -9, 0);
   const lra = clamp(pick(p, ["lra", "LRA"], 11), 1, 50);
-  return `loudnorm=I=${fnum(i)}:TP=${fnum(tp)}:LRA=${fnum(lra)}`;
+  if (typeof p.measured !== "number" || !Number.isFinite(p.measured)) return `loudnorm=I=${fnum(i)}:TP=${fnum(tp)}:LRA=${fnum(lra)}`;
+  // Silence (BS.1770 gates out everything under -70 LUFS) is left at its level.
+  const gain = p.measured > -70 ? i - p.measured : 0;
+  const sr = ctx.sampleRate;
+  return [
+    ...(Math.abs(gain) >= 1e-4 ? [`volume=${fnum(gain, 3)}dB`] : []),
+    ...(sr ? [`aresample=${sr * 4}`] : []),
+    `alimiter=limit=${fnum(dbToLinear(tp))}:attack=${PEAK_LIMIT.attack}:release=${PEAK_LIMIT.release}:level=false:latency=true`,
+    "asetpts=STARTPTS+N/SR/TB",
+    ...(sr ? [`aresample=${sr}`] : []),
+  ];
 });
 
 /** deesser { intensity | amount (0..1, default 0.5), max (0..1, default 0.5), frequency (0..1, default 0.5) } */

@@ -63,7 +63,9 @@ export function youtubeRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/youtube/publish", async (c) => {
     const body = await jsonBody(c, YouTubePublishRequest);
-    const upload = startYouTubePublish(ctx, c.var.user, c.req.param("id"), body);
+    const projectId = c.req.param("id");
+    // The export it asks for is named by its source files, looked up first without holding the engine.
+    const upload = await ctx.renders.withSources(projectId, body.version ?? "head", () => startYouTubePublish(ctx, c.var.user, projectId, body));
     return c.json({ upload }, 201);
   });
 

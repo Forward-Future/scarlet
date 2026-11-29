@@ -12,6 +12,7 @@ export * from "./frame.js";
 export * from "./proxy.js";
 export * from "./fonts.js";
 export * from "./effects.js";
+export { masterSoundEffects, sectionSoundKey } from "./masterSound.js";
 export * from "./graph.js";
 export * from "./render.js";
 export * from "./segments.js";

@@ -2018,13 +2018,15 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       await act(async () => { vi.advanceTimersByTime(WORKING_HIGHLIGHT_MS + 500); });
       expect(workingBtn("Kept captions")?.classList.contains("is-on")).toBe(true);
 
-      // Clearing the draft lets the countdown finish and auto-clear the highlight (without starting playback when paused).
+      // Clearing the draft lets the countdown finish: the row stops standing out (without starting playback when paused),
+      // and the edit stays open, with the message box still on it, so its card comes back on the new version.
       playMock.mockClear();
       await act(async () => { useUiStore.getState().setAgentDraft(""); });
       await act(async () => { vi.advanceTimersByTime(WORKING_HIGHLIGHT_MS); });
       await act(async () => {});
       expect(workingBtn("Kept captions")?.classList.contains("is-on")).toBe(false);
-      expect(workingBtn("Kept captions")?.getAttribute("aria-current")).toBeNull();
+      expect(workingBtn("Kept captions")?.getAttribute("aria-current")).toBe("true");
+      expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Kept captions");
       expect(playMock).not.toHaveBeenCalled();
 
       // Explicitly clicking the row in Working keeps it highlighted indefinitely.
