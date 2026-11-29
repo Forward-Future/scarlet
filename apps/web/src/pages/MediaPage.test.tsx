@@ -732,7 +732,7 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
   });
 });
 
-it("offers Skip for now in an empty Media drawer so the editor can continue in a blank project", async () => {
+it("offers only Choose files in an empty Media drawer, with no Skip for now", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -740,18 +740,16 @@ it("offers Skip for now in an empty Media drawer so the editor can continue in a
   useProjectStore.setState({ current: { id: PRJ, project: { ...project, media: [] }, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-  const onClose = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} onClose={onClose} />
+      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
     </MemoryRouter>));
-    const skip = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Skip for now");
-    expect(skip).toBeTruthy();
-    await act(() => skip!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+    const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
+    expect(labels).toContain("Choose files");
+    expect(labels).not.toContain("Skip for now");
   } finally {
     await act(() => root.unmount());
     container.remove();
