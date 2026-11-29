@@ -2004,6 +2004,8 @@ describe("media_frame", () => {
     const q = mock.requests.find((x) => x.path === "/projects/prj_test/media/m1/frame")!;
     expect(q.query.get("t")).toBe("1.5");
     expect(q.query.get("w")).toBe("320");
+    // A whole frame comes from the recording's preview copy when the engine has one that size.
+    expect(q.query.get("preview")).toBe("1");
     expect(q.headers.authorization).toBe("Bearer tok");
   });
 });
