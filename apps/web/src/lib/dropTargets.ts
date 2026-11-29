@@ -8,6 +8,26 @@ interface DropTarget {
 
 export const dropTargets = new WeakMap<Element, DropTarget>();
 
+let fileDragActive = false;
+const fileDragListeners = new Set<() => void>();
+
+/** Whether external files are currently being dragged over the window. */
+export function isFileDragActive() {
+  return fileDragActive;
+}
+
+/** Update the window-wide file drag state so all drop zones can show quiet hints while dragging. */
+export function setFileDragActive(active: boolean) {
+  if (fileDragActive === active) return;
+  fileDragActive = active;
+  for (const listener of fileDragListeners) listener();
+}
+
+export function subscribeFileDrag(listener: () => void) {
+  fileDragListeners.add(listener);
+  return () => { fileDragListeners.delete(listener); };
+}
+
 /** A modal and its backdrop shield any drop zone outside the modal. */
 export function fileDropZone(hit: EventTarget | null) {
   if (!(hit instanceof Element)) return null;
@@ -22,6 +42,7 @@ export function listenForFileDrops(platform: DesktopPlatform) {
   let previous: DropTarget | undefined;
   const unlisten = desktop.onDropFiles(event => {
     if (!active) return;
+    setFileDragActive(event.type !== "drop" && event.type !== "leave");
     const point = event.type === "leave" ? undefined : event.position;
     // WebView2 reports screen pixels. WebKit passes through AppKit points or GTK widget coordinates.
     const scale = platform === "windows" ? window.devicePixelRatio : 1;
@@ -43,6 +64,7 @@ export function listenForFileDrops(platform: DesktopPlatform) {
   return () => {
     active = false;
     previous?.highlight(false);
+    setFileDragActive(false);
     void unlisten.then(off => off?.()).catch(() => undefined);
   };
 }

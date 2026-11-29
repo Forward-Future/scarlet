@@ -46,6 +46,7 @@ export function graphicRoutes(ctx: Ctx) {
     if (c.req.header("content-type")?.startsWith("application/json")) {
       const { path } = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }));
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
+      if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
       const attachment = await saveAttachment(ctx, project.id, basename(path), createReadStream(path), mimeFor(path), c.req.raw.signal);

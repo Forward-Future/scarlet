@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type RefObject } from "react";
 import { appLog } from "./appLog";
 import { IS_DESKTOP } from "./client";
-import { dropTargets, fileDropZone } from "./dropTargets";
+import { dropTargets, fileDropZone, isFileDragActive, setFileDragActive, subscribeFileDrag } from "./dropTargets";
 import { isComposing, isInEditableElement } from "./hotkeys";
 import { useUiStore } from "../stores/ui";
 
@@ -127,37 +127,53 @@ export function useEscapeToLeave(onLeave: () => void, overlaySelector = 'dialog[
   }, [overlaySelector]);
 }
 
+/** True while external files are being dragged anywhere over the window. */
+export function useFileDragActive() {
+  return useSyncExternalStore(subscribeFileDrag, isFileDragActive, isFileDragActive);
+}
+
 /** Registers a native desktop file-drop target and provides matching browser drag/drop handlers. */
 export function useFileDropTarget(
   onPaths: (paths: string[]) => void,
   onFiles: (files: FileList) => void,
-  opts: { ignoreChildLeave?: boolean } = {},
+  opts: { ignoreChildLeave?: boolean; enabled?: boolean } = {},
 ) {
+  const enabled = opts.enabled ?? true;
   const [over, setOver] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const pathsRef = useRef(onPaths);
   pathsRef.current = onPaths;
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !enabled) {
+      setOver(false);
+      return;
+    }
     dropTargets.set(el, { highlight: setOver, drop: paths => pathsRef.current(paths) });
     return () => { dropTargets.delete(el); };
-  }, []);
+  }, [enabled]);
   const dropProps = {
     ref,
-    "data-file-drop": "",
+    ...(enabled ? { "data-file-drop": "" } : {}),
     onDragOver: (e: DragEvent<HTMLDivElement>) => {
-      if (!IS_DESKTOP && e.dataTransfer.types.includes("Files") && fileDropZone(e.target) === e.currentTarget) {
+      if (enabled && !IS_DESKTOP && e.dataTransfer.types.includes("Files") && fileDropZone(e.target) === e.currentTarget) {
         e.preventDefault();
         e.stopPropagation();
+        setFileDragActive(true);
         setOver(true);
       }
     },
     onDragLeave: (e: DragEvent<HTMLDivElement>) => {
-      if (!opts.ignoreChildLeave || !e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      if (!enabled) return;
+      if (!opts.ignoreChildLeave || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setOver(false);
+        if (!IS_DESKTOP && !e.relatedTarget) setFileDragActive(false);
+      }
     },
     onDrop: (e: DragEvent<HTMLDivElement>) => {
+      if (!enabled) return;
       setOver(false);
+      if (!IS_DESKTOP) setFileDragActive(false);
       if (!IS_DESKTOP && e.dataTransfer.files.length && fileDropZone(e.target) === e.currentTarget) {
         e.preventDefault();
         e.stopPropagation();
@@ -167,7 +183,7 @@ export function useFileDropTarget(
       }
     },
   };
-  return { over, dropProps };
+  return { over: enabled && over, dropProps };
 }
 
 const CHAT_SCROLL_CONTAINERS = ".simple-pass-list:not(.is-moment), .simple-edits, .simple-pin, .simple-chat";

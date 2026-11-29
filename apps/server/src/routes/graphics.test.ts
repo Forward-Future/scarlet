@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome } from "@scarlet/render";
 import { createProject, type Project } from "@scarlet/timeline";
 import type { GraphicRenderResponse, Task, TaskAttachment, TaskPrompt } from "@scarlet/shared";
@@ -21,6 +21,7 @@ beforeEach(() => {
   project = workspace.ctx.repos.projects.insert(createProject("Graphics", { width: 320, height: 180, fps: 10, aspect: "custom" }));
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -73,6 +74,34 @@ describe("attachments", () => {
     expect(attachment).toMatchObject({ name: "Style Guide.txt", size: 23 });
     expect(readFileSync(join(workspace.ctx.paths.attachments(project.id), attachment.id, "Style Guide.txt"), "utf8")).toBe("Teal is the one accent.");
     expect((await api("POST", `/projects/${project.id}/attachments`, { path: "relative.txt" })).status).toBe(404);
+    const folderRes = await api("POST", `/projects/${project.id}/attachments`, { path: dir });
+    expect(folderRes.status).toBe(400);
+    expect(await folderRes.text()).toContain("Drop individual files rather than a folder.");
+  });
+
+  it("recognizes audio and video attachments, probes them on read, and imports an attachment into project media", async () => {
+    const sfx = await attach("whoosh.mp3", "fake-mp3", "audio/mpeg");
+    const clip = await attach("broll.mp4", "fake-mp4", "video/mp4");
+    expect(sfx.mime).toBe("audio/mpeg");
+    expect(clip.mime).toBe("video/mp4");
+
+    vi.spyOn(workspace.ctx.render, "probeMedia").mockImplementation(async file => file.endsWith(".mp3")
+      ? { kind: "audio", duration: 2.5, hasAudio: true }
+      : { kind: "video", duration: 8, width: 1920, height: 1080, fps: 30, hasAudio: true });
+    vi.spyOn(workspace.ctx.render, "extractFrame").mockResolvedValue(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const readAudio = await (await api("POST", `/projects/${project.id}/documents/read`, { attachmentId: sfx.id })).json();
+    expect(readAudio).toMatchObject({ name: "whoosh.mp3", mime: "audio/mpeg", media: { kind: "audio", duration: 2.5, hasAudio: true } });
+    expect(readAudio.image).toBeUndefined();
+
+    const readVideo = await (await api("POST", `/projects/${project.id}/documents/read`, { attachmentId: clip.id })).json();
+    expect(readVideo).toMatchObject({ name: "broll.mp4", mime: "video/mp4", media: { kind: "video", duration: 8, width: 1920, height: 1080, fps: 30, hasAudio: true }, image: { mime: "image/jpeg" } });
+
+    const imported = await api("POST", `/projects/${project.id}/media/import`, { attachmentId: sfx.id });
+    expect(imported.status).toBe(201);
+    const { media } = await imported.json() as { media: { id: string; name: string; kind: string } };
+    expect(media).toMatchObject({ name: "whoosh.mp3", kind: "audio" });
+    expect((await api("POST", `/projects/${project.id}/media/import`, { attachmentId: "att_missing" })).status).toBe(404);
   });
   it("keeps a file in the project's folder, gives a request its path and refuses one from another project", async () => {
     const guide = await attach("Brand Guide.md", "# Our style\nUse red.", "text/markdown");

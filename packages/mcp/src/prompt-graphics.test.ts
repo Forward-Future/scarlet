@@ -99,3 +99,19 @@ it("instructs style_guide_edit runs to design captions, lower thirds, callout bo
   expect(prompt).toContain("Current caption style:");
   expect(prompt).toContain(`"fontWeight": "semibold"`);
 });
+
+it("classifies audio and video attachments and instructs agents how to import them with asset_add", () => {
+  const prompt = buildSystemPrompt({
+    project: { project, timeline: null },
+    task,
+    skills: [],
+    capabilities: { files: true, images: true, audio: false, shell: true, web: false },
+    attachments: [
+      { id: "att_s", name: "whoosh.mp3", size: 42_000, mime: "audio/mpeg", path: "/lib/projects/p/attachments/att_s/whoosh.mp3" },
+      { id: "att_v", name: "clip.mov", size: 2_500_000, path: "/lib/projects/p/attachments/att_v/clip.mov" },
+    ],
+  });
+  expect(prompt).toContain(`- File the editor attached: "whoosh.mp3" (audio file, 41 KB), attachment att_s, at /lib/projects/p/attachments/att_s/whoosh.mp3`);
+  expect(prompt).toContain(`- File the editor attached: "clip.mov" (video file, 2.4 MB), attachment att_v, at /lib/projects/p/attachments/att_v/clip.mov`);
+  expect(prompt).toContain("import it into project media with `asset_add` using its `attachmentId`");
+});

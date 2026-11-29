@@ -285,7 +285,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "attachment_read",
-    `Read a file the editor attached to a request in this project (attachmentId), a file attached to a library style guide (styleGuideId + assetId), or with styleGuide the project's style guide. Text comes back as text; ${deps.caps.images ? "a picture comes back as the picture, and a PDF as pictures of its pages (pages, up to 8 a call; default the first 6) with pageCount when the file says it" : "a picture or a PDF comes back as its name, size and path only"}. A font file comes back as its path, for an @font-face rule.`,
+    `Read a file the editor attached to a request in this project (attachmentId), a file attached to a library style guide (styleGuideId + assetId), or with styleGuide the project's style guide. Text comes back as text; ${deps.caps.images ? "a picture comes back as the picture, a PDF as pictures of its pages (pages, up to 8 a call; default the first 6) with pageCount when the file says it, and a video clip comes back with probed details and a preview frame" : "a picture or a PDF comes back as its name, size and path only"}. A sound file comes back with its probed duration and path, and a font file comes back as its path for an @font-face rule. To place an attached image, sound, or video clip onto the timeline, import it into project media with asset_add(attachmentId).`,
     {
       attachmentId: z.string().optional(),
       styleGuide: z.boolean().optional(),
