@@ -6,7 +6,7 @@ import { api } from "../../lib/client";
 import { useArrival, wavePhase } from "./laneLoading";
 
 /** `levels`: the clip's volume keyframes, in seconds from `start`, on top of `gain`, as the render plays them. */
-type Span = { id: string; track: AudioTrackSelection; start: number; end: number; sourceIn: number; speed: number; gain: number; fadeIn: number; fadeOut: number;
+export type Span = { id: string; track: AudioTrackSelection; start: number; end: number; sourceIn: number; speed: number; gain: number; fadeIn: number; fadeOut: number;
   levels?: readonly VolumeKeyframe[]; ingesting?: boolean };
 /**
  * scaleWith: another version on the same clock, such as the other side of a Before/After comparison.
@@ -16,7 +16,7 @@ export type WaveformMedia = { source?: MediaAsset; timeline?: Timeline | null; m
   /** Draw this version's sound instead of the timeline's own, on the same clock. Before uses it for an edit that moves nothing. */
   audioFrom?: Timeline | null };
 
-function audioSpans({ source, timeline, media, original }: WaveformMedia, start: number, end: number): Span[] {
+export function audioSpans({ source, timeline, media, original }: WaveformMedia, start: number, end: number): Span[] {
   const hasSound = (m: MediaAsset) => m.hasAudio !== false && (m.kind === "video" || m.kind === "audio") && m.status !== "failed";
   if (source) return hasSound(source) && start < (source.duration ?? end)
     ? [{ id: source.id, track: source.audioTrack ?? 0, start: 0, end: source.duration ?? end, sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0, ingesting: source.status === "ingesting" }] : [];
@@ -59,8 +59,8 @@ function audioSpans({ source, timeline, media, original }: WaveformMedia, start:
 
 /** How many source windows are kept, the latest used last. */
 const KEPT_PEAKS = 32;
-// Completed and in-flight source windows are shared by the cut and comparison views.
-const peakCache = new Map<string, { id: string; track: AudioTrackSelection; from: number; to: number; points: number; read: Promise<WaveformResponse> }>();
+// Completed and in-flight source windows are shared by the cut, comparison, and zoomed-scrub views.
+const peakCache = new Map<string, { id: string; track: AudioTrackSelection; from: number; to: number; points: number; read: Promise<WaveformResponse>; value?: WaveformResponse }>();
 /** How much coarser than asked a window read already may be and still answer: a few bars more per bucket than drawn. */
 const COARSE_ENOUGH = 0.75;
 const peakPoints = (from: number, to: number) => Math.min(8192, Math.max(128, Math.ceil((to - from) * 100)));
@@ -93,11 +93,17 @@ export function sourcePeaks(id: string, from: number, to: number, track: AudioTr
     within = !!entry;
   }
   if (!entry) {
-    const read = api.waveform(id, from, to, points).catch(error => {
-      if (peakCache.get(key)?.read === read) peakCache.delete(key);
-      throw error;
-    });
-    entry = { id, track, from, to, points, read };
+    const record: { id: string; track: AudioTrackSelection; from: number; to: number; points: number; read: Promise<WaveformResponse>; value?: WaveformResponse } = {
+      id, track, from, to, points,
+      read: api.waveform(id, from, to, points).then(wave => {
+        record.value = wave;
+        return wave;
+      }).catch(error => {
+        if (peakCache.get(key)?.read === record.read) peakCache.delete(key);
+        throw error;
+      }),
+    };
+    entry = record;
   }
   // The one used last is the last to go.
   const held = JSON.stringify([entry.id, entry.from, entry.to]);
@@ -107,8 +113,32 @@ export function sourcePeaks(id: string, from: number, to: number, track: AudioTr
   return within ? entry.read.then(wave => peaksWithin(wave, from, to)) : entry.read;
 }
 
+/** Best already-resolved cached peaks covering each recording's source window, for instant first-frame drawing before high-res arrives. */
+export function cachedPeaks(spans: Span[], start: number, end: number) {
+  const windows = new Map<string, { from: number; to: number; track: AudioTrackSelection }>();
+  for (const span of spans) {
+    if (span.ingesting) continue;
+    const from = span.sourceIn + (Math.max(start, span.start) - span.start) * span.speed;
+    const to = span.sourceIn + (Math.min(end, span.end) - span.start) * span.speed;
+    if (to <= from) continue;
+    const existing = windows.get(span.id);
+    windows.set(span.id, { from: Math.min(existing?.from ?? from, from), to: Math.max(existing?.to ?? to, to), track: span.track });
+  }
+  const results = new Map<string, WaveformResponse>();
+  for (const [id, { from, to, track }] of windows) {
+    let best: { value: WaveformResponse; density: number } | undefined;
+    for (const entry of peakCache.values()) {
+      if (entry.id !== id || entry.track !== track || !entry.value || entry.from > from || entry.to < to) continue;
+      const density = entry.points / Math.max(1e-6, entry.to - entry.from);
+      if (!best || density > best.density) best = { value: entry.value, density };
+    }
+    if (best) results.set(id, peaksWithin(best.value, from, to));
+  }
+  return results;
+}
+
 /** Read each recording once per visible window, even when a dialogue edit has hundreds of cuts. */
-async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean) {
+export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean) {
   const windows = new Map<string, { from: number; to: number; track: AudioTrackSelection }>();
   for (const span of spans) {
     if (span.ingesting) continue;
@@ -199,17 +229,17 @@ export function waveformScale(peaks: ArrayLike<number>, reference?: ArrayLike<nu
   return 46 / loudest;
 }
 
-function barsPath(samples: Float32Array, scale: number) {
+export function barsPath(samples: Float32Array, scale: number) {
   return Array.from(samples, (sample, i) => {
     const height = sample * scale;
     return height > 0 ? `M${i + .5},${(50 - height).toFixed(2)}v${(2 * height).toFixed(2)}` : "";
   }).join("");
 }
 
-const NO_SPANS: Span[] = [];
+export const NO_SPANS: Span[] = [];
 
 /** Keep the same span list while its contents and window match, so unrelated media updates don't drop and redraw the bars. */
-function useStableSpans(next: Span[], start: number, duration: number) {
+export function useStableSpans(next: Span[], start: number, duration: number) {
   const held = useRef<{ key: string; spans: Span[] }>(undefined);
   const key = useMemo(() => JSON.stringify([start, duration, next]), [next, start, duration]);
   const spans = held.current?.key === key ? held.current.spans : next;

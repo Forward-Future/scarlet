@@ -642,7 +642,7 @@ it("lists a thread's edits once, by time, and opens one with its decisions under
   // Needs review, Working and Done sit above the Priority list. Needs review shows flagged edits pinned on top and
   // safe edits right below under a hairline divider, with Keep N safe edits and no filter bar.
   expect(reviewModes(turn)).toEqual(tabs());
-  expect(dock.querySelector(".simple-review-tab-total")?.textContent).toBe("3");
+  expect(dock.querySelector(".simple-review-tab-total")).toBeNull();
   expect(dock.querySelector(".simple-review-tab-count")?.textContent).toBe("1");
   expect(dock.querySelector(".simple-review-tab-tally")).toBeNull();
   expect(dock.querySelector(".simple-review-tabs .review-head-keep")).toBeNull();
@@ -1373,7 +1373,7 @@ it("steps ↓ from a flagged edit sent back for revision to the next one that wa
     context: { changeId: "chg_approved_2", editIndex: 0, threadId: threadWith("chg_approved_2").id, message: "Lower the bed" } }] }));
   await act(async () => {});
   expect(editPanel()).toBeNull();
-  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2·1", "Working1", "Done"]);
+  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review1", "Working1", "Done"]);
   // ↓ goes on to the other one that waits, over the confident edit below it.
   await press("ArrowDown");
   expect([openTitle(), cardCount()]).toEqual(["wrap", "1 of 1"]);
@@ -1779,8 +1779,8 @@ it("stops asking for a look at a flagged edit once its revision is queued", asyn
   await show();
   await act(async () => {});
   const turn = turnFor("chg_approved_2");
-  // Sent back, it is Working's: Needs review holds the 2 confident edits with no amber count.
-  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2", "Working1", "Done"]);
+  // Sent back, it is Working's: Needs review holds the 2 confident edits with no count on the tab.
+  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review", "Working1", "Done"]);
   await click(tabNamed(turn, "Working"));
   const wrap = editRowsIn(turn)[0]!;
   expect(amber(wrap)).toBe(false);
@@ -2700,7 +2700,7 @@ it("keeps a rejected edit's row under Done with a × and Rejected, counts it now
   const read = (row: HTMLButtonElement) => [rowTime(row) ?? "", row.querySelector(".simple-pass-words")!.textContent,
     row.querySelector(".simple-pass-value")?.textContent ?? "", row.disabled];
   // It is decided, so it is Done's: Needs review has the flagged edit pinned on top, then the confident edit below.
-  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2·1", "Working", "Done1"]);
+  expect([...dockFor(turn).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review1", "Working", "Done1"]);
   expect(editLists(turn)).toEqual([["Edits for you", ["wrap", "music bed"]]]);
   // Every row leads with its edit's time, and the one that waits keeps its amber dot on the timeline.
   expect(editRowsIn(turn).map(read)).toEqual([["0:11", "wrap", expect.any(String), false], ["0:00", "music bed", expect.any(String), false]]);
@@ -3433,7 +3433,7 @@ it("sums a dialogue pass up on one card, and makes its calls in the card on the 
   // The count goes down at once. The decided call stays where it was for a moment, with how it was decided, before
   // it leaves Needs review: it is Done's.
   expect(passCard().querySelector(".simple-pass-need")?.getAttribute("title")).toBe("5 unreviewed (1 needs you)");
-  expect([...passCard().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review5·1", "Working", "Done1"]);
+  expect([...passCard().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review1", "Working", "Done1"]);
   expect(passRows().map(r => [r.querySelector(".simple-pass-time")?.textContent, r.querySelector(".simple-pass-time")?.classList.contains("is-need"),
     r.querySelector(".simple-pass-tick")?.getAttribute("aria-label"), r.querySelector(".simple-pass-value")?.textContent]))
     .toEqual([["3:50", false, "Decided", "Kept"], ["9:58, needs you", true, undefined, "Cut"]]);
@@ -3681,7 +3681,7 @@ it("lists an applied pass under Needs review, Working and Done, with its cuts ma
   expect(openTitle()).toBe("music bed");
   expect(reviewModes(pass)).toEqual(tabs());
   expect(need().getAttribute("title")).toBe("2 safe edits");
-  expect([...pass.querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2", "Working", "Done1"]);
+  expect([...pass.querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review", "Working", "Done1"]);
   await click(tabNamed(pass, "Working"));
   expect([reviewModes(pass), lists(), pass.querySelector(".simple-review-empty")?.textContent]).toEqual([tabs("Working"), [], "Nothing in the works."]);
   await click(tabNamed(pass, "Done"));
@@ -6364,7 +6364,7 @@ it("keeps a pass's other calls open while Scarlet revises one of them, and waits
   await act(async () => {});
   // The cut under revision leaves Needs review for Working. The other one stays open.
   expect(passCard().querySelector(".simple-pass-need")?.getAttribute("title")).toBe("5 unreviewed (1 needs you)");
-  expect([...passCard().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review5·1", "Working1", "Done"]);
+  expect([...passCard().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review1", "Working1", "Done"]);
   expect(passRows().map(r => r.querySelector(".simple-pass-time")?.textContent)).toEqual(["9:58, needs you"]);
   await click(tabNamed(passCard(), "Working"));
   // The revision sits directly under the call it revises, named by that call's time, with the editor's words and
@@ -6707,7 +6707,7 @@ it("keeps a moment the video plays through while the pass's list is open, and ne
   await act(async () => {});
   // The moment is kept, so it is Done's: it stays a moment where it was, marked, before it leaves.
   expect(listRows().map(row => [rowText(row), row.className])).toEqual([["wrap", ""], ["captions", ""], ["Cube inset", "is-decided"]]);
-  expect([...dockFor(turnFor("chg_approved_2")).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2·1", "Working", "Done1"]);
+  expect([...dockFor(turnFor("chg_approved_2")).querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review1", "Working", "Done1"]);
   // A jump over a moment isn't watching it.
   await plays(0, false);
   await plays(0.1);
@@ -16116,7 +16116,7 @@ it("keeps a row moving from Done to Working in place showing it is working, then
   const dock = () => dockFor(turn());
   await click(tabNamed(turn(), "Done"));
   await act(async () => {});
-  expect([...dock().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2", "Working", "Done1"]);
+  expect([...dock().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review", "Working", "Done1"]);
   expect(editRowsIn(turn())).toHaveLength(1);
   expect(editRowsIn(turn())[0]!.querySelector(".simple-pass-value")?.textContent).toBe("Kept");
 
@@ -16129,7 +16129,7 @@ it("keeps a row moving from Done to Working in place showing it is working, then
 
     // Still on Done tab: counts updated immediately, row stays in place showing Revising… and its nested working block.
     expect(reviewModes(turn())).toEqual(tabs("Done"));
-    expect([...dock().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review2", "Working1", "Done"]);
+    expect([...dock().querySelectorAll(".simple-review-tab")].map(tab => tab.textContent)).toEqual(["Needs review", "Working1", "Done"]);
     const item = () => dock().querySelector<HTMLLIElement>(".simple-pass-list > li");
     expect(item()).not.toBeNull();
     expect(item()!.classList.contains("is-leaving")).toBe(false);

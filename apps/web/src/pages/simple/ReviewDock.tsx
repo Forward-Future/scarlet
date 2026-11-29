@@ -39,11 +39,7 @@ function DockReviewTabs({ need, optional, working, done, list: [open, setOpen], 
     <button type="button" className="simple-review-tab simple-pass-need" aria-label="Needs review" aria-pressed={tab === "you"}
       title={forYouTitle} onClick={letGo(showNeeded)}>
       Needs review
-      {total > 0 && (need > 0 && optional > 0
-        ? <><span className="simple-review-tab-total" aria-hidden="true">{total}</span><span className="simple-review-tab-sep" aria-hidden="true">·</span><span className="simple-review-tab-count" aria-hidden="true">{need}</span></>
-        : need > 0
-          ? <span className="simple-review-tab-count" aria-hidden="true">{need}</span>
-          : <span className="simple-review-tab-total" aria-hidden="true">{optional}</span>)}
+      {need > 0 && <span className="simple-review-tab-count" aria-hidden="true">{need}</span>}
     </button>
     <button type="button" className="simple-review-tab" aria-label="Working" aria-pressed={tab === "working"}
       title={working ? `${working} with Scarlet` : undefined} onClick={letGo(show("working"))}>Working{tally(working)}</button>

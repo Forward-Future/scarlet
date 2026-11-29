@@ -10,6 +10,7 @@ import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
 import { TimelineRuler } from "./TimelineRuler";
 import { useTimelineZoom } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
+import { hasZoomableAudio, waveformLensLayout, WaveformZoomLens } from "./WaveformZoomLens";
 import { lengthLabel } from "../../lib/format";
 import { LOUPE_PX_PER_FRAME, lastFrameBefore, rangeEdges, useRangeSelect } from "./TimelineRange";
 import { useCutTrim, type CutAdjustOptions, type NudgedEdge } from "./TimelineCutTrim";
@@ -471,9 +472,15 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     </div>
   </div>;
 
+  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise ?? cutTrim.precise;
+  const waveZoomActive = !!waveform && !!waveLens
+    && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
+    && hasZoomableAudio(waveform, waveLens.time, start, end);
+  const sliderClass = `timeline-slider${hotGap ? " is-gap-aimed" : ""}${waveZoomActive ? " is-wave-zoom" : ""}`;
+
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
     <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time}>
-    <TimelineSlider ref={slider} className={hotGap ? "timeline-slider is-gap-aimed" : "timeline-slider"} playhead={playhead} start={start} end={end} from={from} span={span}
+    <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
       width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} loupe={!!lens} fps={fps} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
       aria-label="Position in the video" aria-description="Drag up from the picture or waveform to scrub one frame at a time."
       onContextMenu={onRange ? marking.onContextMenu : undefined}
@@ -582,6 +589,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         <span key={time} className="timeline-message-time" aria-hidden="true" data-time={time} style={{ left: `${percent(time)}%` }} />)}
       {cutTrim.layer}
       {marking.layer}
+      {waveZoomActive && waveform && waveLens && <WaveformZoomLens waveform={waveform} time={waveLens.time} at={waveLens.at}
+        span={span} start={start} end={end} width={width} fps={fps} />}
       {lens && <FloatingScrubLoupe lens={lens} first={firstFrame} last={lastFrame} fps={fps}
         frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} />}
     </TimelineSlider>

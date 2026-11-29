@@ -495,6 +495,41 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .scrub-loupe :is(.scrub-loupe-picture, .scrub-loupe-cell) img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; max-width: none; object-fit: fill; }
 .scrub-loupe-time { display: block; text-align: center; font: 600 11px/18px var(--font-time); font-variant-numeric: tabular-nums; }
 
+/* Inline magnified audio lens inside the timeline's waveform lane while scrubbing frame-by-frame or holding a range/cut end. */
+.timeline-slider.is-wave-zoom .timeline-waveform > svg { opacity: .3; }
+.timeline-slider.is-wave-zoom .timeline-playhead { z-index: 6; }
+.waveform-zoom-lens {
+  position: absolute; z-index: 5; bottom: -3px; height: calc(var(--wave-height) + 12px);
+  border-radius: 7px; background: #181817; color: rgb(255 255 255 / 88%);
+  border: 1px solid rgb(244 241 233 / 36%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 72%), 0 0 0 2px rgb(11 11 11 / 85%);
+  overflow: hidden; pointer-events: none;
+}
+.waveform-zoom-lens > svg { display: block; width: 100%; height: 100%; }
+.waveform-zoom-frame {
+  position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--lens-cursor); width: var(--lens-frame-width);
+  transform: translateX(-50%); background: rgb(244 241 233 / 9%); border-inline: 1px solid rgb(244 241 233 / 15%);
+}
+.waveform-zoom-needle {
+  position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--lens-cursor); width: 1.5px;
+  transform: translateX(-50%); background: #fff; box-shadow: 0 0 6px rgb(255 255 255 / 55%);
+}
+.waveform-zoom-mask-l, .waveform-zoom-mask-r { position: absolute; z-index: 2; top: 0; bottom: 0; width: 20px; pointer-events: none; }
+.waveform-zoom-mask-l { left: 0; background: linear-gradient(90deg, #181817 0%, transparent 100%); }
+.waveform-zoom-mask-r { right: 0; background: linear-gradient(270deg, #181817 0%, transparent 100%); }
+.waveform-zoom-badge {
+  position: absolute; z-index: 7; bottom: calc(var(--wave-height) + 12px); transform: translateX(-50%);
+  padding: 1px 7px; border-radius: 999px; background: #1d1c1a; border: 1px solid rgb(244 241 233 / 26%);
+  color: rgb(244 241 233 / 82%); font: 500 9.5px/14px var(--font-time); font-variant-numeric: tabular-nums;
+  white-space: nowrap; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 55%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-waveform > svg { transition: opacity .12s ease; }
+  .waveform-zoom-lens { animation: waveform-lens-in .12s ease-out both; transform-origin: center bottom; }
+  .waveform-zoom-badge { animation: waveform-appear .12s ease-out both; }
+}
+@keyframes waveform-lens-in { from { opacity: 0; transform: scale(.96, .88); } }
+
 .timeline-track.is-marking .timeline-playhead-time { visibility: hidden; }
 /* The close-up, as precise seeking: a strip of pictures, one a frame, slides under a line fixed in its middle. The held frame is
    the biggest and its neighbours step down in size, so the frame the end is on reads first. */
