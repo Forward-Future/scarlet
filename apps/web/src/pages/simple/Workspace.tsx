@@ -1207,6 +1207,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   } else if (!openItemRootKey || openItemRootKey !== nextInBatchBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
     nextInBatchBeforeWork.current = {};
   }
+  // The safe edit after the open one, kept through its revision in the same way: once the edit is Working's it has no
+  // place in Safe edits, and going on from nowhere went up to what needs review (2026-11-29, the editor found it jarring).
+  const nextSafeBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
+  if (openItemRootKey && openRailRow?.section === "low" && reviewingEdit && !revisingEdit(reviewingEdit)) {
+    const safe = railView.sections.low.filter(r => !!r.open && !r.rejected && !r.skipped);
+    const at = safe.findIndex(r => r.key === openRailRow.key);
+    const next = at >= 0 ? safe[at + 1] : undefined;
+    nextSafeBeforeWork.current = { key: openItemRootKey, railKey: next?.key, open: next?.open };
+  } else if (!openItemRootKey || openItemRootKey !== nextSafeBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
+    nextSafeBeforeWork.current = {};
+  }
   const openBatchKeys = useMemo(() => {
     const keys = new Set<string>();
     if (!openBatchItems || !focusThread) return keys;
@@ -2255,6 +2266,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           const planned = nextInBatchBeforeWork.current;
           if (planned.key === openItemRootKey && planned.railKey) {
             const openNext = findRailRowByKey(rail.view(), planned.railKey)?.open ?? planned.open;
+            if (openNext) { openNext(); return; }
+          }
+          // From Safe edits, on down Safe edits to the one after it, as Keep goes.
+          const safeNext = section === "low" && nextSafeBeforeWork.current.key === openItemRootKey ? nextSafeBeforeWork.current : undefined;
+          if (safeNext?.railKey) {
+            const row = rail.view().sections.low.find(r => r.key === safeNext.railKey);
+            const openNext = row?.open ?? safeNext.open;
             if (openNext) { openNext(); return; }
           }
           moveOnFromShown();
