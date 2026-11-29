@@ -85,3 +85,23 @@ it("makes the copy again when the kept one is gone, and keeps one per section", 
   await renderPlaybackSegment(project, two, { start: 8, end: 10 }, cache, path.join(dir, "c.mp4"), opts());
   expect((await fs.readdir(cache)).filter(name => name.includes(".flac-")).length).toBe(2);
 });
+
+it("keeps a section's copy with the whole mix's sound apart from the one made before an edit elsewhere changed it", async () => {
+  const cache = path.join(dir, "segments-loudness");
+  const two = (volume: number): Timeline => {
+    const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 4 }, { start: 4, end: 8 }]);
+    const later = timeline.tracks[0]!.clips[1]!;
+    if (later.kind === "media") later.volume = volume;
+    return { ...timeline, audioEffects: [{ type: "loudnorm", params: { i: -16 }, enabled: true }] };
+  };
+  await renderPlaybackSegment(project, two(1), { start: 0, end: 4 }, cache, path.join(dir, "loud-a.mp4"), opts());
+  const [section] = await sections(cache);
+  const copies = async () => (await fs.readdir(cache)).filter(name => name.startsWith(`${section}.flac-`) && !name.includes(".part."));
+  // Named by the section and by the section's sound, which the loudness of the whole video is in.
+  expect(await copies()).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.mp4\.flac-[0-9]+\.section-[a-f0-9]{64}\.mp4$/)]);
+  // Quieter footage after the section: the section's own picture and sound are the same, its loudness gain isn't.
+  await renderPlaybackSegment(project, two(0.25), { start: 0, end: 4 }, cache, path.join(dir, "loud-b.mp4"), opts());
+  expect(await sections(cache)).toEqual([section]);
+  expect(await copies()).toHaveLength(2);
+  expect((await fs.readFile(path.join(dir, "loud-a.mp4"))).equals(await fs.readFile(path.join(dir, "loud-b.mp4")))).toBe(false);
+}, 60_000);

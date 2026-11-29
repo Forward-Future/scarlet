@@ -54,3 +54,14 @@ it("counts and clears the playback copy kept beside a section with the section",
   await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
   expect(readdirSync(dir)).toEqual([segment + ".flac-192000.mp4.0b5c3c1e-1111-4222-8333-444455556666.part.mp4"]);
 });
+
+it("counts and clears a section's own sound, the copy made with it, and the loudness measured for the whole video", async () => {
+  const dir = workspace.ctx.paths.segments(id);
+  const section = "f".repeat(64);
+  const names = [`${section}.mp4`, `section-${section}.m4a`, `${section}.mp4.flac-96000.section-${section}.mp4`, `loudness-${section}.json`];
+  for (const name of names) writeFileSync(join(dir, name), "cached");
+  const listed = (await storageProjects(workspace.ctx)).find(project => project.id === id)!;
+  expect(listed.segments.sort()).toEqual([...names].sort());
+  await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
+  expect(readdirSync(dir)).toEqual([]);
+});

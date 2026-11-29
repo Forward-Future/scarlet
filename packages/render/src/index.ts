@@ -16,6 +16,7 @@ export { masterSoundEffects, sectionSoundKey } from "./masterSound.js";
 export * from "./graph.js";
 export * from "./render.js";
 export * from "./segments.js";
+export { captionFaces, captionFontStamps, captionFonts, type CaptionFace, type CaptionFonts } from "./segmentKey.js";
 export * from "./inspection.js";
 export * from "./soundPicture.js";
 export * from "./lipSync.js";

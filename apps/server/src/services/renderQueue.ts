@@ -16,6 +16,7 @@ import { quietProgress } from "./progressSave.js";
 import {
   assemblyRevision,
   computeRenderContentKey,
+  hearsWholeTimeline,
   isVideoExport,
   playbackCoverage,
   renderFailure,
@@ -176,7 +177,9 @@ export class RenderQueue {
     if (!header) return null;
     const entry = this.version(header, input.version);
     if (entry.hasTransitions) return this.ctx.repos.projects.get(input.projectId);
-    const { sourceIds } = windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
+    // A section's sound mixed from the whole timeline reads all of the timeline's sources (`hearsWholeTimeline`).
+    const { sourceIds } = hearsWholeTimeline(entry) ? entry
+      : windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
     return { ...header, media: this.ctx.repos.projects.assets(header.id, sourceIds) };
   }
 
@@ -571,8 +574,11 @@ export class RenderQueue {
         this.sources = outer;
       }
       const entry = this.version(project, render.version);
-      // The window holds what is rendered, the section as asked, and the frame-snapped range its cache key names.
-      const scope = render.kind === "playback" && render.range ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project) : entry;
+      // The window holds what is rendered, the section as asked, and the frame-snapped range its cache key names. With
+      // sound effects on the whole mix the section's sound is mixed from the sound before and after it, and a loudness
+      // measured over the whole video (`hearsWholeTimeline`): it is rendered from the whole timeline.
+      const scope = render.kind === "playback" && render.range && !hearsWholeTimeline(entry)
+        ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project) : entry;
       const { timeline } = scope;
       read = scope.sourceIds;
       // Later preview sections of this cut read small proxies instead of the originals.

@@ -5,7 +5,7 @@ import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, runCapture, segmentKey } from "@scarlet/render";
-import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { computeRenderContentKey } from "./renderKeys.js";
@@ -141,6 +141,42 @@ it.each(["playback", "segment"] as const)("loads only the overlapping sources fo
   const [inputs, part] = render.mock.calls[0]!;
   expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "overlay"]);
   if (kind === "playback") expect(part.tracks[0]!.clips.map(c => c.id)).toEqual([clips[0]!.id, clips[2]!.id]);
+});
+
+it("hands a playback section the whole timeline and all its sources when the whole mix has sound effects", async () => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  for (const id of ["later", "unused"]) ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: id + ".mp4", duration: 30 }, "ready");
+  timeline.tracks[0]!.clips.push(makeMediaClip("later", 0, 5, 30));
+  // A compressor still hears the sound before the section, and a loudness the whole video's.
+  const v = storeVersion(ctx, project.id, { ...timeline, audioEffects: [{ type: "loudnorm", params: { i: -16 }, enabled: true }] }, { parent: version }).version;
+  const render = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  ctx.renders.request({ ...section(), version: v, kind: "playback", quality: "preview", range: { start: 10, end: 12 } });
+  await settle();
+  const [inputs, whole] = render.mock.calls[0]!;
+  expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "later"]);
+  expect(whole.tracks[0]!.clips.map(c => c.kind === "media" && c.mediaId)).toEqual(["camera", "later"]);
+});
+
+it("names a playback window by the sound elsewhere only when the whole mix has sound effects", () => {
+  const { ctx } = workspace;
+  const saved = (level: number, audioEffects?: Effect[]) => {
+    const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 10, end: 20 }, { start: 20, end: 30 }]);
+    const last = timeline.tracks[0]!.clips[2]!;
+    if (last.kind === "media") last.volume = level;
+    return storeVersion(ctx, project.id, { ...timeline, ...(audioEffects && { audioEffects }) }, { parent: version }).version;
+  };
+  const key = (v: string, range = { start: 2, end: 4 }) =>
+    computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, { projectId: project.id, version: v, kind: "playback", quality: "preview", range });
+  // Without effects on the whole mix a section is its own sound: a clip later on changing its level leaves it as it was.
+  expect(key(saved(0.5))).toBe(key(saved(1)));
+  // With a loudness on the whole mix, its gain is measured over the whole video, which that clip is in.
+  const loudness: Effect[] = [{ type: "loudnorm", params: { i: -16 }, enabled: true }];
+  expect(key(saved(0.5, loudness))).not.toBe(key(saved(1, loudness)));
+  // A limiter looks only a little ahead: a section far from that clip stays as it was, and one just before it doesn't.
+  const limiter: Effect[] = [{ type: "limiter", params: { limitDb: -1 }, enabled: true }];
+  expect(key(saved(0.5, limiter))).toBe(key(saved(1, limiter)));
+  expect(key(saved(0.5, limiter), { start: 18, end: 20 })).not.toBe(key(saved(1, limiter), { start: 18, end: 20 }));
 });
 
 it("names a whole preview, an export and a playback window by who draws the captions and the font files they're in", () => {

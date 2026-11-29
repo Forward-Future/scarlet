@@ -293,9 +293,16 @@ export function captionFonts(opts: FontOptions = {}): CaptionFonts {
   };
 }
 
-/** The font files a section's captions are drawn in. A style guide's or a project's font can arrive after it was cached. */
-function captionFontStamps(timeline: Timeline, range: TimeRange, settings: Project["settings"], renderer: "chrome" | "drawtext", fonts: CaptionFonts) {
-  const stamps = new Map<string, unknown>();
+/** A face a caption asks for: its family and weight, and whether its words need a font with wide scripts (CJK, Thai). */
+export interface CaptionFace {
+  fontFamily: string;
+  fontWeight?: CaptionFontWeight;
+  wide: boolean;
+}
+
+/** The faces the visible captions in `range` ask for, each once. */
+export function captionFaces(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
+  const faces = new Map<string, CaptionFace>();
   for (const track of timeline.tracks) {
     if (track.kind !== "caption" || track.hidden) continue;
     for (const clip of track.clips) {
@@ -303,9 +310,22 @@ function captionFontStamps(timeline: Timeline, range: TimeRange, settings: Proje
       const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
       if (!p || !holdsFrame(p, settings.fps)) continue;
       const style = mergeCaptionStyle(timeline.captionStyle, track.captionStyle, clip.style);
-      const stamp = fonts(style, NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text), renderer);
-      if (stamp) stamps.set(stableStringify(stamp), stamp);
+      const face = { fontFamily: style.fontFamily, fontWeight: style.fontWeight, wide: NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text) };
+      faces.set(JSON.stringify(face), face);
     }
+  }
+  return [...faces.values()];
+}
+
+/**
+ * The font files `faces` (`captionFaces`) are drawn in by `renderer`, and their identity: a style guide's or a
+ * project's font can arrive after a section was cached. A face no font file is found for adds nothing.
+ */
+export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chrome" | "drawtext", fonts: CaptionFonts): unknown[] {
+  const stamps = new Map<string, unknown>();
+  for (const face of faces) {
+    const stamp = fonts(face, face.wide, renderer);
+    if (stamp) stamps.set(stableStringify(stamp), stamp);
   }
   return [...stamps.keys()].sort().map(key => stamps.get(key));
 }
@@ -315,11 +335,12 @@ export function segmentInfo(project: Project, timeline: Timeline, range: TimeRan
   const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
   const captions = hasVisibleCaptions(timeline, range, project.settings.fps, project.settings.sampleRate);
   const renderer = format.captionRenderer ?? captionRendererKind();
+  const faces = captions ? captionFaces(timeline, range, project.settings) : [];
   const place = (captionRenderer: "chrome" | "drawtext") => {
     let key = plannedSegmentKey(project, timeline, range, { ...format, captionRenderer }, media, transitions);
     if (luts.length) key = sha256(stableStringify([key, luts]));
     // Only a section with captions in a font file found: every other key stays as it was.
-    const fontFiles = captions ? captionFontStamps(timeline, range, project.settings, captionRenderer, fonts) : [];
+    const fontFiles = captionFontStamps(faces, captionRenderer, fonts);
     if (fontFiles.length) key = sha256(stableStringify([key, fontFiles]));
     return { key, file: path.join(cacheDir, `${key}.mp4`) };
   };

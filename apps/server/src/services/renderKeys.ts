@@ -3,27 +3,27 @@ import { statSync, type Stats } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  captionFaces,
+  captionFontStamps,
+  captionFonts,
   captionRendererKind,
-  clipPlacement,
   DELIVERY_AUDIO_REVISION,
   hasVisibleCaptions,
-  holdsFrame,
   lutFileStamps,
+  masterSoundEffects,
   mediaFilePath,
   MissingFilterError,
   missingTextFilterMessage,
   NO_DRAWTEXT,
   PROXY_CLOCK_REVISION,
   RENDER_REVISION,
-  resolveFontFile,
-  resolveWebFontFile,
   segmentKey,
   snapRange,
   usesRevisedProxyClock,
+  type CaptionFace,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
-  CaptionStyle,
   clipEnd,
   intervalCandidates,
   planPlaybackSegments,
@@ -278,59 +278,39 @@ export async function statSourceFiles(files: Iterable<string>): Promise<Map<stri
   return new Map(await Promise.all([...new Set(files)].map(async file => [file, await stat(file).catch(() => undefined)] as const)));
 }
 
-// As the render package's caption font lookup (`captionFonts` in segmentKey.ts), which it doesn't export.
-const NEEDS_WIDE_FONT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
-type CaptionFace = { fontFamily: string; fontWeight?: CaptionStyle["fontWeight"]; wide: boolean };
 const captionFacesSeen = new WeakMap<Timeline, Map<string, CaptionFace[]>>();
 
-/** The faces a timeline's visible captions ask for in `range`, worked out once per immutable timeline. */
-function captionFaces(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
+/** The faces a timeline's visible captions ask for in `range` (`captionFaces`), worked out once per immutable timeline. */
+function captionFacesOf(timeline: Timeline, range: TimeRange, settings: Project["settings"]): CaptionFace[] {
   const key = JSON.stringify([range, settings.fps, settings.sampleRate]);
   let seen = captionFacesSeen.get(timeline);
   const known = seen?.get(key);
   if (known) return known;
-  const faces = new Map<string, CaptionFace>();
-  for (const track of timeline.tracks) {
-    if (track.kind !== "caption" || track.hidden) continue;
-    for (const clip of track.clips) {
-      if (clip.kind !== "caption" || clip.enabled === false) continue;
-      const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
-      if (!p || !holdsFrame(p, settings.fps)) continue;
-      const merged: Record<string, unknown> = {};
-      for (const layer of [timeline.captionStyle, track.captionStyle, clip.style]) {
-        for (const [k, v] of Object.entries(layer ?? {})) if (v !== undefined) merged[k] = v;
-      }
-      const style = CaptionStyle.parse(merged);
-      const face = { fontFamily: style.fontFamily, fontWeight: style.fontWeight,
-        wide: NEEDS_WIDE_FONT.test(style.uppercase ? clip.text.toUpperCase() : clip.text) };
-      faces.set(JSON.stringify(face), face);
-    }
-  }
-  const list = [...faces.values()];
+  const faces = captionFaces(timeline, range, settings);
   if (!seen) captionFacesSeen.set(timeline, seen = new Map());
-  rememberLast(seen, key, list, 4);
-  return list;
+  rememberLast(seen, key, faces, 4);
+  return faces;
 }
 
 /**
- * Who draws the captions in `range` and the font files they're drawn in, found as the render finds them: a style
- * guide's or a project's font can arrive after a render was cached. Undefined without visible captions, so the keys of
- * every other video stay as they were.
+ * Who draws the captions in `range` and the font files they're drawn in, found as the render finds them
+ * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached. Undefined without
+ * visible captions, so the keys of every other video stay as they were.
  */
 function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange) {
   const { fps, sampleRate } = project.settings;
   if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
   const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
-  const fonts = { fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] };
-  const stamps = new Map<string, unknown>();
-  for (const { fontFamily, fontWeight, wide } of captionFaces(timeline, range, project.settings)) {
-    const file = renderer === "chrome" ? resolveWebFontFile(fontFamily, fonts, fontWeight) : resolveFontFile(fontFamily, fonts, wide, fontWeight)?.file;
-    if (!file) continue;
-    const info = statNow(file);
-    const stamp = [file, info ? [info.size, info.mtimeMs, info.ctimeMs] : null];
-    stamps.set(stableStringify(stamp), stamp);
-  }
-  return { renderer, fonts: [...stamps.keys()].sort().map(key => stamps.get(key)) };
+  const fonts = captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
+  return { renderer, fonts: captionFontStamps(captionFacesOf(timeline, range, project.settings), renderer, fonts) };
+}
+
+/**
+ * Whether the whole mix has sound effects: a playback section's sound is then mixed from the sound before and after
+ * it, and a loudness from the whole video's (`renderSectionSound`), so it is rendered and keyed from the whole timeline.
+ */
+export function hearsWholeTimeline(entry: Pick<RenderVersion, "timeline">): boolean {
+  return masterSoundEffects(entry.timeline).length > 0;
 }
 
 export function computeRenderContentKey(
@@ -356,13 +336,16 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings.height, input),
     encoder: output?.hwaccel ?? settings.hwaccel };
-  const { timeline, sourceIds } = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
-  const captions = captionInputs(ctx, project, timeline, range);
+  const window = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
+  // A range whose sound is mixed from the whole timeline (`hearsWholeTimeline`) is keyed by all of it: an edit
+  // elsewhere can change the sound before it or the loudness of the whole video.
+  const { timeline, sourceIds } = full || !hearsWholeTimeline(entry) ? window : entry;
+  const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
   const drawn = captions ? { ...format, captionRenderer: captions.renderer } : format;
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const luts = entry.hasLut ? lutFileStamps(timeline, root, ctx.paths.lutRoots) : [];
+  const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
   const files = assets.map(asset => {
     // Unavailable inputs are recorded.
@@ -388,6 +371,9 @@ export function computeRenderContentKey(
     material.push(pictureInputs);
     if (local) material.push(input.version, luts);
     if (captions) material.push(captions);
+    // A loudness on the whole mix became one gain measured over the whole video: the program mixed with it as it was,
+    // changing over the video, isn't reused (`resolveLoudness`).
+    if (masterSoundEffects(timeline).some(effect => effect.type === "loudnorm")) material.push({ programAudio: 2 });
     const prefix = local ? "local-v1-" : "full-v1-";
     const assembly = mode === "export" ? "" : assemblyRevision(input);
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();
