@@ -32,8 +32,6 @@ export interface WaveformLensLayout {
   windowStart: number;
   windowEnd: number;
   frameWidthPx: number;
-  badgeLeftPx: number;
-  label: string;
 }
 
 /**
@@ -61,9 +59,6 @@ export function waveformLensLayout({ time, at, span, start, end, width, fps }: {
   const windowEnd = windowStart + lensSpan;
   const safeFps = fps > 0 && Number.isFinite(fps) ? fps : 30;
   const frameWidthPx = clamp((1 / safeFps) / lensSpan * lensWidth, 6, lensWidth * 0.25);
-  const halfLabel = Number((lensSpan / 2).toFixed(2));
-  const badgePad = Math.min(width / 2, 58);
-  const badgeLeftPx = clamp(leftPx + lensWidth / 2, badgePad, width - badgePad);
   return {
     lensWidth,
     leftPx,
@@ -72,8 +67,6 @@ export function waveformLensLayout({ time, at, span, start, end, width, fps }: {
     windowStart,
     windowEnd,
     frameWidthPx,
-    badgeLeftPx,
-    label: `±${halfLabel}s audio zoom`,
   };
 }
 
@@ -177,9 +170,6 @@ export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time,
   const lineEnd = clamp(((end - layout.windowStart) / layout.lensSpan) * barCount, 0, barCount);
 
   return <>
-    <span className="waveform-zoom-badge" aria-hidden="true" style={{ left: `${layout.badgeLeftPx}px` }}>
-      {layout.label}
-    </span>
     <div
       className="waveform-zoom-lens"
       aria-hidden="true"

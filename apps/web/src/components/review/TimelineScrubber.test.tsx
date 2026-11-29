@@ -197,11 +197,12 @@ it("pulls up from a scrub to jog consecutive frames and commits the release fram
   expect(lens()?.dataset.frame).toBe(String(frame));
   expect(container.querySelector(".timeline-playhead-time")).toBeNull();
   expect(lens()?.querySelector(".scrub-loupe-picture img")?.getAttribute("src")).toBe(`/frame/${frame}`);
-  const cell = lens()?.querySelectorAll(".scrub-loupe-cell")[5];
+  // One quiet card: the frame and its time, with no strip of neighbouring frames behind it.
+  expect(lens()?.querySelectorAll("img")).toHaveLength(1);
   await pointer("pointermove", 410, 80);
   await act(async () => { await new Promise(requestAnimationFrame); });
   expect(lens()?.dataset.frame).toBe(String(frame + 1));
-  expect(lens()?.querySelectorAll(".scrub-loupe-cell")[4]).toBe(cell);
+  expect(lens()?.querySelector(".scrub-loupe-picture img")?.getAttribute("src")).toBe(`/frame/${frame + 1}`);
   expect(seeks.at(-1)).toBeCloseTo((frame + 1) / rate, 8);
   expect(picks).toEqual([]);
   await pointer("pointerup", 420, 40);
@@ -211,6 +212,27 @@ it("pulls up from a scrub to jog consecutive frames and commits the release fram
   expect(released).toHaveBeenCalledOnce();
   expect(lens()).toBeNull();
   expect(container.querySelector(".timeline-playhead-time")).not.toBeNull();
+});
+
+it("says quietly while a drag is held that dragging up steps frame by frame, every time", async () => {
+  await act(async () => root.render(<TimelineScrubber start={0} duration={20} playhead={8} fps={25}
+    frameAt={() => undefined} onScrubStart={() => released} onSeek={t => seeks.push(t)} onSelectTime={t => picks.push(t)} />));
+  const hint = () => container.querySelector<HTMLElement>(".scrub-preview-hint");
+  const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
+  // Hovering shows the preview without the hint: it is for a drag.
+  await pointer("pointermove", 300, 80);
+  await frame();
+  expect(hint()?.hidden).toBe(true);
+  for (let use = 1; use <= 4; use++) {
+    await pointer("pointerdown", 400, 80);
+    await frame();
+    expect(hint()?.hidden).toBe(false);
+    expect(hint()?.textContent).toBe("↑ Drag up for frame by frame");
+    await pointer("pointermove", 400, 40);
+    await frame();
+    expect(container.querySelector(".scrub-loupe")).not.toBeNull();
+    await pointer("pointerup", 400, 40);
+  }
 });
 
 it("keeps the final partial frame inside the clip and drops the loupe if capture is lost", async () => {
