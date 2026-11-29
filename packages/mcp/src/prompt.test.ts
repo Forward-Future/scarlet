@@ -166,13 +166,24 @@ describe("an editing prompt", () => {
   const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [] };
   const task = (context: Record<string, unknown>) => ({ kind: "edit" as const, instruction: "  Tighten this.  ", agent: "claude", context });
 
-  it("has a dialogue pass order its cuts by how likely each is to be wrong and flag as many as the editor's setting asks", () => {
+  it("has a dialogue pass flag the kinds of cut the editor's setting names, never a number of them, and hear a sound doubt first", () => {
     const pass = (checkIn?: "less" | "balanced" | "more") => buildSystemPrompt({ ...base, checkIn,
       task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } });
-    const asked = (prompt: string) => prompt.match(/- Before the pass is done, .* The editor asked to check (.*) of them: flag that many from the top of your order/)?.[1];
-    // The order is the model's. How far down it the editor is asked to look is theirs, and balanced when they haven't said.
-    expect(pass()).toContain("order those cuts from the most likely to be wrong to the least");
-    expect([pass(), pass("less"), pass("balanced"), pass("more")].map(asked)).toEqual(["about one in four", "about one in ten", "about one in four", "about half"]);
+    const asked = (prompt: string) => prompt.match(/- Before the pass is done, .* the kinds of cut the editor asked to check, and no others: (.*)\. They asked for kinds of cut, not a number of them/)?.[1];
+    // A share filled itself with cuts that were fine (2026-11-29): the setting names kinds of cut, and none may be flagged.
+    expect(pass()).toContain("read back what the video plays where your cuts took words out, and fix what reads wrong");
+    expect(pass()).toContain("when none is one of those, flag none");
+    expect(pass()).not.toMatch(/order those cuts from the most likely to be wrong|flag that many from the top/);
+    // Balanced when the editor hasn't said; each step brings what the one before it does, and more.
+    const [unset, less, balanced, more] = [pass(), pass("less"), pass("balanced"), pass("more")].map(asked);
+    expect(unset).toBe(balanced);
+    expect(less).toBe("a cut that still plays wrong once you have heard it, or whose sound you doubt and couldn't hear");
+    expect(balanced).toContain("a cut that dropped a delivery saying something the one you kept doesn't");
+    expect(less).not.toContain("dropped a delivery");
+    expect(more).toContain("a cut that chose between deliveries saying the same thing, on pace, emphasis or wording");
+    expect(balanced).not.toContain("saying the same thing");
+    // A doubt about how a cut sounds is the run's to settle by ear before it is the editor's.
+    expect(pass()).toContain("A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear it (source_audio or listen) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it.");
     // No run is a closing check the engine sent back (2026-11-21): one stored with that mark is asked as any pass is.
     expect(buildSystemPrompt({ ...base, task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude",
       context: { dialogueOperation: "first-cut" as const }, repeatAudit: { version: "v2", returns: 1 } } })).toContain("Before the pass is done");
