@@ -28,19 +28,23 @@ export interface ChangeAndAssetToolsDeps {
   projectId: string;
   task?: Task;
   author: Author;
-  caps: Pick<AgentCapabilities, "shell" | "resultChars">;
+  caps: Pick<AgentCapabilities, "shell" | "resultChars" | "images">;
   authoring: Task["context"] | undefined;
   artifactDir(): Promise<string> | string;
   localPausesMode(): Promise<boolean>;
   readApprovedExample(changeId: string): Promise<Change>;
+  /** A source frame as an image, with a project LUT drawn on it when one is named (`sourceFrame` in inspection-tools.ts). */
+  sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string): Promise<{ data: string; mimeType: string }>;
 }
 
 /** Changes still waiting on someone: change_list lists them with the request's own thread. */
 const PENDING_CHANGE_STATES: ReadonlySet<string> = new Set(["proposed", "rendering", "ready", "revising"]);
 
+const LUT_FILE = /\.(cube|3dl)$/i;
+
 /** Registers changes, notes, renders, and asset_add (immediately preceding registerGraphics). */
 export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
-  const { tool, client, projectId, task, author, caps, authoring, artifactDir, localPausesMode, readApprovedExample } = deps;
+  const { tool, client, projectId, task, author, caps, authoring, artifactDir, localPausesMode, readApprovedExample, sourceFrame } = deps;
 
   // -- changes & notes ------------------------------------------------------
 
@@ -167,11 +171,11 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "asset_add",
-    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic (guessed from the extension when omitted). \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
+    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic|lut (guessed from the extension when omitted). A LUT (\`.cube\` or \`.3dl\`, kind lut) is checked and kept in the project, outside the media list, and comes back as the \`file\` and \`effect\` to put on clips (\`{ "type": "lut", "params": { "file" } }\`); Log footage Scarlet recognises is already converted to normal colour, so a LUT is for a look, or for Log it doesn't recognise. \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
     {
       path: z.string().optional().describe("File inside the task artifact directory (relative or absolute path)"),
       attachmentId: z.string().optional().describe("An attachment id the editor dropped or pasted in chat to import into project media"),
-      kind: z.enum(["video", "audio", "image", "graphic"]).optional(),
+      kind: z.enum(["video", "audio", "image", "graphic", "lut"]).optional(),
       provenance: z.object({ prompt: z.string().optional(), model: z.string().optional(), name: z.string().optional() }).optional(),
       // Only a run that can reach the web has anything to say of where a file came from.
       ...(caps.shell ? { source: z.object({
@@ -187,6 +191,12 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       const source = (rest as { source?: { url: string; capturedAt?: string; capture?: string; region?: { left: number; top: number; right: number; bottom: number }; clip?: { start: number; end: number } } }).source;
       if (Boolean(path) === Boolean(attachmentId)) return errorText("Provide either `path` (inside the task artifact directory) or `attachmentId` (a chat attachment), not both.");
       const by = { by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() };
+      // A LUT isn't footage: it goes in the project's LUTs, for \`lut\` effects.
+      if (kind === "lut" || (path && LUT_FILE.test(path))) {
+        if (source) return errorText("`source` is for footage from the web, not a LUT.");
+        const body = attachmentId ? { attachmentId } : { name: basename(path!), text: (await readArtifact(await artifactDir(), path!)).toString("utf8") };
+        return json(await client.post<{ file: string; effect: unknown }>(`/projects/${projectId}/luts`, body));
+      }
       if (attachmentId) {
         if (source) return errorText("`source` is only for web assets uploaded from the task artifact directory.");
         const { media } = await client.importMedia(projectId, { attachmentId, ...(kind && { kind }), provenance: by });
@@ -206,6 +216,34 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       }
       const { media } = await client.post<{ media: ProjectDetail["project"]["media"][number] }>(`/projects/${projectId}/media`, fd);
       return json(media);
+    },
+  );
+
+  const signed = (most: number) => z.number().min(-most).max(most);
+  const tint = z.object({ hue: z.number().describe("Degrees: 0 red, 30 orange, 60 yellow, 120 green, 180 teal, 220 blue, 300 magenta"), amount: z.number().min(0).max(1) });
+  tool(
+    "lut_create",
+    `Make a colour look LUT from plain settings. It is for a look the editor asks for in chat ("warmer and softer", "teal shadows, orange highlights", "faded film", "punchy black and white"). Choose the settings from their words; Scarlet builds the .cube, keeps it in the project, and returns its \`file\` and the \`effect\` to put on clips with timeline_propose (updateClip effects). Log footage Scarlet recognises is converted before the look, so a look is made for normal colour; \`fromLog\` bakes a camera's conversion into the LUT instead, for Log footage whose file doesn't name its curve. Settings: exposure −2..2 stops; contrast −1 (soft) to 1 (punchy); saturation 0 to 2 (1 as is, 0 black and white); warmth −1 (cool) to 1 (warm); tint −1 (green) to 1 (magenta); shadows and highlights −1 to 1 (darker or lighter, leaving black and white); fade 0 to 0.3 (lifted, matte blacks); shadowTint and highlightTint lay a colour into the dark or bright tones. Small numbers go far: a gentle look is 0.1–0.3. Leave out what the editor didn't ask for.${caps.images ? " With \`preview\` (a video's mediaId and a source time t), see that frame before and after the look, then adjust and make it again before putting it on clips." : ""}`,
+    {
+      name: z.string().min(1).max(80).describe("What the look is, in a few words: the file's name (\"Warm soft\", \"Teal and orange\")"),
+      look: z.object({
+        exposure: signed(2).optional(), contrast: signed(1).optional(), saturation: z.number().min(0).max(2).optional(),
+        warmth: signed(1).optional(), tint: signed(1).optional(), shadows: signed(1).optional(), highlights: signed(1).optional(),
+        fade: z.number().min(0).max(0.3).optional(), shadowTint: tint.optional(), highlightTint: tint.optional(),
+      }).strict(),
+      fromLog: z.object({ curve: z.string().describe("S-Log3, Apple Log, V-Log, C-Log3, …"), gamut: z.string().optional() }).optional()
+        .describe("Convert from this camera Log first, in the same LUT"),
+      ...(caps.images ? { preview: z.object({ mediaId: z.string(), t: z.number().min(0).describe("Source time in seconds") }).optional() } : {}),
+    },
+    async ({ name, look, fromLog, ...rest }) => {
+      const preview = (rest as { preview?: { mediaId: string; t: number } }).preview;
+      const made = await client.post<{ file: string; effect: unknown }>(`/projects/${projectId}/luts`, { name, look, ...(fromLog && { fromLog }) });
+      if (!preview) return json(made);
+      const [before, after] = await Promise.all([sourceFrame(preview.mediaId, preview.t, 640), sourceFrame(preview.mediaId, preview.t, 640, undefined, false, made.file)]);
+      return { content: [
+        { type: "text" as const, text: JSON.stringify({ ...made, preview: `${preview.mediaId} at ${preview.t} s: before, then with the look` }) },
+        { type: "image" as const, ...before }, { type: "image" as const, ...after },
+      ] };
     },
   );
 }

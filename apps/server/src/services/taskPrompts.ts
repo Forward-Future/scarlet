@@ -10,6 +10,7 @@ import { mimeFor, styleGuidePath } from "./graphics.js";
 import { learningCheckContext } from "./learnings.js";
 import { assistantSkills } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
+import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from "./styleGuides.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
@@ -167,6 +168,10 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     ...(!aside && ctx.settings().alphaFeatures.transitions && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
+    })()),
+    ...(!aside && (() => {
+      const luts = listLuts(ctx);
+      return luts.length ? { savedLuts: luts.map(l => ({ name: l.name, file: l.path })) } : {};
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,

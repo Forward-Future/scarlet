@@ -7,6 +7,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## November 29, 2026
 
 - You can now pick what the player shows, the video or any raw file, from the top right of the player. Picking a raw file opens Notes mode: what you type or say is saved as a note at that moment of the file, nothing gets edited, and Scarlet reads your notes every time you ask for an edit. Esc or Back to the video returns to editing.
+- Footage shot in a camera Log profile (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, DJI D-Log) now shows in normal colour in playback, thumbnails and exports instead of flat and grey, with no LUT to find. Scarlet also reads the picture profile a Sony camera writes into its clips, and can add a LUT file it makes to the project itself.
+- Ask Scarlet in chat for a look, like “warmer and softer”, “teal and orange” or “faded film”, and it makes a LUT for it, checks it on a frame, and puts it on your clips.
+- Drop a LUT (.cube or .3dl) on the message box, or import it in Transitions, and it's saved for every project beside your transition packs, shown on your own footage. Type / to pick it by name, or press it in Transitions to use it in chat.
 - Scarlet's own looks at single frames now come from the small preview copy when there is one, instead of the full camera file, so they come back much sooner on large recordings. Close-up looks still use the original.
 - When Scarlet needs to look at a video whose preview copy hasn't been made yet, that copy is made next instead of waiting behind every other import.
 - When you ask Scarlet a question (like “why is this page shown here?”), it now just answers and leaves your video alone. If it sees a fix, it asks whether to make it, with a one-press Yes, instead of preparing a suggestion you didn't ask for.
@@ -15,7 +18,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Exported logs and problem reports now say what computer Scarlet is on and how busy it was beside anything slow.
 - On a PC with an NVIDIA graphics card that can't read your camera's format (such as 10-bit 4:2:2 footage), Scarlet stops trying the card for every frame and goes straight to the processor after the first try, so frames, previews and Scarlet's own looks at the footage stop doing the work twice.
 - Exported logs and problem reports now also say each imported file's format, how much room the disk has, and whether a slow picture was waiting its turn or decoding.
-- The chat column's top bar now holds only Back, the model selector (with room to show its name even when the chat is narrow), and ⋯. Media, Export, and the project's name now live inside ⋯, with caching/export progress and any warnings still surfaced on ⋯ while it is closed.
+- The chat column's top bar now holds Back, the model selector (with room to show its name even when the chat is narrow), a compact Media icon (showing caching progress and media warnings directly on it), and ⋯. Export and the project's name now live inside ⋯, with export progress and Learnings or export warnings surfaced on ⋯ while it is closed.
 - Pressing an image thumbnail in chat or the message box opens a larger preview of the picture.
 - While you drag along the timeline, the preview now says “Drag up for frame by frame”. Stepping by frames shows one small card with the frame and its time, without the strip of frames behind it or the “audio zoom” label.
 - A group of edits can now be kept one at a time: Keep (K) keeps just the edit the card shows and moves on to the next one in the group, and Keep all (Shift+K) keeps the whole group at once.

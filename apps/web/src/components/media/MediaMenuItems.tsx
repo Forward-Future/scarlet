@@ -5,14 +5,15 @@ import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcrip
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
+import { ProgressLine } from "../ui/ProgressLine";
 import { cachePercent, useSourceCaches } from "./sourceCaches";
 import { useMediaProcessing } from "./useMediaProcessing";
 
 /**
  * What's wrong with the project's media, in a few words, or nothing. A file Scarlet couldn't read or a transcription
- * that stopped is explained only in Media, so the menu and its Media row are marked until it's dealt with.
+ * that stopped is explained only in Media, so the Media button is marked until it's dealt with.
  * A transcription the pause stopped isn't one: it starts again on resume. A file that failed to import never became
- * the project's, so only Media's list of imports says why: `importFailed` marks them the same way.
+ * the project's, so only Media's list of imports says why: `importFailed` marks it the same way.
  */
 export function useMediaWarning(importFailed = false): string | undefined {
   const media = useProjectStore(s => s.current?.media);
@@ -24,8 +25,8 @@ export function useMediaWarning(importFailed = false): string | undefined {
 
 /**
  * What the project's videos are doing with their playback caches: caching and how far, or waiting their turn, and
- * whether the project is paused. It is about the videos only: the edit's own playback cache isn't counted. The More
- * menu's button and Media row read it for progress and status, and the menu uses it to show when there is work to pause.
+ * whether the project is paused. It is about the videos only: the edit's own playback cache isn't counted. The header's
+ * Media button reads it for progress and status, and the More menu uses it to show when there is work to pause.
  * How far is counted across the videos being cached by their length, so the figure only goes up as one video
  * finishes and the next starts.
  */
@@ -79,7 +80,7 @@ export function useTranscriptionStatus(): { active: boolean; queued: boolean; pr
   }, [tasks, media]);
 }
 
-/** Shared summary for the More button and its Media row: active work, progress, and anything needing the editor. */
+/** Shared summary for the header's Media button: active work, progress, and anything needing the editor. */
 export function useMediaSummary(importing: number, importFailed = false) {
   const warning = useMediaWarning(importFailed);
   const caching = useVideoCaching();
@@ -91,29 +92,42 @@ export function useMediaSummary(importing: number, importFailed = false) {
     : transcribing.queued ? "Queued"
     : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
   const status = caching.paused ? "Paused" : adding ?? caching.label ?? transcriptionValue;
-  const description = [warning, adding ?? caching.label ?? caching.headline, transcription].filter(Boolean).join(". ") || undefined;
-  return { warning, caching, transcribing, adding, status, description, active: caching.active, progress: caching.progress };
+  const description = [
+    warning,
+    caching.paused ? "Media processing is paused" : undefined,
+    !caching.paused ? (adding ?? caching.label) : undefined,
+    transcription,
+  ].filter(Boolean).join(". ") || undefined;
+  const hoverParts = [
+    warning,
+    caching.paused ? "Paused" : undefined,
+    !caching.paused ? (adding ?? caching.label) : undefined,
+    transcriptionValue,
+  ].filter(Boolean) as string[];
+  const title = hoverParts.length ? `Media · ${hoverParts.join(". ")}` : "Media";
+  return { warning, caching, transcribing, adding, status, description, title, active: caching.active, progress: caching.progress };
 }
 
-/** The More menu's Media row opens the library and shows active processing or warnings. */
-export function MediaMenuItem({ importing, importFailed, onOpen, close }: {
+/**
+ * Compact header icon button that opens the Media drawer. Isolated so ticking cache progress only re-renders this
+ * button, never the chat, player, or More menu.
+ */
+export function MediaButton({ importing, importFailed, onOpen }: {
   importing: number;
   importFailed?: boolean;
   onOpen(): void;
-  close(): void;
 }) {
-  const { warning, status, description } = useMediaSummary(importing, importFailed);
-  return <MenuItem onClick={() => { close(); onOpen(); }} title={description} description={description}
-    className={warning ? "needs-you" : undefined}>
-    <Icon name="film" />Media
-    {status && <span className="menu-value">{status}</span>}
-    {warning && <span className="menu-dot" role="img" aria-label={warning} />}
-  </MenuItem>;
+  const { warning, description, title, active, progress } = useMediaSummary(importing, importFailed);
+  return <button type="button" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
+    aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={onOpen}>
+    <Icon name="film" size={14} />
+    {active && <ProgressLine progress={progress} />}
+  </button>;
 }
 
 /**
  * Keep the same action in the workspace's More menu while there is work to pause, or while it is paused. The row says
- * what it pauses: the chat's own Pause holds editing, and this one sits directly under Media.
+ * what it pauses: the chat's own Pause holds editing, and this one sits at the top of ⋯.
  */
 export function CachingMenuItem({ close }: { close(): void }) {
   const processing = useMediaProcessing();

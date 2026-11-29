@@ -13,6 +13,7 @@ import type { StorageCleanup, StorageProject } from "./storage.js";
 import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
+import type { SavedLut } from "./luts.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
@@ -293,8 +294,9 @@ export class ScarletClient extends ClientTransport {
       `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/prepare`, { kind },
     );
   }
-  frameUrl(mediaId: string, t: number, w = 640) {
-    return this.fileUrl(`/media/${encodeURIComponent(mediaId)}/frame`, { t, w, preview: this.previewFrames ? "1" : undefined });
+  /** A source frame; with `lut`, a LUT's file (a saved LUT's `path`) drawn on it. */
+  frameUrl(mediaId: string, t: number, w = 640, lut?: string) {
+    return this.fileUrl(`/media/${encodeURIComponent(mediaId)}/frame`, { t, w, preview: this.previewFrames ? "1" : undefined, lut });
   }
 
   // Timeline / versions
@@ -686,6 +688,19 @@ export class ScarletClient extends ClientTransport {
   }
   deleteTransitionPack(packId: string) {
     return this.delete<Record<string, never>>(`/transitions/${apiPathId(packId)}`);
+  }
+  // LUTs the editor saved for every project
+  luts() {
+    return this.get<{ luts: SavedLut[] }>("/luts");
+  }
+  importLut(file: Blob | { path: string }, name?: string) {
+    if (!(file instanceof Blob)) return this.post<{ lut: SavedLut }>("/luts/import", { ...file, ...(name && { name }) });
+    const fd = new FormData();
+    fd.append("file", file, name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "look.cube"));
+    return this.post<{ lut: SavedLut }>("/luts/import", fd);
+  }
+  deleteLut(lutId: string) {
+    return this.delete<Record<string, never>>(`/luts/${apiPathId(lutId)}`);
   }
   transitionPackMediaUrl(packId: string) {
     return this.fileUrl(`/transitions/${apiPathId(packId)}/media`);

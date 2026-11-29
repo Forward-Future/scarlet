@@ -2,10 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TransitionPack } from "@scarlet/shared";
+import type { SavedLut, TransitionPack } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { dropTargets } from "../../lib/dropTargets";
 import { editDetail, editTransitionWord } from "../../lib/editDetail";
+import { useLutsStore } from "../../stores/luts";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { TransitionsPanel } from "./TransitionsPanel";
@@ -33,6 +34,8 @@ describe("TransitionsPanel and clear transition labels", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     useUiStore.setState({ agentDraft: "", composerFocus: 0 });
     useProjectStore.setState({ current: null });
+    useLutsStore.setState({ luts: [], status: "idle" });
+    vi.spyOn(api, "luts").mockResolvedValue({ luts: [] });
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -75,6 +78,41 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(useUiStore.getState().agentDraft).toBe("Add a film burn transition");
     expect(useUiStore.getState().composerFocus).toBeGreaterThan(0);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("imports a LUT beside the packs, shows it on the footage and names it in the message, and deletes it after asking", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    const lut: SavedLut = { id: "lut_1", name: "Teal orange", fileName: "Teal_orange.cube", path: "lut_1.cube", createdAt: "2026-11-29T00:00:00Z" };
+    const importSpy = vi.spyOn(api, "importLut").mockResolvedValue({ lut });
+    const deleteSpy = vi.spyOn(api, "deleteLut").mockResolvedValue({});
+    const onClose = vi.fn();
+    await act(async () => { root.render(<TransitionsPanel onClose={onClose} />); await Promise.resolve(); });
+
+    await act(async () => { buttonByText(/^LUTs$/)?.click(); });
+    expect(host.textContent).toContain("No LUTs yet.");
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input.accept).toContain(".cube");
+    const file = new File(["LUT_3D_SIZE 2"], "Teal_orange.cube");
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(importSpy).toHaveBeenCalledWith(file);
+    expect(buttonByText(/^LUTs 1$/)).toBeTruthy();
+    expect(host.textContent).toContain("Teal orange");
+
+    await act(async () => { buttonByText(/Teal orange/)?.click(); });
+    expect(useUiStore.getState().agentDraft).toBe('Use the "Teal orange" LUT ');
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove Teal orange"]')!.click(); await Promise.resolve(); });
+    const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]");
+    expect(dialog()?.textContent).toContain("Every project shares this LUT");
+    const button = (name: string) => [...dialog()!.querySelectorAll("button")].find(b => b.textContent?.trim() === name)!;
+    await act(async () => { button("Delete").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); button("Delete").click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(deleteSpy).toHaveBeenCalledWith("lut_1");
+    expect(host.textContent).not.toContain("Teal orange");
   });
 
   it("imports and deletes custom transition packs inside the popover", async () => {

@@ -103,7 +103,7 @@ export function inspectionPictures(ctx: Ctx) {
       const activity = mode === "activity";
       if (activity && (end - first) * frameBytes > 64 * 1024 * 1024) throw new Error("Use the rendered preview for this frame rate.");
       const accel = ctx.settings().render.hwaccel;
-      const lutRoots = [ctx.paths.styleGuidesLibrary];
+      const lutRoots = ctx.paths.lutRoots;
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
       const inputs: Inputs = { pictureSource: previewPictures(mediaRoot), decoder: await pictureDecoder(accel), lutRoots, fontDirs, chromePath };

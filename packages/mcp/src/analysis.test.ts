@@ -192,7 +192,10 @@ describe("colorEvidence", () => {
     expect(colorEvidence({})).toBeUndefined();
     expect(colorEvidence({ bitDepth: 10 })).toBeUndefined();
     expect(colorEvidence({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67" })).toBe("HDR HLG, shown, read and exported tone-mapped to SDR BT.709");
-    expect(colorEvidence({ log: "Apple Log", primaries: "bt2020" })).toBe("camera Log (Apple Log), flat and low in contrast as shot, no look applied");
+    expect(colorEvidence({ log: "Apple Log", primaries: "bt2020" })).toMatch(/^camera Log \(Apple Log\), converted to normal Rec\.709 colour wherever Scarlet shows, reads or exports it.*fromLog effect switched off keeps it flat/);
+    expect(colorEvidence({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 2 })).toMatch(/^camera Log \(S-Log3, S-Gamut3\.Cine\), converted/);
+    expect(colorEvidence({ log: "RED Log" })).toMatch(/^camera Log \(RED Log\), flat and low in contrast as shot: Scarlet has no conversion/);
+    expect(colorEvidence({ read: 2 })).toBeUndefined();
     expect(colorEvidence({ primaries: "bt2020" })).toBe("colour tagged primaries bt2020");
   });
 

@@ -8,6 +8,7 @@ import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
 import { LOCAL_MEDIA_INPUT, failureReason, logElapsed, logReason, logRender, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
 import { pictureColorOf, type PictureColor } from "./hdr.js";
+import { cameraColor } from "./cameraMeta.js";
 import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
 export { cudaDecodes, forgetCudaFormats } from "./cudaDecode.js";
 
@@ -233,6 +234,20 @@ async function measuredDuration(file: string, signal?: AbortSignal): Promise<num
   return end;
 }
 
+const cameraColorCache = new Map<string, Awaited<ReturnType<typeof cameraColor>>>();
+
+/** `cameraColor`, kept per file as it was when read, as ffprobe's own answer is. */
+async function cachedCameraColor(file: string, stamp: string | undefined, signal?: AbortSignal) {
+  const key = JSON.stringify([path.resolve(file), stamp]);
+  if (stamp && cameraColorCache.has(key)) return cameraColorCache.get(key);
+  const found = await cameraColor(file, signal);
+  if (stamp) {
+    cameraColorCache.set(key, found);
+    if (cameraColorCache.size > 64) cameraColorCache.delete(cameraColorCache.keys().next().value!);
+  }
+  return found;
+}
+
 export async function probeMedia(
   file: string,
   opts: { ffprobePath?: string; signal?: AbortSignal } = {},
@@ -313,6 +328,12 @@ export async function probeMedia(
   const rotation = video?.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? Number(video?.tags?.rotate);
   const swapDimensions = Math.abs(rotation) % 180 === 90;
   const bitrate = Number(json.format?.bit_rate);
+  let color = isStillImage ? undefined : pictureColorOf(video, json.format?.tags);
+  // A camera that names its Log curve only in its own metadata (a Sony's XML) is read there.
+  if (video && !isStillImage && !color?.hdr && !color?.log && /\b(mov|mp4)\b/.test(formatName ?? "")) {
+    const camera = await cachedCameraColor(file, stamp, opts.signal);
+    if (camera) color = { ...color, ...camera };
+  }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);
   return {
     path: file,
@@ -347,7 +368,7 @@ export async function probeMedia(
     audioCodec: audio?.codec_name,
     audioDuration: Number(audio?.duration) || undefined,
     pixFmt: video?.pix_fmt,
-    color: isStillImage ? undefined : pictureColorOf(video, json.format?.tags),
+    color,
     sampleRate: audio?.sample_rate ? Number(audio.sample_rate) : undefined,
     channels: audio?.channels,
     bitrate: Number.isFinite(bitrate) ? bitrate : undefined,
@@ -475,11 +496,15 @@ export function isMovingAsset(asset: Pick<MediaAsset, "kind" | "path">, file = a
   return asset.kind === "video" || (asset.kind === "graphic" && !isImagePath(file));
 }
 
+/** How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's tags. */
+export const COLOR_READ = 2;
+
 /** The media-asset fields the schema stores, taken from a probe. A moving picture always records its colour, `{}` for
  * ordinary SDR, so an asset without it is one imported before Scarlet read colour. */
 export function probeToAssetFields(probe: ProbeResult) {
   return {
-    ...(probe.hasVideo && !probe.isStillImage && { color: probe.color ?? {} }),
+    // `read` says the camera's own metadata was read too (`cameraColor`), so an older read is done again once.
+    ...(probe.hasVideo && !probe.isStillImage && { color: { ...probe.color, read: COLOR_READ } }),
     duration: probe.duration || undefined,
     fps: probe.fps || undefined,
     width: probe.width || undefined,

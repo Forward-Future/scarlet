@@ -13,6 +13,7 @@
 .simple-header h1 { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
 .simple-tools > div { min-width: 0; }
+.simple-tools > .simple-media, .simple-tools > div:last-child { flex: none; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
 
 .simple-thread { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -327,13 +328,13 @@
 @keyframes timeline-land-ring { from { transform: scale(1); opacity: .8; } to { transform: scale(2.4); opacity: 0; } }
 @keyframes timeline-close { from { transform: scaleX(1); opacity: 1; } to { transform: scaleX(0); opacity: .5; } }
 
-/* The simple view's menu holds the project's name, Media, Export, Learnings, Transcript and settings. Its button is
-   marked when something inside needs the editor, and the row that does carries the same mark. */
-.simple-more { position: relative; }
-.simple-more.needs-you { color: var(--color-fg); }
-.simple-more.needs-you::after { content: ""; position: absolute; top: 4px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn);
+/* The header's Media and ⋯ icon buttons carry the amber mark when something inside needs the editor, and a thin
+   progress line at the foot while videos cache or export. */
+:is(.simple-media, .simple-more) { position: relative; }
+:is(.simple-media, .simple-more).needs-you { color: var(--color-fg); }
+:is(.simple-media, .simple-more).needs-you::after { content: ""; position: absolute; top: 4px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn);
   box-shadow: 0 0 0 2px var(--color-panel); z-index: 1; }
-.simple-more .progress-line { left: 4px; right: 4px; bottom: 2px; }
+:is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
 .simple-menu-project { padding: 5px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--color-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .progress-line { position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px; border-radius: 1px; overflow: hidden;

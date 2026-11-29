@@ -75,6 +75,14 @@ export class Paths {
   get transitions() {
     return join(this.root, "transitions");
   }
+  /** LUTs the editor saved for every project (services/luts.ts). */
+  get luts() {
+    return join(this.root, "luts");
+  }
+  /** The library folders, besides a project's media, that a `lut` effect's file may be in. */
+  get lutRoots(): string[] {
+    return [this.styleGuidesLibrary, this.luts];
+  }
   /** Reusable visual style guides: assets (fonts, logos, references) and rendered previews. */
   get styleGuidesLibrary() {
     return join(this.root, "style-guides");
@@ -162,6 +170,7 @@ export class Paths {
     ensureDirectory(this.tmp);
     ensureDirectory(this.skills);
     ensureDirectory(this.transitions);
+    ensureDirectory(this.luts);
     ensureDirectory(this.styleGuidesLibrary);
   }
 }

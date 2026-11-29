@@ -7,6 +7,7 @@ import { fileInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
 import { voiceModelFile } from "./voiceModel.js";
+import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
 
 export type EffectKind = "video" | "audio";
 
@@ -464,6 +465,25 @@ registerEffect("lut", "video", (p, ctx) => {
   if (!abs) throw new Error("LUT file must be a file inside the project media or style guides directory");
   const interp = mode === undefined ? "" : `:interp=${mode}`;
   return `lut3d=file=${escapeFilterPath(abs)}${interp}`;
+});
+
+/** The filter that converts a Log picture to ordinary BT.709 colour (`logConversion.ts`). */
+export function logConversionFilters(conversion: LogConversion | undefined): string[] {
+  return conversion ? [`lut3d=file=${escapeFilterPath(logLutFile(conversion))}:interp=tetrahedral`] : [];
+}
+
+/**
+ * fromLog { curve, gamut }: a camera Log picture converted to ordinary colour with its maker's published curve. The
+ * graph puts a clip's conversion first, before its other effects, and a file that names its curve is converted without
+ * one (`clipLogConversion`); here, outside a clip, the curve must be given.
+ */
+registerEffect("fromLog", "video", (p, ctx) => {
+  const conversion = logConversionFromParams(p);
+  if (!conversion) {
+    ctx.warn(`fromLog effect with a curve or gamut Scarlet doesn't know (${JSON.stringify(p.curve ?? null)}, ${JSON.stringify(p.gamut ?? null)}) ignored`);
+    return undefined;
+  }
+  return logConversionFilters(conversion);
 });
 
 // ---------------------------------------------------------------------------
