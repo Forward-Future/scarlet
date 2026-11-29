@@ -14,6 +14,7 @@ import {
   removedJoins,
   makeMediaClip,
   makeTrack,
+  crossfadeJoins,
   pictureSyncOps,
   planApply,
   rebaseOp,
@@ -236,6 +237,66 @@ describe("makeTimeMap", () => {
     expect(removedJoins(fresh, detachedSynced, fps)).toEqual([]);
     close(makeTimeMap(fresh, detachedSynced, fps)(8), 8);
     close(makeTimeMap(detachedSynced, fresh, fps)(8), 8);
+  });
+
+  it("stays aligned across picture-sync shifts without creating ghost removals at cut edges", () => {
+    const assets: MediaAsset[] = [{ id: "m1", kind: "video", name: "Cam", path: "cam.mp4", duration: 100, hasAudio: true }];
+    // Start with a pre-existing cut at 30 s (removing 30..35) and an audio crossfade across it.
+    const raw = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 30 }, { start: 35, end: 100 }]);
+    const faded = crossfadeJoins(raw, assets, [30], 0.067).timeline;
+    // Apply a 12 s dialogue cut at 10..22, with its audio crossfade.
+    const cut = crossfadeJoins(applyOps(faded, [{ op: "rippleDelete", start: 10, end: 22 }]), assets, [10], 0.067).timeline;
+    // Later, lip-sync shifts the silent video clips forward by +0.2 s while keeping dialogue audio fixed.
+    const synced = applyOps(cut, pictureSyncOps(cut, assets, "m1", 0.2).ops);
+
+    // Picture sync itself removes nothing and maps identically both ways.
+    expect(removedJoins(cut, synced, 30)).toEqual([]);
+    const cutToSynced = makeTimeMap(cut, synced, 30);
+    const syncedToCut = makeTimeMap(synced, cut, 30);
+    close(cutToSynced(5), 5);
+    close(syncedToCut(5), 5);
+    close(cutToSynced(10, "left"), 10);
+    close(cutToSynced(10, "right"), 10);
+    close(syncedToCut(18, "left"), 18);
+    close(syncedToCut(18, "right"), 18);
+
+    // Comparing before the 12 s cut against the later synced version finds ONLY the 12 s cut (no 0.2 s overhang and no ghost at the pre-existing 30 s join).
+    const joins = removedJoins(faded, synced, 30);
+    expect(joins).toHaveLength(1);
+    close(joins[0]!.at, 10);
+    close(joins[0]!.removed.start, 10);
+    close(joins[0]!.removed.end, 22);
+
+    // Works when picture sync also detaches audio from an embedded-audio video clip, and for negative shifts (even if shortened at source start).
+    const embedded = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 20 }]);
+    const syncedPos = applyOps(embedded, pictureSyncOps(embedded, assets, "m1", 0.233).ops);
+    expect(removedJoins(embedded, syncedPos, 30)).toEqual([]);
+    const syncedNegShort = applyOps(embedded, pictureSyncOps(embedded, assets, "m1", -0.5).ops);
+    expect(removedJoins(embedded, syncedNegShort, 30)).toEqual([]);
+
+    // changedSpots still detects the picture shift across the synced clips without fabricating false jump spots.
+    const spots = changedSpots(embedded, syncedPos, { fps: 30 });
+    expect(spots).toHaveLength(1);
+    close(spots[0]!.after.start, 0);
+    close(spots[0]!.after.end, 20);
+    close(spots[0]!.before.start, 0);
+    close(spots[0]!.before.end, 20);
+
+    // A distant silent cutaway from the same file (> 5 s away in source) is not treated as picture-synced to the dialogue.
+    const cutawayBase = applyOps(embedded, pictureSyncOps(embedded, assets, "m1", 0).ops);
+    const cutaway = structuredClone(cutawayBase);
+    cutaway.tracks.push({
+      id: "v2", kind: "video", name: "V2", muted: false, hidden: false,
+      clips: [makeMediaClip("m1", 60, 65, 5, { id: "broll", volume: 0 })],
+    });
+    const toBase = makeTimeMap(cutaway, timelineFromKeepRanges(P, "m1", [{ start: 0, end: 80 }]), 30);
+    // V1 still anchors at t=7 -> 7 (not 62), and a video-only timeline with the distant cutaway maps from its real source (62).
+    close(toBase(7), 7);
+    const brollOnly: Timeline = {
+      ...cutaway,
+      tracks: [cutaway.tracks.find(t => t.id === "v2")!, cutaway.tracks.find(t => t.kind === "audio")!],
+    };
+    close(makeTimeMap(brollOnly, timelineFromKeepRanges(P, "m1", [{ start: 0, end: 80 }]), 30)(7), 62);
   });
 });
 
