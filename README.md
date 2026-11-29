@@ -14,9 +14,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/Forward-Future/scarlet-releases/releases?q=Ubuntu">Ubuntu 24.04 Preview</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Forward-Future/scarlet-releases/releases">Early Access</a>
-  &nbsp;·&nbsp;
-  <a href="skills/README.md">Editing Workflows</a>
+  <a href="#editing-skills--learnings">Editing Skills</a>
   &nbsp;·&nbsp;
   <a href="#run-from-source">Run from Source</a>
 </p>
