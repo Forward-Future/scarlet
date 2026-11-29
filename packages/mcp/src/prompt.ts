@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_SHARE, modelDisplayName, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, modelDisplayName, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -98,7 +98,7 @@ export interface PromptContext {
   listenCheck?: { mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
   /** A grouped batch of edits to summarize into one short title for the edits rail. */
   batchSummary?: { key: string; prompt: string };
-  /** The editor's setting for how many of a pass's cuts they are asked to check. Omitted = balanced. */
+  /** The editor's setting for which of a pass's cuts they are asked to check. Omitted = balanced. */
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
   talkingToYou?: string;
@@ -622,15 +622,17 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       // 2 s or more, 10 to 5 (benchmarks/safety-only-sol-2026-11-21, 2026-11-21).
       ctxLines.push("- The editor chose a dialogue first cut. It is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, divided sentence and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
       // A pass names no doubt of its own: asked how sure it was of each cut, one called all twelve certain, two of them
-      // mistakes the editor had reported on that footage. It is not unsure of those cuts, so the question finds nothing.
-      // Asked to order its cuts by how likely each is to be wrong, it leaves the plain false starts at the bottom: on
-      // 4.5 minutes of that recording, three passes flagged 2 or 3 of about ten word cuts at one in four, one of the two
-      // mistakes among them in two passes, and a pass at half flagged five, both among them (2026-11-18). So the order
-      // is the model's, and how far down it the editor is asked to look is their setting.
+      // mistakes the editor had reported on that footage (2026-11-18). So the question is never how sure it is, and from
+      // 2026-11-19 it ordered its word cuts by how likely each was wrong and flagged a share of them from the top. That
+      // share filled itself: on his edits of 2026-11-19 to 2026-11-29 the editor changed 5 of the 125 applied edits it
+      // flagged, as often as the ones it didn't (13 of 375), and 9 of the 19 cuts a Balanced pass of his flagged on
+      // 2026-11-29 were doubts about a join's sound it could have heard for itself. So the editor's setting names the kinds
+      // of cut they want brought to them, each a fact about the cut the run can check, not its confidence, and never a
+      // number of them.
       // Every run of a pass is asked. Until 2026-11-21 the closing check the engine sent a finished pass back for wasn't:
       // in a fresh session with no memory of the order, asked again, it flagged a second share of the same cuts, 27-60%
       // of the word cuts on three passes at "about one in four" (2026-11-20). No pass is sent back now.
-      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and order those cuts from the most likely to be wrong to the least: a cut is wrong when the editor, hearing the result, would put words back, take more out or choose the other delivery. The editor asked to check ${CHECK_IN_SHARE[ctx.checkIn ?? "balanced"]} of them: flag that many from the top of your order, each with what could be wrong. A cut you already flagged or staged for them counts.`);
+      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear it (source_audio or listen) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. A cut you already flagged or staged for them needs no second flag.`);
       // A repeat kept with dialogue_check_repeats plays on and is never shown to the editor. Across his ten edits of
       // 2026-11-20, 9 of 10 passes kept 7-30 listed repeats each, plain restarts among them ("Gemini four and | Gemini
       // four just came out", kept as "the first use names the model family"), while 1 of 166 phrases playing twice was

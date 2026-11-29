@@ -7,7 +7,8 @@ import { FfmpegError } from "../render/ffmpeg.js";
 import { crisperWorker, type CrisperRequest } from "./crisperWorker.js";
 import { decodedRecording } from "../services/recordingAudio.js";
 import { newId } from "@scarlet/timeline";
-import { bundledWhisperOnGpu, parseWhisperJson, WhisperCppProvider, whisperThreads } from "./whispercpp.js";
+import { bundledWhisperOnGpu, helperCanRead, parseWhisperJson, WhisperCppProvider, whisperThreads } from "./whispercpp.js";
+import { whisperWorker, type WhisperRequest } from "./whisperWorker.js";
 import { seamWindows } from "./seams.js";
 import type { TranscribeResult } from "./index.js";
 
@@ -478,5 +479,132 @@ it("returns empty segments without spawning whisper-cli for a zero-sample WAV", 
     const whisper = new WhisperCppProvider({ binary: "whisper-cli", model: "model.bin" });
     expect(await whisper.transcribeWav(emptyWav, dir, undefined, "en")).toEqual({ language: "en", segments: [] });
     expect(run).not.toHaveBeenCalled();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+const silence = JSON.stringify({ result: { language: "en" }, transcription: [] });
+
+it("reads with the bundled whisper-cli's helper, which gets every option a run of its own would", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const requests: WhisperRequest[] = [];
+    vi.spyOn(whisperWorker, "transcribe").mockImplementation(async request => {
+      requests.push(request);
+      for (const line of ["whisper_print_progress_callback: progress =  50%", "whisper_print_progress_callback: progress = 100%"]) request.onStderrLine?.(line);
+      await writeFile(request.out + ".json", silence);
+    });
+    const run = vi.spyOn(ffmpeg, "run");
+    const whisper = new WhisperCppProvider({ binary: "bundled/whisper-cli", model: "model.bin", language: "auto", serve: true });
+    const progress: number[] = [];
+    await whisper.transcribeWav("a.wav", dir, undefined, undefined, undefined, f => progress.push(f));
+    await whisper.transcribeWav("b.wav", dir, undefined, "en", "Um, uh.");
+    expect(run).not.toHaveBeenCalled();
+    const threads = String(whisperThreads());
+    expect(requests).toMatchObject([
+      { binary: "bundled/whisper-cli", args: ["--serve", "-m", "model.bin", "-ojf", "-np", "-t", threads], wav: "a.wav", language: "auto", prompt: "", maxContext: 0, progress: true },
+      { binary: "bundled/whisper-cli", args: ["--serve", "-m", "model.bin", "-ojf", "-np", "-t", threads], wav: "b.wav", language: "en", prompt: "Um, uh.", maxContext: -1, progress: false },
+    ]);
+    expect(progress).toEqual([0.5, 1]);
+    // Each request's output goes where a run's would, and is removed once read.
+    expect(requests.map(r => r.out.startsWith(join(dir, "wcpp")))).toEqual([true, true]);
+    expect(await readdir(dir)).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("reads with a run of its own when the helper fails, and keeps to runs for that build once a run has finished the reading", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const helper = vi.spyOn(whisperWorker, "transcribe").mockImplementation(async request => {
+      await writeFile(request.out + ".json", "{ half a file");
+      throw new FfmpegError("whisper-cli exited with code 0: error: unknown argument: --serve", request.args, "");
+    });
+    const calls: string[][] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
+      calls.push(args);
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    const logs: string[] = [];
+    const whisper = new WhisperCppProvider({ binary: "older/whisper-cli", model: "model.bin", serve: true, log: m => logs.push(m) });
+    expect(await whisper.transcribeWav("a.wav", dir, undefined, "en")).toEqual({ language: "en", segments: [] });
+    await whisper.transcribeWav("b.wav", dir, undefined, "en", "Um, uh.");
+    expect(helper).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([
+      ["-m", "model.bin", "-f", "a.wav", "-ojf", "-of", expect.any(String), "-np", "-l", "en", "-t", String(whisperThreads()), "-mc", "0"],
+      ["-m", "model.bin", "-f", "b.wav", "-ojf", "-of", expect.any(String), "-np", "-l", "en", "-t", String(whisperThreads()), "--prompt", "Um, uh."],
+    ]);
+    expect(logs).toEqual([expect.stringContaining("unknown argument: --serve"), expect.stringContaining("until Scarlet restarts")]);
+    expect(await readdir(dir)).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("throws the run's own error when a run can't read it either, and tries the helper again next time", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const helper = vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(new FfmpegError("whisper-cli failed: the input file could not be read", [], ""));
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(new FfmpegError("whisper-cli exited with code 11: error: failed to read audio file 'a.wav'", [], ""));
+    const whisper = new WhisperCppProvider({ binary: "bundled2/whisper-cli", model: "model.bin", serve: true });
+    await expect(whisper.transcribeWav("a.wav", dir)).rejects.toThrow(/^whisper-cli exited with code 11/);
+    helper.mockImplementation(async request => { await writeFile(request.out + ".json", silence); });
+    await whisper.transcribeWav("a.wav", dir);
+    expect(helper).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("doesn't read a cancelled reading again with a run of its own", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const stop = new AbortController();
+    vi.spyOn(whisperWorker, "transcribe").mockImplementation(async () => {
+      stop.abort(new Error("stopped"));
+      throw new FfmpegError("whisper-cli exited with signal SIGKILL", [], "");
+    });
+    const run = vi.spyOn(ffmpeg, "run");
+    const logs: string[] = [];
+    const whisper = new WhisperCppProvider({ binary: "bundled3/whisper-cli", gpuBinary: "bundled3/gpu/whisper-cli.exe", model: "model.bin", serve: true, log: m => logs.push(m) });
+    await expect(whisper.transcribeWav("a.wav", dir, stop.signal)).rejects.toThrow("stopped");
+    expect(run).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("gives up the GPU build's helper only as a run would: once the CPU build has finished what the GPU build couldn't", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const order: string[] = [];
+    vi.spyOn(whisperWorker, "transcribe").mockImplementation(async request => {
+      order.push(`helper ${request.binary}`);
+      if (request.binary.includes("gpu")) throw new FfmpegError(`${request.binary} exited with code 1: ggml_vulkan: device lost`, [], "");
+      await writeFile(request.out + ".json", silence);
+    });
+    vi.spyOn(ffmpeg, "run").mockImplementation(async bin => {
+      order.push(`run ${bin}`);
+      throw new FfmpegError(`${bin} exited with code 1: ggml_vulkan: device lost`, [], "");
+    });
+    const whisper = new WhisperCppProvider({ binary: "cpu5/whisper-cli.exe", gpuBinary: "gpu5/whisper-cli.exe", model: "model.bin", serve: true });
+    expect(await whisper.transcribeWav("a.wav", dir)).toEqual({ language: "en", segments: [] });
+    await whisper.transcribeWav("b.wav", dir);
+    expect(order).toEqual(["helper gpu5/whisper-cli.exe", "run gpu5/whisper-cli.exe", "helper cpu5/whisper-cli.exe", "helper cpu5/whisper-cli.exe"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("gives the helper on Windows only what whisper-cli would read the same from its arguments", () => {
+  expect(helperCanRead("C:\\Users\\ana\\a.wav", "C:\\Users\\ana\\out", "auto", "Um, uh.", "win32")).toBe(true);
+  expect(helperCanRead("C:\\Users\\José\\a.wav", "C:\\Users\\José\\out", "auto", undefined, "win32")).toBe(false);
+  expect(helperCanRead("a.wav", "out", "en", "Ça va, euh…", "win32")).toBe(false);
+  expect(helperCanRead("/Users/José/a.wav", "/Users/José/out", "auto", "Ça va, euh…", "darwin")).toBe(true);
+});
+
+it("reads a custom whisper-cli with a run for each reading, as before", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-helper-"));
+  try {
+    const helper = vi.spyOn(whisperWorker, "transcribe");
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", silence);
+      return Buffer.alloc(0);
+    });
+    await new WhisperCppProvider({ binary: "my/whisper-cli", model: "model.bin" }).transcribeWav("a.wav", dir);
+    expect(helper).not.toHaveBeenCalled();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

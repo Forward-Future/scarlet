@@ -802,3 +802,83 @@ describe("RailStore", () => {
     });
   });
 });
+
+describe("RailStore's cached column", () => {
+  const report = (store: RailStore, rows: RailRow[], extra: Partial<Parameters<RailStore["report"]>[1] & object> = {}) =>
+    store.report("t1", { you: 0, optional: 0, working: 0, done: 0, threadOrder: 0, rows, ...extra });
+
+  it("keeps the column it built when a request reports the same rows again, and its presses reach the latest closures", () => {
+    const store = new RailStore();
+    const heard = vi.fn();
+    store.subscribe(heard);
+    const edit = { changeId: "chg", spot: 0, label: "Zoom in", range: { start: 4, end: 6 }, previous: [] };
+    const firstOpen = vi.fn(), firstToggle = vi.fn(), firstSub = vi.fn(), firstUnkeep = vi.fn();
+    const rows = (open: () => void, toggle: () => void, sub: () => void, unkeep: () => void, node: string): RailRow[] => [
+      makeRow({ key: "chg/0", threadId: "t1", threadOrder: 0, at: 4, label: "Zoom in", place: "you", editRef: edit, open,
+        members: [{ threadId: "t1", edit, canUnkeep: false }], nests: [{ key: "chg/0", node }] }),
+      makeRow({ key: "call/1", threadId: "t1", threadOrder: 0, at: 9, label: "Pause", place: "done", isCall: true, open, unkeepCall: unkeep, members: [],
+        moment: { key: "m", more: "+1", unfolded: true, toggle, subRows: [{ key: "s1", label: "Pause", decided: false, needs: false, asks: false, busy: false,
+          revised: false, version: 0, on: false, open: sub, unkeep, nests: [{ key: "s1", node: `${node} under` }] }] } }),
+    ];
+    report(store, rows(firstOpen, firstToggle, firstSub, firstUnkeep, "first"));
+    const view = store.view();
+    expect(heard).toHaveBeenCalledTimes(1);
+    // The same rows, drawn again with new closures and nested nodes: the column is the same object, and nobody is told.
+    const open = vi.fn(), toggle = vi.fn(), sub = vi.fn(), unkeep = vi.fn();
+    report(store, rows(open, toggle, sub, unkeep, "second"));
+    expect(store.view()).toBe(view);
+    expect(heard).toHaveBeenCalledTimes(1);
+    // A press on any of its rows reaches what the request reported last.
+    const you = view.findByKey("t1:chg/0")!, call = view.findByKey("t1:call/1")!;
+    you.open!();
+    call.unkeepCall!();
+    call.moment!.toggle();
+    call.moment!.subRows[0]!.open!();
+    call.moment!.subRows[0]!.unkeep!();
+    expect([open, unkeep, toggle, sub].map(f => f.mock.calls.length)).toEqual([1, 2, 1, 1]);
+    expect([firstOpen, firstUnkeep, firstToggle, firstSub].map(f => f.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    // A nested request under a row is drawn as it was reported last.
+    expect(you.nests.map(n => n.node)).toEqual(["second"]);
+    expect(call.moment!.subRows[0]!.nests!.map(n => n.node)).toEqual(["second under"]);
+  });
+
+  it("builds the column anew when a row changes, or when an edit behind it is a new object with the same words", () => {
+    const store = new RailStore();
+    const heard = vi.fn();
+    store.subscribe(heard);
+    const edit = { changeId: "chg", spot: 0, label: "Zoom in", range: { start: 4, end: 6 }, previous: [] };
+    const row = (e: typeof edit, label = "Zoom in") => makeRow({ key: "chg/0", threadId: "t1", threadOrder: 0, at: 4, label, place: "done", editRef: e,
+      members: [{ threadId: "t1", edit: e, canUnkeep: true }] });
+    report(store, [row(edit)]);
+    const first = store.view();
+    // The same edit, as a new object: the column holds the new one, without telling anyone (nothing it shows changed).
+    const again = { ...edit };
+    report(store, [row(again)]);
+    const second = store.view();
+    expect(second).not.toBe(first);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(second.findByKey("t1:chg/0")!.members[0]!.edit).toBe(again);
+    expect(second.findByKey("t1:chg/0")!.editRef).toBe(again);
+    expect(second.lowRiskParts()).toEqual([]);
+    // New words on the row: built anew, and its readers are told.
+    report(store, [row(again, "Zoom in closer")]);
+    expect(store.view()).not.toBe(second);
+    expect(store.view().findByKey("t1:chg/0")!.label).toBe("Zoom in closer");
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives the same column as one built from scratch", () => {
+    const store = new RailStore();
+    const rows = Array.from({ length: 30 }, (_, i) => makeRow({ key: `chg/${i}`, threadId: "t1", threadOrder: 0, at: i * 5, label: `Title ${i}`,
+      place: i % 3 === 0 ? "you" : i % 3 === 1 ? "optional" : "done", editKind: "graphic" }));
+    report(store, rows);
+    const cached = store.view();
+    report(store, rows.map(r => ({ ...r, open: vi.fn() })));
+    expect(store.view()).toBe(cached);
+    const fresh = new RailStore();
+    report(fresh, rows);
+    const strip = (view: ReturnType<RailStore["view"]>) => JSON.parse(JSON.stringify({ sections: view.sections, display: view.display.sections,
+      counts: [view.need, view.optional, view.working, view.done, view.forYouRows, view.pastHour] }));
+    expect(strip(cached)).toEqual(strip(fresh.view()));
+  });
+});

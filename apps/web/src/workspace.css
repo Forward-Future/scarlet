@@ -449,21 +449,27 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .filmstrip-held > div { transition: opacity .25s ease .28s; }
 .filmstrip-held > [data-covered] { opacity: 0; }
 .timeline-filmstrip .filmstrip-held img { opacity: 1; transition: none; }
-.timeline-playhead-time {
-  position: absolute; top: 1px; padding: 1px 4px; border-radius: 3px; background: var(--color-fg); color: var(--color-bg);
-  font: 11px/14px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
+/* The playhead's time rides a layer as wide as the timeline, set just left of it (right: 100%), so translateX(N%) is N%
+   of the timeline (TimelineSlider's playheadTransforms) and never reaches past its right edge. The label sits at the
+   layer's right edge and anchors itself (translateX(-N%) of its own width), and glides when its layer does. */
+.timeline-playhead-time { position: absolute; top: 1px; right: 100%; width: 100%; pointer-events: none; }
+.timeline-playhead-label {
+  position: absolute; top: 0; left: 100%; padding: 1px 4px; border-radius: 3px; background: var(--color-fg); color: var(--color-bg);
+  font: 11px/14px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; transition: inherit;
 }
 .timeline-message-time { position: absolute; z-index: 2; top: 0; bottom: 0; border-left: 1px dashed var(--color-fg); pointer-events: none; }
 .timeline-message-time::before { content: ""; position: absolute; top: 0; left: -3px; width: 5px; height: 5px;
   border-radius: 50%; background: var(--color-fg); box-shadow: 0 0 0 1px #222; }
-/* Own compositing layer sized around the cap and line with margin, so WebKit's dirty-rect repaint doesn't leave
-   1px subpixel trails from the cap's clip-path along the ruler as the playhead moves. */
+/* The playhead is its own compositing layer and moves only by transform, so WebKit repaints nothing as it goes and
+   leaves no 1px subpixel trails from the cap's clip-path along the ruler. The layer is as wide as the timeline and
+   set just left of it (right: 100%): translateX(N%) puts its right edge, where the line and cap are drawn, N% along,
+   as `left: N%` did, and it never reaches past the timeline's right edge. */
 .timeline-playhead {
-  position: absolute; z-index: 1; inset-block: calc(var(--ruler-height) - 12px) -2px; width: 12px;
-  transform: translate3d(-50%, 0, 0); will-change: left, transform; pointer-events: none;
+  position: absolute; z-index: 1; inset-block: calc(var(--ruler-height) - 12px) -2px; right: 100%; width: 100%;
+  will-change: transform; pointer-events: none;
 }
 .timeline-playhead::after {
-  content: ""; position: absolute; inset: 6px 0 0; width: 2px; margin-inline: auto;
+  content: ""; position: absolute; top: 6px; bottom: 0; right: -1px; width: 2px;
   background: #fff; box-shadow: 0 0 6px rgb(255 255 255 / 60%), 0 0 0 .5px rgb(0 0 0 / 40%); border-radius: 1px;
 }
 /* A jump glides: the playhead and its time slide to the new place (GLIDE_MS in TimelineScrubber). */
@@ -567,9 +573,9 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   box-sizing: border-box; border: 2px solid var(--color-fg); border-radius: 2px; box-shadow: 0 0 0 1px rgb(0 0 0 / 50%); }
 .timeline-range-loupe-now::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: 18px; margin-left: -1px; background: var(--color-fg); }
 .timeline-range-loupe-hint { justify-self: center; color: var(--color-dim); font-size: 11px; }
-.timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding { transition: left .26s cubic-bezier(.3, .7, .3, 1), transform .26s cubic-bezier(.3, .7, .3, 1); }
+.timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding { transition: transform .26s cubic-bezier(.3, .7, .3, 1); }
 .timeline-playhead::before {
-  content: ""; position: absolute; z-index: 1; left: 1.5px; top: 1px;
+  content: ""; position: absolute; z-index: 1; right: -4.5px; top: 1px;
   width: 9px; height: 9px; background: #fff; clip-path: polygon(0 0, 100% 0, 100% 54%, 50% 100%, 0 54%);
   filter: drop-shadow(0 0 3px rgb(255 255 255 / 55%));
 }

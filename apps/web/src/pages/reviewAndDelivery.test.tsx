@@ -417,7 +417,7 @@ it("brings the playhead part of the way to the middle with each zoom in, and lea
   vi.spyOn(window, "matchMedia").mockReturnValue(Object.create(reduced, { matches: { value: true } }));
   await show(<TimelineScrubber activeShortcuts duration={200} playhead={190} frameAt={() => undefined} onSeek={() => {}} />);
   const key = (name: string) => act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })));
-  const at = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.left);
+  const at = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.transform.slice("translate3d(".length));
   expect(at()).toBeCloseTo(95, 0);
   const seen = [];
   for (let i = 0; i < 4; i++) {
@@ -523,32 +523,32 @@ it("holds the fitted review window until the playhead changes to the open cut's 
   }
 });
 
-it("draws crowded edits as one pill that zooms to its run on a press, and a dot that opens its edit, with no note on hover", async () => {
+it("draws crowded edits as one cluster that zooms to its run on a press, and a tick that opens its edit, with no note on hover", async () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   vi.spyOn(window, "matchMedia").mockReturnValue(Object.create(reduced, { matches: { value: true } }));
   const seek = vi.fn(), opened: number[] = [];
   const edit = (time: number, n: number) => ({ time, title: `Edit at ${time}s`, summary: `Summary ${n}`, open: () => { opened.push(n); } });
-  // 100 s across 1000 px. Edits 1 to 4 sit a second apart, so their dots would touch. Edit 5 has room.
+  // 100 s across 1000 px. Edits 1 to 4 sit 0.4 s apart (4 px), so their ticks would touch. Edit 5 has room.
   await show(<TimelineScrubber duration={100} playhead={0} frameAt={() => undefined} onSeek={seek}
-    marks={[edit(10, 1), edit(11, 2), edit(12, 3), edit(13, 4), edit(60, 5)]} />);
+    marks={[edit(10, 1), edit(10.4, 2), edit(10.8, 3), edit(11.2, 4), edit(60, 5)]} />);
   const markers = () => [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")];
-  // Neither says a number or a time: one is a pill, the other a dot.
-  expect(markers().map(m => [m.textContent, m.classList.contains("is-pill")])).toEqual([["", true], ["", false]]);
-  expect(markers().every(m => m.classList.contains("is-dot") && m.dataset.state === undefined)).toBe(true);
+  // Neither says a number or a time: one is a cluster, the other a single tick.
+  expect(markers().map(m => [m.textContent, m.classList.contains("is-cluster")])).toEqual([["", true], ["", false]]);
+  expect(markers().every(m => m.classList.contains("is-tick") && m.dataset.state === undefined)).toBe(true);
   const strip = () => container.querySelector<HTMLElement>(".simple-timeline-hover")!;
   vi.spyOn(strip(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 24));
   const point = (type: string, clientX: number) => act(() => strip().dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, clientX, bubbles: true })));
-  // Over the pill the pointer says a press does something, and nothing is written under the frame.
-  await point("pointermove", 115);
+  // Over the cluster the pointer says a press does something, and nothing is written under the frame.
+  await point("pointermove", 106);
   expect(strip().classList.contains("is-aimed")).toBe(true);
   expect(container.querySelector(".simple-timeline-need, .simple-timeline-tip")).toBeNull();
-  // A press zooms to its run, where each edit has its own dot, and opens nothing.
-  await point("pointerdown", 115);
+  // A press zooms to its run, where each edit has its own tick, and opens nothing.
+  await point("pointerdown", 106);
   expect(opened).toEqual([]);
   expect(seek).not.toHaveBeenCalled();
-  expect(markers().map(m => m.classList.contains("is-pill"))).toEqual([false, false, false, false]);
-  // Back on the whole video, a press on a dot opens its edit; beside a marker a press scrubs as before.
+  expect(markers().map(m => m.classList.contains("is-cluster"))).toEqual([false, false, false, false]);
+  // Back on the whole video, a press on a tick opens its edit; beside a marker a press scrubs as before.
   await fitBySlider();
   vi.spyOn(strip(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 24));
   await point("pointermove", 620);
@@ -560,36 +560,36 @@ it("draws crowded edits as one pill that zooms to its run on a press, and a dot 
   expect(opened).toEqual([5]);
 });
 
-it("zooms a pill when another group's dot is under the pointer too", async () => {
+it("zooms a cluster when another group's tick is under the pointer too", async () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   vi.spyOn(window, "matchMedia").mockReturnValue(Object.create(reduced, { matches: { value: true } }));
   const openOther = vi.fn(), openCall = vi.fn(), seek = vi.fn();
   await show(<TimelineScrubber duration={100} playhead={0} frameAt={() => undefined} onSeek={seek} marks={[
     { time: 11.1, title: "Edit at 0:11", open: openOther },
-    { time: 10.5, title: "Cut at 0:10", group: "call", open: openCall },
-    { time: 11.5, title: "Cut at 0:11", group: "call", open: openCall },
+    { time: 10.8, title: "Cut at 0:10", group: "call", open: openCall },
+    { time: 11.2, title: "Cut at 0:11", group: "call", open: openCall },
   ]} />);
-  const pill = container.querySelector<HTMLElement>(".simple-timeline-mark.is-pill")!;
-  expect([pill.textContent, pill.style.left]).toEqual(["", "11%"]);
+  const cluster = container.querySelector<HTMLElement>(".simple-timeline-mark.is-cluster")!;
+  expect([cluster.textContent, cluster.style.left]).toEqual(["", "11%"]);
   const strip = container.querySelector<HTMLElement>(".simple-timeline-hover")!;
   vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 24));
   await act(() => strip.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, clientX: 111, bubbles: true })));
   expect(openOther).not.toHaveBeenCalled();
   expect(openCall).not.toHaveBeenCalled();
   expect(seek).not.toHaveBeenCalled();
-  expect([...container.querySelectorAll(".simple-timeline-mark")].map(mark => mark.classList.contains("is-pill"))).toEqual([false, false, false]);
+  expect([...container.querySelectorAll(".simple-timeline-mark")].map(mark => mark.classList.contains("is-cluster"))).toEqual([false, false, false]);
 });
 
 it("names what waits on the editor in one amber line under the frame", async () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   const dot = (time: number, waits = false) => ({ time, title: `Cut at ${time}`, open: () => {},
-    ...waits && { state: "check" as const, need: `Cut at 0:${time}` } });
-  // 100 s across 1000 px: cuts 1 to 3 share a pill, and the second of them waits on the editor.
+    ...waits && { state: "check" as const, need: `Cut at 0:${Math.round(time)}` } });
+  // 100 s across 1000 px: cuts 1 to 3 share a cluster, and the second of them waits on the editor.
   await show(<TimelineScrubber duration={100} playhead={0} frameAt={() => undefined} onSeek={() => {}}
-    marks={[dot(10), dot(11, true), dot(12), dot(60)]} />);
-  const pill = container.querySelector<HTMLElement>(".simple-timeline-mark")!;
-  expect([pill.textContent, pill.dataset.state]).toEqual(["", "check"]);
+    marks={[dot(10.6), dot(11, true), dot(11.4), dot(60)]} />);
+  const cluster = container.querySelector<HTMLElement>(".simple-timeline-mark")!;
+  expect([cluster.textContent, cluster.dataset.state]).toEqual(["", "check"]);
   const strip = container.querySelector<HTMLElement>(".simple-timeline-hover")!;
   vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 24));
   const point = (clientX: number) => act(() => strip.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, isPrimary: true, button: 0, clientX, bubbles: true })));
@@ -609,7 +609,7 @@ it("anchors wheel and pinch zoom to the pointer and defers new media samples unt
   const track = container.querySelector<HTMLElement>(".timeline-track")!;
   vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 400, 120));
   const slider = labeled("Position in the video");
-  const playheadX = () => slider.querySelector<HTMLElement>(".timeline-playhead")?.style.left;
+  const playheadX = () => slider.querySelector<HTMLElement>(".timeline-playhead")?.style.transform.slice("translate3d(".length);
   vi.useFakeTimers();
   try {
     // x=200 is one quarter of this nonzero-based timeline, directly over its playhead.
@@ -679,7 +679,7 @@ it("samples the visible range once and seeks between its stills during a capture
   expect(onSeek).toHaveBeenLastCalledWith(14);
   await show(scrubber(14));
   expect(slider.getAttribute("aria-valuenow")).toBe("14");
-  expect(container.querySelector<HTMLElement>(".timeline-playhead")?.style.left).toBe("50%");
+  expect(container.querySelector<HTMLElement>(".timeline-playhead")?.style.transform).toBe("translate3d(50%, 0, 0)");
   expect(frameAt).toHaveBeenCalledTimes(2);
   expect(onSelectTime).not.toHaveBeenCalled();
   point("pointermove", 300);

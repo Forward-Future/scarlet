@@ -5,6 +5,7 @@
  * clip only re-encodes the segments it touches. Assembly is a stream copy.
  */
 import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { mergeRanges, planPlaybackSegments, planSegments, timelineDuration } from "@scarlet/timeline";
@@ -279,15 +280,70 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
     renderSectionSound(project, timeline, range, cacheDir, opts),
   ]);
   warnings.push(...written);
-  // Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
-  // appending the next fragment neither drops nor repeats audio at the join.
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
-  await runFfmpeg(["-y", "-i", seg.file, ...(sound ? ["-i", sound, "-map", "0:v:0", "-map", "1:a:0"] : []),
+  // `seg.file` is where the section was kept: its drawtext place when FFmpeg's text drew captions Chrome was to draw.
+  const remux = playbackRemuxFile(seg.file, samples, sound);
+  // The same section of footage at a new place on the timeline (every one after a cut) is the same bytes: they
+  // are made once beside the section and handed out from there.
+  if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return { warnings };
+  await withStagedFile(remux, "part.mp4", async staged => {
+    await remuxForPlayback(seg.file, samples, staged, opts, sound);
+    // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.
+    const kept = await publishSegment(staged, remux).then(() => true, (error: Error) => {
+      logRender(`[render] playback copy of ${path.basename(seg.file)} not kept: ${error.message.split("\n")[0]}`);
+      return false;
+    });
+    if (!kept) return placeFile(staged, output);
+    // Cleared the moment it was kept: made again for this render alone.
+    await placeFile(remux, output).catch(async () => {
+      await fs.rm(output, { force: true });
+      await remuxForPlayback(seg.file, samples, output, opts, sound);
+    });
+  });
+  return { warnings };
+}
+
+/**
+ * Where a cached section's playback copy is kept: beside the section, named by the section, the samples it is cut
+ * to and the section's own sound when it has one (`renderSectionSound`, named by what it is mixed from), which is
+ * all its bytes depend on. Change the name if `remuxForPlayback`'s arguments change.
+ */
+export function playbackRemuxFile(sectionFile: string, samples: number, sound?: string): string {
+  return sound ? `${sectionFile}.flac-${samples}.${path.basename(sound, path.extname(sound))}.mp4` : `${sectionFile}.flac-${samples}.mp4`;
+}
+
+/**
+ * Copy the section's picture and package its sound as FLAC, cut to `samples`, in fragmented MP4: the section's own
+ * sound, or `sound` in its place when the whole mix has effects that hear past the section.
+ * Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
+ * appending the next fragment neither drops nor repeats audio at the join.
+ */
+async function remuxForPlayback(sectionFile: string, samples: number, output: string, opts: Pick<RenderOptions, "ffmpegPath" | "signal">,
+  sound?: string): Promise<void> {
+  await runFfmpeg(["-y", "-i", sectionFile, ...(sound ? ["-i", sound, "-map", "0:v:0", "-map", "1:a:0"] : []),
     "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
     "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
     "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", output],
     { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
-  return { warnings };
+}
+
+/**
+ * Put `source`'s bytes at `output` without copying them where the disk allows: a clone (copy-on-write, on APFS,
+ * Btrfs or XFS), else a hard link, else a plain copy. Whatever was at `output` is removed first, never written
+ * through, so a render can't change the cached file from there.
+ */
+export async function placeFile(source: string, output: string): Promise<void> {
+  await fs.rm(output, { force: true });
+  try {
+    await fs.copyFile(source, output, fsConstants.COPYFILE_FICLONE_FORCE);
+    return;
+  } catch { /* This disk can't clone. */ }
+  try {
+    await fs.rm(output, { force: true });
+    await fs.link(source, output);
+  } catch {
+    await fs.copyFile(source, output);
+  }
 }
 
 /**

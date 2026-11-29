@@ -28,7 +28,7 @@ import type { PassSummary as PassSummaryBeta, ThreadResult as ThreadResultBeta }
 import { useChatSlots } from "./beta/chatSlots";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./beta/RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
-import { useReviewRail } from "./railStore";
+import { useReviewRailReporter } from "./railStore";
 import { useReviewDockStore } from "./reviewDockStore";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
@@ -137,7 +137,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   beta?: TurnBeta }) {
   // The new layout's column of edits: every request reports its rows there, and they are never in the chat. Read in
   // either layout, so the hooks are the same; there is no column without the new layout.
-  const railStore = useReviewRail();
+  const railStore = useReviewRailReporter();
   const rail = beta ? railStore : undefined;
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
@@ -159,7 +159,11 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const { effective } = useAgentAvailability();
   const retryTask = (taskId: string) => retryRun(taskId, effective ?? undefined);
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
-  const allTasks = useProjectStore(s => s.current?.tasks ?? []);
+  // The project's requests (no transcription is one), the same list while they are: a transcription's progress ticks
+  // about once a second and doesn't draw the chat again.
+  const allTasks = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind !== "transcribe")));
+  // Finished transcriptions, for the one place a task of any kind counts: whether a request was asked again and done.
+  const doneTranscriptions = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind === "transcribe" && t.state === "done")));
   // The tokens each run reported, while those show (Settings → Usage).
   const showTokens = useUiStore(s => s.showRunTokens);
   const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
@@ -503,7 +507,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         const action = e.action;
         // Asked again since, and done: picking the old one up would do the same work a second time. The same words
         // about another cut or edit were other work, and leave this one to pick up.
-        const redone = allTasks.some(t => t.state === "done" && Date.parse(t.createdAt ?? "") > Date.parse(task.createdAt ?? "") && requestText(t) === requestText(task)
+        const redone = [...allTasks, ...doneTranscriptions].some(t => t.state === "done" && Date.parse(t.createdAt ?? "") > Date.parse(task.createdAt ?? "") && requestText(t) === requestText(task)
           && requestTargetKey(t, threadChanges) === requestTargetKey(task, threadChanges));
         if (action && !redone) recovery = { label: action.label === "Resume agent" ? "Resume" : "Retry", run: () => attempt(run.root, retryTask(action.taskId)) };
       }
@@ -619,7 +623,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     // once it is paused, which picks the paused work up first. Each is an icon alone, named the moment the pointer
     // rests on it. The new layout has Stop alone.
     const hold = editingPaused
-      ? () => { const runWith = resumeRunChoice(allTasks, effective); return attempt(run.root, runWith ? resumeEditing(projectId, runWith) : resumeEditing(projectId)); }
+      ? () => { const runWith = resumeRunChoice(useProjectStore.getState().current?.tasks ?? [], effective); return attempt(run.root, runWith ? resumeEditing(projectId, runWith) : resumeEditing(projectId)); }
       : () => attempt(run.root, stopEditing(projectId));
     // Scarlet has a request under one of this block's rows: the band reads as the one it works on, on two lines.
     const worksUnder = !inside && !!request && run === owner && runs.some(r => nested.has(r.root) && isProjectEditTask(r.task) && stoppable(r));
@@ -642,11 +646,15 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         <TipButton className="unit-stop-edit" tip="Stop this edit" aria-label={request ? `Stop this edit: ${request.text}` : "Stop this edit"}
           aria-description="What it already changed stays, and the next request can start." onClick={stop}><Icon name="stop" size={13} /></TipButton></div>
       : pause ? <div className="unit-actions">{pause}</div> : undefined;
-    const requestControl = editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
+    // In the new layout a revision bubble at work keeps its Stop on the "Working on your edit" line under it, beside
+    // what it stops, with each request's own Stop when several run at once. There it is the word Stop (2026-11-29).
+    const stopOnRow = !!beta && !!revTarget && !!editActions && isWorking(task.state);
+    const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
     // stopped, waiting on the editor or its turn) and one under a row show them when the pointer rests on the heading (on
-    // the bubble in the new layout): under a row, the row and the line of what Scarlet is on say enough.
-    const quietMetrics = inside || !isWorking(task.state);
+    // the bubble in the new layout): under a row, the row and the line of what Scarlet is on say enough. So does a
+    // revision bubble in the new layout: "Scarlet is editing" under the timeline already says it works.
+    const quietMetrics = inside || (!!beta && !!revTarget) || !isWorking(task.state);
     const metrics = <RequestMetrics attempts={run.attempts} events={events} quiet={quietMetrics} />;
     const headingEnd = <>{metrics}{requestControl}</>;
     // The sentence Scarlet opened the request with is written once and stays: picked up after a pause or a restart,
@@ -665,7 +673,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         summary={target?.note ?? (isRevision && !ended && final?.state === "approved" && !told && !hasClosingReply ? (revisionVersion ? `Updated to v${revisionVersion}` : "Updated") : undefined)}
         listedAbove={(inside && !!nested.get(run.root)?.startsWith("call/")) || (isRevision && (told || hasClosingReply))} showing={showingIt} onOpen={proposing ? undefined : open}
         // Scarlet's other requests have no heading. Their menu stays with the active run's row.
-        actions={headed ? undefined : editActions} onStop={headed || editsProject ? undefined : stop} paused={paused}
+        actions={headed ? undefined : editActions} onStop={stopOnRow ? stop : headed || editsProject ? undefined : stop} paused={paused}
         held={task.state === "queued" ? actions.waitsOn?.(task) : undefined}
         // Only the thread's last run can be finished, and not while another request in it is under way. One about a
         // single cut or edit isn't held to being the last, as with Resume: a pass's thread takes a request for every

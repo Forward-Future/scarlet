@@ -67,6 +67,19 @@ export class Db {
     }
     return s;
   }
+  /**
+   * Runs a read that names the lookup index it reads (`INDEXED BY`), or the same read without it when that index is
+   * missing from the library, as it could be if another build changed the library after this one installed it. Both
+   * find the same rows; the index only saves reading the rest of each row.
+   */
+  indexed<T>(sql: string, run: (statement: Statement) => T): T {
+    try {
+      return run(this.prepare(sql));
+    } catch (error) {
+      if (!/no such index/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      return run(this.prepare(sql.replace(/\s+INDEXED BY \w+/g, "")));
+    }
+  }
   exec(sql: string): void {
     this.raw.exec(sql);
   }

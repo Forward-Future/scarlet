@@ -2,13 +2,13 @@ import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Cli
 import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
 import { editKindWord } from "./editKind";
-import { lengthLabel } from "./format";
+import { clockRange, lengthLabel, preciseRange } from "./format";
 import type { Revision } from "./passCalls";
 
 export interface RowTooltipInfo {
   /** Primary heading (the full edit label or summary). */
   tip: string;
-  /** Short plain-language summary line (edit kind, cut amount or key setting, and live status). */
+  /** Short plain-language summary line (edit kind, cut range/amount or key setting, and live status). */
   meta?: string;
   /** Optional quiet note underneath, only for actionable cues (review check, to-do ask, earlier revision, or extra moment edits). */
   detail?: string;
@@ -200,53 +200,85 @@ function settled(time: number, later: Op[]): number {
   return time;
 }
 
+interface CutRemoval {
+  seconds: number;
+  range?: TimeRange;
+}
+
+/** Format a cut's timestamp range as "5:13 – 6:17" (tenths, or ms if within the same tenth, inside one second). */
+function cutRangeLabel(range: TimeRange): string {
+  const text = clockRange(range.start, range.end);
+  const [start, end] = text.split(" – ");
+  return start === end ? preciseRange(range.start, range.end) : text;
+}
+
 /**
- * Find how many seconds of footage a cut edit removed, from `beforeCut` first, then from the change's own
- * applied joins, rippleDelete ops, leftOut joins, or cutReasons when `beforeCut` wasn't attached.
+ * Find how much footage a cut edit removed (and its timestamp range when it maps to a single removed stretch),
+ * from `beforeCut` first, then from the change's applied joins, rippleDelete ops, leftOut joins, or cutReasons.
  */
-export function cutRemovedSeconds(edit: EditLike, change?: Change): number | undefined {
+function cutRemovedInfo(edit: EditLike, change?: Change): CutRemoval | undefined {
   if (edit.beforeCut) {
     const dur = edit.beforeCut.removed.end - edit.beforeCut.removed.start;
-    if (dur > 0) return dur;
+    if (dur > 0) return { seconds: dur, range: edit.beforeCut.removed };
   }
   if (!change) return undefined;
   const appliedJoin = change.appliedReview?.joins[edit.spot];
   if (appliedJoin && appliedJoin.removed.end > appliedJoin.removed.start) {
-    return appliedJoin.removed.end - appliedJoin.removed.start;
+    return { seconds: appliedJoin.removed.end - appliedJoin.removed.start, range: appliedJoin.removed };
   }
   const ops = (change.ops ?? []) as Op[];
   if (ops.length) {
-    let globalRemoved = 0;
-    let trackRemoved = 0;
+    const globalMatches: TimeRange[] = [];
+    const trackMatches: TimeRange[] = [];
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i]!;
       if (op.op !== "rippleDelete" || typeof op.start !== "number" || typeof op.end !== "number" || op.end <= op.start) continue;
       const at = settled(op.start, ops.slice(i + 1));
       if (at >= edit.range.start - SLACK && at <= edit.range.end + SLACK) {
-        if (op.trackIds === undefined) globalRemoved += op.end - op.start;
-        else trackRemoved += op.end - op.start;
+        const range = { start: op.start, end: op.end };
+        if (op.trackIds === undefined) globalMatches.push(range);
+        else trackMatches.push(range);
       }
     }
-    if (globalRemoved > 0) return globalRemoved;
-    if (trackRemoved > 0) return trackRemoved;
+    const matches = globalMatches.length ? globalMatches : trackMatches;
+    if (matches.length === 1) return { seconds: matches[0]!.end - matches[0]!.start, range: matches[0]! };
+    if (matches.length > 1) return { seconds: matches.reduce((sum, r) => sum + (r.end - r.start), 0) };
   }
   if (change.leftOut?.joins.length) {
-    const sum = change.leftOut.joins
-      .filter(j => j.at >= edit.range.start - SLACK && j.at <= edit.range.end + SLACK && j.removed.end > j.removed.start)
-      .reduce((acc, j) => acc + (j.removed.end - j.removed.start), 0);
-    if (sum > 0) return sum;
+    const matches = change.leftOut.joins.filter(
+      j => j.at >= edit.range.start - SLACK && j.at <= edit.range.end + SLACK && j.removed.end > j.removed.start,
+    );
+    if (matches.length === 1) return { seconds: matches[0]!.removed.end - matches[0]!.removed.start, range: matches[0]!.removed };
+    if (matches.length > 1) return { seconds: matches.reduce((acc, j) => acc + (j.removed.end - j.removed.start), 0) };
   }
   if (change.cutReasons?.length) {
     const title = (edit.reason && edit.summary) || edit.label;
     const matched = change.cutReasons.filter(r =>
       r.end > r.start && (r.summary === title || r.reason === edit.reason || r.reason === title),
     );
-    if (matched.length === 1) return matched[0]!.end - matched[0]!.start;
+    if (matched.length === 1) {
+      const only = matched[0]!;
+      return { seconds: only.end - only.start, range: { start: only.start, end: only.end } };
+    }
     if (change.cutReasons.length === 1 && change.cutReasons[0]!.end > change.cutReasons[0]!.start) {
-      return change.cutReasons[0]!.end - change.cutReasons[0]!.start;
+      const only = change.cutReasons[0]!;
+      return { seconds: only.end - only.start, range: { start: only.start, end: only.end } };
     }
   }
   return undefined;
+}
+
+/**
+ * Find how many seconds of footage a cut edit removed, from `beforeCut` first, then from the change's own
+ * applied joins, rippleDelete ops, leftOut joins, or cutReasons when `beforeCut` wasn't attached.
+ */
+export function cutRemovedSeconds(edit: EditLike, change?: Change): number | undefined {
+  return cutRemovedInfo(edit, change)?.seconds;
+}
+
+/** Find the timestamp range a cut edit removed when it maps to a single removed stretch. */
+export function cutRemovedRange(edit: EditLike, change?: Change): TimeRange | undefined {
+  return cutRemovedInfo(edit, change)?.range;
 }
 
 /** Find inserted duration (for `restore` / `insert` edits) from range or `rippleInsertGap` ops. */
@@ -481,11 +513,19 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   const parts: string[] = [];
 
   if (isCut) {
-    // How much a cut took is written one way everywhere, as on the timeline's band: "Cut · 10 s".
+    // Show the cut timestamp range being removed beside its length: "Cut · 5:13 – 6:17 · 1:04".
     const cutWord = edit.rejected ? "Rejected cut" : "Cut";
-    const removed = cutRemovedSeconds(edit, ctx.change);
-    if (removed !== undefined) parts.push(cutWord, lengthLabel(removed));
-    else parts.push(cutWord, ...(edit.rejected && hasSpan ? [lengthLabel(span)] : []));
+    const removed = cutRemovedInfo(edit, ctx.change);
+    if (removed) {
+      parts.push(cutWord);
+      if (removed.range) parts.push(cutRangeLabel(removed.range));
+      parts.push(lengthLabel(removed.seconds));
+    } else {
+      parts.push(cutWord);
+      if (edit.rejected && hasSpan) {
+        parts.push(cutRangeLabel(edit.range), lengthLabel(span));
+      }
+    }
   } else if (edit.marker) {
     parts.push("To do");
   } else if (edit.onlyCheck) {
@@ -549,6 +589,7 @@ export function callRowTooltip(call: {
   summary: string;
   reason?: string;
   tag: string;
+  range?: TimeRange;
   length?: number;
   state: "approved" | "skipped" | "open" | "revising";
   version: number;
@@ -557,14 +598,17 @@ export function callRowTooltip(call: {
   by?: string;
 }): RowTooltipInfo {
   const isCutProposal = call.tag === "Cut" || call.tag.startsWith("−");
+  const hasRange = !!call.range && call.range.end > call.range.start;
+  const duration = call.length && call.length > 0 ? call.length : hasRange ? call.range!.end - call.range!.start : undefined;
   const parts: string[] = [];
   if (isCutProposal) {
-    if (call.length && call.length > 0) parts.push("Cut", lengthLabel(call.length));
-    else if (call.tag.startsWith("−")) parts.push("Cut", call.tag.slice(1));
-    else parts.push("Cut");
+    parts.push("Cut");
+    if (hasRange) parts.push(cutRangeLabel(call.range!));
+    if (duration !== undefined) parts.push(lengthLabel(duration));
+    else if (call.tag.startsWith("−")) parts.push(call.tag.slice(1));
   } else {
     parts.push("Keep");
-    if (call.length && call.length > 0) parts.push(lengthLabel(call.length));
+    if (duration !== undefined) parts.push(lengthLabel(duration));
   }
   if (call.state === "approved") parts.push("Kept");
   else if (call.state === "skipped") parts.push("Rejected");
@@ -583,9 +627,16 @@ export function callRowTooltip(call: {
 }
 
 /** Build plain, easy-to-scan hover tooltip content for a pass call decided before the pass applied. */
-export function decidedCallRowTooltip(call: { label: string; note?: string; length?: number; approved: boolean }): RowTooltipInfo {
+export function decidedCallRowTooltip(call: { label: string; note?: string; at?: number; range?: TimeRange; length?: number; approved: boolean }): RowTooltipInfo {
   const parts = [call.approved ? "Kept cut" : "Rejected cut"];
-  if (call.length && call.length > 0) parts.push(lengthLabel(call.length));
+  const range = call.range && call.range.end > call.range.start
+    ? call.range
+    : call.at !== undefined && call.length && call.length > 0
+      ? { start: call.at, end: call.at + call.length }
+      : undefined;
+  const duration = call.length && call.length > 0 ? call.length : range ? range.end - range.start : undefined;
+  if (range) parts.push(cutRangeLabel(range));
+  if (duration !== undefined) parts.push(lengthLabel(duration));
   return {
     tip: call.label,
     meta: parts.join(" · "),

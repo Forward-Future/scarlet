@@ -5,7 +5,7 @@ import { appliedEditSummary, passReceipt } from "../components/review/cutReviewD
 import { editConfirmation, readsPlain, taskChatText } from "./taskActivity";
 import { runIsActive } from "./taskRun";
 
-export { buildThreads, type Thread } from "@scarlet/shared";
+export { buildThreads, reuseThreads, type Thread } from "@scarlet/shared";
 
 interface RetryAction { taskId: string; label: "Resume agent" | "Retry edit" }
 interface ProgressEntry { kind: "progress"; taskId: string; at: string; text: string }

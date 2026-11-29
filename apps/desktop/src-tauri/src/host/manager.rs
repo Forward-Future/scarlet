@@ -89,6 +89,7 @@ impl HostManager {
             detecting: Mutex::new(()),
             quota_refreshing: Mutex::new(()),
             last_quota_at: StdMutex::new(None),
+            live_quota: StdMutex::default(),
             running: StdMutex::new(HashMap::new()),
             host_id: StdMutex::new(None),
             connected: AtomicBool::new(false),

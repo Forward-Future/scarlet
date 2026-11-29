@@ -18,8 +18,8 @@ pub(super) fn is_quota_eligible(agent: &AgentAvailability) -> bool {
         && agent.auth.as_deref() != Some("api_key")
 }
 
-/// How long the host waits before each new try at a model list it could not read at launch: 30 seconds after it
-/// registers, then 1, 2 and 5 minutes on.
+/// How long the host waits before each new try at a model list it could not read at launch: 30 seconds after the
+/// launch's lists are in, then 1, 2 and 5 minutes on.
 pub(super) const CATALOG_RETRY_WAITS: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(60),

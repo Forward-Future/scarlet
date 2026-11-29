@@ -65,7 +65,7 @@ it("takes a newer cut into a pill already there quietly: only that cut's red clo
     { time: 21, title: "Edit 3", landed: "cut", landedAt: now, edit: "c3/0" },
   ]);
   const marks = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")];
-  expect(marks.map(m => [m.classList.contains("is-dot"), m.dataset.landed])).toEqual([[true, undefined]]);
+  expect(marks.map(m => [m.classList.contains("is-tick"), m.dataset.landed])).toEqual([[true, undefined]]);
   const closing = [...container.querySelectorAll<HTMLElement>(".simple-timeline-closing")];
   expect(closing.map(c => c.style.left)).toEqual([`${21 / 120 * 100}%`]);
   vi.restoreAllMocks();
@@ -177,7 +177,7 @@ it("keeps two-finger horizontal scrolling and pinch zoom separate instead of zoo
     vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 80));
     // The label says what is in view ("50 s"); how far the timeline is zoomed is kept on it for checks like these.
     const zoomLevel = () => `${container.querySelector<HTMLElement>(".timeline-zoom-level")!.dataset.zoom}%`;
-    const playheadLeft = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.left);
+    const playheadLeft = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.transform.slice("translate3d(".length));
 
     const wheel = (deltaX: number, deltaY: number, opts?: { ctrlKey?: boolean; shiftKey?: boolean; clientX?: number }) => act(async () => {
       const event = new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, cancelable: true });

@@ -8,7 +8,9 @@ import { extractWav, FfmpegError, run } from "../render/ffmpeg.js";
 import { decodedRecording } from "../services/recordingAudio.js";
 import { readWavDataLayout } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
+import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
+import { whisperWorker } from "./whisperWorker.js";
 import { SEAM_CONTEXT, savedWindows } from "./seams.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "./index.js";
 
@@ -70,6 +72,27 @@ export function bundledWhisperOnGpu(platform: string = process.platform, arch: s
 const failedGpu = new Set<string>();
 /** CrisperWhisper adapters that can't serve requests (crisperWorker.ts), each run once per window until the engine restarts. */
 const oneShotAdapters = new Set<string>();
+/** whisper-cli builds whose helper failed a reading a run of its own then finished (whisperWorker.ts): each runs once per reading until the engine restarts. */
+const oneShotHelpers = new Set<string>();
+
+/** whisper-cli's options for a run of its own, after the adapter's and the model's. */
+function oneShotArgs(args: string[], wav: string, base: string, language: string, prompt: string | undefined, onProgress: unknown) {
+  args = [...args, "-f", wav, "-ojf", "-of", base, "-np", "-l", language, "-t", String(whisperThreads())];
+  // Conditioning on earlier text can lock long recordings into repeating one sentence for minutes.
+  // A prompt is part of that text context, so prompted dialogue windows keep it.
+  if (prompt) args.push("--prompt", prompt);
+  else args.push("-mc", "0");
+  if (onProgress) args.push("-pp");
+  return args;
+}
+
+/**
+ * Whether the helper gets this request exactly as a run would get it in its arguments. On Windows whisper-cli reads its
+ * arguments in the system's code page, and a request's text arrives as UTF-8, so text outside ASCII goes to a run.
+ */
+export function helperCanRead(wav: string, base: string, language: string, prompt?: string, platform: string = process.platform) {
+  return platform !== "win32" || /^[\x20-\x7e]*$/.test(wav + base + language + (prompt ?? ""));
+}
 
 /** Save roughly two minutes per turn. Look for a pause either side before cutting the next WAV. */
 const CHUNK_SECONDS = 120;
@@ -115,6 +138,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
     beforeRun?: () => void;
     /** Tried first. A run that fails there, for example without a Vulkan driver, runs again on `binary`. */
     gpuBinary?: string;
+    /** Both builds are the bundled whisper-cli, which stays running between readings (whisperWorker.ts). */
+    serve?: boolean;
     log?: (message: string) => void;
   }) {}
 
@@ -236,14 +261,30 @@ export class WhisperCppProvider implements TranscriptionProvider {
       }
       const args = script ? ["-I", "-B", script] : [];
       if (model) args.push("-m", model);
-      args.push("-f", wav, "-ojf", "-of", base, "-np", "-l", language || this.opts.language || "auto", "-t", String(whisperThreads()));
-      // Conditioning on earlier text can lock long recordings into repeating one sentence for minutes.
-      // A prompt is part of that text context, so prompted dialogue windows keep it.
-      if (prompt) args.push("--prompt", prompt);
-      else args.push("-mc", "0");
-      if (onProgress) args.push("-pp");
-      await run(binary, args, { signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
-      return await this.readRun(base);
+      const selected = language || this.opts.language || "auto";
+      let helperFailed = false;
+      if (this.opts.serve && !script && !oneShotHelpers.has(binary) && helperCanRead(wav, base, selected, prompt)) {
+        try {
+          // The options a run of its own gets: the ones every reading shares start the helper, the rest go in the request.
+          await whisperWorker.transcribe({ binary, args: ["--serve", ...args, "-ojf", "-np", "-t", String(whisperThreads())], wav, out: base,
+            language: selected, prompt: prompt ?? "", maxContext: prompt ? -1 : 0, progress: !!onProgress, signal, onStderrLine, log: this.opts.log });
+          return await this.readRun(base);
+        } catch (error) {
+          signal?.throwIfAborted();
+          await rm(base + ".json", { force: true });
+          this.opts.log?.(`[whisper] The Whisper helper couldn't read this, so a run of its own reads it: ${clip((error as Error).message)}`);
+          helperFailed = true;
+        }
+      }
+      await run(binary, oneShotArgs(args, wav, base, selected, prompt, onProgress), { signal, onStderrLine: onProgress || script ? onStderrLine : undefined });
+      const result = await this.readRun(base);
+      if (helperFailed) {
+        // Only a run of its own finishing the reading shows the failure was the helper's. One that fails too is the
+        // recording's, and is thrown, and the next reading tries the helper again.
+        oneShotHelpers.add(binary);
+        this.opts.log?.("[whisper] That run finished, so this whisper-cli starts once for each reading until Scarlet restarts.");
+      }
+      return result;
     } finally { await rm(base + ".json", { force: true }); }
   }
 

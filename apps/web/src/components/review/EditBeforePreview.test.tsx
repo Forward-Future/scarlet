@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { timelineFromKeepRanges } from "@scarlet/timeline";
 import { startAppLog, stopAppLog } from "../../lib/appLog";
 import * as cutStream from "../../lib/cutStream";
+import * as timelineCache from "../../lib/timelineCache";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
@@ -85,6 +86,22 @@ it("prepares enough Before footage to hear a brief audio edit in context", async
   await act(async () => root.render(<BriefEdit />));
   expect(requestRender).toHaveBeenCalledWith(expect.objectContaining({ kind: "segment", version: version.version,
     range: passage }));
+});
+
+it("plays the take an edit swapped out on Before, as the earlier version played it between the same neighbours", async () => {
+  const first = { ...timelineFromKeepRanges(PRJ, "source", [{ start: 10, end: 18 }, { start: 30, end: 60 }]), version: "first" };
+  const swapped = { ...timelineFromKeepRanges(PRJ, "source", [{ start: 200, end: 207 }, { start: 30, end: 60 }]), version: "swapped" };
+  vi.spyOn(timelineCache, "readyTimeline").mockImplementation((_project, version) => version === "first" ? first : undefined);
+  const edit = { changeId: change.id, spot: 0, label: "Used your second opening", range: { start: 0, end: 7 }, previous: [] };
+  const applied = { ...change, appliedOnto: "first" };
+  let shown: Before | undefined;
+  function Swap() {
+    shown = useEditBefore(PRJ, swapped, edit, applied, project.settings.fps, false);
+    return null;
+  }
+  await act(async () => root.render(<Swap />));
+  expect(shown?.range).toEqual({ start: 0, end: 8 });
+  expect(shown?.unavailable).toBeUndefined();
 });
 
 it("streams a long passage, and when the stream can't open logs why once and prepares the passage as a section instead", async () => {

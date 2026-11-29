@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Change, Note } from "@scarlet/timeline";
 import { Task } from "./tasks.js";
-import { buildThreads, countReviewDecisions, noteThread, requestText, threadRevision } from "./threads.js";
+import { buildThreads, countReviewDecisions, noteThread, requestText, reuseThreads, threadRevision } from "./threads.js";
 import { aboutChange, openDialogueReview, sameRun } from "./taskQueue.js";
 import { callNumbers } from "./passCalls.js";
 import { taskRunKind } from "./skillCommands.js";
@@ -281,5 +281,53 @@ describe("callNumbers", () => {
 
   it("numbers asks saved before the engine numbered them by their place in the video, after the ones it did", () => {
     expect(numbers(callNumbers({ cutAssessments: [ask(2), ask(4, 1), ask(6)] }, 7, false))).toEqual([[2, 2], [4, 1], [6, 3]]);
+  });
+});
+
+describe("reuseThreads", () => {
+  const edit = task("ask", { state: "done", changeIds: ["c1"] });
+  const other = task("other", { state: "running", createdAt: at(3) });
+  const made = change("c1", { taskId: "ask", state: "approved" });
+  const transcribing = (progress: number) => task("tx", { kind: "transcribe", state: "running", progress: { stage: "transcribing", fraction: progress } });
+
+  it("keeps every thread, and the list, when only a transcription moved on", () => {
+    const first = buildThreads({ changes: [made], tasks: [edit, other, transcribing(0.1)], notes: [] });
+    const next = buildThreads({ changes: [made], tasks: [edit, other, transcribing(0.2)], notes: [] });
+    // Built anew, the threads are new objects that say the same.
+    expect(next).toEqual(first);
+    expect(next[0]).not.toBe(first[0]);
+    const kept = reuseThreads(first, next);
+    expect(kept).toBe(first);
+    expect(kept.every((thread, i) => thread === first[i])).toBe(true);
+  });
+
+  it("gives the thread whose task changed anew and keeps the others", () => {
+    const first = buildThreads({ changes: [made], tasks: [edit, other], notes: [] });
+    const later = { ...other, state: "done" as const, finishedAt: at(4) };
+    const next = buildThreads({ changes: [made], tasks: [edit, later], notes: [] });
+    const kept = reuseThreads(first, next);
+    expect(kept).not.toBe(first);
+    expect(kept).toEqual(next);
+    const ask = (list: typeof kept) => list.find(t => t.id === "ask")!;
+    const asked = (list: typeof kept) => list.find(t => t.id === "other")!;
+    expect(ask(kept)).toBe(ask(first));
+    expect(asked(kept)).toBe(asked(next));
+    expect(asked(kept).tasks[0]!.state).toBe("done");
+  });
+
+  it("takes the new list when threads come or go, and with nothing before", () => {
+    const first = buildThreads({ changes: [made], tasks: [edit], notes: [] });
+    const next = buildThreads({ changes: [made], tasks: [edit, other], notes: [] });
+    const kept = reuseThreads(first, next);
+    expect(kept).toHaveLength(2);
+    expect(kept.find(t => t.id === "ask")).toBe(first[0]);
+    expect(reuseThreads(undefined, next)).toBe(next);
+    expect(reuseThreads(next, first)[0]).toBe(next.find(t => t.id === "ask"));
+  });
+
+  it("doesn't keep a thread whose change is a new object, even with the same words", () => {
+    const first = buildThreads({ changes: [made], tasks: [edit], notes: [] });
+    const next = buildThreads({ changes: [{ ...made }], tasks: [edit], notes: [] });
+    expect(reuseThreads(first, next)[0]).toBe(next[0]);
   });
 });

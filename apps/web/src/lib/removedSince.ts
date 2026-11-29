@@ -1,4 +1,4 @@
-import { clipEnd, makeTimeMap, timelineDuration, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, mainFootage, makeTimeMap, timelineDuration, type TimeRange, type Timeline } from "@scarlet/timeline";
 
 export interface Removal {
   /** The footage that came out, in the clock of the earlier version. */
@@ -18,12 +18,19 @@ export function removedSince(before: Timeline, now: Timeline, fps: number): Remo
   for (const track of now.tracks) for (const clip of track.clips) {
     if (clip.kind === "media" && clip.enabled !== false) { points.add(clip.timelineIn); points.add(clipEnd(clip)); }
   }
+  // Where each stretch of `now`'s picture starts in `before`'s clock. A removal runs from its join's left side to the next
+  // of these at most: a take `now` moved to the front plays footage from late in `before` first, and everything up to it
+  // read as one removal. Matt's second opening, moved there from 18:55, shaded 19 minutes as one cut (2026-11-29).
+  const played = (mainFootage(now)?.clips ?? []).flatMap(c => c.kind !== "media" || c.enabled === false ? []
+    : [toBefore(c.timelineIn, "right")]).filter((t): t is number => t !== null).sort((a, b) => a - b);
   const out: Removal[] = [];
   for (const at of [...points].sort((a, b) => a - b)) {
     if (at < 0 || at > end + 1e-6) continue;
     const from = at <= 1e-6 ? 0 : toBefore(at, "left");
-    const to = at >= end - 1e-6 ? beforeEnd : toBefore(at, "right");
-    if (from === null || to === null || to - from < 0.5 / fps) continue;
+    const right = at >= end - 1e-6 ? beforeEnd : toBefore(at, "right");
+    if (from === null || right === null) continue;
+    const to = Math.min(right, played.find(t => t > from + 0.5 / fps) ?? right);
+    if (to - from < 0.5 / fps) continue;
     const last = out.at(-1);
     if (last && from <= last.removed.end + 1e-6 && to >= last.removed.start - 1e-6) {
       last.removed = { start: Math.min(last.removed.start, from), end: Math.max(last.removed.end, to) };

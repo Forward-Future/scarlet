@@ -135,8 +135,8 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     }
   }
   if (!body.ops?.length) return body;
-  const row = ctx.db.prepare("SELECT duration FROM timeline_versions WHERE project_id = ? AND version = ?")
-    .get(projectId, version) as { duration: number | null } | undefined;
+  const row = ctx.db.indexed("SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = ? AND version = ?",
+    s => s.get(projectId, version)) as { duration: number | null } | undefined;
   if (!row) return body;
   const fps = project.settings.fps;
   // Old versions may lack the duration saved with the timeline. Only a removal needs its end.

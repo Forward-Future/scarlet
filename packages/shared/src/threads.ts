@@ -218,6 +218,41 @@ export function buildThreads(d: Source): Thread[] {
   return threads;
 }
 
+/** Whether two lists hold the very same items in the same order. */
+function sameItems(a: readonly unknown[], b: readonly unknown[]) {
+  return a.length === b.length && a.every((item, i) => item === b[i]);
+}
+
+/** Whether two threads say the same: every field the same value, and their lists the very same items. */
+function sameThread(a: Thread, b: Thread) {
+  const x = a as unknown as Record<string, unknown>, y = b as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    const p = x[key], q = y[key];
+    if (p === q) continue;
+    if (Array.isArray(p) && Array.isArray(q) && sameItems(p, q)) continue;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * `next` (from `buildThreads`), with each thread that says the same as the one of its id in `previous` replaced by that
+ * earlier object, and `previous` itself when all of them are, in the same order. A redraw then finds the threads that
+ * didn't change as they were, and works on the ones that did.
+ */
+export function reuseThreads(previous: readonly Thread[] | undefined, next: Thread[]): Thread[] {
+  if (!previous?.length) return next;
+  const byId = new Map(previous.map(thread => [thread.id, thread]));
+  let all = previous.length === next.length;
+  const kept = next.map((thread, i) => {
+    const before = byId.get(thread.id);
+    const same = before && sameThread(before, thread) ? before : thread;
+    if (same !== previous[i]) all = false;
+    return same;
+  });
+  return all ? previous as Thread[] : kept;
+}
+
 export function threadRevision(thread: Thread) {
   return JSON.stringify([thread.tasks.at(-1)?.id, thread.changes.at(-1)?.id, thread.updatedAt]);
 }

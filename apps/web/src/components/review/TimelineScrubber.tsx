@@ -271,7 +271,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       const landedAt = Math.max(...arrived.map(dot => dot.landedAt ?? now));
       const delay = isNew ? elapsed(`${key}|${landedAt}`, landedAt) : 0;
       const node = <i key={key} aria-hidden="true" data-state={dotState(dots)} data-landed={landed} data-leaving={dots.length === 1 && dots[0]!.leaving ? "" : undefined}
-        className={`simple-timeline-mark is-dot${isPill(mark) ? " is-pill" : ""}${on ? " is-on" : ""}${hot ? " is-hot" : ""}`}
+        className={`simple-timeline-mark is-tick${isPill(mark) ? " is-cluster" : ""}${on ? " is-on" : ""}${hot ? " is-hot" : ""}`}
         style={{ left: `${at}%`, ...landed && delay > 0 && { animationDelay: `${(landed === "cut" ? 260 : 0) - delay}ms` } }} />;
       // A cut just applied: a sliver of its red closes up where the footage came out, then its marker arrives.
       if (landed === "cut") return [closing(`${key}-closing`, at, delay), node];
@@ -343,7 +343,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     if (!box.width) return {};
     const at = (e.clientX - box.left) / box.width * 100;
     const press = nearestMark(markLayout, at, box.width);
-    const on = !!press && Math.abs(press.at - at) * box.width / 100 <= press.width / 2 + MARK_GAP;
+    const on = !!press && Math.abs(press.at - at) * box.width / 100 <= Math.max(press.width / 2 + MARK_GAP, 6);
     return on ? { mark: press, open: openMark(press) } : { mark: press };
   };
   const hoverMark = (e: PointerEvent<HTMLElement>) => {

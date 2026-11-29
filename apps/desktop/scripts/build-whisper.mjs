@@ -1,4 +1,5 @@
-// Build the self-contained whisper-cli sidecars from the pinned upstream source.
+// Build the self-contained whisper-cli sidecars from the pinned upstream source, with the --serve mode the engine
+// keeps running between readings (addServeMode, whisper-serve.h).
 //
 // macOS: one build, which runs on the GPU through Metal.
 // Linux x64: a baseline CPU build and a Haswell build the engine selects on compatible CPUs.
@@ -9,7 +10,7 @@
 // GitHub builds the released installers, so there the Vulkan build is required. Anywhere else (a developer's PC, or
 // the Windows main launcher, which also sets CI) a missing SDK or a failed Vulkan build costs only the GPU: this
 // says so and ships the CPU build, so a PC without the SDK keeps building and updating.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +36,86 @@ const x64Features = ["SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2"];
 const x64Flags = value => x64Features.map(feature => `-DGGML_${feature}=${value}`);
 const bin = fileURLToPath(new URL("../src-tauri/binaries/", import.meta.url));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
-const recipe = sha(readFileSync(fileURLToPath(import.meta.url)));
+const serveHeader = fileURLToPath(new URL("./whisper-serve.h", import.meta.url));
+const recipe = sha(Buffer.concat([readFileSync(fileURLToPath(import.meta.url)), readFileSync(serveHeader)]));
+
+/**
+ * `whisper-cli --serve` (whisper-serve.h): the same whisper-cli, which can also stay running with its model loaded and
+ * read one request after another, each in a fresh whisper_state, as a new run would. Loading the model took most of a
+ * short reading's time. Run without --serve, whisper-cli reads exactly as before. Each edit must find its place exactly
+ * once, so a different whisper.cpp source stops the build instead of patching the wrong line.
+ */
+function addServeMode(source) {
+  const edit = (file, find, replace) => {
+    const path = join(source, file);
+    const text = readFileSync(path, "utf8");
+    const at = text.indexOf(find);
+    if (at < 0 || text.indexOf(find, at + 1) >= 0) throw new Error(`whisper.cpp patch: ${file} has no single ${JSON.stringify(find.split("\n")[0])}`);
+    writeFileSync(path, text.slice(0, at) + replace + text.slice(at + find.length));
+  };
+  copyFileSync(serveHeader, join(source, "examples/cli/whisper-serve.h"));
+  const cli = "examples/cli/cli.cpp";
+  edit(cli, `#include "grammar-parser.h"\n`, `#include "grammar-parser.h"\n#include "whisper-serve.h"\n`);
+  edit(cli, "    bool carry_initial_prompt = false;\n", "    bool carry_initial_prompt = false;\n    bool serve                = false; // Scarlet: whisper-serve.h\n");
+  edit(cli, `        else if (arg == "-f"    || arg == "--file")`,
+    `        else if (                  arg == "--serve")                { params.serve = true; }\n        else if (arg == "-f"    || arg == "--file")`);
+  edit(cli, "    if (params.fname_inp.empty()) {\n", "    if (params.fname_inp.empty() && !params.serve) {\n");
+  edit(cli, "    for (int f = 0; f < (int) params.fname_inp.size(); ++f) {\n", `\
+    // Scarlet: with --serve, each request on stdin runs the loop below as a run of its own would (whisper-serve.h).
+    const whisper_params scarlet_base = params;
+    scarlet_request scarlet_req;
+    for (bool scarlet_first = true; params.serve ? scarlet_next_request(scarlet_req) : scarlet_first; scarlet_first = false) {
+    if (params.serve) {
+        params = scarlet_base;
+        params.fname_inp = { scarlet_req.wav };
+        params.fname_out = { scarlet_req.out };
+        std::string scarlet_language = scarlet_req.language;
+        params.language       = whisper_param_turn_lowercase(&scarlet_language[0]);
+        params.prompt         = scarlet_req.prompt;
+        params.max_context    = scarlet_req.max_context;
+        params.print_progress = scarlet_req.progress;
+        std::string scarlet_error;
+        if (scarlet_req.wav.empty() || scarlet_req.wav == "-" || scarlet_req.out.empty() || scarlet_req.out == "-") {
+            scarlet_error = "a request needs an input file and an output prefix";
+        } else if (params.language != "auto" && whisper_lang_id(params.language.c_str()) == -1) {
+            scarlet_error = "unknown language '" + params.language + "'";
+        } else if (whisper_scarlet_reset_state(ctx) != 0) {
+            scarlet_error = "failed to initialize a whisper state";
+        }
+        if (!scarlet_error.empty()) {
+            fprintf(stderr, "error: %s\\n", scarlet_error.c_str());
+            scarlet_reply(scarlet_req.id, scarlet_error);
+            n_failed++;
+            break;
+        }
+    }
+    for (int f = 0; f < (int) params.fname_inp.size(); ++f) {
+`);
+  edit(cli, "wparams.new_segment_callback           = fout_factory.print_segment_callback;",
+    "wparams.new_segment_callback           = params.serve ? nullptr : fout_factory.print_segment_callback;");
+  edit(cli, "        if (fout_factory.failed) {\n            n_failed++;\n        }\n    }\n", `\
+        if (fout_factory.failed) {
+            n_failed++;
+        }
+    }
+        if (params.serve) {
+            scarlet_reply(scarlet_req.id, n_failed > 0 ? "the input file could not be read, or its output could not be written" : "");
+            if (n_failed > 0) {
+                break;
+            }
+        }
+    }
+`);
+  const library = join(source, "src/whisper.cpp");
+  writeFileSync(library, readFileSync(library, "utf8") + `
+// Scarlet: whisper-cli --serve reads each request in a fresh state, as a new whisper-cli run would (whisper-serve.h).
+extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx) {
+    whisper_free_state(ctx->state);
+    ctx->state = whisper_init_state(ctx);
+    return ctx->state ? 0 : -1;
+}
+`);
+}
 
 const gpuRequired = !!process.env.GITHUB_ACTIONS;
 const verified = ({ output }) => {
@@ -76,6 +156,7 @@ if (pending.length) {
     const archive = join(work, "source.tgz");
     writeFileSync(archive, source);
     execFileSync(windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar", ["-xzf", archive, "-C", work]);
+    addServeMode(join(work, `whisper.cpp-${revision}`));
     const cmake = process.env.CMAKE_COMMAND || "cmake";
     for (const [index, { name, output, flags }] of pending.entries()) {
       console.log(`[whisper] building the ${name} whisper-cli`);
@@ -91,6 +172,10 @@ if (pending.length) {
       // A Windows runner can lack the Vulkan loader needed to start the GPU program.
       if (name === "CPU" || (name === "Vulkan" && existsSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "vulkan-1.dll")))) {
         execFileSync(output, ["--help"], { stdio: "ignore" });
+        // The engine keeps a whisper-cli running with --serve (whisper-serve.h): this one must know the option.
+        if (spawnSync(output, ["--serve", "-m", join(work, "no-model.bin")], { input: "", encoding: "utf8" }).stderr?.includes("unknown argument")) {
+          throw new Error("The whisper-cli just built has no --serve.");
+        }
       }
       writeFileSync(output + ".sha256", `${recipe} ${sha(readFileSync(output))}`);
     }

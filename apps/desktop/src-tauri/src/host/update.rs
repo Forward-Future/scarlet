@@ -90,6 +90,12 @@ static LATEST: LazyLock<StdMutex<HashMap<String, Lookup>>> = LazyLock::new(Defau
 /// and offering the same update again would do nothing. A newer version is offered as usual.
 static ALREADY_TRIED: LazyLock<StdMutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
+/// Take `latest` as the newest published version of `agent`, as a lookup just made would: a test asks no registry.
+#[cfg(test)]
+pub(crate) fn remember_latest(agent: &str, latest: Option<&str>) {
+    LATEST.lock().unwrap().insert(agent.to_string(), Lookup { at: Instant::now(), latest: latest.map(str::to_string) });
+}
+
 /// The newest published version of the agent's CLI, from the last lookup while it is fresh.
 pub async fn latest_version(agent: &str) -> Option<String> {
     if let Some(l) = LATEST.lock().unwrap().get(agent) {

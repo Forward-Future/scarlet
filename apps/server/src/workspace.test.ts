@@ -1112,9 +1112,9 @@ it("reads independent normalized snapshots, keeping only committed versions and 
   load()!.tracks[0]!.clips.length = 0;
   const reads = vi.spyOn(ctx.db, "prepare");
   expect(load()!.tracks[0]!.clips[0]).toMatchObject({ volume: 1 });
-  // Its timeline isn't read again. The edit that made it isn't named yet, and is looked for.
+  // Its timeline isn't read again. The edit that made it isn't named yet, and is looked for in the index alone.
   expect(reads.mock.calls.map(([sql]) => sql).filter(sql => sql.includes("timeline_versions"))).toEqual([
-    "SELECT change_id FROM timeline_versions WHERE project_id = ? AND version = ?"]);
+    "SELECT change_id FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = ? AND version = ?"]);
   reads.mockRestore();
 
   // Read inside a transaction that rolls back, a version isn't kept: the same name can be saved again with other details.
