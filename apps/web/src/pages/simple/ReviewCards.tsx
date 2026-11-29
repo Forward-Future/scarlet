@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Change, MediaAsset, TimeRange, Timeline } from "@scarlet/timeline";
 import type { Task, ThreadEdit } from "@scarlet/shared";
 import { BeforeToggle } from "../../components/review/BeforeToggle";
@@ -19,7 +19,7 @@ import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
 import { isRecheck, type Thread } from "../../lib/threads";
 import { useClippedExpand } from "../../lib/uiHooks";
-import { useUndoStore } from "../../lib/undo";
+import { dismissUndoNotice, finishUndoNotice, useUndoStore } from "../../lib/undo";
 import type { AgentContext } from "../../stores/ui";
 import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } from "./types";
 
@@ -121,6 +121,40 @@ export function UndoError({ projectId }: { projectId: string }) {
   </span>;
 }
 
+/** How long "Undid …" stays on the picture, and how long it takes to fade. */
+export const UNDO_NOTICE_MS = 2400;
+const UNDO_NOTICE_FADE_MS = 220;
+
+/**
+ * Over the picture, from the moment ⌘Z is pressed: "Undoing reject…" while the step is taken back, then "Undid reject"
+ * with the cut or edit it was about, which fades a moment later. Nothing of it is in the timeline's bottom row.
+ */
+export function UndoNotice({ projectId }: { projectId: string }) {
+  const notice = useUndoStore(s => s.notice?.projectId === projectId ? s.notice : undefined);
+  const [leaving, setLeaving] = useState<number>();
+  const id = notice?.id, done = notice?.phase === "done";
+  useEffect(() => {
+    if (id === undefined || !done) return;
+    const fade = setTimeout(() => setLeaving(id), UNDO_NOTICE_MS);
+    const gone = setTimeout(() => dismissUndoNotice(id), UNDO_NOTICE_MS + UNDO_NOTICE_FADE_MS);
+    return () => { clearTimeout(fade); clearTimeout(gone); };
+  }, [id, done]);
+  if (!notice) return null;
+  return <div className="undo-notice" data-phase={notice.phase} data-leaving={leaving === notice.id || undefined} role="status">
+    {done ? <Icon name="undo" size={12} /> : <span className="undo-notice-ring" aria-hidden="true" />}
+    <span>{done ? `Undid ${notice.word}` : `Undoing ${notice.word}…`}</span>
+    {notice.name && <span className="undo-notice-name">· {notice.name}</span>}
+  </div>;
+}
+
+/** Whether this card is what the last ⌘Z put back, lit for the moment "Undid …" shows. Its being up finishes the undo. */
+function useRestored(projectId: string, key: string) {
+  const notice = useUndoStore(s => s.notice?.projectId === projectId && s.notice.restored === key ? s.notice : undefined);
+  const waiting = notice?.phase === "undoing" ? notice.stepId : undefined;
+  useEffect(() => { if (waiting !== undefined) finishUndoNotice(waiting); }, [waiting]);
+  return notice?.phase === "done";
+}
+
 /**
  * Who made an edit the chat's model handed to the model the editor chose for its kind of work: a quiet label in the
  * card's row, "Motion graphics · Gemini 3 Pro". An edit the chat's model made itself has none.
@@ -198,12 +232,13 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   batch?: { index: number; count: number; kept?: boolean; onPrev(): void; onNext(): void };
 }) {
   const inBatch = !!batch && batch.count > 1;
+  const restored = useRestored(projectId, editKey(reviewingEdit));
   useHotkeys(event => {
     if (!workspaceActive || !inBatch || inFullScreen() || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "[" && batch.index > 0) { event.preventDefault(); batch.onPrev(); }
     else if (event.key === "]" && batch.index < batch.count - 1) { event.preventDefault(); batch.onNext(); }
   });
-  return <section className="edit-card" role="region" aria-label="Applied edit">
+  return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
@@ -303,7 +338,8 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
   onDecide(choice: CutChoice): void;
   onRevise(): void;
 }) {
-  return <section className="edit-card is-call" role="region" aria-label="Call">
+  const restored = useRestored(projectId, `call:${openCall.index}`);
+  return <section className={restored ? "edit-card is-call is-restored" : "edit-card is-call"} role="region" aria-label="Call">
     {/* A grey gap clicked: whose footage is playing, as on an applied cut's card. The lit icon is the way back. */}
     {visit?.side === "before" && <PlayingTakenOut at={visit.label} />}
     {(decideError || pass.error) && <p className="text-bad" role="alert">{decideError || pass.error}</p>}

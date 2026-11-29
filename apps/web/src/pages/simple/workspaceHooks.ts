@@ -14,7 +14,7 @@ import { savedChoices, type Call, type CutChoice } from "../../lib/passCalls";
 import type { Footage } from "../../lib/carriedCuts";
 import { readTimeline } from "../../lib/timelineCache";
 import { isClippedInScrollAncestors } from "../../lib/uiHooks";
-import { lastStep, useUndoStore } from "../../lib/undo";
+import { hasPendingUndo, lastStep, useUndoStore } from "../../lib/undo";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import type { Thread } from "../../lib/threads";
@@ -302,7 +302,8 @@ export function useUndoShortcut(workspaceActive: boolean, projectId: string, und
       const box = e.target instanceof HTMLTextAreaElement && e.target.closest(".composer-box") && !e.target.value && !emptiedByHand.has(e.target);
       if (isEditableTarget(e.target) && !box) return;
       if (document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return;
-      if (!lastStep(useUndoStore.getState().steps, projectId)) {
+      // A Reject pressed a moment ago whose step isn't recorded yet is taken back once it is in.
+      if (!lastStep(useUndoStore.getState().steps, projectId) && !hasPendingUndo(projectId)) {
         // The key is left to the page, and nothing is taken back: said so the log shows the press did nothing.
         appLog("action", "undo-skipped", { project: projectId, reason: "empty" });
         return;

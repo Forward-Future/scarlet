@@ -64,6 +64,26 @@ it.each(["an undo", "a rejected edit"] as const)("keeps %s that went through whe
   expect(useProjectStore.getState().current?.timeline?.version).toBe("new-head");
 });
 
+it.each(["an undo", "a rejected edit"] as const)("shows the timeline %s came back with, without reading it again", async action => {
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const prior = db.changes.find(c => c.state === "ready")!;
+  useProjectStore.setState({ current: { id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: [prior], notes: [], tasks: [], renders: [], taskEvents: {} } });
+  const moved = { ...project, head: "new-head" };
+  const change = { ...prior, state: "approved" as const, toVersion: "new-head" };
+  const timeline = { ...db.timelines[project.head!]!, version: "new-head" };
+  vi.spyOn(api, "historyEdit").mockResolvedValue({ project: moved, change, timeline });
+  vi.spyOn(api, "rejectEdits").mockResolvedValue({ project: moved, change, timeline });
+  const read = vi.spyOn(api, "workspace");
+  if (action === "an undo") await initial.historyEdit("v_old", "revert");
+  else await expect(initial.rejectEdits("thread_a", project.head!, [])).resolves.toBe("new-head");
+  expect(useProjectStore.getState().current).toMatchObject({ project: { head: "new-head" }, timeline: { version: "new-head" } });
+  // The engine's word that the head moved, arriving after, reads nothing either.
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: moved });
+  expect(read).not.toHaveBeenCalled();
+});
+
 it("reads the timeline again when a project update moved its head and the first read fails", async () => {
   vi.useFakeTimers();
   const { db, project } = open();

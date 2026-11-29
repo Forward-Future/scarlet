@@ -36,8 +36,10 @@ it("calls the whole video the video when a restore can't go ahead, and restores 
   expect(() => restore(second.version, second.version)).toThrow("The video is already on this version.");
   expect(ctx.repos.projects.get(project.id)!.head).toBe(second.version);
   // The earlier version comes back as a new one on top: both versions stay.
-  const { project: restored, change } = restore(first.version, second.version);
+  const { project: restored, change, timeline } = restore(first.version, second.version);
   expect(change.description).toBe(`Restore · ${first.version}`);
+  // The new version's timeline comes back with the answer, so the window needn't read it again.
+  expect(timeline.version).toBe(restored.head);
   expect(ctx.repos.versions.summaries(project.id, restored.head).map(v => v.version)).toEqual(expect.arrayContaining([first.version, second.version, restored.head]));
   expect(ctx.repos.versions.summaries(project.id, restored.head).find(v => v.isHead)).toMatchObject({ parent: second.version, duration: 60 });
   const entry = ctx.repos.activity.select("project_id = ? AND type = 'version.restored'", [project.id])[0]!;
@@ -60,7 +62,8 @@ it("puts a rejected cut's footage back itself, and refuses a cut whose join it c
   expect(() => reject([{ ...pause, before: { version: first.version, removed: { start: 10, end: 13 } } }])).toThrow("This edit can’t be put back as it was.");
   expect(ctx.repos.projects.get(project.id)!.head).toBe(cut.version);
   // The pause is back and the other cut is as it was: 53 s plus the 2 s it took.
-  const { project: after, change } = reject([pause]);
+  const { project: after, change, timeline } = reject([pause]);
+  expect(timeline.version).toBe(after.head);
   expect(change).toMatchObject({ rejects: true, state: "approved", threadId: "thread", description: "Rejected · Trimmed the pause.",
     timelineEdits: [{ label: "Trimmed the pause.", range: { start: 10, end: 12 }, replaces: { changeId: "chg_pass", spot: 0 } }] });
   const now = ctx.repos.versions.get(project.id, after.head!)!.timeline;

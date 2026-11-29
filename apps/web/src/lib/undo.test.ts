@@ -4,7 +4,7 @@ import type { Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
-import { forgetCalls, lastStep, recordUndo, undoLast, useUndoStore } from "./undo";
+import { beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, useUndoStore } from "./undo";
 
 beforeEach(() => {
   vi.spyOn(api, "cancelTask").mockImplementation(async id => ({ task: { id } as Task }));
@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
 });
 afterEach(() => {
-  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined });
+  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -142,4 +142,61 @@ it("logs a ⌘Z that had nothing to take back, or came while another was still u
   stopAppLog();
   expect(lines).toEqual([expect.stringMatching(/^\[action\] .* undo-skipped project=prj reason=empty$/), expect.stringMatching(/^\[action\] .* undo-skipped project=prj reason=busy$/)]);
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ taskId: "task_a" });
+});
+
+it("says on the picture that it is taking a step back from the press, then that it has, and holds that until the card is up", async () => {
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back", threadId: "thr", edit: { changeId: "chg", spot: 1 }, name: "Cut 0:25" });
+  let landed!: () => void;
+  const revert = vi.fn(() => new Promise<void>(resolve => { landed = resolve; }));
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert, undefined, { holdNotice: () => true });
+  expect(useUndoStore.getState().notice).toMatchObject({ projectId: "prj", phase: "undoing", word: "reject", name: "Cut 0:25", restored: "chg/1" });
+  landed();
+  const step = await running;
+  // Taken back, it still says Undoing… until the page has the edit's card up again.
+  expect(useUndoStore.getState().notice?.phase).toBe("undoing");
+  finishUndoNotice(step!.id);
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "reject", restored: "chg/1" });
+  // A step that opens nothing says it is done as soon as it is.
+  recordUndo({ kind: "keepAll", word: "Keep all", projectId: "prj", parts: [{ threadId: "thr", refs: [{ changeId: "chg", spot: 0 }, { changeId: "chg", spot: 2 }] }] });
+  await undoLast("prj", { changes: [], tasks: [] }, revert);
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "keep all", name: "2 edits" });
+});
+
+it("takes back a Reject still on its way when ⌘Z is pressed before it is in, never the step before it", async () => {
+  recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
+  const revert = vi.fn(async () => {});
+  const settled = beginPendingUndo("prj", { word: "Reject" });
+  expect(hasPendingUndo("prj")).toBe(true);
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "undoing", word: "reject" });
+  // The rejection lands: its step is recorded, then the press takes it back.
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back", threadId: "thr", edit: { changeId: "chg", spot: 1 } });
+  settled();
+  expect(await running).toMatchObject({ kind: "revision", version: "ver_back" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_back");
+  expect(api.unkeepEdits).not.toHaveBeenCalled();
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
+  // One that never went through takes nothing back, and its notice goes.
+  const failed = beginPendingUndo("prj", { word: "Reject" });
+  const nothing = undoLast("prj", { changes: [], tasks: [] }, revert);
+  failed();
+  expect(await nothing).toBeUndefined();
+  expect(useUndoStore.getState().notice).toBeUndefined();
+  expect(api.unkeepEdits).not.toHaveBeenCalled();
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
+});
+
+it("shows a request ⌘Z stopped as stopped at once, and takes out what it saved while it was being stopped", async () => {
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", taskId: "task_r" });
+  const revert = vi.fn(async () => {});
+  const onTaskUpdated = vi.fn();
+  let changes: Change[] = [];
+  vi.mocked(api.cancelTask).mockImplementationOnce(async id => {
+    changes = [change("late", "approved", { taskId: "task_r", appliedVersion: "ver_late" })];
+    return { task: task(id, "cancelled") };
+  });
+  await undoLast("prj", { changes: [], tasks: [task("task_r", "running")] }, revert, undefined,
+    { getProject: () => ({ changes, tasks: [] }), onTaskUpdated });
+  expect(onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: "task_r", state: "cancelled" }));
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_late");
 });

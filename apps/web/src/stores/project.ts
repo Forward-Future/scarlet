@@ -255,6 +255,20 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const shown = takeProject(d, project);
     return shown ? { project: shown, versions: undefined } : {};
   });
+  /**
+   * Show the timeline an undo or a rejection came back with. It is the new working cut's own, so nothing is read again
+   * and no read already on its way replaces it. Says whether it was shown: an older engine sends none.
+   */
+  const showReturnedTimeline = (projectId: string, timeline: Timeline | undefined) => {
+    const cur = get().current;
+    if (!timeline || cur?.id !== projectId || cur.project.head !== timeline.version) return false;
+    ++headLookup;
+    dropHeadAgain();
+    versionLookup = undefined;
+    patch(projectId, d => ({ timeline: sameVersion(d.timeline, timeline), versions: undefined,
+      historyRevision: (d.historyRevision ?? 0) + 1, headError: undefined }));
+    return true;
+  };
   /** Send a change to one of the open project's learnings, and keep the learning as the engine answers. */
   const learningChanged = async (send: (projectId: string) => Promise<{ learning: Learning }>) => {
     const projectId = get().current?.id;
@@ -771,19 +785,20 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async historyEdit(version, action) {
       const cur = get().current;
       if (!cur?.project.head) return;
-      const { project, change } = await api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main");
+      const { project, change, timeline } = await api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main");
       replaceChange(change);
       showRewritten(cur.id, project);
+      if (showReturnedTimeline(cur.id, timeline)) return;
       // The undo went through. A timeline that can't be read at once is read again, as after an approval.
       await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
     },
     async rejectEdits(threadId, head, edits) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", threadId, edits });
+      const { project, change, timeline } = await api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", threadId, edits });
       replaceChange(change);
       showRewritten(cur.id, project);
-      await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
+      if (!showReturnedTimeline(cur.id, timeline)) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
       return change.appliedVersion ?? change.toVersion;
     },
     async adjustCut(threadId, head, cut, removed) {

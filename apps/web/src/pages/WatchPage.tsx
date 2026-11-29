@@ -16,6 +16,7 @@ import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
 import { useShownCut } from "../stores/shownCut";
 import { CaughtUpOnMonitor } from "../components/player/CaughtUp";
+import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
 import { editTargetAt, markedRangeOf, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
@@ -739,6 +740,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {!expanded && !playingBefore && !framing && <PictureMarks projectId={current.id} version={source ? undefined : rangeVersion} mediaId={source?.id} fps={fps} />}
           {/* The edits saved while the video played come in as it stops, with a word that they did. */}
           {!source && <CaughtUpOnMonitor />}
+          {/* ⌘Z says on the picture that it is taking a step back, and then that it has. */}
+          {!source && <UndoNotice projectId={current.id} />}
           {cutLoadError && <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
             <span role="alert" title={cutLoadError.reason}>{cutLoadError.message}</span>
             <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>

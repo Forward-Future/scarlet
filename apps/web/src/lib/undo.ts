@@ -3,7 +3,7 @@ import type { EditRef, Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
-import { keepEdits, unkeepEdits, type KeptRef } from "./keptEdits";
+import { editKey, keepEdits, unkeepEdits, type KeptRef } from "./keptEdits";
 import { lastAttempt } from "./requestRuns";
 import { isActiveTask } from "./taskRun";
 
@@ -75,27 +75,101 @@ export type CallStep = Extract<UndoStep, { kind: "call" }>;
 /** A step as it is recorded, before it has its place in the list. */
 type NewStep = UndoStep extends infer S ? S extends UndoStep ? Omit<S, "id"> : never : never;
 
+/**
+ * What the player says while ⌘Z takes a step back ("Undoing reject…") and for a moment once it has ("Undid reject"),
+ * with the cut or edit it was about. `restored` is the edit or call it put back (`editKey`, or `call:<index>`), whose
+ * card lights for that moment.
+ */
+export interface UndoNotice {
+  id: number;
+  projectId: string;
+  /** The step taken back. None while a Reject still on its way is waited for. */
+  stepId?: number;
+  phase: "undoing" | "done";
+  /** What is taken back, as a word: "reject", "keep", "keep all"… */
+  word: string;
+  name?: string;
+  restored?: string;
+}
+
 interface UndoState {
   steps: UndoStep[];
   /** The step being taken back now. */
   undoing?: number;
   /** Why the last ⌘Z couldn't take its step back, for the project it was in. */
   error?: { projectId: string; text: string };
+  notice?: UndoNotice;
 }
+
+/** A Reject or Add pressed whose step isn't recorded yet, because its request is still on its way. */
+interface PendingStep { word: "Reject" | "Add"; name?: string; done: Promise<void>; recorded?: number }
 
 /** Enough to walk back a long review, and no more than a session's worth. */
 const LIMIT = 100;
+/** How long a notice whose card never opens waits before it says the step was taken back anyway. */
+const NOTICE_HOLD_MS = 1500;
 let ids = 0;
+let notices = 0;
+const pending = new Map<string, PendingStep>();
 
 export const useUndoStore = create<UndoState>(() => ({ steps: [] }));
 
 /** The editor did something ⌘Z can take back. */
 export function recordUndo(step: NewStep) {
   const next = { ...step, id: ++ids } as UndoStep;
+  const waiting = pending.get(step.projectId);
+  if (waiting && step.kind === "revision" && step.word === waiting.word) waiting.recorded = next.id;
   useUndoStore.setState(s => ({
     steps: [...s.steps.filter(other => other.projectId !== step.projectId), ...s.steps.filter(other => other.projectId === step.projectId).slice(-(LIMIT - 1)), next],
     error: s.error?.projectId === step.projectId ? undefined : s.error,
+    notice: s.notice?.projectId === step.projectId && s.notice.phase === "done" ? undefined : s.notice,
   }));
+}
+
+/**
+ * A Reject or Add was pressed and its step is recorded once its request is in. ⌘Z pressed meanwhile waits for it and
+ * takes back that one, not the step before it. Call what this returns once the request is in or has failed.
+ */
+export function beginPendingUndo(projectId: string, info: { word: "Reject" | "Add"; name?: string }): () => void {
+  let finish!: () => void;
+  const entry: PendingStep = { ...info, done: new Promise<void>(resolve => { finish = resolve; }) };
+  pending.set(projectId, entry);
+  return () => {
+    if (pending.get(projectId) === entry) pending.delete(projectId);
+    finish();
+  };
+}
+
+/** A Reject or Add is on its way in this project, and ⌘Z would take it back. */
+export function hasPendingUndo(projectId: string) {
+  return pending.has(projectId);
+}
+
+/** The step was taken back and what it put back is on screen: the notice says so, and goes a moment later. */
+export function finishUndoNotice(stepId: number, restored?: string) {
+  useUndoStore.setState(s => s.notice?.stepId !== stepId || s.notice.phase === "done" ? s
+    : { notice: { ...s.notice, id: ++notices, phase: "done", ...(restored && { restored }) } });
+}
+
+export function dismissUndoNotice(id: number) {
+  useUndoStore.setState(s => s.notice?.id === id ? { notice: undefined } : s);
+}
+
+const noticeWord = (word: string) => word.toLowerCase();
+/** The edit or call a step puts back on its card. */
+const restoredBy = (step: UndoStep) => step.kind === "keep" ? editKey(step.edit)
+  : step.kind === "revision" && step.edit ? editKey(step.edit)
+  : step.kind === "call" ? `call:${step.index}` : undefined;
+const stepName = (step: UndoStep) => step.kind === "keepAll"
+  ? (n => `${n} ${n === 1 ? "edit" : "edits"}`)(step.parts.reduce((n, part) => n + part.refs.length, 0)) : step.name;
+
+export interface UndoOptions {
+  /** The project as it is now, read again after waiting for a Reject on its way or stopping a request. */
+  getProject?(): { changes: readonly Change[]; tasks: readonly Task[] } | undefined;
+  /** A request stopped by ⌘Z, shown stopped at once rather than once the engine's event arrives. */
+  onTaskUpdated?(task: Task): void;
+  /** The page opens what this step puts back and calls `finishUndoNotice` once its card is up: until then it says Undoing…. */
+  holdNotice?(step: UndoStep): boolean;
 }
 
 /**
@@ -122,12 +196,32 @@ const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "keep
  * take back.
  */
 export async function undoLast(projectId: string, project: { changes: readonly Change[]; tasks: readonly Task[] },
-  revert: (version: string) => Promise<void>, uncall?: (step: CallStep) => void): Promise<UndoStep | undefined> {
+  revert: (version: string) => Promise<void>, uncall?: (step: CallStep) => void, options: UndoOptions = {}): Promise<UndoStep | undefined> {
   const state = useUndoStore.getState();
   if (state.undoing !== undefined) { appLog("action", "undo-skipped", { project: projectId, reason: "busy" }); return; }
-  const step = lastStep(state.steps, projectId);
-  if (!step) { appLog("action", "undo-skipped", { project: projectId, reason: "empty" }); return; }
-  useUndoStore.setState({ undoing: step.id, error: undefined });
+  let found: UndoStep | undefined;
+  const waiting = pending.get(projectId);
+  if (waiting) {
+    // A Reject (or Add) pressed a moment ago is still on its way. The press shows at once, and takes that one back
+    // once it is in: never the step before it, and nothing at all when it didn't go through.
+    const id = ++notices;
+    useUndoStore.setState({ undoing: -1, error: undefined, notice: { id, projectId, phase: "undoing", word: noticeWord(waiting.word), name: waiting.name } });
+    await waiting.done;
+    found = waiting.recorded === undefined ? undefined : useUndoStore.getState().steps.find(s => s.id === waiting.recorded);
+    if (!found) {
+      appLog("action", "undo-skipped", { project: projectId, reason: "pending-failed" });
+      useUndoStore.setState(s => ({ undoing: s.undoing === -1 ? undefined : s.undoing, notice: s.notice?.id === id ? undefined : s.notice }));
+      return;
+    }
+    project = options.getProject?.() ?? project;
+  } else {
+    found = lastStep(state.steps, projectId);
+    if (!found) { appLog("action", "undo-skipped", { project: projectId, reason: "empty" }); return; }
+  }
+  const step = found;
+  const noticeId = ++notices;
+  useUndoStore.setState({ undoing: step.id, error: undefined,
+    notice: { id: noticeId, projectId, stepId: step.id, phase: "undoing", word: noticeWord(stepWord(step)), name: stepName(step), restored: restoredBy(step) } });
   try {
     if (step.kind === "keep") {
       if (step.refs.length) unkeepEdits(projectId, step.threadId, step.refs);
@@ -152,23 +246,28 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (prior?.state === "rejected") await api.reopenChange(prior.id);
     }
     else if (step.version) await revert(step.version);
-    else if (step.taskId) await undoRevision(step.taskId, project, revert);
+    else if (step.taskId) await undoRevision(step.taskId, project, revert, options);
     appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }),
       ...(step.kind === "unkeep" && { count: step.refs.length + (step.extraParts?.reduce((n, part) => n + part.refs.length, 0) ?? 0) }),
       ...(step.kind === "keepAll" && { count: step.parts.reduce((n, part) => n + part.refs.length, 0) }) });
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id) }));
+    // A step that opens its edit again says it is done once that edit's card is up (or after a moment regardless).
+    if (options.holdNotice?.(step)) setTimeout(() => finishUndoNotice(step.id), NOTICE_HOLD_MS);
+    else finishUndoNotice(step.id);
     return step;
   } catch (error) {
     appLog("action", "undo-failed", { project: projectId, kind: step.kind, name: errorName(error) }, { level: "warn" });
     // It goes from the list all the same: pressed again, ⌘Z goes on to the step before it rather than failing again.
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id),
+      notice: s.notice?.id === noticeId ? undefined : s.notice,
       error: { projectId, text: `Couldn’t undo ${step.kind === "keep" || step.kind === "keepAll" || step.kind === "unkeep" || step.word ? stepWord(step) : "the revision"}: ${reason(error)}` } }));
   } finally {
     useUndoStore.setState(s => s.undoing === step.id ? { undoing: undefined } : s);
   }
 }
 
-async function undoRevision(taskId: string, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>) {
+async function undoRevision(taskId: string, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>,
+  options: UndoOptions) {
   const first = project.tasks.find(t => t.id === taskId);
   if (!first) throw new Error("that revision isn’t in this project any more.");
   // A revision picked up again runs as a new attempt: every attempt is the same request.
@@ -180,15 +279,22 @@ async function undoRevision(taskId: string, project: { changes: readonly Change[
     task = next;
   }
   const latest = lastAttempt(first, project.tasks) ?? first;
-  const made = project.changes.filter(c => c.taskId && attempts.has(c.taskId))
+  const madeOf = (changes: readonly Change[]) => changes.filter(c => c.taskId && attempts.has(c.taskId))
     .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+  let made = madeOf(project.changes);
   // A revision of a pass or a suggestion made a new version of it. Once that went into the video it carries the whole
   // pass with it: taking it out would take every cut of the pass out, not the one revision. Refused, nothing is touched:
   // a run still at work on it carries on.
   const named = first.context.changeId ? project.changes.find(c => c.id === first.context.changeId) : undefined;
   if (named && named.state !== "approved" && made.some(c => c.state === "approved")) throw new Error("the version it made has been applied since.");
   // Taken back, the request's words are withdrawn: the check reading them for a rule stops too, which Stop doesn't do.
-  if (isActiveTask(latest.state)) await api.cancelTask(latest.id, false, true);
+  if (isActiveTask(latest.state)) {
+    const stopped = await api.cancelTask(latest.id, false, true);
+    if (stopped?.task) options.onTaskUpdated?.({ ...latest, ...stopped.task });
+    // What it saved while it was being stopped is taken out too.
+    const now = options.getProject?.();
+    if (now) made = madeOf(now.changes);
+  }
   // Newest first, so each revert lands on the version it was made on.
   for (const change of made) {
     if (change.state === "approved") await revert(change.appliedVersion ?? change.toVersion);

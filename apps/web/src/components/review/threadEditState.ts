@@ -51,10 +51,15 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     return () => { live = false; };
   }, [wanted]); // eslint-disable-line react-hooks/exhaustive-deps
   // While a new list loads, keep the engine's numbering and the flags the editor saw. A flagged edit shows while its
-  // request still works: "N need you" counts it from the moment it lands.
-  const shown = useRef<{ key: string; edits: ListedEdit[] }>(undefined);
+  // request still works: "N need you" counts it from the moment it lands. The working cut can move twice before a list
+  // lands (a Reject taken straight back with ⌘Z), and the list that lands is then for the cut in between: it still
+  // stands in, so the list never goes blank meanwhile.
+  const shown = useRef<{ threadId: string; edits: ListedEdit[] }>(undefined);
+  const threadId = thread?.id;
   const current = loaded?.key === key;
-  const previous = loaded && loaded.threadId === thread?.id && shown.current?.key === loaded.key ? shown.current.edits : undefined;
+  const previous = !threadId ? undefined
+    : loaded?.threadId === threadId && loaded.edits ? loaded.edits
+    : shown.current?.threadId === threadId ? shown.current.edits : undefined;
   // Out of view, the engine's last list stands even when it arrived after the working cut had moved on.
   const kept = !needed && loaded?.threadId === thread?.id ? loaded?.edits : undefined;
   const resolved = current ? loaded.edits : previous ?? kept;
@@ -64,7 +69,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const fallback = !head || failed;
   const saved = useMemo(() => thread && !resolved && fallback ? threadEditList(thread, media, projectChanges) : noEdits, [thread, media, projectChanges, resolved, fallback]);
   const edits = resolved ?? (fallback ? saved : noEdits);
-  useEffect(() => { if (current && loaded.edits) shown.current = { key, edits }; }, [current, loaded, key, edits]);
+  useEffect(() => { if (current && loaded.edits && threadId) shown.current = { threadId, edits }; }, [current, loaded, threadId, edits]);
   // An edit the editor rejected is out of the video: it is no edit to open, count or mark, only a row that says so.
   const live = useMemo(() => edits.filter(e => !e.rejected), [edits]);
   const rejected = useMemo(() => edits.filter(e => e.rejected), [edits]);
