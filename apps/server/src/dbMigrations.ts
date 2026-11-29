@@ -499,6 +499,13 @@ const LOOKUP_INDEXES: Record<string, string> = {
   [`changes_left_out_reread_v${LEFT_OUT_READING}`]: `ON changes(created_at) WHERE state = 'approved' AND json_array_length(json_extract(json, '$.leftOut.joins')) > 0
     AND coalesce(json_extract(json, '$.leftOut.reading'), 1) < ${LEFT_OUT_READING}`,
   tasks_dialogue_unset: "ON tasks(created_at) WHERE kind IN ('edit','revise','note') AND json_type(json, '$.context.dialogueOperation') IS NULL",
+  // A saved version's small fields, read without its timeline: the timeline is stored before them in the row, so a
+  // read of the row walks every page of it. The library's lengths, a project's history and its links read this.
+  timeline_versions_meta: "ON timeline_versions(project_id, version, parent, change_id, created_at, duration, timeline_name, author, description)",
+  // The few edits that undo a version, so a project's history parses only those edits to find what they undid.
+  changes_reverts: "ON changes(id) WHERE json_extract(json, '$.revertsVersion') IS NOT NULL",
+  // The edits the editor kept something in, which the runs hear of on most of their calls.
+  changes_kept: "ON changes(project_id, created_at) WHERE json_extract(json, '$.kept') IS NOT NULL",
 };
 
 export function ensureLookupIndexes(db: Db, log: (line: string) => void = () => {}): void {

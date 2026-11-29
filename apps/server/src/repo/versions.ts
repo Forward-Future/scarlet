@@ -81,7 +81,7 @@ export class VersionsRepo {
     if (cached) {
       // The edit that made a version can be named after it was read. Until it is, that column is read again.
       const found = (cached.row.changeId === null
-        ? this.db.prepare("SELECT change_id FROM timeline_versions WHERE project_id = ? AND version = ?").get(projectId, version)
+        ? this.db.indexed("SELECT change_id FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = ? AND version = ?", s => s.get(projectId, version))
         : this.db.prepare("SELECT 1 FROM timeline_versions WHERE project_id = ? AND version = ?").get(projectId, version)) as
         { change_id?: string | null } | undefined;
       if (found) {
@@ -105,8 +105,8 @@ export class VersionsRepo {
 
   /** Older versions have no stored duration; only those need the full timeline to calculate it. */
   duration(projectId: string, version: string): number | undefined {
-    const row = this.db.prepare("SELECT duration FROM timeline_versions WHERE project_id = ? AND version = ?")
-      .get(projectId, version) as { duration: number | null } | undefined;
+    const row = this.db.indexed("SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = ? AND version = ?",
+      s => s.get(projectId, version)) as { duration: number | null } | undefined;
     if (!row) return;
     if (row.duration !== null) return row.duration;
     const saved = this.get(projectId, version);
@@ -156,17 +156,22 @@ export class VersionsRepo {
       .run(changeId, projectId, version);
   }
 
+  // Both read only the small fields of a version, from timeline_versions_meta, never its timeline. Only an edit that
+  // undid a version is joined, from changes_reverts, so the other edits' documents aren't parsed for a field they lack.
   links(projectId: string) {
-    return this.db.prepare(`SELECT v.version, v.parent, v.change_id AS changeId, v.description, v.created_at AS createdAt,
+    return this.db.indexed(`SELECT v.version, v.parent, v.change_id AS changeId, v.description, v.created_at AS createdAt,
       json_extract(c.json, '$.revertsVersion') AS revertsVersion
-      FROM timeline_versions v LEFT JOIN changes c ON c.id = v.change_id WHERE v.project_id = ?`)
-      .all(projectId) as Array<{ version: string; parent: string | null; changeId: string | null; description?: string; createdAt: string; revertsVersion?: string }>;
+      FROM timeline_versions v INDEXED BY timeline_versions_meta
+      LEFT JOIN changes c INDEXED BY changes_reverts ON c.id = v.change_id AND json_extract(c.json, '$.revertsVersion') IS NOT NULL
+      WHERE v.project_id = ?`, s => s.all(projectId)) as Array<{ version: string; parent: string | null; changeId: string | null; description?: string; createdAt: string; revertsVersion?: string }>;
   }
 
   summaries(projectId: string, head: string | null): VersionSummary[] {
-    const rows = this.db.prepare(`SELECT v.version, v.parent, v.author, v.change_id, v.description, v.created_at, v.timeline_name, v.duration,
+    const rows = this.db.indexed(`SELECT v.version, v.parent, v.author, v.change_id, v.description, v.created_at, v.timeline_name, v.duration,
       json_extract(c.json, '$.revertsVersion') AS reverts_version
-      FROM timeline_versions v LEFT JOIN changes c ON c.id = v.change_id WHERE v.project_id = ? ORDER BY v.created_at DESC, v.rowid DESC`).all(projectId) as Array<
+      FROM timeline_versions v INDEXED BY timeline_versions_meta
+      LEFT JOIN changes c INDEXED BY changes_reverts ON c.id = v.change_id AND json_extract(c.json, '$.revertsVersion') IS NOT NULL
+      WHERE v.project_id = ? ORDER BY v.created_at DESC, v.rowid DESC`, s => s.all(projectId)) as Array<
       Omit<Raw, "json" | "project_id"> & { timeline_name: string | null; duration: number | null; reverts_version: string | null }
     >;
     const legacy = rows.filter(r => r.duration === null || r.timeline_name === null);
