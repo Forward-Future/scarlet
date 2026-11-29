@@ -69,8 +69,16 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       early_access: ${{ github.event_name == 'workflow_dispatch' && inputs.early_access_version != '' }}
 
+  # Ubuntu builds the same version beside them. Early Access has no Ubuntu edition.
+  linux:
+    needs: version
+    if: ${{ !inputs.early_access_version }}
+    uses: ./.github/workflows/linux-desktop.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   publish:
-    needs: [version, build, ci]
+    needs: [version, build, linux, ci]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed')
     runs-on: ubuntu-latest
     environment: release
@@ -105,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Set the updater signing key in the main-only release environment}"
-          for suffix in macOS-Apple-Silicon.app.tar.gz macOS-Intel.app.tar.gz Windows-x64-Setup.exe Windows-x64.msi; do
+          for suffix in macOS-Apple-Silicon.app.tar.gz macOS-Intel.app.tar.gz Windows-x64-Setup.exe Windows-x64.msi Ubuntu-24.04-amd64.deb; do
             package="$GITHUB_WORKSPACE/installers/Scarlet-$RELEASE_VERSION-$suffix"
             test -s "$package"
             pnpm --filter @scarlet/desktop exec tauri signer sign --app-version "$RELEASE_VERSION" "$package" > /dev/null
@@ -118,7 +126,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y minisign
           node .github/scripts/prepare-desktop-updates.mjs "$RELEASE_VERSION" installers
-      - name: Publish the verified macOS and Windows installers together
+      - name: Publish the verified macOS, Windows and Ubuntu installers together
         env:
           GH_TOKEN: ${{ github.token }}
           UPDATER_SIGNED_ONLY: ${{ needs.version.outputs.signing == 'updater-signed' }}

@@ -10,7 +10,7 @@ const sha = "f2e8c84ce4d58ee9d8ee1f1d21b2c46ebee30d82";
 const otherSha = "2".repeat(40);
 const version = "0.1.20";
 const tag = "v" + version;
-const names = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi"]
+const names = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi", "Ubuntu-24.04-amd64.deb"]
   .map(suffix => `Scarlet-${version}-${suffix}`);
 const updateFiles = [`Scarlet-${version}-macOS-Apple-Silicon.app.tar.gz`, `Scarlet-${version}-macOS-Intel.app.tar.gz`, "latest.json"];
 const stableAssets = [...names, ...updateFiles];
@@ -88,8 +88,10 @@ test("publishes one verified stable release and leaves a subsequent rerun read-o
   const remote = await fixture(t);
   assert.equal(await remote.publish(), remote.draft.html_url);
   assert.equal(remote.release.draft, false);
-  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 7);
+  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 8);
   assert.doesNotMatch(remote.release.body, /are unsigned|ad hoc signed/);
+  assert.match(remote.release.body, /DEB for Ubuntu 24\.04/);
+  assert.match(remote.release.body, /Ubuntu Preview, install this DEB over it once/);
   remote.writes.length = 0;
   await remote.publish();
   assert.deepEqual(remote.writes, []);
@@ -115,7 +117,7 @@ test("resumes a partial draft and recovers an empty interrupted upload", async t
   remote.rejectUpload = null;
   await remote.publish();
   assert.ok(remote.writes.includes("DELETE /releases/assets/42"));
-  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 6);
+  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 7);
 });
 
 test("accepts a preexisting annotated tag for the exact release revision", async t => {

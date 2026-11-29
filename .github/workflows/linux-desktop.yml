@@ -1,17 +1,18 @@
 name: Linux desktop
 
+# The Desktop workflow calls this with its release version, so the Ubuntu package ships in the same stable release as
+# the Mac and Windows installers. It runs in Desktop's concurrency group, so it has none of its own. A manual run builds
+# this commit's version on its own.
 on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
-
-# A newer push supersedes test builds. Releases, manual builds and retries get their own group.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && github.ref || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   ubuntu:
@@ -20,7 +21,8 @@ jobs:
     timeout-minutes: 90
     env:
       TARGET: x86_64-unknown-linux-gnu
-      SCARLET_RELEASE_CHANNEL: linux-preview
+      RELEASE_VERSION: ${{ inputs.version }}
+      SCARLET_RELEASE_CHANNEL: stable
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
@@ -46,11 +48,11 @@ jobs:
             librsvg2-dev libssl-dev libxdo-dev patchelf ffmpeg fonts-dejavu-core \
             webkit2gtk-driver xvfb xauth dbus-x11 espeak-ng
 
-      - name: Stamp the desktop version for this commit
+      - name: Stamp the shared release version before building
         run: |
           node apps/desktop/scripts/release-version.mjs check
-          version=$(node apps/desktop/scripts/release-version.mjs for-commit)
-          node apps/desktop/scripts/release-version.mjs set "$version"
+          version=${RELEASE_VERSION:-$(node apps/desktop/scripts/release-version.mjs for-commit)}
+          node apps/desktop/scripts/release-version.mjs set "$version" --tag "v$version"
 
       # Both whisper-cli builds come from pinned sources, and build-whisper.mjs keeps a build only if its receipt
       # names the script's current recipe. So a build restored here is used as is, and a changed recipe builds again.
@@ -72,6 +74,17 @@ jobs:
       - name: Test the native shell
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --target "$TARGET"
+
+      # The public package updates from the stable release feed, as the Mac and Windows installers do.
+      - name: Select the public app's update feed
+        run: |
+          node --input-type=commonjs -e '
+            const fs = require("node:fs");
+            const file = "./apps/desktop/src-tauri/tauri.conf.json";
+            const config = require(file);
+            config.plugins = { ...config.plugins, ...require("./apps/desktop/src-tauri/tauri.stable.conf.json").plugins };
+            fs.writeFileSync(file, JSON.stringify(config));
+          '
 
       - name: Build the Debian package
         run: pnpm --filter @scarlet/desktop exec tauri build --target "$TARGET" --bundles deb
@@ -108,6 +121,7 @@ jobs:
           echo "engine_dir=$resources" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/linux-installer"
           cp "${debs[0]}" "$RUNNER_TEMP/linux-installer/Scarlet-$version-Ubuntu-24.04-amd64.deb"
+          echo "deb=$RUNNER_TEMP/linux-installer/Scarlet-$version-Ubuntu-24.04-amd64.deb" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test the installed engine and inference runtimes
         env:
@@ -116,6 +130,27 @@ jobs:
 
       - name: Import, transcribe, play and export in the installed desktop
         run: node apps/desktop/scripts/smoke-linux-desktop.mjs
+
+      # Scarlet installs a downloaded release with apt, as root (`apt_install` in release_updates.rs), so a release that
+      # needs a system package this one doesn't still installs; dpkg alone would leave it broken. Repack this package as
+      # a newer version with one more dependency and install it over the installed one with the same command.
+      - name: Update the installed package the way Scarlet does
+        env:
+          DEB: ${{ steps.package.outputs.deb }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/update-test"
+          package=$(dpkg-deb --field "$DEB" Package)
+          version="$(dpkg-deb --field "$DEB" Version)+update"
+          dpkg-deb -R "$DEB" "$work/root"
+          grep -q '^Depends: ' "$work/root/DEBIAN/control"
+          sed -i -e "s/^Version: .*/Version: $version/" -e 's/^Depends: \(.*\)$/Depends: \1, hello/' "$work/root/DEBIAN/control"
+          if dpkg -s hello > /dev/null 2>&1; then sudo apt-get remove -y hello; fi
+          dpkg-deb --root-owner-group -Zgzip -z1 -b "$work/root" "$work/scarlet-update.deb"
+          sudo apt-get install -y -- "$work/scarlet-update.deb"
+          [[ $(dpkg-query -W -f='${Version}' "$package") == "$version" ]]
+          dpkg -s hello > /dev/null
+          test -x /usr/bin/scarlet-desktop
 
       # Keep a failed smoke fixture installable for diagnosis without publishing a candidate.
       - name: Retain the package for reproducing a smoke failure
@@ -126,9 +161,11 @@ jobs:
           path: ${{ runner.temp }}/linux-installer/*.deb
           retention-days: 2
 
+      # Named like the Mac and Windows installers, so the Desktop workflow's publish job gathers it into the release.
       - name: Upload the verified Linux candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: scarlet-linux-ubuntu-24.04-amd64
+          name: scarlet-desktop-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/linux-installer/*.deb
           if-no-files-found: error
+          overwrite: true

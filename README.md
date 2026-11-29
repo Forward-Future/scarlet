@@ -10,9 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Forward-Future/scarlet/releases/latest"><strong>Download for macOS &amp; Windows</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/Forward-Future/scarlet-releases/releases?q=Ubuntu">Ubuntu 24.04 Preview</a>
+  <a href="https://github.com/Forward-Future/scarlet/releases/latest"><strong>Download for macOS, Windows &amp; Ubuntu</strong></a>
   &nbsp;·&nbsp;
   <a href="#editing-skills--learnings">Editing Skills</a>
 </p>

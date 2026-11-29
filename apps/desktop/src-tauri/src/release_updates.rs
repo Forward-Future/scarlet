@@ -1,5 +1,6 @@
 //! Updates for an installed release: Scarlet checks the release manifest it was built with, downloads a newer
-//! release in the background, verifies its signature and offers to restart into it. Quitting installs it too.
+//! release in the background, verifies its signature and offers to restart into it. Quitting installs it too, except
+//! on Ubuntu, where installing a package takes the editor's password: there only Restart to update installs it.
 //!
 //! Only a release build has a manifest to check: CI writes `plugins.updater` (the manifest's address and the public
 //! key releases are signed with) into the build's configuration. A build made from source has none, and is updated the
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 /// Long enough after launch that the check doesn't compete with opening the project.
 const FIRST_CHECK: Duration = Duration::from_secs(20);
@@ -33,6 +34,22 @@ fn waits(failed: &Option<(String, u32, Instant)>, version: &str, now: Instant) -
     failed.as_ref().is_some_and(|(failed, failures, at)| failed == version && now.duration_since(*at) < retry_after(*failures))
 }
 
+/// The release manifest's entry for this copy. The Ubuntu app is always installed from the release's .deb, so it asks
+/// for that by name rather than leaving the updater to guess the kind of package from the binary.
+const LINUX_TARGET: &str = "linux-x86_64-deb";
+
+/// Where the Ubuntu package puts the app. A copy anywhere else wasn't installed from it and can't be updated with it.
+const LINUX_INSTALLED_EXE: &str = "/usr/bin/scarlet-desktop";
+
+/// The window's words when the editor closed Ubuntu's password prompt instead of installing.
+const LINUX_CANCELED: &str = "Update canceled. Choose Restart to update to try again.";
+
+fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
+    let builder = app.updater_builder();
+    let builder = if cfg!(target_os = "linux") { builder.target(LINUX_TARGET) } else { builder };
+    builder.build()
+}
+
 /// Whether this build was made with a release manifest to update from.
 pub fn configured(app: &AppHandle) -> bool {
     app.config().plugins.0.get("updater").is_some_and(|updater| updater.get("pubkey").is_some())
@@ -48,6 +65,9 @@ pub fn cannot_update_in_place(exe: &Path) -> Option<&'static str> {
     if cfg!(target_os = "macos") && path.starts_with("/Volumes/") && exe.ancestors().find(|p| p.extension().is_some_and(|ext| ext == "app"))
         .and_then(Path::parent).is_some_and(|parent| tempfile::tempfile_in(parent).is_err()) {
         return Some("it runs from a read-only volume");
+    }
+    if cfg!(target_os = "linux") && exe != Path::new(LINUX_INSTALLED_EXE) {
+        return Some("it wasn't installed from Scarlet's Ubuntu package");
     }
     None
 }
@@ -130,7 +150,7 @@ pub fn start(app: AppHandle) {
 async fn check(app: &AppHandle) -> Result<Option<String>, String> {
     let updates = app.state::<ReleaseUpdates>();
     let _one = updates.checking.lock().await;
-    let found = app.updater().map_err(|e| format!("no updater: {e}"))?.check().await.map_err(|e| format!("check failed: {e}"))?;
+    let found = updater(app).map_err(|e| format!("no updater: {e}"))?.check().await.map_err(|e| format!("check failed: {e}"))?;
     let Some(update) = found else {
         note(&mut updates.inner.lock().unwrap(), format!("release update: none newer than {}", app.package_info().version));
         return Ok(None);
@@ -204,14 +224,58 @@ fn install(update: Update, package: &Mutex<File>) -> Result<(), String> {
     file.rewind().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if cfg!(target_os = "linux") {
+        return apt_install(&bytes);
+    }
     update.install(bytes).map_err(|e| e.to_string())
+}
+
+/// How Ubuntu installs a downloaded release over this one: apt, as root, so a release that needs a system package this
+/// one didn't gets it (the updater's own `dpkg -i` would leave it half installed). The package's AppArmor profile is
+/// Scarlet's own, so a newer one replaces it without a question nobody is there to answer. The Linux desktop workflow
+/// installs a newer package over the installed one with this same command.
+fn apt_install_command(package: &Path) -> Vec<std::ffi::OsString> {
+    let mut command: Vec<std::ffi::OsString> = ["/usr/bin/apt-get", "install", "-y",
+        "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confnew"]
+        .into_iter().map(Into::into).collect();
+    command.push(package.as_os_str().to_owned());
+    command
+}
+
+/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec).
+fn apt_install(bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"!<arch>\ndebian-binary") {
+        return Err("the release's Ubuntu download isn't a Debian package".into());
+    }
+    // apt installs a local package only from a path that ends in .deb.
+    let mut package = tempfile::Builder::new().prefix("scarlet-update-").suffix(".deb").tempfile()
+        .map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    package.write_all(bytes).and_then(|()| package.flush()).map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    let status = std::process::Command::new("pkexec").args(apt_install_command(package.path()))
+        .stdin(std::process::Stdio::null()).status().map_err(|e| format!("couldn’t start pkexec: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        // pkexec's answer when the editor closed the password prompt.
+        Some(126) => Err(LINUX_CANCELED.into()),
+        Some(127) => Err("pkexec couldn’t get permission to install".into()),
+        _ => Err(format!("apt-get install ended with {status}")),
+    }
+}
+
+/// What the window says when a release didn't install.
+fn install_failure(error: &str) -> String {
+    if cfg!(target_os = "linux") {
+        if error == LINUX_CANCELED { LINUX_CANCELED.into() } else { "Couldn’t install the update. Try again.".into() }
+    } else {
+        "Couldn’t install the update. Try again, or quit Scarlet to install it.".into()
+    }
 }
 
 /// The editor asked whether there is an update. Answers with the newest version there is, which then downloads if it
 /// isn't here yet, or none when this one is the newest.
 pub async fn check_now(app: &AppHandle) -> Result<Option<String>, String> {
     let updates = app.state::<ReleaseUpdates>();
-    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| {
+    let found = updater(app).map_err(|e| e.to_string())?.check().await.map_err(|e| {
         log::warn!("release update: check failed: {e}");
         "Couldn’t check for updates. Check your connection, then try again.".to_owned()
     })?;
@@ -272,7 +336,7 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
     if let Err(error) = installed {
         log::error!("release update: installing {version} failed: {error}");
         updates.inner.lock().unwrap().installing = false;
-        return Err("Couldn’t install the update. Try again, or quit Scarlet to install it.".into());
+        return Err(install_failure(&error));
     }
     log::info!("release update: installed {version} in {}; restarting", crate::util::human_duration(started.elapsed()));
     // The exit stops the host and engine, then the new version opens in this one's place.
@@ -283,6 +347,10 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
 /// Quitting installs a release that is ready, and leaves Scarlet closed unless the editor chose Restart to update.
 /// Called on exit, once the host and engine have stopped.
 pub fn install_on_quit(app: &AppHandle) {
+    // On Ubuntu, Restart to update installed it already, and a password prompt as Scarlet closes would be a surprise.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     let Some(updates) = app.try_state::<ReleaseUpdates>() else { return };
     let (update, file, relaunch) = {
         let mut inner = updates.inner.lock().unwrap();
@@ -346,7 +414,35 @@ mod tests {
         let installed = Path::new("/Applications/Scarlet.app/Contents/MacOS/scarlet-desktop");
         assert_eq!(cannot_update_in_place(translocated).is_some(), cfg!(target_os = "macos"));
         assert_eq!(cannot_update_in_place(mounted).is_some(), cfg!(target_os = "macos"));
-        assert!(cannot_update_in_place(installed).is_none());
-        assert!(cannot_update_in_place(Path::new(r"C:\Users\me\AppData\Local\Scarlet\scarlet-desktop.exe")).is_none());
+        if !cfg!(target_os = "linux") {
+            assert!(cannot_update_in_place(installed).is_none());
+            assert!(cannot_update_in_place(Path::new(r"C:\Users\me\AppData\Local\Scarlet\scarlet-desktop.exe")).is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_copy_the_ubuntu_package_installed_updates_itself() {
+        assert!(cannot_update_in_place(Path::new("/usr/bin/scarlet-desktop")).is_none());
+        let unpacked = Path::new("/home/me/Downloads/scarlet/usr/bin/scarlet-desktop");
+        assert_eq!(cannot_update_in_place(unpacked).is_some(), cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn ubuntu_installs_a_release_with_apt_so_new_dependencies_come_too() {
+        let command = apt_install_command(Path::new("/tmp/scarlet-update-x.deb"));
+        let words: Vec<_> = command.iter().map(|word| word.to_str().unwrap()).collect();
+        assert_eq!(words, ["/usr/bin/apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confnew", "/tmp/scarlet-update-x.deb"]);
+        assert!(apt_install(b"<html>not a package</html>").unwrap_err().contains("isn't a Debian package"));
+    }
+
+    #[test]
+    fn a_failed_install_says_what_to_do_on_each_system() {
+        if cfg!(target_os = "linux") {
+            assert_eq!(install_failure(LINUX_CANCELED), LINUX_CANCELED);
+            assert_eq!(install_failure("apt-get install ended with exit status: 100"), "Couldn’t install the update. Try again.");
+        } else {
+            assert!(install_failure("anything").contains("quit Scarlet to install it"));
+        }
     }
 }
