@@ -158,6 +158,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     batchSummary: isBatchSummary(task) ? task.context.batchSummary : undefined,
+    watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
     checkIn: ctx.settings().checkIn,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
     talkingToYou: aside ? undefined : ctx.settings().talkingToYou,

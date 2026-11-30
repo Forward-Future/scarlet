@@ -79,6 +79,11 @@ export interface RenderOptions {
   signal?: AbortSignal;
   /** Cache segments a full render encodes at once (default 1). */
   concurrency?: number;
+  /**
+   * For a preview: where a recording's pictures are read from instead of its original. Default: its preview copy, when
+   * its clock matches the original's frame for frame.
+   */
+  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number) => Promise<{ file: string; start: number } | undefined>;
 }
 
 /** How the completed render produced its video. A zero count means the picture was copied or cached. */

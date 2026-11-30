@@ -1,0 +1,62 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DrawnPieces } from "./drawnPieces.js";
+
+let root: string;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), "scarlet-drawn-pieces-")); });
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+/** A draw that waits to be let go, and what it was asked to draw, in order. */
+function gate() {
+  const started: string[] = [];
+  const release = new Map<string, () => void>();
+  const draw = (name: string) => (out: string) => new Promise<void>(done => {
+    started.push(name);
+    release.set(name, () => { writeFileSync(out, name); done(); });
+  });
+  return { started, draw, let: async (name: string) => { await vi.waitFor(() => expect(release.has(name)).toBe(true)); release.get(name)!(); } };
+}
+
+it("draws a few pieces at once, the ones asked for now before the ones drawn ahead, and keeps them for the next ask", async () => {
+  const pieces = new DrawnPieces(root, 2);
+  const g = gate();
+  const a0 = pieces.get("v1", 0, g.draw("0"));
+  // A free turn is taken by a piece drawn ahead too.
+  void pieces.get("v1", 2, g.draw("2"), true).catch(() => {});
+  void pieces.get("v1", 3, g.draw("3"), true).catch(() => {});
+  void pieces.get("v1", 4, g.draw("4"), true).catch(() => {});
+  const a1 = pieces.get("v1", 1, g.draw("1"));
+  // A piece's folder is made before it is drawn: wait for the draws to begin.
+  await vi.waitFor(() => expect([...g.started].sort()).toEqual(["0", "2"]));
+  // Piece 1, asked for now, waits ahead of the pieces drawn ahead.
+  expect(pieces.queued).toEqual(["v1:1", "v1:3", "v1:4"]);
+  // Piece 4, wanted now, goes ahead of piece 3.
+  const a4 = pieces.get("v1", 4, g.draw("4 again"));
+  expect(pieces.queued).toEqual(["v1:1", "v1:4", "v1:3"]);
+  await g.let("0");
+  expect(readFileSync(await a0, "utf8")).toBe("0");
+  await vi.waitFor(() => expect(g.started.slice(2)).toEqual(["1"]));
+  // Piece 4 was promoted, so it starts in the next free turn, before piece 3.
+  await g.let("2");
+  await vi.waitFor(() => expect(g.started.slice(3)).toEqual(["4"]));
+  await g.let("1");
+  await vi.waitFor(() => expect(g.started.slice(3)).toEqual(["4", "3"]));
+  await g.let("4");
+  expect(readFileSync(await a1, "utf8")).toBe("1");
+  expect(readFileSync(await a4, "utf8")).toBe("4");
+  // Asked for again: the same file, not drawn again.
+  expect(await pieces.get("v1", 0, g.draw("0 again"))).toBe(await a0);
+  expect(g.started).not.toContain("0 again");
+});
+
+it("forgets a piece that failed, and removes the folder of a version let go", async () => {
+  const pieces = new DrawnPieces(root, 2, 1);
+  await expect(pieces.get("v1", 0, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
+  const file = await pieces.get("v1", 0, async out => writeFileSync(out, "again"));
+  expect(readFileSync(file, "utf8")).toBe("again");
+  await pieces.get("v2", 0, async out => writeFileSync(out, "v2"));
+  await new Promise(r => setTimeout(r, 20));
+  expect(existsSync(file)).toBe(false);
+});

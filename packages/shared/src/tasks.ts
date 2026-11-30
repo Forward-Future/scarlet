@@ -136,6 +136,8 @@ export const Task = z.object({
       areaCheck: z.object({ mediaId: Id, at: Seconds }).optional(),
       /** The passage a listen_check task hears, in source seconds, and what the request that asked wants to know of it. */
       listenCheck: z.object({ mediaId: Id, from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
+      /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, or the edit's (`version`). */
+      watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(8).optional(), question: z.string().min(1).max(2000) }).optional(),
       /**
        * The kind of work a hand_off task does for the request in `checksTaskId`, as the editor named it in Task models,
        * and what the model running that request asked of it.

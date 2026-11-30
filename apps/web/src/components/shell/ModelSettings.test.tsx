@@ -7,7 +7,7 @@ import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { api } from "../../lib/client";
-import { ListeningSettings } from "./ListeningSettings";
+import { ListeningSettings, VisionSettings } from "./ListeningSettings";
 import { ModelSettings } from "./ModelSettings";
 
 it("renders each model on one line and places disabled models below active ones", async () => {
@@ -235,44 +235,53 @@ it("shows a scroll cue for hidden models below when the list overflows and lets 
   }
 });
 
-it("lets the editor pick which model listens, or turn listening off, and says what it means", async () => {
+it("lets the editor pick Hearing and Vision models separately, or turn either off, and says what it means", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const host = buildDb().hosts[0]!;
-  let saved = { ...buildDb().settings, listening: "auto" };
+  let saved = { ...buildDb().settings, listening: "auto", watching: "auto" };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
   const container = document.createElement("div");
   const root = createRoot(container);
-  const status = () => container.querySelector(".transcription-status")!.textContent;
-  const shown = () => container.querySelector("#listening-model")!.textContent;
+  const status = (id: string) => container.querySelector(`section[aria-labelledby="${id}"] .transcription-status`)!.textContent;
+  const shown = (id: string) => container.querySelector(`#${id}`)!.textContent;
   const show = async (agents: typeof host.agents) => {
     useHostsStore.setState({ hosts: [{ ...host, online: true, agents }], status: "ready" });
-    await act(async () => root.render(<MemoryRouter><ListeningSettings key={Math.random()} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><ListeningSettings key={`h-${Math.random()}`} /><VisionSettings key={`v-${Math.random()}`} /></MemoryRouter>));
     await act(async () => {});
   };
   const claude = { id: "claude" as const, installed: true };
-  const gemini = { id: "gemini" as const, installed: true, models: ["gemini-4-neon", "claude-opus-5-5"], modelLabels: { "gemini-4-neon": "Gemini 4 Neon", "claude-opus-5-5": "Opus 5.5" } };
+  const gemini = { id: "gemini" as const, installed: true, models: ["gemini-4-neon", "gemini-3.8-flash", "claude-opus-5-5"], modelLabels: { "gemini-4-neon": "Gemini 4 Neon", "gemini-3.8-flash": "Gemini 3.8 Flash", "claude-opus-5-5": "Opus 5.5" } };
   const codex = { id: "codex" as const, installed: true, models: ["gpt-6.2-sol", "gpt-6-astra-audio"], modelLabels: { "gpt-6-astra-audio": "GPT-6 Astra Audio" } };
   try {
     await show([claude]);
-    expect(status()).toBe("No model here can hear. Sign in to Gemini so Scarlet listens to cuts instead of only reading the transcript. Manage sign-in");
+    expect(status("hearing-heading")).toBe("No model here can hear. Sign in to Gemini so Scarlet hears cuts instead of only reading the transcript. Manage sign-in");
+    expect(status("vision-heading")).toBe("No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays. Manage sign-in");
     await show([claude, gemini, codex]);
-    // Automatic says which model it uses: the best signed in, Gemini first, on Gemini's own default model.
-    expect(shown()).toContain("Automatic · Gemini");
-    expect(status()).toBe("Gemini listens to cuts for models that can’t hear, so Scarlet catches a stumble or a clipped word the transcript misses.");
-    // The editor can pick one model that hears, of those signed in, or turn it off.
-    await act(async () => container.querySelector<HTMLButtonElement>("#listening-model")!.click());
-    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "GPT-6 Astra Audio", "Off"]);
+    // Hearing defaults to Automatic · Gemini; Vision defaults to Automatic · Gemini 4 Neon.
+    expect(shown("hearing-model")).toContain("Automatic · Gemini");
+    expect(status("hearing-heading")).toBe("Gemini hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.");
+    expect(shown("vision-model")).toContain("Automatic · Gemini 4 Neon");
+    expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
+    // Hearing lists all models that can hear (including Flash and Codex audio), while Vision lists only video-watching models.
+    await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
+    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Gemini 3.8 Flash", "GPT-6 Astra Audio", "Off"]);
     await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "GPT-6 Astra Audio")!.click());
     expect(update).toHaveBeenLastCalledWith({ listening: "codex:gpt-6-astra-audio" });
-    expect(status()).toMatch(/^GPT-6 Astra Audio listens to cuts/);
-    // A model picked that isn't signed in now listens for nobody, and says so: nothing else is swapped in.
+    expect(status("hearing-heading")).toMatch(/^GPT-6 Astra Audio hears the sound/);
+    await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
+    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Off"]);
+    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "Gemini 4 Neon")!.click());
+    expect(update).toHaveBeenLastCalledWith({ watching: "gemini:gemini-4-neon" });
+    // A picked Hearing model that isn't signed in says so while Vision keeps working independently.
     await show([claude, gemini]);
-    expect(status()).toBe("gpt-6-astra-audio isn’t signed in, so nothing listens for now. Sign in again or choose another model. Manage sign-in");
-    saved = { ...saved, listening: "off" };
+    expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t signed in, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
+    expect(status("vision-heading")).toMatch(/^Gemini 4 Neon watches video/);
+    saved = { ...saved, listening: "off", watching: "off" };
     await show([claude, gemini]);
-    expect(status()).toBe("Off: models that can’t hear read the transcript and a picture of the sound instead.");
+    expect(status("hearing-heading")).toBe("Off: models that can’t hear read the transcript and a picture of the sound instead.");
+    expect(status("vision-heading")).toBe("Off: models that can’t watch video look at still frames and the transcript instead.");
   } finally {
     act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);

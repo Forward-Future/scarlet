@@ -1,7 +1,8 @@
-import { agentCapabilities, canHear, isHandOff, isProjectEditTask, chooseListener, workspaceCapabilities, type AgentId, type Listener, type ListenResult, type Task } from "@scarlet/shared";
+import { agentCapabilities, canHear, chooseWatcher, isHandOff, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
+import { resolveTimeline } from "./timeline.js";
 import { FINISHED_TASK, createTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
@@ -16,8 +17,22 @@ export interface ListenAsk {
   question: string;
 }
 
+/** Online agents on hosts seen recently. */
+function onlineAgents(ctx: Ctx) {
+  return ctx.repos.hosts.select()
+    .filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS)
+    .flatMap(h => h.agents);
+}
+
+/** Attach the host's friendly catalog label ("Gemini 4 Neon") when known, so logs and prompts read cleanly. */
+function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined): Listener | undefined {
+  if (!by) return undefined;
+  const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
+  return label ? { ...by, label } : by;
+}
+
 /**
- * The model that listens for this request, when the request's own model can't hear and a host the editor has online
+ * The model that hears for this request, when the request's own model can't hear and a host the editor has online
  * has one signed in that can. None for a request whose model hears itself: it plays the recording with its own tools.
  * Work handed to another model goes by the same rule, on the model it was handed to.
  */
@@ -25,8 +40,8 @@ export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   if (canHear(workspaceCapabilities(agentCapabilities(task.agent, env, task.model)))) return undefined;
-  const online = ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
-  return chooseListener(online.flatMap(h => h.agents), ctx.settings().listening);
+  const agents = onlineAgents(ctx);
+  return named(agents, chooseListener(agents, ctx.settings().listening));
 }
 
 const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
@@ -60,7 +75,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     });
     ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId} ${ask.from}–${ask.to} s as ${check.id}`);
   }
-  const by: Listener = { agent: check.agent, ...(check.model && { model: check.model }) };
+  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
@@ -72,6 +87,90 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     }
     if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "listening", by };
     // Woken as the listen's state changes in this engine; read again every half second for one another engine runs.
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);
+  }
+}
+
+/** The stretch a request wants watched, and what it wants to know of it: a recording's own seconds, or the edit's. */
+export interface WatchAsk {
+  mediaId?: string;
+  version?: string;
+  from: number;
+  to: number;
+  /** How many times slower it plays, for a closer look. */
+  slow?: number;
+  question: string;
+}
+
+/**
+ * The model that watches video for this request, when the request's own model can't and a host the editor has online
+ * has one signed in that can. Follows the editor's Vision setting (`watching`, `chooseWatcher`).
+ */
+export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
+  if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
+  const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
+  const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
+  if (caps.videoFiles && caps.files) return undefined;
+  const agents = onlineAgents(ctx);
+  return named(agents, chooseWatcher(agents, ctx.settings().watching));
+}
+
+const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005
+  && Math.abs(a.to - b.to) < 0.0005 && a.question.trim() === b.question.trim();
+
+/**
+ * Have a model that watches video watch a stretch for a request whose own model can't, and wait up to `waitMs` for what
+ * it saw. It is a listen_check run with `watchCheck`, beside the request and outside the project's queue, that opens a
+ * clip of the stretch (`watch_video`) and answers the question in words. Asked again for the same stretch and question,
+ * the request gets the answer already given, or waits on the run already watching.
+ */
+export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number): Promise<WatchResult> {
+  const asker = ctx.repos.tasks.get(askerId);
+  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can ask for a stretch to be watched.");
+  if (ask.mediaId && ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
+  const slow = Math.round(ask.slow ?? 1);
+  if (!(slow >= 1 && slow <= WATCH_SLOWEST)) throw badRequest("bad_request", `Slow it by 1 to ${WATCH_SLOWEST} times.`);
+  if (!(ask.to > ask.from) || watchPlays({ ...ask, slow }) > WATCH_SECONDS + 0.05) throw badRequest("bad_range", `Choose a stretch that plays for up to ${WATCH_SECONDS / 60} minutes.`);
+  let what: string;
+  if (ask.mediaId) {
+    const media = ctx.repos.projects.getMedia(ask.mediaId);
+    if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
+    if (media.kind !== "video") throw badRequest("no_video", `Media ${ask.mediaId} has no picture to watch.`);
+    what = media.name ?? media.id;
+  } else {
+    // The edit as it stands now, pinned, so the run watches what the request asked about though the edit moves on.
+    const project = ctx.repos.projects.get(asker.projectId);
+    if (!project) throw badRequest("invalid_task", "The project is gone.");
+    ask = { ...ask, version: resolveTimeline(ctx, project, ask.version).version };
+    what = "the edit";
+  }
+  const watcher = watcherFor(ctx, asker);
+  if (!watcher) return { state: "unavailable", reason: ctx.settings().watching === "off" ? "The editor turned vision off."
+    : "No model that watches video is signed in on this computer." };
+  const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
+    .filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
+  // A watch that failed is asked again; one seen or under way serves this call.
+  let check = earlier.find(task => task.state !== "failed");
+  if (!check) {
+    check = createTask(ctx, {
+      projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
+      instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
+      context: { checksTaskId: asker.id, watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
+      createdBy: asker.createdBy,
+    });
+    ctx.log(`[watch] ${asker.id}: ${watcher.agent}${watcher.model ? `/${watcher.model}` : ""} watches ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
+  }
+  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const now = ctx.repos.tasks.get(check.id);
+    if (!now || now.state === "cancelled") return { state: "failed", error: "The watching was stopped.", by };
+    if (now.state === "failed") return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
+    if (now.state === "done") {
+      const answer = now.summary?.trim();
+      return answer ? { state: "seen", answer, by } : { state: "failed", error: "The model that watches said nothing.", by };
+    }
+    if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "watching", by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);
   }
 }

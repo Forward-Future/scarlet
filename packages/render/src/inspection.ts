@@ -12,7 +12,7 @@ import { toneMapFilters, type HdrTransfer } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
 import type { LogConversion } from "./logConversion.js";
 import { waveformFromPcm } from "./waveform.js";
-import { audioMixStreamsFilter, resolveAudioTrack, type HeardAudio } from "./audioTrack.js";
+import { audioMapArgs, audioMixStreamsFilter, resolveAudioTrack, type HeardAudio } from "./audioTrack.js";
 
 function input(file: string, range: TimeRange, decoder?: SheetOptions["decoder"]) {
   // CUDA frames stay on the GPU until `shrinkFirst` scales them. VideoToolbox frames come back to memory.
@@ -363,6 +363,63 @@ function pcmOutputs(audio: HeardAudio | undefined, outputs: Array<{ filter: stri
 export async function audition(file: string, range: TimeRange, signal?: AbortSignal, audio?: HeardAudio) {
   const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout: 1024 * 1024 });
   return wavFromPcm(stdout);
+}
+
+export interface WatchClipOptions {
+  /** The seconds the clip's first frame is at on the clock it is about (the source, or the edit), drawn in its corner. */
+  origin: number;
+  /** What that clock is called in the corner: "source" or "edit". */
+  clock: "source" | "edit";
+  /** The sound to hear: a chosen track of a recording. None plays the file's first; `false` makes the clip silent. */
+  audio?: HeardAudio | false;
+  /** How many times slower the clip plays, for a closer look at motion. Past 1 it is silent. Default 1. */
+  slow?: number;
+  /**
+   * A smaller copy of the file's picture to draw the frames from, whose clock runs `start` seconds behind the file's:
+   * a 4K recording decodes about six times faster from its preview copy. The sound still comes from the file.
+   */
+  picture?: { file: string; start: number };
+  /** The file's HDR transfer: the picture is tone-mapped to SDR, so the model sees what a normal screen shows. */
+  hdr?: HdrTransfer;
+  /** A folder for the clip while it is encoded. */
+  tempDir: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * A small MP4 of a window of a file for a model to watch: 360 pictures high, with its sound in mono, and the clock it
+ * is about in its top-left corner, so each frame says its own time ("source 00:00:20.400"). A model reads a video a
+ * picture a second (Gemini through agy: the frame showing at .467 s of each), so the clip holds five frames a second
+ * and no more: half an hour of a recording is a few tens of megabytes, well under the 100 MB agy's viewer opens.
+ * Played `slow` times slower it shows that many pictures of each second of the footage, the corner still on the
+ * footage's own clock, and has no sound. An FFmpeg without drawtext leaves the corner out, and `labelled` says so.
+ */
+export async function watchClip(file: string, range: TimeRange, opts: WatchClipOptions): Promise<{ mp4: Buffer; labelled: boolean }> {
+  const slow = Math.max(1, Math.round(opts.slow ?? 1));
+  const seconds = range.end - range.start;
+  const toneMap = await toneMapFilters(opts.hdr);
+  // Drawn before the clip is slowed, so the corner counts the footage's seconds however slowly they play.
+  const corner = await hasDrawtext()
+    ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
+    : [];
+  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it.
+  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, `fps=${slow > 1 ? 2 * slow : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  const silent = opts.audio === false || slow > 1;
+  // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
+  const copy = opts.picture;
+  const inputs = copy
+    ? [...input(copy.file, { start: range.start - copy.start, end: range.end - copy.start }), ...(silent ? [] : rangeInput(file, range))]
+    : input(file, range);
+  const sound = silent ? ["-an"] : audioMapArgs(opts.audio || undefined, { input: copy ? 1 : 0, filters: `${SOURCE_AUDIO_CLOCK},apad=whole_dur=${seconds}` });
+  const out = join(opts.tempDir, `watch-${randomUUID()}.mp4`);
+  try {
+    await runCapture(resolveFfmpeg(), [...inputs, "-map", "0:v:0", "-vf", picture, ...sound,
+      "-t", String(seconds * slow), "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-g", "10",
+      ...(silent ? [] : ["-c:a", "aac", "-b:a", "48k", "-ac", "1"]), "-movflags", "+faststart", "-y", out], { signal: opts.signal });
+    return { mp4: await readFile(out), labelled: corner.length > 0 };
+  } finally {
+    await rm(out, { force: true });
+  }
 }
 
 function wavFromPcm(stdout: Buffer) {

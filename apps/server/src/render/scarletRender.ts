@@ -108,7 +108,7 @@ export const scarletRenderAdapter: RenderAdapter = {
 
   async renderRange(project: Project, timeline: Timeline, range: TimeRange, outputPath: string, opts: RenderOptions) {
     const { warnings } = await R.renderRange(project, timeline, range, outputPath, {
-      pictureSource:opts.quality==="preview"?previewPictures(opts.mediaRoot):undefined,
+      pictureSource: opts.quality === "preview" ? opts.pictureSource ?? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
       lutRoots: opts.lutRoots,
       quality: opts.quality,

@@ -538,10 +538,15 @@ export const ServerSettings = z.object({
    */
   talkingToYou: z.string().max(TALKING_TO_YOU_MAX).default(""),
   /**
-   * Which model listens to cuts for a request whose own model can't hear: "auto" (the best one signed in), "off", or
-   * one model as "agent:model" (`chooseListener`).
+   * Which model hears audio for a request whose own model can't hear: "auto" (the best one signed in), "off", or
+   * one model as "agent:model" (`chooseListener`). Shown as Hearing in Settings → Models.
    */
   listening: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
+  /**
+   * Which model watches video for a request whose own model can't: "auto" (the best one signed in), "off", or
+   * one model as "agent:model" (`chooseWatcher`). Shown as Vision in Settings → Models.
+   */
+  watching: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
   /**
    * Kinds of work the editor gives to a model of their choosing, each with what counts as it (Settings → Models → Task
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.

@@ -7,18 +7,24 @@ import { isActiveTask, isWorkingTask } from "./taskRun";
 
 /**
  * Which model is doing a request's work right now, for the hover on its row in Working: the model the editor chose in
- * Task models while the request has handed a piece of its work there ("B-roll · Gemini 3 Pro"), else the request's own
+ * Task models while the request has handed a piece of its work there ("B-roll · Gemini 3 Pro"), the Hearing or Vision
+ * model while a check is running ("Hearing · GPT-6 Astra Audio", "Vision · Gemini 4 Neon"), else the request's own
  * model ("Claude Opus 4.5"). Nothing for a request that isn't at work.
  */
 export function workingModel(
   request: Pick<Task, "id" | "state"> | undefined,
   tasks: readonly Pick<Task, "id" | "agent" | "model">[],
-  handOffs: readonly Pick<Task, "agent" | "model" | "state" | "context">[],
+  handOffs: readonly Pick<Task, "agent" | "model" | "state" | "context" | "kind">[],
   hosts: Parameters<typeof taskModelName>[0],
 ): string | undefined {
   if (!request || !isWorkingTask(request.state)) return undefined;
   const handedTo = handOffs.filter(h => h.context.checksTaskId === request.id && isActiveTask(h.state)).at(-1);
-  if (handedTo) return `${handedTo.context.handOff?.name ?? "Handed off"} · ${taskModelName(hosts, handedTo)}`;
+  if (handedTo) {
+    const role = handedTo.kind === "listen_check"
+      ? handedTo.context.watchCheck ? "Vision" : "Hearing"
+      : handedTo.context.handOff?.name ?? "Handed off";
+    return `${role} · ${taskModelName(hosts, handedTo)}`;
+  }
   const own = tasks.find(t => t.id === request.id);
   return own ? taskModelName(hosts, own) : undefined;
 }

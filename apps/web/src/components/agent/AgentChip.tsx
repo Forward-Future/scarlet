@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
+import { api } from "../../lib/client";
 import { isDesktop, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
-import { ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
+import { helperModelsLine, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
 import { QuotaDetails } from "./QuotaDetails";
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { BoltIcon, EffortDial, GaugeIcon, TuneDrawer } from "./ModelControls";
@@ -135,7 +136,18 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const localHost = useLocalHost();
   const modelRefresh = useModelRefresh();
   const [open, setOpen] = useState(false);
+  // Hearing and Vision choices for the quiet footer line when the selected main model can't hear or watch video.
+  const [helperSettings, setHelperSettings] = useState<{ listening?: string; watching?: string }>({});
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void api.settings?.().then(r => {
+      if (active && r?.settings) setHelperSettings({ listening: r.settings.listening, watching: r.settings.watching });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [open]);
 
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -631,6 +643,22 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                   ) : null}
                 </div>
               )}
+
+              {(() => {
+                const helperLine = helperModelsLine(effective, agents, helperSettings);
+                return helperLine ? (
+                  <Link
+                    to="/settings#models"
+                    data-model-helpers
+                    title="Change Hearing and Vision models in Settings"
+                    onClick={() => setOpen(false)}
+                    className="flex items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-[11.5px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
+                  >
+                    <span className="truncate">{helperLine}</span>
+                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                  </Link>
+                ) : null;
+              })()}
 
               <SignInRows agents={needsSignIn} />
               {updateRows}

@@ -213,6 +213,33 @@ export const SOURCE_AUDIO_MOST = 20;
 export const SOURCE_AUDIO_IN_RESULT = 8;
 export const SourceAudioRequest = z.object(SourceAudioOptions)
   .refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a source audio window up to ${SOURCE_AUDIO_MOST} seconds`);
+/**
+ * The most seconds one clip for a model to watch plays for: half an hour (`watchClip` in @scarlet/render). Gemini 4 Neon
+ * took a 30-minute MP4 whole through agy's file viewer on 2026-11-29, as 1,800 pictures and its sound in about 200,000
+ * tokens, and named every word shown and sentence said in it; the viewer refuses a file past 100 MB.
+ */
+export const WATCH_SECONDS = 1800;
+/** The most times slower a clip plays for a closer look: eight pictures of each second for a model that reads one a second. */
+export const WATCH_SLOWEST = 8;
+/** About how many tokens a second of a watched clip costs the model that opens it (measured: 30 minutes, 201,000). */
+export const WATCH_TOKENS_A_SECOND = 110;
+/** A stretch of a recording (`mediaId`, source seconds) or of the edit (`version`, timeline seconds; default head) to watch. */
+export const WatchOptions = {
+  mediaId: z.string().min(1).optional().describe("A recording to watch, in its own seconds. Omit to watch the edit"),
+  version: z.string().min(1).optional().describe("The edit's version to watch, in timeline seconds; default head"),
+  from: z.number().finite().nonnegative(),
+  to: z.number().finite().positive(),
+  slow: z.number().int().min(1).max(WATCH_SLOWEST).optional().describe("Play it this many times slower, without sound, for a closer look at motion: 4 gives four pictures of each second. Default 1, at speed with sound"),
+};
+/** How long a stretch plays for as a clip: its length, times how much slower it plays. */
+export const watchPlays = (v: { from: number; to: number; slow?: number }) => (v.to - v.from) * (v.slow ?? 1);
+export const WatchClipRequest = z.object(WatchOptions)
+  .refine(v => !v.mediaId || !v.version, "Choose a recording (mediaId) or a version of the edit, not both")
+  .refine(v => v.to > v.from && watchPlays(v) <= WATCH_SECONDS + WINDOW_SLACK, `Choose a stretch that plays for up to ${WATCH_SECONDS / 60} minutes`);
+/** A small MP4 to watch, or the clip (and the preview of the edit it is drawn from) still being made. */
+export type WatchClipResult =
+  | { state: "ready"; mp4: string; clock: "source" | "edit"; id: string; from: number; to: number; sound: boolean; labelled: boolean; slow: number }
+  | { state: "preparing"; renderIds: string[] };
 export const SoundPictureOptions = {
   mediaId: z.string().min(1),
   from: z.number().finite().nonnegative().describe("Start of the passage, source seconds"),

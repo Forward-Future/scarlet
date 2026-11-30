@@ -36,7 +36,7 @@ import { registerDialogueTools } from "./dialogue-tools.js";
 import { keptEditsNote } from "./editor-kept.js";
 import { steersNote } from "./editor-steer.js";
 import { registerGraphics } from "./graphics-tools.js";
-import { listening, registerInspectionTools } from "./inspection-tools.js";
+import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
 import { registerMediaReadTools } from "./media-read-tools.js";
 import { createMediaSession } from "./media-session.js";
@@ -82,8 +82,12 @@ const STYLE_GUIDE_EDIT_TOOLS: ReadonlySet<string> = new Set([
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
 const AREA_CHECK_TOOLS: ReadonlySet<string> = new Set(["media_frame", "screen_area"]);
-/** A listen hears one passage for a request whose model can't, and answers in words: it plays the passage, and nothing else. */
+/**
+ * A listen hears one passage for a request whose model can't, and answers in words: it plays the passage, and nothing
+ * else. A watch (a listen with `watchCheck`) watches one stretch the same way.
+ */
 const LISTEN_CHECK_TOOLS: ReadonlySet<string> = new Set(["source_audio"]);
+const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
 /**
  * A harness with tool search (Claude Code's `ToolSearch`) lists tools by name and loads a definition when the model
  * looks it up; these are sent whole from the start of a request, as small tools nearly every request reads. A side
@@ -133,6 +137,8 @@ export interface ScarletMcpContext {
    * one, the request has `listen`; without one, no tool offers to hear.
    */
   listener?: Listener;
+  /** The model that watches video for this request when its own can't, from the engine's answer about the task. With one, the request has `watch`. */
+  watcher?: Listener;
   /**
    * The kinds of work the editor gave other models in Task models, signed in now, from the engine's answer about the
    * task. With any, the request has `hand_off`.
@@ -213,7 +219,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         : ctx.task?.kind === "area_check"
         ? "Scarlet exposes the tools for looking at one frame of a recording and saving what of it viewers may see; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
-        ? "Scarlet exposes the tool for playing one passage of a recording; an empty MCP resource list is normal."
+        ? `Scarlet exposes the tool for ${ctx.task.context.watchCheck ? "watching one stretch of video" : "playing one passage of a recording"}; an empty MCP resource list is normal.`
         : ctx.task?.kind === "batch_summary"
         ? "Reply with one short plain-English title summarizing the batch of edits in your prompt. Call no tools."
         : allowProjectSwitch
@@ -244,6 +250,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: ScarletToolName): boolean {
     if (name === "source_audio" && !listening(caps, true)) return false;
+    if (name === "watch_video" && !watching(caps, true)) return false;
     // Only a harness with file tools can put anything in the artifact directory for asset_add to import.
     if (name === "asset_add" && !caps.files) return false;
     if (authoring && !SKILL_FROM_CHANGE_TOOLS.has(name)) return false;
@@ -259,7 +266,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
-    if (ctx.task?.kind === "listen_check" && !LISTEN_CHECK_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "listen_check" && !(ctx.task.context.watchCheck ? WATCH_CHECK_TOOLS : LISTEN_CHECK_TOOLS).has(name)) return false;
     if (ctx.task?.kind === "batch_summary") return false;
     // A hand-off does one piece of a request's work for the model running it. Nobody waits on its questions: what it
     // can't settle goes back in its closing words.
@@ -459,7 +466,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     // Register tools in exact canonical order.
     const inspection = registerInspectionTools({
-      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, listener: ctx.listener,
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, listener: ctx.listener, watcher: ctx.watcher,
       fetchImpl, session, errors, scanScopes, waitLeft, readPassage: revision.readPassage, postEvent,
       writeArtifact: writeFile,
     });

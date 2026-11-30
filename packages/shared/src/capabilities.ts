@@ -18,6 +18,11 @@ export interface AgentCapabilities {
    * audio in a tool's result doesn't reach it. Only a run with file tools (`files`) can open one.
    */
   audioFiles?: boolean;
+  /**
+   * The model watches a video file in its task folder when it opens it with its harness's own file viewer: its picture
+   * about once a second, with its sound. Only a run with file tools (`files`) can open one.
+   */
+  videoFiles?: boolean;
   /** The agent can read and write files in its task artifact directory (needed before `asset_add`). */
   files: boolean;
   /**
@@ -99,7 +104,12 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // Audio: checked through `agy acp` on 2026-11-22. Gemini hears no audio in an MCP tool result, nor in the prompt as an
   // audio, embedded or linked block, but agy's own file viewer gives it a WAV from its folder: it wrote out a restart
   // word for word, hesitations and all ("they are lobbying against, mm, they are lobbying to control GPUs").
-  gemini: { images: true, audio: false, audioFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
+  // Video: checked through `agy acp` on 2026-11-29 with clips whose answers can't be guessed (a made-up spoken sentence,
+  // a word shown on screen, a square sliding across, a lower third over the sample interview). agy's file viewer gives
+  // Gemini an MP4 as one frame a second at .467 s with its sound: Gemini 4 Neon wrote out the spoken sentence and a
+  // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
+  // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
+  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
   // Ollama, LM Studio and OpenRouter run through Claude Code pointed at their Anthropic-compatible endpoint, so the
   // harness is Claude Code's, but the model is not Claude. Claude Code turns its tool search off for an endpoint that
   // isn't Anthropic's, and would then send all of Scarlet's definitions (about 117 KB) every turn, more than a local
@@ -155,6 +165,15 @@ const HEARING_MODELS: Record<string, RegExp> = { codex: /-audio\b/i };
  */
 const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)gemini\b/i };
 
+/**
+ * Models that watch a video file opened through their harness's file viewer, picture and sound together. Checked
+ * through `agy acp` on 2026-11-29: Gemini 4 Neon, Carbon and Argon and Gemini Pro Orchestrator (and its Neon) said the
+ * spoken sentence and the on-screen word of a test clip; Claude Opus 5.5 there was refused the file ("video/mp4 is not
+ * supported by the current model"); Gemini 3.8 Flash and Gemini 4 Hydrogen got the frames without the sound and read
+ * the spoken sentence as text on screen, which it never was, so they aren't counted.
+ */
+const VIDEO_FILE_MODELS: Record<string, RegExp> = { gemini: /^gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)$/i };
+
 /** Whether this model hears audio in a tool's result, though its harness's others don't. */
 export function modelHearsAudio(agent: string | undefined, model: string | undefined): boolean {
   return !!(agent && model && Object.hasOwn(HEARING_MODELS, agent) && HEARING_MODELS[agent]!.test(model));
@@ -173,11 +192,34 @@ export function canHear(caps: Pick<AgentCapabilities, "audio" | "audioFiles">): 
   return caps.audio || !!caps.audioFiles;
 }
 
-/** A model that listens for a request whose own model can't hear, on a host that has it. */
+/** Whether this model watches a video file opened with its harness's file viewer. Unset model means the harness's default. */
+export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined): boolean {
+  const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
+  if (!known?.videoFiles) return false;
+  if (!model) return true;
+  return !Object.hasOwn(VIDEO_FILE_MODELS, agent!) || VIDEO_FILE_MODELS[agent!]!.test(model);
+}
+
+/** What a model takes in of the footage itself, when it runs a request: pictures, sound, and moving video. */
+export interface ModelAbilities {
+  images: boolean;
+  audio: boolean;
+  video: boolean;
+}
+
+/** What this model can see and hear of the footage when it runs a request, with its harness's own tools. */
+export function modelAbilities(agent: string | undefined, model: string | undefined): ModelAbilities {
+  const caps = workspaceCapabilities(agentCapabilities(agent, undefined, model));
+  return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files };
+}
+
+/** A model that hears or watches for a request whose own model can't, on a host that has it. */
 export interface Listener {
   agent: string;
   /** The model passed to its CLI; none for the CLI's own default. */
   model?: string;
+  /** Human-readable name from the host's catalog ("Gemini 4 Neon"), when known. */
+  label?: string;
 }
 
 /** What a request heard through the model that listens for it (`POST /projects/:id/listen`). */
@@ -263,17 +305,56 @@ export function listenerAmong(agents: ReadonlyArray<SignedInAgent>): Listener | 
   return undefined;
 }
 
+/** What a request saw through the model that watches for it (`POST /projects/:id/watch`). */
+export type WatchResult =
+  | { state: "seen"; answer: string; by: Listener }
+  | { state: "watching"; by: Listener }
+  | { state: "failed"; error: string; by: Listener }
+  | { state: "unavailable"; reason: string };
+
+/** Every model signed in on these agents that watches video, Gemini's first, for the editor to pick from. */
+export function watchingModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
+  const seen = new Set<string>();
+  const out: Listener[] = [];
+  for (const a of [...usable.filter(a => a.id === "gemini"), ...usable.filter(a => a.id !== "gemini")]) {
+    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
+    for (const model of listed.filter(m => modelWatchesVideoFiles(a.id, m))) {
+      if (seen.has(`${a.id}:${model}`)) continue;
+      seen.add(`${a.id}:${model}`);
+      out.push({ agent: a.id, model });
+    }
+    if (!listed.length && modelWatchesVideoFiles(a.id, undefined) && !seen.has(`${a.id}:`)) {
+      seen.add(`${a.id}:`);
+      out.push({ agent: a.id });
+    }
+  }
+  return out;
+}
+
+/**
+ * The model that watches video under the editor's Vision setting (`watching`). A model they picked that isn't signed
+ * in now watches for nobody: Scarlet doesn't swap in another behind their back, and Settings says so.
+ */
+export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+  if (setting === "off") return undefined;
+  const models = watchingModels(agents);
+  if (setting === "auto") return models[0];
+  return models.find(l => listenerKey(l) === setting);
+}
+
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string): AgentCapabilities {
   const known = (agent && Object.hasOwn(KNOWN, agent) && KNOWN[agent]) || UNKNOWN;
   let base = modelHearsAudio(agent, model) ? { ...known, audio: true } : known;
   if (!base.images && modelSeesImages(agent, model)) base = { ...base, images: true };
   if (base.audioFiles && !modelHearsAudioFiles(agent, model)) base = { ...base, audioFiles: false };
+  if (base.videoFiles && !modelWatchesVideoFiles(agent, model)) base = { ...base, videoFiles: false };
   let extra: Partial<AgentCapabilities> = {};
   if (typeof override === "string" && override.trim()) {
     try {
       const parsed = JSON.parse(override) as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-      for (const key of ["images", "audio", "audioFiles", "files", "shell", "web", "plan", "briefTools"] as const) if (typeof parsed[key] === "boolean") extra[key] = parsed[key] as boolean;
+      for (const key of ["images", "audio", "audioFiles", "videoFiles", "files", "shell", "web", "plan", "briefTools"] as const) if (typeof parsed[key] === "boolean") extra[key] = parsed[key] as boolean;
       if (typeof parsed.resultChars === "number") extra.resultChars = parsed.resultChars;
       if (typeof parsed.toolDescriptionChars === "number" && Number.isSafeInteger(parsed.toolDescriptionChars) && parsed.toolDescriptionChars >= 1_000) extra.toolDescriptionChars = parsed.toolDescriptionChars;
       if (typeof parsed.toolWaitSeconds === "number" && Number.isFinite(parsed.toolWaitSeconds) && parsed.toolWaitSeconds > 0) extra.toolWaitSeconds = parsed.toolWaitSeconds;

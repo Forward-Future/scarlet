@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { fullRenderContext, isAsideTask, isHandOff, ScarletApiError } from "@scarlet/shared";
+import { fullRenderContext, isAsideTask, isHandOff, isListenCheck, ScarletApiError } from "@scarlet/shared";
 import type {
   ActivityEntry,
   ApproveResponse,
@@ -604,8 +604,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, (d) => ({ renders: upsert(d.renders, ev.render) }));
           break;
         case "task.updated":
-          // A hand-off isn't part of the conversation either, but its row in Working says which model it runs on.
-          if (isHandOff(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
+          // A hand-off or hearing/vision check isn't part of the conversation either, but its row in Working says which model it runs on.
+          if (isHandOff(ev.task) || isListenCheck(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
           // A skill edit or a learning check runs from a project without being part of its conversation.
           if (isAsideTask(ev.task)) break;
           patch(cur.id, (d) => ({ tasks: upsert(d.tasks, ev.task) }));

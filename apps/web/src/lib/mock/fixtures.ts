@@ -707,6 +707,7 @@ export function buildDb(chatLayouts = false): MockDb {
     checkIn: "balanced",
     talkingToYou: "",
     listening: "auto",
+    watching: "auto",
     taskModels: DEFAULT_TASK_MODELS,
     alphaFeatures: DEFAULT_ALPHA_FEATURES,
   };
