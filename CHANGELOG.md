@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## November 30, 2026
+
+- Hovering a cut in the edits column reads "Cut 5:13 – 6:17 · 1:04" again, with no dot between Cut and what it took out.
+
 ## November 29, 2026
 
 - Previews, scrubbing and thumbnails now use your footage’s small preview copies even when a recording’s frame rate drifts slightly (as phone, OBS and screen recordings often do), instead of decoding the full-size original every time.
