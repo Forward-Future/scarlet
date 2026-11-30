@@ -2682,3 +2682,92 @@ it("fits anamorphic footage by its displayed shape rather than its stored pixels
   // A zoomed still ignores its pixel-aspect tag, as an unzoomed one does.
   expect(await renderBounds("still-8-9-zoom", "8/9", 96, 54, 96, 54, true, true)).toEqual({ left: 0, width: 96, top: 0, height: 54 });
 });
+
+it("fills rounded 9:16 preview canvases edge-to-edge without leaving a camera sliver on the right", async () => {
+  // Reproduces a 2160x3840 vertical short rendered at 720p (406x720) and 540p (304x540) preview,
+  // where 9:16 b-roll / graphics previously scaled to 404x720 (or 302x540) and exposed 2px of V1 camera on the right.
+  const camFile = path.join(dir, "short-cam.mp4");
+  const brollFile = path.join(dir, "short-broll.mp4");
+  const graphicFile = path.join(dir, "short-graphic.mov");
+  await runCapture(resolveFfmpeg(), [
+    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "color=c=red:s=320x180:r=30:d=0.4",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", camFile,
+  ]);
+  await runCapture(resolveFfmpeg(), [
+    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "color=c=blue:s=180x320:r=30:d=0.4",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", brollFile,
+  ]);
+  await runCapture(resolveFfmpeg(), [
+    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "color=c=#101010:s=180x320:r=30:d=0.4,format=yuva444p10le",
+    "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", graphicFile,
+  ]);
+
+  const project = createProject("Short", { width: 2160, height: 3840, fps: 30, aspect: "9:16" });
+  project.media.push(
+    { id: "cam", kind: "video", name: "cam.mp4", path: "short-cam.mp4", duration: 0.4, fps: 30, width: 320, height: 180, hasAudio: false, hasAlpha: false },
+    { id: "broll", kind: "video", name: "broll.mp4", path: "short-broll.mp4", duration: 0.4, fps: 30, width: 180, height: 320, hasAudio: false, hasAlpha: false },
+    { id: "gfx", kind: "graphic", name: "gfx.mov", path: "short-graphic.mov", duration: 0.4, fps: 30, width: 180, height: 320, hasAudio: false, hasAlpha: true },
+  );
+
+  const makeTimeline = (v2Clip: Timeline["tracks"][number]["clips"][number]): Timeline => ({
+    version: "draft", parent: null, projectId: project.id, name: "Short", background: "#000000", markers: [],
+    tracks: [
+      { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [makeMediaClip("cam", 0, 0.2, 0, { transform: { scale: 3.21 } })] },
+      { id: "v2", kind: "video", name: "V2", muted: false, hidden: false, clips: [v2Clip] },
+    ],
+  });
+
+  const assertNoRedSliver = async (name: string, timeline: Timeline, height: number, expectedW: number) => {
+    const outFile = path.join(dir, `${name}-${height}.mp4`);
+    const res = await renderRange(project, timeline, { start: 0, end: 0.1 }, outFile, {
+      mediaRoot: dir, quality: "preview", height, hwaccel: "none", pictureOnly: true,
+    });
+    expect({ width: res.width, height: res.height }).toEqual({ width: expectedW, height });
+    const { stdout } = await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-i", outFile, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]);
+    expect(stdout.length).toBe(expectedW * height * 3);
+    // Check all four edges (especially x = W-2, W-1 and y = H-2, H-1) for any red camera leak.
+    for (let y = 0; y < height; y += 8) {
+      for (const x of [0, 1, expectedW - 2, expectedW - 1]) {
+        const i = (y * expectedW + x) * 3;
+        expect(stdout[i]!, `${name}@${height} (${x},${y}) red=${stdout[i]} green=${stdout[i + 1]} blue=${stdout[i + 2]}`).toBeLessThan(80);
+      }
+    }
+    for (let x = 0; x < expectedW; x += 8) {
+      for (const y of [0, 1, height - 2, height - 1]) {
+        const i = (y * expectedW + x) * 3;
+        expect(stdout[i]!, `${name}@${height} (${x},${y}) red=${stdout[i]} green=${stdout[i + 1]} blue=${stdout[i + 2]}`).toBeLessThan(80);
+      }
+    }
+  };
+
+  // 1) Alpha-capable 9:16 graphic (like Lee Sedol portrait.mov) over scaled 16:9 camera at 720p & 540p.
+  await assertNoRedSliver("gfx", makeTimeline(makeMediaClip("gfx", 0, 0.2, 0)), 720, 406);
+  await assertNoRedSliver("gfx", makeTimeline(makeMediaClip("gfx", 0, 0.2, 0)), 540, 304);
+
+  // 2) Opaque 9:16 video b-roll over scaled 16:9 camera: fills edge-to-edge AND culls the hidden V1 camera.
+  const brollTl = makeTimeline(makeMediaClip("broll", 0, 0.2, 0));
+  const brollGraph = await buildFilterGraph(project, brollTl, { start: 0, end: 0.1 }, {
+    mediaRoot: dir, width: 406, height: 720, pictureOnly: true,
+  });
+  try {
+    expect(brollGraph.graph.match(/overlay=/g)).toHaveLength(1);
+  } finally {
+    await brollGraph.cleanup();
+  }
+  await assertNoRedSliver("broll", brollTl, 720, 406);
+
+  // 3) Animated zoom on 9:16 b-roll (smoothTransformStages) over scaled 16:9 camera.
+  await assertNoRedSliver("broll-zoom", makeTimeline(makeMediaClip("broll", 0, 0.2, 0, {
+    keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 0.2, transform: { scale: 1.06 }, ease: "easeInOut" }],
+  })), 720, 406);
+
+  // 4) Solid color clip generated at canvas size (406x720) also covers all four edges with no bottom sliver.
+  await assertNoRedSliver("color", makeTimeline({
+    id: "col", kind: "color", timelineIn: 0, timelineOut: 0.2, enabled: true, color: "#102030", opacity: 1,
+  }), 720, 406);
+}, 30_000);

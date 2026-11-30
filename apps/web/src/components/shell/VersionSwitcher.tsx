@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isProjectEditTask } from "@scarlet/shared";
 import { sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
@@ -6,7 +6,6 @@ import { player } from "../../lib/player";
 import { isWorkingTask } from "../../lib/taskRun";
 import { StepMark } from "../review/RunBundle";
 import { useProjectStore } from "../../stores/project";
-import { useUiStore } from "../../stores/ui";
 import { ConfirmDialog, Field, Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 
 type PresetAspect = Exclude<ProjectSettings["aspect"], "custom">;
@@ -46,7 +45,6 @@ export function AspectGlyph({ aspect, size = 14 }: { aspect?: ProjectSettings["a
  * and rename or delete them cleanly.
  */
 export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
-  const alphaVersions = useUiStore(s => s.alphaFeatures.versions);
   const project = useProjectStore(s => s.current?.project);
   const branches = useProjectStore(s => s.current?.branches);
   const loadBranches = useProjectStore(s => s.loadBranches);
@@ -62,10 +60,18 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const [menuErr, setMenuErr] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ current: string; draft: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [helpHover, setHelpHover] = useState(false);
+  const [helpFocus, setHelpFocus] = useState(false);
+  const [helpPinned, setHelpPinned] = useState(false);
 
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const helpBtnRef = useRef<HTMLButtonElement>(null);
+  const helpTipRef = useRef<HTMLDivElement>(null);
+  const helpPointerDownRef = useRef(false);
+  const helpTipId = useId();
+  const helpOpen = helpHover || helpFocus || helpPinned;
 
   const activeName = project?.branch ?? "main";
   const settings = project?.settings;
@@ -96,11 +102,21 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
     if (!menuOpen) {
       setRenaming(null);
       setMenuErr(null);
+      setHelpHover(false);
+      setHelpFocus(false);
+      setHelpPinned(false);
       return;
     }
     void loadBranches().catch(() => {});
     const onDown = (e: MouseEvent) => {
-      if (!anchorRef.current?.contains(e.target as Node)) setMenuOpen(false);
+      const target = e.target as Node;
+      if (!anchorRef.current?.contains(target)) {
+        setMenuOpen(false);
+        return;
+      }
+      if (!helpBtnRef.current?.contains(target) && !helpTipRef.current?.contains(target)) {
+        setHelpPinned(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -108,6 +124,13 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
         e.stopPropagation();
         setRenaming(null);
         setMenuErr(null);
+        return;
+      }
+      if (helpOpen) {
+        e.stopPropagation();
+        setHelpHover(false);
+        setHelpFocus(false);
+        setHelpPinned(false);
         return;
       }
       setMenuOpen(false);
@@ -119,7 +142,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
       document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [menuOpen, renaming, loadBranches]);
+  }, [menuOpen, renaming, helpOpen, loadBranches]);
 
   useEffect(() => {
     if (renaming) {
@@ -131,8 +154,6 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   }, [renaming?.current]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!project?.head || !settings) return null;
-  // Hidden by default until turned on in Settings → Advanced → Alpha features; if already on a non-main version, keep visible so the editor can switch back.
-  if (!alphaVersions && activeName === "main") return null;
 
   const activeLabel = versionDisplayName(activeName);
   const aspectTag = settings.aspect === "custom" ? `${settings.width}×${settings.height}` : settings.aspect;
@@ -203,8 +224,53 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
         {menuOpen && (
           <div className="version-menu" role="menu" aria-label="Video versions">
             <div className="version-menu-head">
-              <span className="eyebrow">Versions</span>
+              <span className="version-menu-title">
+                <span className="eyebrow">Versions</span>
+                <button
+                  ref={helpBtnRef}
+                  type="button"
+                  className="version-help-btn"
+                  aria-label="What is a version?"
+                  aria-expanded={helpOpen}
+                  aria-describedby={helpOpen ? helpTipId : undefined}
+                  onPointerEnter={e => { if (e.pointerType !== "touch") setHelpHover(true); }}
+                  onPointerLeave={() => setHelpHover(false)}
+                  onPointerDown={() => { helpPointerDownRef.current = true; }}
+                  onFocus={() => {
+                    if (!helpPointerDownRef.current) setHelpFocus(true);
+                    helpPointerDownRef.current = false;
+                  }}
+                  onBlur={() => {
+                    setHelpFocus(false);
+                    setHelpPinned(false);
+                  }}
+                  onClick={e => {
+                    e.stopPropagation();
+                    setHelpPinned(v => {
+                      const next = !v;
+                      if (!next) setHelpHover(false);
+                      return next;
+                    });
+                  }}
+                >
+                  <Icon name="help" size={12} />
+                </button>
+              </span>
               {list.length > 1 && <span className="version-menu-count tnum">{list.length}</span>}
+              {helpOpen && (
+                <div
+                  ref={helpTipRef}
+                  id={helpTipId}
+                  role="tooltip"
+                  className="version-help-tip"
+                  data-pinned={helpPinned || undefined}
+                >
+                  <span className="version-help-tip-title">What is a version?</span>
+                  <span>
+                    A separate edit inside the same project — like a vertical Short from a widescreen Main edit. Each version has its own shape, timeline, and chat; your footage, transcripts, and style guides stay shared.
+                  </span>
+                </div>
+              )}
             </div>
             <div className="version-menu-list">
               {list.map(item => {
@@ -298,24 +364,20 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
               })}
             </div>
             {menuErr && <div className="px-2.5 pt-1"><InlineError>{menuErr}</InlineError></div>}
-            {alphaVersions && (
-              <>
-                <div role="separator" className="version-menu-sep" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="version-new-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setCreateOpen(true);
-                  }}
-                >
-                  <Icon name="plus" size={13} />
-                  <span>New version…</span>
-                </button>
-              </>
-            )}
+            <div role="separator" className="version-menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="version-new-btn"
+              disabled={busy}
+              onClick={() => {
+                setMenuOpen(false);
+                setCreateOpen(true);
+              }}
+            >
+              <Icon name="plus" size={13} />
+              <span>New version…</span>
+            </button>
           </div>
         )}
       </div>

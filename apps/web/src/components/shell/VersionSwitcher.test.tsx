@@ -2,11 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_ALPHA_FEATURES } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
-import { useUiStore } from "../../stores/ui";
 import { VersionSwitcher } from "./VersionSwitcher";
 
 let root: Root;
@@ -22,7 +20,6 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
-  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES } });
   vi.restoreAllMocks();
 });
 
@@ -79,13 +76,10 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
     },
   });
 
-  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: false } });
   await act(async () => { root.render(<VersionSwitcher />); });
-  // Hidden by default on Main until enabled in Settings → Advanced → Alpha features.
-  expect(el.querySelector(".version-pill")).toBeNull();
-
-  await act(async () => { useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: true } }); });
+  // Always visible on Main by default now that Video versions graduated out of Alpha.
   const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill).not.toBeNull();
   expect(pill.textContent).toContain("Main");
   expect(pill.textContent).toContain("16:9");
 
@@ -167,7 +161,6 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
       branches: branchesState,
     },
   });
-  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: true } });
   await act(async () => { root.render(<VersionSwitcher />); });
   await click(el.querySelector(".version-pill")!);
 
@@ -184,4 +177,64 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
     useProjectStore.setState({ current: { ...cur, project: { ...cur.project, editingPaused: true } } });
   });
   expect(el.querySelector(".version-row-editing")).toBeNull();
+});
+
+it("explains what a version is from the ? icon next to Versions in the dropdown", async () => {
+  const db = buildDb();
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const branchesState = [{ name: "main", head: baseProject.head, settings: mainSettings }];
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: branchesState });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [],
+      taskEvents: {},
+      versions: db.versions[baseProject.id]!,
+      branches: branchesState,
+    },
+  });
+
+  await act(async () => { root.render(<VersionSwitcher />); });
+  await click(el.querySelector(".version-pill")!);
+
+  const titleWrap = el.querySelector(".version-menu-head .version-menu-title")!;
+  expect(titleWrap.querySelector(".eyebrow")?.textContent).toBe("Versions");
+  const helpBtn = titleWrap.querySelector<HTMLButtonElement>(".version-help-btn")!;
+  expect(helpBtn).not.toBeNull();
+  expect(helpBtn.getAttribute("aria-label")).toBe("What is a version?");
+  expect(helpBtn.getAttribute("title")).toBeNull();
+  expect(el.querySelector(".version-help-tip")).toBeNull();
+
+  // Hover shows the explanation immediately; leaving hides it.
+  await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  const hoverTip = el.querySelector<HTMLElement>('.version-help-tip[role="tooltip"]')!;
+  expect(hoverTip).not.toBeNull();
+  expect(hoverTip.textContent).toContain("What is a version?");
+  expect(hoverTip.textContent).toContain("separate edit");
+  await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
+  expect(el.querySelector(".version-help-tip")).toBeNull();
+
+  // Keyboard focus shows it too; blur hides it.
+  await act(async () => { helpBtn.focus(); });
+  expect(el.querySelector('.version-help-tip[role="tooltip"]')).not.toBeNull();
+  await act(async () => { helpBtn.blur(); });
+  expect(el.querySelector(".version-help-tip")).toBeNull();
+
+  // Clicking pins it open without closing the Versions menu; Escape closes the tip first, then the menu.
+  await click(helpBtn);
+  expect(el.querySelector(".version-help-tip")?.hasAttribute("data-pinned")).toBe(true);
+  expect(el.querySelector(".version-menu")).not.toBeNull();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(el.querySelector(".version-help-tip")).toBeNull();
+  expect(el.querySelector(".version-menu")).not.toBeNull();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(el.querySelector(".version-menu")).toBeNull();
 });
