@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { heardAudio, resolveMediaFile } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
-import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, joinFragment, joinsPlacedByCuts, normalizeTranscriptToken, sameJoin,
+import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken, sameJoin,
   SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing, type SaidWord, type ShortPiece, type SilenceLeft,
   type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -69,21 +69,50 @@ export function hearJoin(out: JoinSide, inn: JoinSide): JoinHearing[] {
   return found;
 }
 
-/** Each join on each track of the parts read, as the sides that meet there. */
-export function joinSides(sides: JoinSide[]) {
-  const pairs: Array<[JoinSide, JoinSide]> = [];
-  const byTrack = new Map<string, JoinSide[]>();
-  for (const s of sides) byTrack.set(s.trackId, [...(byTrack.get(s.trackId) ?? []), s]);
+/** Two pieces this close on the timeline, or overlapping by this little (a crossfade), meet at a join. */
+const MEETS = .2;
+
+/**
+ * The joins playback makes between pieces: two that meet on one track, and a hand-off from a piece on one track to
+ * the next on another where nothing else plays across it. A pass lays pieces on a second track to crossfade them, and
+ * moving a piece can leave it there: on one edit the sponsor read sat on the second track and the sign-off after it on
+ * the first, and the join between them, which began a sentence in the middle, was on neither track's list (2026-11-30).
+ * Two microphones playing at once keep their own joins: a piece another track plays across hands nothing off.
+ */
+export function playedJoins<T>(items: readonly T[], piece: (item: T) => { track: string; start: number; end: number }): Array<[T, T]> {
+  const all = items.map(item => ({ item, ...piece(item) }));
+  const pairs: Array<[T, T]> = [];
+  const joinedIn = new Set<T>(), joinedOut = new Set<T>();
+  const byTrack = new Map<string, typeof all>();
+  for (const p of all) byTrack.set(p.track, [...(byTrack.get(p.track) ?? []), p]);
   for (const list of byTrack.values()) {
-    list.sort((a, b) => a.timelineStart - b.timelineStart);
+    list.sort((a, b) => a.start - b.start);
     for (let i = 1; i < list.length; i++) {
       const a = list[i - 1]!, b = list[i]!;
-      // Touching, or overlapping by a short crossfade. A split that plays on through the same source is no join.
-      if (Math.abs(b.timelineStart - a.timelineEnd) > .2 || (a.mediaId === b.mediaId && Math.abs(a.source.end - b.source.start) < 1e-3)) continue;
-      pairs.push([a, b]);
+      if (Math.abs(b.start - a.end) > MEETS) continue;
+      pairs.push([a.item, b.item]);
+      joinedOut.add(a.item);
+      joinedIn.add(b.item);
     }
   }
+  for (const b of all) {
+    if (joinedIn.has(b.item)) continue;
+    const from = all.filter(a => a.track !== b.track && !joinedOut.has(a.item) && a.start < b.start && Math.abs(b.start - a.end) <= MEETS)
+      .sort((x, y) => Math.abs(b.start - x.end) - Math.abs(b.start - y.end))[0];
+    if (!from || all.some(c => c !== from && c !== b && c.start < b.start - MEETS && c.end > b.start + MEETS)) continue;
+    pairs.push([from.item, b.item]);
+    joinedOut.add(from.item);
+    joinedIn.add(b.item);
+  }
   return pairs;
+}
+
+/** Each join playback makes between the parts read (playedJoins), as the sides that meet there. */
+export function joinSides(sides: JoinSide[]) {
+  // A split that plays on through the same source is no join.
+  return playedJoins(sides, s => ({ track: s.trackId, start: s.timelineStart, end: s.timelineEnd }))
+    .filter(([a, b]) => !(a.mediaId === b.mediaId && Math.abs(a.source.end - b.source.start) < 1e-3))
+    .sort(([a], [b]) => a.timelineEnd - b.timelineEnd);
 }
 
 function placements(project: Project, tl: Timeline): Placement[] {
@@ -266,12 +295,51 @@ export function piecesLeft(current: readonly Placement[], scope: ReadonlySet<str
   return found.sort((a, b) => a.from - b.from);
 }
 
+/** The words a recording's saved scan pages read, and the stretches they cover (`savedWords`). */
+export interface ScannedWords { words: ReadonlyArray<TimeRange & { text: string }>; covered: readonly TimeRange[] }
+
+/**
+ * A recording's words as a join reads its sentences: what the dialogue scan heard wherever it read the recording, and
+ * the transcript's words elsewhere, in the order they sound. Each keeps the transcript's index the pass names words by:
+ * a scanned word takes the index of the transcript's same word nearest it, or of the transcript word nearest in time.
+ *
+ * The transcript's own times can be wrong where the scan's are right. On one recording the aligner squeezed a burst of
+ * retakes into 10–30 ms words placed 7 s late: by the transcript the sign-off began a sentence (“system. ‖ lot we're
+ * gonna…”), by the scan it began mid-sentence (“the systems ‖ that we have today…”), and the edit played the half
+ * sentence (2026-11-30).
+ */
+export function sentenceWords(transcript: readonly SaidWord[], scan?: ScannedWords): SaidWord[] {
+  if (!scan?.words.length) return [...transcript];
+  const middle = (w: TimeRange) => (w.start + w.end) / 2;
+  const inScan = (t: number) => scan.covered.some(r => t >= r.start && t < r.end);
+  const byTime = [...transcript].sort((a, b) => middle(a) - middle(b));
+  const indexOf = (w: TimeRange & { text: string }) => {
+    const at = middle(w), token = normalizeTranscriptToken(w.text);
+    let same: SaidWord | undefined, near: SaidWord | undefined;
+    for (const t of byTime) {
+      const d = Math.abs(middle(t) - at);
+      if (!near || d < Math.abs(middle(near) - at)) near = t;
+      if (d <= SCANNED_SAME_WORD && token && normalizeTranscriptToken(t.text) === token && (!same || d < Math.abs(middle(same) - at))) same = t;
+    }
+    return (same ?? near)?.index;
+  };
+  const scanned: SaidWord[] = scan.words.filter(w => w.end > w.start && w.text.trim() && !names(w.text)).map(w => {
+    const index = indexOf(w);
+    return { text: w.text, start: w.start, end: w.end, endsSentence: closesSentence(w.text), ...(index !== undefined && { index }) };
+  });
+  return [...transcript.filter(w => !inScan(middle(w))), ...scanned.filter(w => inScan(middle(w)))]
+    .sort((a, b) => (a.start + a.end) - (b.start + b.end) || (a.index ?? 0) - (b.index ?? 0));
+}
+/** A scanned word and the transcript's word of the same spelling this close (middle to middle) are the same word. */
+const SCANNED_SAME_WORD = .5;
+
 /**
  * The joins that took words out of a sentence, each with what the edit plays either side of it (joinFragment), but for
- * the ones the dialogue cut tool placed. Read from the transcript and the pieces alone, so it needs no audio: a
- * recording whose sound can't be read is still listed.
+ * the ones the dialogue cut tool placed, and the joins between pieces that don't follow on in one recording whose sides
+ * leave a sentence divided (movedJoinFragment). Read from the words alone, so it needs no audio: a recording whose sound
+ * can't be read is still listed. `scans` holds what the dialogue scan heard of each recording (sentenceWords).
  */
-function dividedSentences(ctx: Ctx, project: Project, parts: Placement[], placedByCuts: readonly JoinEdges[]): JoinFragment[] {
+function dividedSentences(ctx: Ctx, project: Project, parts: Placement[], placedByCuts: readonly JoinEdges[], scans = new Map<string, ScannedWords>()): JoinFragment[] {
   const transcripts = new Map<string, SaidWord[] | null>();
   const wordsOf = (mediaId: string) => {
     if (!transcripts.has(mediaId)) {
@@ -285,36 +353,41 @@ function dividedSentences(ctx: Ctx, project: Project, parts: Placement[], placed
         count += segment.words.length || (segment.text.trim() ? segment.text.trim().split(/\s+/).length : 0);
         if (count) lastOfSegment.add(count - 1);
       }
-      transcripts.set(mediaId, transcript ? flattenWords(transcript)
+      transcripts.set(mediaId, transcript ? sentenceWords(flattenWords(transcript)
         .map((w, index) => ({ text: w.text, start: w.start, end: w.end, index, endsSentence: closesSentence(w.text) || lastOfSegment.has(index) }))
         // A word the recording has no sound for takes no time and isn't heard: the join plays the words either side of it.
         .filter(w => w.end > w.start && w.text.trim() && !names(w.text))
-        .sort((a, b) => (a.start + a.end) - (b.start + b.end) || a.index - b.index) : null);
+        .sort((a, b) => (a.start + a.end) - (b.start + b.end) || a.index - b.index), scans.get(mediaId)) : null);
     }
     return transcripts.get(mediaId)!;
   };
   const found: JoinFragment[] = [];
-  const byTrack = new Map<string, Placement[]>();
-  for (const p of parts) byTrack.set(p.track, [...(byTrack.get(p.track) ?? []), p]);
-  for (const list of byTrack.values()) {
-    const at = (p: Placement, source: number) => sourceToTimeline(p.clip, source);
-    list.sort((a, b) => at(a, a.source.start) - at(b, b.source.start));
-    for (let i = 1; i < list.length; i++) {
-      const a = list[i - 1]!, b = list[i]!;
-      const aEnd = at(a, a.source.end), bStart = at(b, b.source.start);
-      // The same join the sound is read at (joinSides): touching or crossfaded pieces of one recording, the later
-      // one further on in it. A part the scope cut short ends where the scope does, not at a join.
-      if (a.clip.mediaId !== b.clip.mediaId || Math.abs(bStart - aEnd) > .2 || b.source.start - a.source.end < 1e-3) continue;
-      if (Math.abs(a.source.end - a.clip.sourceOut) >= 1e-3 || Math.abs(b.source.start - b.clip.sourceIn) >= 1e-3) continue;
+  const at = (p: Placement, source: number) => sourceToTimeline(p.clip, source);
+  // The same joins the sound is read at (joinSides), on a track or handed from one track to another.
+  for (const [a, b] of playedJoins(parts, p => ({ track: p.track, start: at(p, p.source.start), end: at(p, p.source.end) }))) {
+    const aEnd = at(a, a.source.end), bStart = at(b, b.source.start);
+    // A split that plays straight on through one recording is no join, and a part the scope cut short ends where
+    // the scope does, not at a join.
+    if (a.clip.mediaId === b.clip.mediaId && Math.abs(b.source.start - a.source.end) < 1e-3) continue;
+    if (Math.abs(a.source.end - a.clip.sourceOut) >= 1e-3 || Math.abs(b.source.start - b.clip.sourceIn) >= 1e-3) continue;
+    const mediaId = a.clip.mediaId, out = round3(a.source.end), inn = round3(b.source.start);
+    const joinAt = round3(aEnd > bStart ? (aEnd + bStart) / 2 : bStart);
+    if (a.clip.mediaId === b.clip.mediaId && b.source.start > a.source.end) {
       // A join the dialogue cut tool placed took out the words the pass named, and the tool reported what it left.
       if (placedByCuts.some(j => sameJoin(j, { mediaId: a.clip.mediaId, out: a.source.end, in: b.source.start }))) continue;
       const words = wordsOf(a.clip.mediaId);
       const evidence = words && joinFragment(words, a.source.end, b.source.start, a.source.start, b.source.end);
       if (!evidence) continue;
-      const mediaId = a.clip.mediaId, out = round3(a.source.end), inn = round3(b.source.start);
       found.push({ id: createHash("sha256").update(JSON.stringify(["fragment", a.track, mediaId, out, inn])).digest("hex").slice(0, 20),
-        at: round3(aEnd > bStart ? (aEnd + bStart) / 2 : bStart), mediaId, out, in: inn, ...evidence });
+        at: joinAt, mediaId, out, in: inn, ...evidence });
+      continue;
     }
+    // The footage moved: the piece after the join comes from earlier in the recording, or from another one.
+    const outWords = wordsOf(a.clip.mediaId), inWords = wordsOf(b.clip.mediaId);
+    const evidence = outWords && inWords && movedJoinFragment(outWords, a.source.end, inWords, b.source.start, a.source.start, b.source.end);
+    if (!evidence) continue;
+    found.push({ id: createHash("sha256").update(JSON.stringify(["moved", a.track, mediaId, out, b.clip.mediaId, inn])).digest("hex").slice(0, 20),
+      at: joinAt, mediaId, out, in: inn, ...(b.clip.mediaId !== mediaId && { inMediaId: b.clip.mediaId }), ...evidence });
   }
   return found.sort((a, b) => a.at - b.at);
 }
@@ -363,6 +436,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   const acousticWords: Heard[] = [];
   const unavailable: Array<{ mediaId: string; reason: string }> = [];
   const sides: JoinSide[] = [];
+  const scans = new Map<string, ScannedWords>();
   for (const mediaId of new Set(parts.map(p => p.clip.mediaId))) {
     signal.throwIfAborted();
     const media = project.media.find(m => m.id === mediaId)!;
@@ -429,6 +503,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
           ctx.log(`[dialogue] ${task.id}: couldn't read the saved scan words of ${mediaId}, so the join audit uses the transcript: ${clipText((err as Error)?.message ?? String(err))}`);
           return undefined;
         });
+        if (scanned) scans.set(mediaId, scanned);
         const inScan = (t: number) => !!scanned?.covered.some(r => t >= r.start && t < r.end);
         const playedWords = [...(scanned?.words ?? []), ...said.filter(w => !inScan((w.start + w.end) / 2))];
         for (const part of selected) {
@@ -503,5 +578,5 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
       entry.at.add(at);
     }
   }
-  return { version: tl.version, repeats, silences, shortPieces, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl)), unavailable, joins, unheardJoins: [...unheard.values()] };
+  return { version: tl.version, repeats, silences, shortPieces, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins, unheardJoins: [...unheard.values()] };
 }

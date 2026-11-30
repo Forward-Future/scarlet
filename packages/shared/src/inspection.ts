@@ -70,7 +70,9 @@ export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; 
  * join in timeline seconds, `out` and `in` where the removed stretch starts and ends in the recording, and `lastWord`
  * and `firstWord` the transcript's indices of the last word played before it and the first after it.
  */
-export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number }
+export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number;
+  /** A moved join's recording after it, when that isn't `mediaId`'s. */
+  inMediaId?: string }
 /** How many played joins have a side in a recording whose language can't be read letter by letter, and the timeline seconds they span. */
 export interface UnheardJoins { mediaId: string; reason: string; joins: number; from: number; to: number }
 export interface RepeatAuditResult {

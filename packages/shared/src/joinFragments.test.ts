@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closesSentence, joinFragment, joinsPlacedByCuts, versionJoins, type SaidWord } from "./joinFragments.js";
+import { closesSentence, joinFragment, joinsPlacedByCuts, movedJoinFragment, versionJoins, type SaidWord } from "./joinFragments.js";
 
 /**
  * A join written as it reads: the words in [brackets] are the ones it took out. Each word lasts a third of a second,
@@ -79,6 +79,40 @@ describe("joinFragment", () => {
     // The piece before the join starts at “Four”; the one after ends with “nine”.
     const found = joinFragment(words, 5 * .4 - .05, 6 * .4 + .35, 3 * .4 - .05, 8 * .4 + .35);
     expect(found).toMatchObject({ before: "Four five", after: "eight nine", removedStart: "six seven", lastWord: 4, firstWord: 7, split: ["out", "in"] });
+  });
+});
+
+describe("movedJoinFragment", () => {
+  /** A recording read as text, a third of a second a word, and where its words `from`…`to` (inclusive) sound. */
+  const recording = (reading: string) => {
+    const words: SaidWord[] = reading.split(/\s+/).map((text, i) => ({ text, start: i * .4, end: i * .4 + .3, endsSentence: closesSentence(text) }));
+    const at = (from: number, to: number) => ({ start: from * .4 - .05, end: to * .4 + .35 });
+    return { words, at };
+  };
+  const sponsor = recording("and one other thing. One way you can do that is with Kotlin. Kotlin makes it easy to review it.");
+  const signOff = recording("and so it can also be an incredible good. I think we're gonna see a lot of the benefits of that, and a lot of the systems that we have today are going to need to be rethought.");
+
+  it("gives a moved piece that begins in the middle of a sentence, with how the sentence began", () => {
+    // The sponsor read moved ahead of the sign-off, which then played from “that we have today”.
+    const before = sponsor.at(5, 19), after = signOff.at(27, 37);
+    expect(movedJoinFragment(sponsor.words, before.end, signOff.words, after.start, before.start, after.end)).toMatchObject({
+      moved: true, removed: 0, split: ["in"], before: expect.stringMatching(/review it\.$/), after: expect.stringMatching(/^that we have today/),
+      sentenceStart: "the benefits of that, and a lot of the systems", lastWord: 19, firstWord: 27 });
+  });
+
+  it("gives a moved piece that stops before its sentence ends, with how the sentence goes on", () => {
+    const before = signOff.at(10, 17), after = sponsor.at(0, 4);
+    expect(movedJoinFragment(signOff.words, before.end, sponsor.words, after.start, before.start, after.end))
+      .toMatchObject({ split: ["out"], before: expect.stringMatching(/a lot of the$/), sentenceEnd: "benefits of that, and a lot of the systems that" });
+  });
+
+  it("says nothing of whole sentences moved, or of a pickup that says again how its sentence began", () => {
+    const whole = signOff.at(9, 37), sponsorRead = sponsor.at(5, 19);
+    expect(movedJoinFragment(sponsor.words, sponsorRead.end, signOff.words, whole.start, sponsorRead.start, whole.end)).toBeUndefined();
+    // The piece before ends “… a lot of the systems”, as the sentence after the join began.
+    const pickup = recording("so here's the thing: a lot of the systems");
+    const said = pickup.at(0, 8), rest = signOff.at(27, 37);
+    expect(movedJoinFragment(pickup.words, said.end, signOff.words, rest.start, said.start, rest.end)).toBeUndefined();
   });
 });
 
