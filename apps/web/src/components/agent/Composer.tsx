@@ -722,7 +722,6 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
         {/* The welcome glow: a soft light that drifts round the box's edge until the editor starts here. */}
         {firstEditHint && <span className="composer-hint-orbit" aria-hidden="true">
           <svg className="composer-hint-glow" focusable="false"><rect x="0.5" y="0.5" width="100%" height="100%" rx="9.5" pathLength={100} /></svg>
-          <svg className="composer-hint-soft" focusable="false"><rect x="0.5" y="0.5" width="100%" height="100%" rx="9.5" pathLength={100} /></svg>
         </span>}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
         <div className="composer-row">
