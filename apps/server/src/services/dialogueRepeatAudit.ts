@@ -13,6 +13,7 @@ import { round3 } from "../util.js";
 import { transcriptLanguage } from "./transcriptReader.js";
 import { dialogueDetector, sharedDialogueDetector } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
+import { readBackJoins } from "./editReadBack.js";
 
 interface Word extends TimeRange { text: string }
 interface Placement { track: string; clip: MediaClip; source: TimeRange }
@@ -578,5 +579,9 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
       entry.at.add(at);
     }
   }
-  return { version: tl.version, repeats, silences, shortPieces, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins, unheardJoins: [...unheard.values()] };
+  // Every join as the finished edit plays it, read back afresh and set beside the words the readings above give it.
+  const readBack = await readBackJoins(ctx, project, pairs.map(([a, b]) => [{ ...a, speed: clipById(tl, a.clipId)?.speed }, { ...b, speed: clipById(tl, b.clipId)?.speed }]),
+    spokenLanes.flat().map(w => ({ said: w.said, start: w.start, end: w.end, clip: w.clip })), signal);
+  return { version: tl.version, repeats, silences, shortPieces, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
+    unheardJoins: [...unheard.values()], readBack: readBack.joins, ...(readBack.unread && { readBackUnread: readBack.unread }) };
 }

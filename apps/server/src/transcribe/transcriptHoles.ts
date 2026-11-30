@@ -91,6 +91,74 @@ export function transcriptHoles(segments: TranscriptSegment[], levels: GapLevels
   return holes;
 }
 
+/** This many words in a row, said in less than this each on average, weren't said there: nobody says 14 words a second. */
+const SQUASHED_WORDS = 5, SQUASHED_WORD = 0.07;
+/** Two segments that share this much time read the same sound twice. */
+const SAME_SOUND = 0.2;
+/** A stretch grown wider than this is read again only around its squeezed words. */
+const LONGEST_STRETCH = 60, SQUASHED_PAD = 3;
+
+/**
+ * The stretches of a transcript whose words the aligner squeezed into times nobody could say them in, to be read again.
+ * Whisper can loop on a burst of retakes and write a line more times than it was said; the aligner then has more words
+ * than sound and packs the rest into a few milliseconds each, late and out of order. On one recording “I think we're
+ * gonna see a lot more open math problems being solved” stood ten times in segments sharing one start, words of 2–30 ms
+ * stood 7 s from where they were said, a pass cut by them, and its sign-off began mid-sentence; the dialogue scan,
+ * reading that minute on its own, had every word where it was said (2026-11-30). A stretch is the segments the squeezed
+ * words are in and every segment reading the same sound as them.
+ */
+export function squashedStretches(segments: TranscriptSegment[]): TimeRange[] {
+  const words = segments.flatMap(s => s.words).filter(spoken).sort((a, b) => a.start - b.start);
+  const seeds: TimeRange[] = [];
+  for (let i = 0; i + SQUASHED_WORDS <= words.length; i++) {
+    const first = words[i]!, last = words[i + SQUASHED_WORDS - 1]!;
+    if (last.end - first.start < SQUASHED_WORDS * SQUASHED_WORD) seeds.push({ start: first.start, end: last.end });
+  }
+  if (!seeds.length) return [];
+  const spans = segments.map(s => {
+    const own = s.words.filter(spoken);
+    return own.length ? { start: Math.min(s.start, ...own.map(w => w.start)), end: Math.max(s.end, ...own.map(w => w.end)) } : { start: s.start, end: s.end };
+  }).filter(s => s.end > s.start);
+  const overlap = (a: TimeRange, b: TimeRange) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+  const found: TimeRange[] = [];
+  for (const seed of mergeTouching(seeds)) {
+    // The segments the squeezed words are in, then every segment that reads the same sound as one of those.
+    let stretch = { ...seed };
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const s of spans) {
+        const joins = overlap(s, stretch) > SAME_SOUND || (overlap(s, seed) > 0);
+        if (joins && (s.start < stretch.start || s.end > stretch.end)) {
+          stretch = { start: Math.min(stretch.start, s.start), end: Math.max(stretch.end, s.end) };
+          grew = true;
+        }
+      }
+    }
+    found.push(stretch.end - stretch.start > LONGEST_STRETCH ? { start: seed.start - SQUASHED_PAD, end: seed.end + SQUASHED_PAD } : stretch);
+  }
+  return mergeTouching(found);
+}
+
+function mergeTouching(ranges: TimeRange[]): TimeRange[] {
+  const out: TimeRange[] = [];
+  for (const r of [...ranges].sort((a, b) => a.start - b.start)) {
+    const last = out.at(-1);
+    if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+    else out.push({ ...r });
+  }
+  return out;
+}
+
+/** The transcript without the words whose middle is in one of `stretches`, and a segment left with none goes. */
+export function withoutStretches(segments: TranscriptSegment[], stretches: TimeRange[]): TranscriptSegment[] {
+  const inside = (w: TranscriptWord) => stretches.some(r => (w.start + w.end) / 2 >= r.start && (w.start + w.end) / 2 <= r.end);
+  return segments.flatMap(s => {
+    if (!s.words.some(inside)) return [s];
+    const words = s.words.filter(w => !inside(w));
+    return words.length ? [{ ...s, words, text: words.map(w => w.text).join(" "), start: words[0]!.start, end: words.at(-1)!.end }] : [];
+  });
+}
+
 /** A word edge resting on this much quiet is a wait the word's time covers, not the word. A stop consonant's closure is far shorter. */
 const EDGE_QUIET = 0.25;
 /** Quiet is this far under the level speech sits at, and never louder than WORD_QUIET_DBFS. A soft word's own tail stays above it. */
@@ -326,17 +394,28 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
   const { segments, moved } = wordsOnSound(heardOnly.segments, levels);
   if (moved) input.log(`[transcribe] brought ${moved} ${moved === 1 ? "word" : "words"} in from the quiet beside ${moved === 1 ? "it" : "them"}`);
   if (!input.read) return segments;
-  const holes = transcriptHoles(segments, levels);
-  if (!holes.length) return segments;
+  // Words squeezed into times nobody could say them in are taken out, so their stretch reads as one the transcript has
+  // no words for, and is read again with the holes. A stretch the second reading finds nothing in keeps its words.
+  const squashed = squashedStretches(segments);
+  const reading = squashed.length ? withoutStretches(segments, squashed) : segments;
+  if (squashed.length) input.log(`[transcribe] read ${squashed.length} ${squashed.length === 1 ? "stretch" : "stretches"} again whose words were squeezed into times nobody could say them in: ${squashed.map(r => `${r.start.toFixed(1)}–${r.end.toFixed(1)} s`).join(", ")}`);
+  const keepSquashed = (filled: TranscriptSegment[]) => {
+    const empty = squashed.filter(r => !filled.some(seg => seg.words.some(w => (w.start + w.end) / 2 >= r.start && (w.start + w.end) / 2 <= r.end)));
+    if (!empty.length) return filled;
+    const original = segments.flatMap(seg => seg.words).filter(w => empty.some(r => (w.start + w.end) / 2 >= r.start && (w.start + w.end) / 2 <= r.end));
+    return original.length ? withHoleWords(filled, [{ id: newId("seg"), start: original[0]!.start, end: original.at(-1)!.end, text: original.map(w => w.text).join(" "), words: original }]) : filled;
+  };
+  const holes = transcriptHoles(reading, levels);
+  if (!holes.length) return keepSquashed(reading);
   const laid = join(input.tmpDir, newId("holes") + ".wav");
   try {
     const pieces = await writeHoleAudio(wav, holes, laid);
     signal.throwIfAborted();
-    const heard = heardInHoles(await input.read(laid), pieces, segments);
+    const heard = heardInHoles(await input.read(laid), pieces, reading);
     const seconds = holes.reduce((sum, h) => sum + h.end - h.start, 0);
     if (!heard.length) {
       input.log(`[transcribe] read ${holes.length} stretches without words again (${seconds.toFixed(0)} s): no speech in them`);
-      return segments;
+      return keepSquashed(reading);
     }
     // The stretches are a cough, a laugh, music or the end of a word the aligner closed early, where Whisper most often
     // writes a word nobody said. A found word goes in only where the aligner hears it; one it couldn't spell (a number)
@@ -349,6 +428,8 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
         : { ...s, words, text: words.map(w => w.text).join(" "), ...(words.length && { start: words[0]!.start, end: words.at(-1)!.end }) };
     }).filter(s => s.words.length);
     input.log(`[transcribe] read ${holes.length} stretches without words again (${seconds.toFixed(0)} s) and found ${placed.reduce((n, s) => n + s.words.length, 0)} words in ${placed.length} of them${unheard ? `, leaving out ${unheard} the aligner didn't hear` : ""}`);
-    return withHoleWords(segments, placed);
+    // A second reading squeezed as the first was is no better: that stretch keeps its first words.
+    const settled = squashed.length ? placed.filter(seg => !squashed.some(r => seg.start < r.end && seg.end > r.start) || !squashedStretches([seg]).length) : placed;
+    return keepSquashed(withHoleWords(reading, settled));
   } finally { await rm(laid, { force: true }); }
 }

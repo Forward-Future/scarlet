@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { TranscriptSegment, TranscriptWord } from "@scarlet/timeline";
 import { alignerHeard } from "./ctcAlign.js";
-import { fillTranscriptHoles, heardInHoles, transcriptHoles, wavLevels, withHoleWords, withoutUnheardSegments, wordsOnSound, writeHoleAudio } from "./transcriptHoles.js";
+import { fillTranscriptHoles, heardInHoles, squashedStretches, transcriptHoles, wavLevels, withHoleWords, withoutStretches, withoutUnheardSegments, wordsOnSound, writeHoleAudio } from "./transcriptHoles.js";
 
 const RATE = 16000;
 const seg = (...words: Array<[string, number, number]>): TranscriptSegment => ({ id: "s" + words[0]![1], start: words[0]![1], end: words.at(-1)![2],
@@ -116,6 +116,38 @@ it("reads the holes once, places what it heard, and returns the transcript uncha
     // A transcript with a word on every sound never runs Whisper again.
     const whole = [...transcript, seg(["which", 5, 5.6], ["includes", 5.7, 6.5])];
     expect(await fillTranscriptHoles({ ...base, segments: whole, read: async () => { throw new Error("not read"); }, align: async f => f })).toBe(whole);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+/** Words packed `each` seconds apart from `at`, as the aligner squeezes words it has no sound for. */
+const packed = (at: number, each: number, ...texts: string[]) => seg(...texts.map((t, i): [string, number, number] => [t, at + i * each, at + i * each + each * .9]));
+
+it("finds words squeezed into times nobody could say them in, with every segment reading the same sound", () => {
+  // Whisper looped on a burst of retakes: a line written again in segments sharing their time, its words 30 ms each.
+  const looped = [seg(["Yeah.", 1, 1.3]), packed(5, .03, "and", "so", "I", "think", "we're", "gonna"),
+    { ...seg(["I", 5.3, 5.5], ["think", 5.5, 5.8]), start: 5, end: 7.5 }, { ...seg(["see", 7.3, 7.6]), start: 6.9, end: 8.2 }, seg(["next", 12, 12.4])];
+  expect(squashedStretches(looped)).toEqual([{ start: 5, end: 8.2 }]);
+  // Five quick short words, as people say them, are speech.
+  expect(squashedStretches([seg(["let's", 1, 1.06], ["see", 1.1, 1.14], ["if", 1.18, 1.22], ["I", 1.25, 1.32], ["can", 1.36, 1.5])])).toEqual([]);
+  expect(withoutStretches(looped, [{ start: 5, end: 8.2 }]).map(s => s.text)).toEqual(["Yeah.", "next"]);
+});
+
+it("reads squeezed words again and puts what it hears in their place, or keeps them when it hears nothing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-holes-"));
+  try {
+    await recording(join(dir, "a.wav"), 22, spoke);
+    // The transcript has the speech at 5–6.5 s squeezed into its first 0.2 s.
+    const squeezed = [...transcript, packed(5, .03, "lot", "we're", "gonna", "open", "math", "a")];
+    const log: string[] = [];
+    const base = { wav: join(dir, "a.wav"), segments: squeezed, tmpDir: dir, signal: new AbortController().signal, log: (m: string) => log.push(m) };
+    const filled = await fillTranscriptHoles({ ...base, read: async () => [seg(["that", 1.3, 1.6], ["we", 1.7, 1.9], ["have", 2, 2.3], ["today", 2.4, 2.8])], align: async f => f });
+    expect(filled.map(s => s.text)).toEqual(["it uses Blender", "that we have today", "that matters", "next"]);
+    expect(log.some(m => m.includes("squeezed into times nobody could say them in: 5.0–5.2 s"))).toBe(true);
+    // Nothing heard there again, or heard as squeezed as before: the first words stay.
+    const nothing = await fillTranscriptHoles({ ...base, read: async () => [], align: async f => f });
+    expect(nothing.map(s => s.text)).toEqual(["it uses Blender", "lot we're gonna open math a", "that matters", "next"]);
+    const again = await fillTranscriptHoles({ ...base, read: async () => [packed(1.3, .03, "lot", "we're", "gonna", "open", "math", "a")], align: async f => f });
+    expect(again.map(s => s.text)).toEqual(["it uses Blender", "lot we're gonna open math a", "that matters", "next"]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

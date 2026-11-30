@@ -6,6 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Before it finishes a dialogue cut, Scarlet now listens back to every join of the finished edit and fixes or asks about any that don't play the words it meant, such as a sentence that starts halfway through.
+- Scarlet now catches a sentence cut in half where it moves a piece of footage, such as your sponsor read placed ahead of your sign-off.
+- Where a recording's transcript squeezed a burst of retakes into the wrong place, Scarlet reads that stretch again when it transcribes, so cuts land on the words you actually said.
 - To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
 - An added to-do is now replaced in the list by what Scarlet made for it and ticked off, instead of by a separate "to-do resolved" edit that changed nothing.
 - `/b-roll` and `/motion-graphics` now plan across complete analogies and multi-part explanations with ranged To dos (preserving their full span instead of collapsing to 3-second pins), vary lengths naturally to match the narration, and keep visuals actively animated in sync with speech.

@@ -75,6 +75,15 @@ export interface JoinFragment extends FragmentEvidence { id: string; at: number;
   inMediaId?: string }
 /** How many played joins have a side in a recording whose language can't be read letter by letter, and the timeline seconds they span. */
 export interface UnheardJoins { mediaId: string; reason: string; joins: number; from: number; to: number }
+/**
+ * A join whose sound, transcribed afresh from the finished edit, doesn't say what the check's own reading says it plays.
+ * `at` is the join in timeline seconds, `out` and `in` its edges in the recordings (`inMediaId` the recording after it
+ * when that is another). `heard` is what the read-back heard either side of it and `expected` what the transcript and
+ * scan say plays, each with ‖ at the join; `missing` the words beside the join the read-back didn't hear, and `extra`
+ * the words it heard there that the reading doesn't have.
+ */
+export interface ReadBackJoin { id: string; at: number; mediaId: string; out: number; in: number; inMediaId?: string; heard: string; expected: string;
+  missing: string[]; extra: string[] }
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
@@ -98,6 +107,13 @@ export interface RepeatAuditResult {
   joins?: JoinHearing[];
   /** Joins in scope with a side that wasn't heard, per recording. */
   unheardJoins?: UnheardJoins[];
+  /**
+   * Joins whose sound, read back from the finished edit, doesn't say what the check's reading says it plays, that the
+   * pass has neither changed nor kept, 25 from `offset`. They count in `remaining`.
+   */
+  readBack?: ReadBackJoin[];
+  /** Why some joins, or all of them, weren't read back. */
+  readBackUnread?: string;
   /**
    * What the picture does that the pass has neither changed nor kept: a brief picture, a recording off picture while
    * it still shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an
