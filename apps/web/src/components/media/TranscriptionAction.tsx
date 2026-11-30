@@ -149,9 +149,10 @@ export function TranscriptLine({ asset, available, cloud = false, quietDone = fa
     }
     return <MediaStatusLine name={name} status={{ text, tone: "busy" }}
       bar={waiting ? undefined : { label: `Transcribing ${name}`, fraction: running?.progress?.fraction, percent: progress }}>
-      {running && <button type="button" className="simple-link" disabled={cancelling}
-        aria-label={`Cancel transcription for ${name}`} onClick={() => void cancel()}>
-        {cancelling ? "Cancelling…" : "Cancel"}
+      {running && <button type="button" className="media-cancel-x" disabled={cancelling}
+        aria-label={`Cancel transcription for ${name}`} title={cancelling ? "Cancelling…" : "Cancel transcription"}
+        onClick={() => void cancel()}>
+        <Icon name="x" size={11} />
       </button>}
     </MediaStatusLine>;
   }
