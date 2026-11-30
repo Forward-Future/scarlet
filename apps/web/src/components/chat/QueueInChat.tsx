@@ -30,11 +30,11 @@ export interface QueuedRequest {
  * in running order, after the request Scarlet is on and just above the message box (the editor chose this on
  * 2026-11-24, in place of the tray on the box). Under each bubble one small line says where it stands: "Up next" for
  * the first, in amber what it waits for when that is the editor ("Waits for your calls"), "Queued" for the rest. Its
- * pencil, or a click on its words, hands them to the message box to change, and × takes it out of the queue; both show
- * while the pointer is on it. The request the calls hold back has a play mark before them, "Start now, before your
- * calls". One that waits behind the request Scarlet is on has Steer (`onSteer`), which sends its words into that run
- * now, as the editor's latest word, instead of waiting for it to end; its line says "Steering…" until the run hears
- * them, and then it leaves the queue and the words show under that request (2026-11-29).
+ * pencil, or a click on its words, hands them to the message box to change, and × takes it out of the queue; both stay
+ * visible alongside the play mark ("Start now, before your calls") when a request is held back. One that waits behind
+ * the request Scarlet is on has Steer (`onSteer`), which sends its words into that run now, as the editor's latest
+ * word, instead of waiting for it to end; its line says "Steering…" until the run hears them, and then it leaves the
+ * queue and the words show under that request (2026-11-29).
  * While editing is paused with nothing under way, the last line says "Editing paused" with Resume.
  * "Answer Scarlet first" is pressed to answer (`onWaits`): the question it waits for is on the message box only while
  * the box answers it, so with the box on an open edit these words were all that said a question waited, and the way to
