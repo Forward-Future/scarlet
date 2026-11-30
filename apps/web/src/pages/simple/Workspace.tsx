@@ -1201,7 +1201,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Keep (K) records that the edit was reviewed and moves on to the next flagged edit that hasn't been; Revise (R) changes this one.
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
   const threadEdits = threadTimeline.edits;
-  // The new layout's row for what is open, and the batch it is one of (`+N`): its edits are framed and kept together.
+  // The new layout's row for what is open.
   const openRailRow = (reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined)
     ?? (openCall && passThread ? railView.findForCall(passThread.id, openCall.index) : undefined)
     ?? (reviewingEdit || openCall ? railView.findOpen() : undefined);
@@ -1219,22 +1219,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   } else if (openRailRow?.section && (openRailRow.section !== "working" || !openSectionBeforeWork.current.section)) {
     openSectionBeforeWork.current = { key: openItemRootKey, section: openRailRow.section };
   }
-  const openBatchItems = reviewingEdit && focusThread && !reviewingEdit.rejected && !revisingEdit(reviewingEdit)
-    && openRailRow?.batch && openRailRow.batch.length > 1
-    ? openRailRow.batch : undefined;
-  const openBatchIndex = openBatchItems && reviewingEdit && focusThread
-    ? openBatchItems.findIndex(item => item.members.some(m => m.threadId === focusThread.id && matchesEdit(m.edit, reviewingEdit)))
-    : -1;
-  // The edit after the open one in its batch, kept through the open edit's own revision: by the time `onSent` calls
-  // `moveOnFromRevised` the edit is Working's and has no batch to step on in (as `openSectionBeforeWork`).
-  const nextInBatchBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
-  if (openItemRootKey && openBatchItems && openBatchIndex >= 0) {
-    const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
-    nextInBatchBeforeWork.current = { key: openItemRootKey, railKey: nextInBatch?.key, open: nextInBatch?.open };
-  } else if (!openItemRootKey || openItemRootKey !== nextInBatchBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
-    nextInBatchBeforeWork.current = {};
-  }
-  // The safe edit after the open one, kept through its revision in the same way: once the edit is Working's it has no
+  // The safe edit after the open one, kept through its revision: by the time `onSent` calls `moveOnFromRevised` the edit is
+  // Working's (as `openSectionBeforeWork`). Once the edit is Working's it has no
   // place in Safe edits, and going on from nowhere went up to what needs review (2026-11-29, the editor found it jarring).
   const nextSafeBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
   if (openItemRootKey && openRailRow?.section === "low" && reviewingEdit && !revisingEdit(reviewingEdit)) {
@@ -1245,16 +1231,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   } else if (!openItemRootKey || openItemRootKey !== nextSafeBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
     nextSafeBeforeWork.current = {};
   }
-  const openBatchKeys = useMemo(() => {
-    const keys = new Set<string>();
-    if (!openBatchItems || !focusThread) return keys;
-    for (const item of openBatchItems) {
-      for (const member of item.members) {
-        if (member.threadId === focusThread.id) keys.add(editKey(member.edit));
-      }
-    }
-    return keys;
-  }, [openBatchItems, focusThread]);
   // When the open edit belongs to a continuous B-roll section (multiple contiguous B-roll clips treated as one line item),
   // expose its full section range, members, and earliest originating change for timeline highlight, playback, Before, Revise, and Reject.
   const openDockEntry = !beta && reviewingEdit && focusThread
@@ -1267,9 +1243,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       return changes.find(c => originIds.has(c.id));
     };
     if (beta) {
-      const activeItem = openRailRow?.batch?.find(item =>
-        item.members.some(m => m.threadId === focusThread.id && matchesEdit(m.edit, reviewingEdit)),
-      ) ?? openRailRow;
+      const activeItem = openRailRow;
       if (!activeItem?.continuousBroll || !activeItem.stretch) return undefined;
       return {
         key: activeItem.key,
@@ -1469,9 +1443,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : reviewRange ? focusAround(reviewRange, cutDuration ?? 0, "Check", { tone: "check" })
     // A moment is drawn across all of its edits, as it plays.
     : editLine ? editUndecided ? { ...editLine, undecided: true } : editLine : undefined;
-  // An edit opened from a collapsed +N batch is framed on its own, as any edit is: the timeline zooms to the one the
-  // card shows and glides to the next as [ and ] step through the batch (the editor chose this on 2026-11-29, in
-  // place of one steady view of the whole batch). The rest of the batch keeps its dots, so its neighbours still show.
   const playerView = suggestion || appliedCut ? undefined : !listening && focusThread && !source ? threadTimeline : undefined;
   // Each applied edit's dot names it, says where it sits and how long it runs, and quotes the change it came from.
   const editDot = (thread: Thread, e: ThreadEdit, title: string, at: number): TimelineDot => {
@@ -1526,19 +1497,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (beta) {
       for (const sec of ["you", "low", "working", "done"] as const) {
         for (const row of railView.sections[sec]) {
-          const items = row.batch?.length ? row.batch : [row];
-          for (const item of items) {
-            if (!item.continuousBroll || !item.stretch) continue;
-            const info = {
-              key: item.key,
-              range: item.stretch,
-              label: item.label,
-              on: item.on,
-              state: item.needs || item.asks ? "check" as const : item.decided ? "kept" as const : undefined,
-              open: item.open,
-            };
-            for (const m of item.members) byMember.set(`${m.threadId}:${editKey(m.edit)}`, info);
-          }
+          if (!row.continuousBroll || !row.stretch) continue;
+          const info = {
+            key: row.key,
+            range: row.stretch,
+            label: row.label,
+            on: row.on,
+            state: row.needs || row.asks ? "check" as const : row.decided ? "kept" as const : undefined,
+            open: row.open,
+          };
+          for (const m of row.members) byMember.set(`${m.threadId}:${editKey(m.edit)}`, info);
         }
       }
     } else {
@@ -1586,8 +1554,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const brollInfo = continuousBrollDots.get(`${focusThread.id}:${editKey(e)}`);
     const effectiveState = brollInfo?.state ?? state;
     const effectiveCurrent = brollInfo?.on || current;
-    // The new layout marks only what asks for a look, what is open, and the rest of an open batch.
-    if (beta && effectiveState !== "check" && !effectiveCurrent && !openBatchKeys.has(editKey(e))) return [];
+    // The new layout marks only what asks for a look and what is open.
+    if (beta && effectiveState !== "check" && !effectiveCurrent) return [];
     const at = (state === "check" ? e.reviewRange?.start : undefined) ?? e.at ?? e.range.start;
     const need = state === "check" ? editHoverTitle(e, passEditNo.get(editKey(e))?.name ?? passEditName(e, at)) : undefined;
     const rawDot = beta && passFocused
@@ -1600,15 +1568,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (collapsed === null) return [];
     return [collapsed ?? rawDot];
   }) : [];
-  // When a collapsed batch of cuts is open on beforeTimeline, plot all cuts in the batch as clickable timeline dots.
-  const batchCutDots: TimelineDot[] = beforeCut && appliedCut && focusThread && reviewingEdit && openBatchKeys.size > 1
-    ? [
-      { ...passEditDot(focusThread, reviewingEdit, appliedCut.start), state: reviewed(reviewingEdit) ? "kept" as const : undefined, current: true },
-      ...otherEdits.flatMap((other): TimelineDot[] => {
-        if (!other.edit || !openBatchKeys.has(editKey(other.edit))) return [];
-        return [{ ...passEditDot(focusThread, other.edit, other.removed.start), state: reviewed(other.edit) ? "kept" as const : undefined, current: false }];
-      }),
-    ] : [];
   // The waiting pass's edits that ask for a look are with its calls when the timeline is on another request. While the
   // timeline is the pass's own, its dots above draw them.
   const passDots: TimelineDot[] = !callsShown || !passThread || suggestion || (playerView && focusThread?.id === passThread.id) ? []
@@ -2113,20 +2072,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     moveOnFromShown();
   }
-  /** Keep in the new layout: a combined row of the column keeps every edit under it. With `onlyShown`, a grouped
-   * (+N) row keeps just the edit its card shows, and the card steps on to the next one of the group. */
-  function keepShownInColumn({ onlyShown = false }: { onlyShown?: boolean } = {}) {
+  /** Keep in the new layout: a combined row of the column keeps every edit under it. */
+  function keepShownInColumn() {
     if (!reviewingEdit || !focusThread) return;
     // Already-kept edits opened from Done have nothing left to keep; close the card cleanly.
     const unified = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
     if (unified?.section === "done") { closeEdit(); return; }
-    const shownItem = onlyShown && openBatchItems && openBatchIndex >= 0 ? openBatchItems[openBatchIndex] : undefined;
-    const nextInBatch = shownItem ? openBatchItems?.[openBatchIndex + 1] ?? openBatchItems?.[openBatchIndex - 1] : undefined;
-    const kept = shownItem ?? unified;
+    const kept = unified;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
-    appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined,
-      ...(unified?.batch && unified.batch.length > 1 && { group: unified.batch.length, one: !!shownItem || undefined }) });
-    // A combined row across requests (or a collapsed +N batch) keeps all of its underlying edits together.
+    appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
+    // A combined row across requests keeps all of its underlying edits together.
     const byThread = new Map<string, Omit<ThreadEdit, "at">[]>();
     if (kept && kept.members.length > 0) {
       for (const member of kept.members) {
@@ -2168,10 +2123,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         refs: primaryFresh,
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,
-        ...(!shownItem && unified?.batch && unified.batch.length > 1 && { name: unified.label }),
       });
     }
-    if (nextInBatch?.open) { nextInBatch.open(); return; }
     moveOnFromShown();
   }
   /** Next row in the unified fixed bottom dock's Needs review Priority list. */
@@ -2281,11 +2234,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       if (reviewingEdit) {
         const section = openSectionBeforeWork.current.section ?? openRailRow?.section ?? tabShown(focusList);
         if (section === "you" || section === "low") {
-          const planned = nextInBatchBeforeWork.current;
-          if (planned.key === openItemRootKey && planned.railKey) {
-            const openNext = findRailRowByKey(rail.view(), planned.railKey)?.open ?? planned.open;
-            if (openNext) { openNext(); return; }
-          }
           // From Safe edits, on down Safe edits to the one after it, as Keep goes.
           const safeNext = section === "low" && nextSafeBeforeWork.current.key === openItemRootKey ? nextSafeBeforeWork.current : undefined;
           if (safeNext?.railKey) {
@@ -2572,8 +2520,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     for (const sec of ["you", "low", "working", "done"] as const) {
       for (const row of view.sections[sec]) {
         if (row.key === key) return row;
-        const member = row.batch?.find(b => b.key === key);
-        if (member) return member;
       }
     }
     return undefined;
@@ -2623,14 +2569,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
         onKeep={keepShown} madeBy={shownChange.handedOff}
-        batch={openBatchItems && openBatchIndex >= 0 ? {
-          index: openBatchIndex,
-          count: openBatchItems.length,
-          kept: openRailRow?.section === "done",
-          onPrev: () => openBatchItems[openBatchIndex - 1]?.open?.(),
-          onNext: () => openBatchItems[openBatchIndex + 1]?.open?.(),
-          onKeepOne: () => keepShownInColumn({ onlyShown: true }),
-        } : undefined}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
@@ -3607,7 +3545,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ seekFromMessage, typedTimes, hasTopHeader: notesMode,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onDone={() => setNoteSaved(undefined)} /> : undefined,
-            marks: source ? noteDots : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
+            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: cutKey || callView || !stagedCalls.length
               ? joinedPlayer?.clock.removed && playedListen !== appliedListen ? [...joinedPlayer.clock.removed, ...stagedAround.map(c => c.removed)]

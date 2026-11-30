@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
-import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { RailStore, type RailRow } from "./railStore";
@@ -52,65 +51,14 @@ const report = (store: RailStore, open?: number) => store.report("t1", {
   rows: titles.map((label, i) => graphic(i, 10 + i * 20, label, { on: i === open })),
 });
 const show = (store: RailStore) => act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />));
-const groupName = () => container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent;
-/** Lets the request's wait pass, and its answer or failure land. */
-const settle = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
-
-it("asks again for a group's title after the request for it failed, once the column next changes, and not before", async () => {
-  const summarize = vi.spyOn(api, "summarizeBatches")
-    .mockRejectedValueOnce(new Error("The engine is restarting."))
-    .mockImplementation(async (_projectId, body) => ({ summaries: Object.fromEntries(body.batches.map(b => [b.key, "3 model title cards"])), pending: [] }));
+it("lists every safe edit as a row of its own, each at its own time, and the heading counts the rows", async () => {
   const store = new RailStore();
   report(store);
   await show(store);
-  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
-  await settle(200);
-  expect(summarize).toHaveBeenCalledTimes(1);
-  // It failed: the group keeps the name it had. Nothing asks again by itself, however long it waits or however often
-  // the column is drawn again as it is.
-  await settle(10_000);
-  await show(store);
-  await settle(10_000);
-  expect(summarize).toHaveBeenCalledTimes(1);
-  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
-  // The column changes (the editor opens one of the group's edits): the title is asked for again, and this time it comes.
-  await act(async () => { report(store, 1); });
-  await settle(200);
-  expect(summarize).toHaveBeenCalledTimes(2);
-  expect(summarize.mock.calls[1]![1].batches.map(b => b.key)).toEqual(summarize.mock.calls[0]![1].batches.map(b => b.key));
-  expect(groupName()).toBe("3 model title cards");
-  store.dispose();
-});
-
-it("asks once more for each change of the column while the request keeps failing, never in a loop of its own", async () => {
-  const summarize = vi.spyOn(api, "summarizeBatches").mockRejectedValue(new Error("Offline."));
-  const store = new RailStore();
-  report(store);
-  await show(store);
-  await settle(200);
-  expect(summarize).toHaveBeenCalledTimes(1);
-  await act(async () => { report(store, 0); });
-  await settle(60_000);
-  expect(summarize).toHaveBeenCalledTimes(2);
-  await act(async () => { report(store, 2); });
-  await settle(60_000);
-  expect(summarize).toHaveBeenCalledTimes(3);
-  store.dispose();
-});
-
-it("ends a group's words with how many edits it holds when its name doesn't begin with the count", async () => {
-  vi.spyOn(api, "summarizeBatches").mockImplementation(async (_projectId, body) =>
-    ({ summaries: Object.fromEntries(body.batches.map(b => [b.key, "Model title cards"])), pending: [] }));
-  const store = new RailStore();
-  report(store);
-  await show(store);
-  const count = () => container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-more.is-count')?.textContent;
-  // Its fallback name leads with the count, so nothing repeats it.
-  expect(groupName()).toBe("3 graphics: Haiku title, Sonnet title, Hydrogen title");
-  expect(count()).toBeUndefined();
-  await settle(200);
-  expect(groupName()).toBe("Model title cards");
-  expect(count()).toBe("3 edits");
+  const rows = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
+  expect(rows.map(r => [r.querySelector(".simple-pass-time")?.textContent, r.querySelector(".simple-pass-words")?.textContent]))
+    .toEqual([["0:10", "Haiku title"], ["0:30", "Sonnet title"], ["0:50", "Hydrogen title"]]);
+  expect(container.querySelector(".review-tier-label")?.textContent).toBe("Safe edits (3)");
   store.dispose();
 });
 

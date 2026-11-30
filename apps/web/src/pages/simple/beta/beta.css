@@ -236,19 +236,6 @@
 [data-new-layout] .review-rail :is(.simple-edit-title, .simple-pass-label) { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
 [data-new-layout] .review-rail :is(.simple-edit-title, .simple-pass-label) > :is(.simple-pass-tick, .simple-pass-spin, .edit-version, .simple-pass-more) { flex: none; }
 
-/* Compact stepper on the edit card when stepping through a collapsed batch: a borderless soft pill. */
-[data-new-layout] .edit-card-stepper {
-  flex: none; display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 3px;
-  border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%);
-  font-size: 11.5px; color: var(--color-muted); font-variant-numeric: tabular-nums;
-}
-[data-new-layout] .edit-card-step {
-  display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
-  background: none; color: var(--color-fg); font: inherit; font-size: 13px; line-height: 1; cursor: pointer;
-}
-[data-new-layout] .edit-card-step:hover:not(:disabled) { background: rgba(255, 255, 255, .1); }
-[data-new-layout] .edit-card-step:disabled { opacity: .35; cursor: default; }
-[data-new-layout] .edit-card-step-count { padding: 0 4px; color: var(--color-fg); font-weight: 500; white-space: nowrap; }
 [data-new-layout] .review-rail :is(.simple-edit, .simple-edit.is-on, .simple-pass-list > li > button, .simple-pass-list > li > button.is-on) :is(.simple-edit-words, .simple-pass-words) {
   display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

@@ -18,7 +18,7 @@ function stubMedia() {
   Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
 }
 
-describe("a revision sent from one edit of a grouped batch", () => {
+describe("a revision sent from a safe edit", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const oldUi = useUiStore.getState();
@@ -46,7 +46,7 @@ describe("a revision sent from one edit of a grouped batch", () => {
     vi.unstubAllGlobals();
   });
 
-  it("goes on to the next edit of that batch, not back to the batch's first edit", async () => {
+  it("goes on to the next of the request's safe edits, each a row of its own, not back to the first", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -80,7 +80,6 @@ describe("a revision sent from one edit of a grouped batch", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
     vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
@@ -107,15 +106,10 @@ describe("a revision sent from one edit of a grouped batch", () => {
     await act(async () => {});
 
     const safeRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
-    const card = () => [container.querySelector(".edit-card-step-count")?.textContent, container.querySelector(".composer-aim-row")?.textContent?.includes("Hydrogen title")];
-    expect(safeRows().map(r => r.dataset.batchCount)).toEqual(["4"]);
-
-    // Open the group and step to its second edit, "Sonnet title".
-    await act(async () => safeRows()[0]!.click());
+    // Every title is a row of its own: open the second, "Sonnet title".
+    expect(safeRows().map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual(["Haiku title", "Sonnet title", "Hydrogen title", "Neon title"]);
+    await act(async () => safeRows()[1]!.click());
     await act(async () => {});
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true })); });
-    await act(async () => {});
-    expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("2 of 4");
     expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Sonnet title");
 
     // Send a revision of it.
@@ -129,8 +123,8 @@ describe("a revision sent from one edit of a grouped batch", () => {
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(createTask.mock.calls[0]![1].context).toMatchObject({ changeId: batchChange.id, editIndex: 1 });
 
-    // The card is on the edit after it in the group, "Hydrogen title": second of the three still there.
-    expect(card()).toEqual(["2 of 3", true]);
+    // The card is on the safe edit after it, "Hydrogen title".
+    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Hydrogen title");
   });
   it("goes on to the next safe edit, not up to what needs review, when the edit was a safe edit on its own", async () => {
     const db = buildDb();
@@ -166,7 +160,6 @@ describe("a revision sent from one edit of a grouped batch", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
     vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));

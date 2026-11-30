@@ -66,7 +66,7 @@ it("counts on Needs review a pass's edit Scarlet didn't flag while the request a
   const view = store.view();
   // Both rows are Needs review's: the flagged cut, and the one that says Needs your answer.
   expect(view.sections.you.map(r => [r.label, r.word])).toEqual([["Cut the false start", undefined], ["Cut the long pause", "Needs your answer"]]);
-  expect(view.sections.low.flatMap(r => r.batch ?? [r]).map(r => r.label)).toEqual(["Cut the repeat"]);
+  expect(view.sections.low.map(r => r.label)).toEqual(["Cut the repeat"]);
   // And Needs review counts them both.
   expect(view.sections.you.map(r => r.countsAsNeed)).toEqual([true, true]);
   expect([view.need, store.total("you")]).toEqual([2, 2]);
