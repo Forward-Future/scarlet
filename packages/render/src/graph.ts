@@ -60,6 +60,7 @@ import {
   overlayPosition,
   proxyHeightForClip,
   resolveTransform,
+  roundedCanvasAspect,
   signed,
   smoothTransformStages,
   speedRampPtsExpr,
@@ -213,6 +214,7 @@ async function writeFilterGraph(
   const settings = project.settings;
   const W = even(opts.width ?? settings.width);
   const H = even(opts.height ?? settings.height);
+  const frameAspect = roundedCanvasAspect(W, H, settings);
   const fps = opts.fps ?? settings.fps;
   const SR = settings.sampleRate;
   const layout = settings.audioChannels === 1 ? "mono" : "stereo";
@@ -439,7 +441,7 @@ async function writeFilterGraph(
     if (smooth && (still || freeze)) {
       // Static image or freeze frame with animated zoom/pan: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad),
       // then loop that single prepared frame and apply subpixel `perspective` per project frame.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
@@ -453,7 +455,7 @@ async function writeFilterGraph(
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
@@ -484,7 +486,7 @@ async function writeFilterGraph(
         chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
       }
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
-      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
+      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect));
     } else {
       // A still whose picture doesn't change over the clip (no keyframes, mask or picture effects) is fitted once and
       // that one picture repeated: every frame would have come out the same. Fades still run on every frame. A drop
@@ -523,7 +525,7 @@ async function writeFilterGraph(
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }));
+      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect));
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
 
@@ -693,7 +695,7 @@ async function writeFilterGraph(
   const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
   const covers = opts.audioOnly
     ? []
-    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe);
+    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect);
   const covered = (trackIndex: number, p: Placement) =>
     covers.some(c => c.track > trackIndex && c.start <= p.pos + 1e-6 && c.end >= p.pos + p.vis - 1e-6);
 
@@ -760,7 +762,7 @@ async function writeFilterGraph(
       }
       const pictureEffects = ownLog ? clipEffects.filter(e => e.type !== "fromLog") : clipEffects;
       // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
-      const cudaScale = !!accelerate && opts.decoder === "cuda" && asset.hasAlpha === false &&
+      const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
         !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
         !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
         (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);

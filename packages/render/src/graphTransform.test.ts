@@ -3,14 +3,17 @@ import type { MediaAsset, MediaClip } from "@scarlet/timeline";
 import {
   animatedCropFilter,
   easeExpr,
+  fittedLayerSize,
   hasAnimatedCrop,
   hasAnimatedTransform,
   maskFilter,
   needsPerspectiveStage,
   proxyHeightForClip,
   resolveTransform,
+  roundedCanvasAspect,
   smoothTransformStages,
   smoothWorkingSize,
+  transformChain,
   usesExtendedMotion,
 } from "./graphTransform.js";
 
@@ -219,5 +222,49 @@ describe("smooth animated transforms", () => {
     expect(bez).toContain("if(lt(p,");
     expect(bez).not.toContain("st(");
     expect(easeExpr([0.25, 0.25, 0.75, 0.75], "p")).toBe("p");
+  });
+
+  it("fills even-rounded preview canvases edge-to-edge for footage matching the project aspect", () => {
+    const portrait = { width: 2160, height: 3840 };
+    const landscape = { width: 3840, height: 2160 };
+    expect(roundedCanvasAspect(406, 720, portrait)).toEqual(portrait);
+    expect(roundedCanvasAspect(304, 540, portrait)).toEqual(portrait);
+    expect(roundedCanvasAspect(204, 360, portrait)).toEqual(portrait);
+    expect(roundedCanvasAspect(608, 1080, portrait)).toEqual(portrait);
+    expect(roundedCanvasAspect(854, 480, landscape)).toEqual(landscape);
+    // Exact-aspect canvases and explicit different-aspect overrides stay untouched.
+    expect(roundedCanvasAspect(2160, 3840, portrait)).toBeUndefined();
+    expect(roundedCanvasAspect(960, 540, landscape)).toBeUndefined();
+    expect(roundedCanvasAspect(120, 120, { width: 320, height: 180 })).toBeUndefined();
+
+    for (const [W, H] of [[406, 720], [304, 540], [204, 360], [608, 1080]] as const) {
+      expect(fittedLayerSize(1080, 1920, W, H, 1, portrait)).toEqual({ w: W, h: H, fracW: 1, fracH: 1 });
+      // A 9:16 proxy with non-square SAR (406x720 at SAR 405:406) also fills the whole rounded canvas.
+      expect(fittedLayerSize(406 * (405 / 406), 720, W, H, 1, portrait)).toEqual({ w: W, h: H, fracW: 1, fracH: 1 });
+    }
+    expect(fittedLayerSize(1920, 1080, 854, 480, 1, landscape)).toEqual({ w: 854, h: 480, fracW: 1, fracH: 1 });
+
+    // transformChain uses reduced project aspect (9:16) on rounded portrait canvases.
+    const identity = resolveTransform({ id: "broll" });
+    expect(transformChain(identity, 406, 720, undefined, portrait)[0]).toBe(
+      "scale=w='max(2,trunc(406*min(1,iw*sar*16/(ih*9))*1/2+1e-9)*2)':h='max(2,trunc(720*min(1,ih*9/(iw*sar*16))*1/2+1e-9)*2)':flags=bicubic",
+    );
+
+    // Animated full-frame 9:16 zoom on 406x720 stays on the unpadded full-canvas path.
+    const zoom = resolveTransform({
+      id: "zoom916",
+      keyframes: [
+        { time: 0, transform: { scale: 1 }, ease: "linear" },
+        { time: 2, transform: { scale: 1.06 }, ease: "easeInOut" },
+      ],
+    });
+    const stages = smoothTransformStages(zoom, 406, 720, {
+      fps: 30,
+      startTime: 0,
+      source: { width: 1080, height: 1920, hasAlpha: false },
+      frameAspect: portrait,
+    });
+    expect(stages.prepare.some((f) => f.includes("format=yuva420p"))).toBe(true);
+    expect(stages.prepare.some((f) => f.startsWith("pad="))).toBe(false);
   });
 });

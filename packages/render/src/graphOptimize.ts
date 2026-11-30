@@ -5,8 +5,7 @@
 import { Transform as TransformSchema, parseColor } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@scarlet/timeline";
 import { effectKind } from "./effects.js";
-import { fnum } from "./exec.js";
-import { clipPlacement, type Placement } from "./graphTransform.js";
+import { clipPlacement, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
 import { hasIndexedAvc, matchesCanvasFormat, sampleAspectRatio, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
@@ -69,13 +68,6 @@ export async function adjacentPictureReads(
   return reads;
 }
 
-/** The contain-fit layer size `transformChain` produces, evaluated in the same order as ffmpeg. */
-function fittedSize(iw: number, ih: number, W: number, H: number, scale: number) {
-  const fit = Math.min(W / iw, H / ih);
-  const s = Number(fnum(scale));
-  return { w: Math.max(2, Math.trunc(iw * fit * s / 2 + 1e-9) * 2), h: Math.max(2, Math.trunc(ih * fit * s / 2 + 1e-9) * 2) };
-}
-
 /**
  * True only when every output pixel of the clip's visible window is an opaque
  * pixel of this clip: no alpha source, fade, opacity, keyframe, visual effect,
@@ -89,6 +81,7 @@ function coversCanvas(
   H: number,
   picture?: ProbeResult,
   trackEffects?: readonly Effect[],
+  frameAspect?: FrameAspect,
 ): boolean {
   if (clip.kind !== "media" && clip.kind !== "color") return false;
   if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return false;
@@ -99,7 +92,7 @@ function coversCanvas(
   if (clip.kind === "color") {
     const color = parseColor(clip.color);
     if (!color || color.alpha < 1) return false;
-    const { w, h } = fittedSize(W, H, W, H, tf.scale);
+    const { w, h } = fittedLayerSize(W, H, W, H, tf.scale);
     return w >= W && h >= H;
   }
   if (clip.effects.some(effect => effect.enabled && effectKind(effect.type) !== "audio")) return false;
@@ -116,7 +109,7 @@ function coversCanvas(
   }
   // A still renders with square pixels (`setsar=1`), as image viewers show it.
   const sar = asset.kind === "image" ? 1 : sampleAspectRatio(picture);
-  const { w, h } = fittedSize(asset.width * sar, asset.height, W, H, tf.scale);
+  const { w, h } = fittedLayerSize(asset.width * sar, asset.height, W, H, tf.scale, frameAspect);
   return w >= W && h >= H;
 }
 
@@ -130,6 +123,7 @@ export async function collectCanvasCovers(
   fps: number,
   motionsOf: (id: string) => TransitionMotion[],
   verifiedProbe: (asset: MediaAsset) => Promise<ProbeResult | undefined>,
+  frameAspect?: FrameAspect,
 ): Promise<Array<{ track: number; start: number; end: number }>> {
   const covers: Array<{ track: number; start: number; end: number }> = [];
   for (const [trackIndex, track] of timeline.tracks.entries()) {
@@ -140,7 +134,7 @@ export async function collectCanvasCovers(
       if (!p) continue;
       const asset = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
       const picture = asset?.kind === "video" && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
-      if (coversCanvas(clip, p, media, W, H, picture, track.effects)) covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis });
+      if (coversCanvas(clip, p, media, W, H, picture, track.effects, frameAspect)) covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis });
     }
   }
   return covers;
