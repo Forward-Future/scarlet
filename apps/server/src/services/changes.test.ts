@@ -347,3 +347,51 @@ it("refuses range-only edit flags that do not match an edit's time range, while 
   expect(explicit.flagged).toMatchObject({ changeId: bed.id, spot: 0 });
 });
 
+it("scopes range-based edit_flag to the active version's threads so a short never flags main's ancestor edits", async () => {
+  const { ctx, app } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 600, hasAudio: true }, "ready");
+  const user = localUser(ctx);
+  const by = { type: "human" as const, id: user.id, name: user.name };
+  const token = accessToken(ctx);
+
+  // Main branch has a 10-minute video with an edit on 200..215 s.
+  const mainTask = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Edit main", createdBy: by, context: { branch: "main" } });
+  const mainBase = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: mainTask.id, description: "Assemble main", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 600 } }],
+    timelineEdits: [{ label: "Main edit on clip", range: { start: 200, end: 215 } }],
+  }).change;
+
+  // Spin off a vertical short branch from main's head.
+  const switchRes = await app.request(`/api/projects/${project.id}/branches`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "short 1", from: mainBase.toVersion, expectedHead: mainBase.toVersion, expectedBranch: "main", settings: { aspect: "9:16" } }),
+  });
+  expect(switchRes.status).toBe(200);
+
+  // Build a 15 s short excerpt pulling 200..215 s from main.
+  const shortTask = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Build short", createdBy: by, context: { branch: "short 1" } });
+  const shortChange = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: shortTask.id, description: "Build 15 s short", skipRender: true,
+    timeline: {
+      version: "draft",
+      projectId: project.id,
+      tracks: [
+        { id: "v1", kind: "video", name: "Video", clips: [{ id: "s1", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 200, sourceOut: 215, transform: { x: 0, y: 0, scale: 3.1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }] },
+        { id: "a1", kind: "audio", name: "Audio", clips: [] },
+      ],
+      markers: [],
+    },
+    timelineEdits: [{ label: "Short portrait framing", range: { start: 0, end: 15 } }],
+  }).change;
+
+  // Flagging 0..15 s by range on short 1 must hit short 1's own edit and never main's ancestor edit.
+  const flagged = flagEdit(ctx, project.id, shortTask, FlagEditRequest.parse({
+    check: "Check framing on short", range: { start: 0, end: 15 },
+  }));
+  expect("flagged" in flagged && flagged.flagged).toMatchObject({ changeId: shortChange.id, spot: 0, label: "Short portrait framing" });
+  expect("alsoThere" in flagged ? flagged.alsoThere : undefined).toBeUndefined();
+  expect(ctx.repos.changes.get(mainBase.id)?.flags).toBeUndefined();
+});
+

@@ -114,9 +114,14 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
     }
     location = { version, range: { start: Math.min(body.range.start, duration), end: Math.min(body.range.end, duration) } };
   }
-  const threads = ctx.repos.projects.threads(projectId);
+  const branch = task.context.branch ?? project.branch ?? "main";
+  const allThreads = ctx.repos.projects.threads(projectId);
+  const branchOf = (thread: (typeof allThreads)[number]) =>
+    thread.tasks.find(t => t.kind !== "transcribe")?.context.branch ?? "main";
+  const threads = allThreads.filter(t => branchOf(t) === branch);
   const projectChanges = threads.flatMap(t => t.changes);
-  // Every applied edit on the working cut, as its own request lists it, so a revision is flagged and not what it replaced.
+  // Every applied edit on the working cut of this version, as its own request lists it, so a revision is flagged and
+  // not what it replaced, and a short version never accidentally flags an ancestor edit from main.
   // When the call names changeId, only that change's own thread can contain it, so skip projecting every other request.
   const scope = threads.filter(t => t.changes.some(c => c.state === "approved" && (body.changeId === undefined || c.id === body.changeId)));
   const links = scope.length ? ctx.repos.versions.links(projectId) : [];

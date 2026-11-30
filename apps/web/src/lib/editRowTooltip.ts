@@ -542,7 +542,7 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   } else {
     if (edit.rejected) parts.push("Rejected");
     const detailEdit = edit.kind === "broll" ? { ...edit, kind: "overlay" as const } : edit;
-    const rawDetail = editDetail(ctx.change, detailEdit, { timeline: ctx.timeline, media: ctx.media ?? [], fps: ctx.fps });
+    const rawDetail = ctx.change?.ops?.length ? editDetail(ctx.change, detailEdit, { timeline: ctx.timeline, media: ctx.media ?? [], fps: ctx.fps }) : undefined;
     const fallback = rawDetail ? {} : timelineFallbackDetail(edit, ctx);
     const effectiveKind = (edit.kind && edit.kind !== "other" ? edit.kind : undefined) ?? fallback.kind;
     const detailText = rawDetail ? humanizeDetail(effectiveKind, rawDetail) : fallback.detail;

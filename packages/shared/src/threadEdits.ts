@@ -201,7 +201,10 @@ function rangedJoins(ranges: TimeRange[], kinds: EditKind[], cuts: Cut[]) {
   const free = cuts.filter(cut => !claimed.has(cut));
   const candidates = intervalCandidates(free, cut => cut.range.start, cut => cut.range.start);
   const pairs = ranges.flatMap((range, spot) => range.end > range.start && kinds[spot] === "cut"
-    ? candidates(range.start - NAMED_SLACK, range.end + NAMED_SLACK).map(cut => ({ spot, cut, off: Math.abs((range.start + range.end) / 2 - cut.range.start) })) : []);
+    ? candidates(range.start - NAMED_SLACK, range.end + NAMED_SLACK)
+      // A cut named with context around a join has that join inside it, not sitting on the far edge of a long clip.
+      .filter(cut => (cut.range.start > range.start + NAMED_SLACK && cut.range.start < range.end - NAMED_SLACK) || range.end - range.start <= 3)
+      .map(cut => ({ spot, cut, off: Math.abs((range.start + range.end) / 2 - cut.range.start) })) : []);
   const { joins, taken } = matchNearestJoins(pairs);
   for (const { spot, cut } of pairs) if (!taken.has(cut)) joins.delete(spot);
   return joins;
@@ -322,6 +325,43 @@ function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, rejected = fa
   }
 }
 
+/**
+ * Whether a save rebuilt a much shorter cut or excerpt from a longer timeline (such as making a 60 s vertical short on
+ * a new version from an 18-minute main edit), rather than cutting footage out of the timeline in place. Treating the
+ * minutes of the parent edit left behind as "cuts" turns the short's edits into multi-minute red cut bands on the
+ * 18-minute parent timeline (2026-11-29).
+ */
+function isExcerptRebuild(
+  change: Change,
+  beforeDur: number,
+  afterDur: number,
+  lost: ReadonlyArray<{ at: number; removed: TimeRange }>,
+  named: Change["timelineEdits"],
+): boolean {
+  if (change.firstCut) return false;
+  if (change.ops?.length && (change.ops.some(op => op.op === "rippleDelete") || change.ops.every(op => op.op === "removeClip"))) return false;
+  if (beforeDur <= 0 || afterDur <= 0 || afterDur >= beforeDur * 0.5) return false;
+  // Explicit point cuts (start === end) mean the save was cutting the timeline in place.
+  if (named?.some(e => e.range.start === e.range.end)) return false;
+  let edgeDiscards = 0;
+  let largestCut = 0;
+  for (const join of lost) {
+    const len = join.removed.end - join.removed.start;
+    if (len > largestCut) largestCut = len;
+    if (join.at <= NAMED_SLACK || join.at >= afterDur - NAMED_SLACK) edgeDiscards += len;
+  }
+  // Leading/trailing footage left behind dwarfs the new video, or a single skipped stretch is at least twice the new video's length.
+  if (edgeDiscards >= afterDur * 2 || largestCut >= afterDur * 2) return true;
+  // Or a rebuilt cut under 35% of the parent where Scarlet named ranged segments (none containing an interior cut join)
+  // and left behind at least as much edge footage as the new video itself.
+  if (afterDur <= beforeDur * 0.35 && edgeDiscards >= afterDur && named?.length) {
+    const hasInteriorCut = named.some(e =>
+      lost.some(j => j.at > e.range.start + NAMED_SLACK && j.at < e.range.end - NAMED_SLACK));
+    if (!hasInteriorCut) return true;
+  }
+  return false;
+}
+
 /** Project the conversation's changes into distinct edit identities before translating their times. */
 export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread, "tasks" | "flagged">>, visible: (version: string) => boolean, read?: (version: string) => Timeline | undefined, fps = 30, media?: ProjectFiles, projectChanges?: readonly Change[]) {
   const edits: SavedEdit[] = [];
@@ -375,22 +415,27 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     // are all it did. Listed as one row for the whole video, Matt's 28-minute recording cut to 15 showed none of its
     // 104 cuts and the request said 20 s had come out (2026-11-23).
     const whole = unnamed && !rippled && !!change.firstCut && !change.ops?.length;
-    const built = (named || unnamed) && !rippled && change.leftOut?.version && change.leftOut.joins.length
+    const rawBuilt = (named || unnamed) && !rippled && change.leftOut?.version && change.leftOut.joins.length
       ? { version: change.leftOut.version, joins: change.leftOut.joins } : undefined;
     // A save of the whole video has no steps to read. What it took out and put back is read from the versions either side.
-    const saved = (named || unnamed) && !rippled && !built && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
+    const saved = (named || unnamed) && !rippled && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
     const sides = saved?.before && saved.after ? { before: saved.before, after: saved.after } : undefined;
+    const beforeDur = sides ? timelineDuration(sides.before) : 0;
+    const afterDur = sides ? timelineDuration(sides.after) : 0;
+    const builtExcerpt = !!rawBuilt && !!sides && isExcerptRebuild(change, beforeDur, afterDur, rawBuilt.joins, named);
+    const built = builtExcerpt ? undefined : rawBuilt;
     // A take swapped for another took nothing out to join: the new take is where the old one was. A sliver read at its
     // edge is the swap. Matt's “Used your Claude opening” put his second opening in place of the first, and read as a
     // cut of “deal.” that opened on the whole recording with 19 minutes shaded and played 3 s (2026-11-29).
-    const swaps = sides ? replacedStretches(sides.before, sides.after, fps) : [];
+    const swaps = sides && !built ? replacedStretches(sides.before, sides.after, fps) : [];
     const inSwap = (at: number, removed: TimeRange) => swaps.some(s => at >= s.after.start - NAMED_SLACK && at <= s.after.end + NAMED_SLACK &&
       removed.start >= s.before.start - NAMED_SLACK && removed.end <= s.before.end + NAMED_SLACK);
-    const lost = sides && removedJoins(sides.before, sides.after, fps).filter(join => !inSwap(join.at, join.removed));
+    const lost = sides && !built ? removedJoins(sides.before, sides.after, fps).filter(join => !inSwap(join.at, join.removed)) : undefined;
     // A save made of steps is read so only when they took footage out and left the video shorter: its edits are
     // otherwise read from the steps. Steps that slide a picture a few frames to sit with its sound took nothing out.
-    const shorter = sides && timelineDuration(sides.after) < timelineDuration(sides.before) - 0.5 / fps;
-    const found = sides && (!change.ops?.length || (lost!.length && shorter)) ? sides : undefined;
+    const shorter = sides && !built && afterDur < beforeDur - 0.5 / fps;
+    const excerpt = builtExcerpt || (!!sides && !built && isExcerptRebuild(change, beforeDur, afterDur, lost!, named));
+    const found = sides && !built && !excerpt && (!change.ops?.length || (lost!.length && shorter)) ? sides : undefined;
     // What the change says it did is about the footage it placed ("Kept the complete opening"), so a stretch it left
     // out and named nothing for goes by what it is.
     const taken = (found ? lost : built?.joins)?.map((join): Cut => ({ label: built || unnamed ? LEFT_OUT : change.description,
@@ -418,7 +463,9 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     const ranges = entries.map(e => e.range);
     // A pure pass already computed the joins on its finished clock. Skipped calls are absent from that list.
     const rippleJoins = dialogue && !change.restoredCuts?.length ? dialogue : undefined;
-    const clocks = !rippleJoins && read ? { before: read(change.appliedOnto ?? change.fromVersion), after: read(appliedVersion), media } : { media };
+    const clocks = !rippleJoins && read
+      ? { before: read(change.appliedOnto ?? change.fromVersion), after: read(appliedVersion), media, fps, ...(excerpt && { excerpt: true }) }
+      : { media, fps, ...(excerpt && { excerpt: true }) };
     const joinsForClassify = rippleJoins ?? (taken && returned && [...taken,
       ...returned.map(range => ({ range, facet: "restore" as const }))]);
     const classified = classifyEdits(change, ranges, clocks, joinsForClassify);

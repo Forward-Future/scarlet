@@ -37,15 +37,19 @@ export function useEditBefore(projectId: string, working: Timeline | null | unde
       const tail = passage ? passage.end - edit.range.end : 0;
       return { start: Math.max(0, start - lead), end: Math.min(duration, end + tail) };
     }
-    const saved = savedBeforeRange(change, edit, version);
+    const workingEnd = working ? timelineDuration(working) : 0;
+    const excerpt = workingEnd > 0 && duration > workingEnd * 2;
+    const saved = !excerpt ? savedBeforeRange(change, edit, version) : undefined;
     // A stored comparison may already contain handles.
     if (saved && saved.start < Math.min(saved.end, duration)) return { start: saved.start, end: Math.min(saved.end, duration) };
     // A take swapped for another has no frames in the earlier version: Before plays what that version played between
-    // the same neighbours, the take it replaced.
-    const workingEnd = working ? timelineDuration(working) : 0;
-    const from = edit.range.start <= 1e-3 ? 0 : map?.(edit.range.start, "left");
-    const to = edit.range.end >= workingEnd - 1e-3 ? duration : map?.(edit.range.end, "right");
-    if (from != null && to != null && from < to && to <= duration + 1e-6) return { start: from, end: to };
+    // the same neighbours, the take it replaced. On a short rebuilt from a much longer video, an edge of the short
+    // isn't the edge of the parent video.
+    if (!excerpt) {
+      const from = edit.range.start <= 1e-3 ? 0 : map?.(edit.range.start, "left");
+      const to = edit.range.end >= workingEnd - 1e-3 ? duration : map?.(edit.range.end, "right");
+      if (from != null && to != null && from < to && to <= duration + 1e-6) return { start: from, end: to };
+    }
   }, [duration, edit, change, version, framing, map, working, passage?.start, passage?.end]);
   const unavailable = !version ? "No earlier version is available." : duration === 0 ? "The timeline was empty before this edit."
     : source && !framing && !range ? "No matching passage in the earlier version." : undefined;

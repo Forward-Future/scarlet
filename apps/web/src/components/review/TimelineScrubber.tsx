@@ -72,6 +72,8 @@ interface TimelineScrubberProps {
   onRange?(range: TimeRange | undefined, byKey?: boolean): void;
   /** Shift + click anywhere on the timeline: that moment's time goes into the message being written. */
   onAddTime?(time: number): void;
+  /** Identifies which timeline subject (such as project + version) this scrubber shows, so zoom and held stills never carry across versions. */
+  subjectKey?: string;
   /** The video's frame rate: a marked range's ends sit on frames. */
   fps?: number;
 }
@@ -101,8 +103,8 @@ function showsBand(view: { from: number; span: number } | undefined, band: TimeR
 }
 
 export function TimelineScrubber(props: TimelineScrubberProps) {
-  const { start, duration, waveform } = props;
-  const subject = [waveform?.source?.id, waveform?.original, start];
+  const { start, duration, waveform, subjectKey: explicitSubject } = props;
+  const subject = [explicitSubject, waveform?.source?.id, waveform?.original, start];
   const context = [...subject, waveform?.timeline?.version, duration];
   const key = JSON.stringify(context);
   const kept = useRef<KeptView>(undefined);
@@ -118,7 +120,7 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
     const before = built.current;
     built.current = context;
     if (!before || JSON.stringify(before) === key) return;
-    const names = ["source", "original", "start", "version", "duration"];
+    const names = ["subject", "source", "original", "start", "version", "duration"];
     const changed = Object.fromEntries(names.flatMap((name, i) =>
       JSON.stringify(before[i]) === JSON.stringify(context[i]) ? [] : [[name, `${String(before[i])}->${String(context[i])}`]]));
     playbackLog("timeline rebuilt", changed);

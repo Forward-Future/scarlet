@@ -104,6 +104,32 @@ it("plays the take an edit swapped out on Before, as the earlier version played 
   expect(shown?.unavailable).toBeUndefined();
 });
 
+it("maps a short's framing edit to its matching passage in a much longer parent edit, and doesn't fall back to the full parent when unmapped", async () => {
+  const parent = { ...timelineFromKeepRanges(PRJ, "source", [{ start: 0, end: 600 }]), version: "parent" };
+  const shortTl = { ...timelineFromKeepRanges(PRJ, "source", [{ start: 400, end: 412 }, { start: 900, end: 912 }]), version: "short" };
+  vi.spyOn(timelineCache, "readyTimeline").mockImplementation((_project, version) => version === "parent" ? parent : undefined);
+  const applied = {
+    ...change,
+    fromVersion: "parent",
+    toVersion: "short",
+    appliedOnto: "parent",
+    ranges: [{ start: 0, end: 24 }],
+    renders: [{ range: { start: 0, end: 24 }, beforeRange: { start: 0, end: 600 }, before: null, after: null }],
+  };
+  let mappedShown: Before | undefined;
+  let unmappedShown: Before | undefined;
+  function Probe() {
+    mappedShown = useEditBefore(PRJ, shortTl, { changeId: change.id, spot: 0, label: "Opening portrait", range: { start: 0, end: 12 }, previous: [] }, applied, project.settings.fps, false);
+    unmappedShown = useEditBefore(PRJ, shortTl, { changeId: change.id, spot: 1, label: "Raw clip", range: { start: 12, end: 24 }, previous: [] }, applied, project.settings.fps, false);
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  expect(mappedShown?.range).toEqual({ start: 400, end: 412 });
+  expect(mappedShown?.unavailable).toBeUndefined();
+  expect(unmappedShown?.range).toBeUndefined();
+  expect(unmappedShown?.unavailable).toBe("No matching passage in the earlier version.");
+});
+
 it("streams a long passage, and when the stream can't open logs why once and prepares the passage as a section instead", async () => {
   const open = vi.spyOn(cutStream, "openCutStream").mockImplementation(() => { throw new Error("This device cannot play segmented previews."); });
   await show(before({ timeline, range: { start: 1, end: 14 } }));

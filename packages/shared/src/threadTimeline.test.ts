@@ -1281,6 +1281,218 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(ownLen).toBeCloseTo(9.6, 4);
     expect(cutAdjustBounds(v3, cuts[0]!.at!, ownLen, rate)).toBeDefined();
   });
+
+  it("keeps a vertical short built from a long main edit on the short's own timeline with its portrait framings, never as multi-minute cuts on the parent", () => {
+    // Reproduces building a 60 s vertical short from an 18:22 main cut via save_timeline with 5 portrait framings:
+    // previously, removedJoins(main, short) turned the 12:26 before and 4:43 after into Cut bands on the 18:22 main cut.
+    const main = {
+      ...timelineFromKeepRanges("project", "cam", [
+        { start: 0, end: 746 },
+        { start: 2196.84, end: 2208.85 },
+        { start: 2213.89, end: 2238.05 },
+        { start: 2257.70, end: 2277.59 },
+        { start: 2280.82, end: 2293.07 },
+        { start: 2294.97, end: 2299.24 },
+        { start: 2306.45, end: 2589.85 },
+      ]),
+      version: "main_head",
+      name: "Main",
+    };
+    const shortTl = emptyTimeline("project");
+    shortTl.version = "short_v1";
+    shortTl.name = "AlphaGo Move 37";
+    const segments: Array<[number, number, number, number, string]> = [
+      [0, 2196.84, 2208.85, 3.21, "Opening portrait"],
+      [12.01, 2213.89, 2227.79, 3.43, "The setup for Move 37"],
+      [25.91, 2228.12, 2238.05, 3.66, "The move looks like a blunder"],
+      [35.84, 2257.70, 2277.59, 3.23, "The game proves them wrong"],
+      [55.72, 2294.97, 2299.24, 3.54, "The move nobody understood"],
+    ];
+    shortTl.tracks[0]!.clips = segments.map(([tlIn, srcIn, srcOut, scale, label], i) =>
+      makeMediaClip("cam", srcIn, srcOut, tlIn, {
+        id: `short_v${i}`,
+        label,
+        volume: 0,
+        transform: { x: -0.05, y: 0, scale, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+      }));
+    shortTl.tracks[1]!.clips = segments.map(([tlIn, srcIn, srcOut], i) =>
+      makeMediaClip("cam", srcIn, srcOut, tlIn, { id: `short_a${i}` }));
+
+    const buildShort = Change.parse({
+      ...change,
+      id: "chg_short",
+      fromVersion: "main_head",
+      toVersion: "short_v1",
+      appliedOnto: "main_head",
+      appliedVersion: "short_v1",
+      description: "Built a vertical short around AlphaGo’s Move 37",
+      batchTitle: "AlphaGo short with five portrait framings",
+      ranges: [{ start: 0, end: 59.99 }],
+      timelineEdits: [
+        { label: "Opening portrait", range: { start: 0, end: 12.01 }, reason: "Front and center." },
+        { label: "The setup for Move 37", range: { start: 12.01, end: 25.91 }, reason: "Closer view." },
+        { label: "The move looks like a blunder", range: { start: 25.91, end: 35.84 }, reason: "Moved closer." },
+        { label: "The game proves them wrong", range: { start: 35.84, end: 55.72 }, reason: "Wider view." },
+        { label: "The move nobody understood", range: { start: 55.72, end: 59.99 }, reason: "Back in close." },
+      ],
+    });
+    const versions: Record<string, typeof main> = { main_head: main, short_v1: shortTl };
+    const tree = [{ version: "main_head", parent: null }, { version: "short_v1", parent: "main_head" }];
+    const edits = threadTimeline(thread([buildShort]), shortTl, tree, v => versions[v], 30, undefined, [buildShort]);
+    expect(edits).toHaveLength(5);
+    expect(edits.map(e => [e.label, e.kind, e.at, e.beforeCut])).toEqual([
+      ["Opening portrait", "zoom", undefined, undefined],
+      ["The setup for Move 37", "zoom", undefined, undefined],
+      ["The move looks like a blunder", "zoom", undefined, undefined],
+      ["The game proves them wrong", "zoom", undefined, undefined],
+      ["The move nobody understood", "zoom", undefined, undefined],
+    ]);
+    expect(edits[0]!.range.start).toBeCloseTo(0, 2);
+    expect(edits[0]!.range.end).toBeCloseTo(12.01, 2);
+    expect(edits[4]!.range.start).toBeCloseTo(55.72, 2);
+    expect(edits[4]!.range.end).toBeCloseTo(59.99, 2);
+
+    // Same extraction without portrait zooms (e.g. a 16:9 trailer/highlight cut) stays an Edit, never a Cut.
+    const trailer = {
+      ...shortTl,
+      version: "trailer_v1",
+      tracks: shortTl.tracks.map((t, ti) => ti === 0
+        ? { ...t, clips: t.clips.map(c => c.kind === "media" ? { ...c, transform: undefined } : c) }
+        : t),
+    };
+    const buildTrailer = Change.parse({ ...buildShort, id: "chg_trailer", toVersion: "trailer_v1", appliedVersion: "trailer_v1" });
+    const trailerEdits = threadTimeline(
+      thread([buildTrailer]),
+      trailer,
+      [{ version: "main_head", parent: null }, { version: "trailer_v1", parent: "main_head" }],
+      v => v === "trailer_v1" ? trailer : versions[v],
+      30,
+      undefined,
+      [buildTrailer],
+    );
+    expect(trailerEdits).toHaveLength(5);
+    expect(trailerEdits.every(e => e.kind === "other" && !e.beforeCut && e.at === undefined)).toBe(true);
+
+    // An unnamed short rebuild also stays on the short's own timeline instead of emitting 12+ min unnamed Cut rows.
+    const unnamedShort = Change.parse({ ...buildTrailer, id: "chg_unnamed", timelineEdits: undefined });
+    const unnamedEdits = threadTimeline(
+      thread([unnamedShort]),
+      trailer,
+      [{ version: "main_head", parent: null }, { version: "trailer_v1", parent: "main_head" }],
+      v => v === "trailer_v1" ? trailer : versions[v],
+      30,
+      undefined,
+      [unnamedShort],
+    );
+    expect(unnamedEdits).toHaveLength(1);
+    expect([unnamedEdits[0]!.kind, unnamedEdits[0]!.beforeCut, unnamedEdits[0]!.at]).toEqual(["other", undefined, undefined]);
+
+    // By contrast, an explicit point cut removing a huge opening still reads as a real cut.
+    const explicitCut = Change.parse({
+      ...buildTrailer,
+      id: "chg_explicit_cut",
+      timelineEdits: [{ label: "Cut the long setup", range: { start: 0, end: 0 } }],
+    });
+    const cutEdits = threadTimeline(
+      thread([explicitCut]),
+      trailer,
+      [{ version: "main_head", parent: null }, { version: "trailer_v1", parent: "main_head" }],
+      v => v === "trailer_v1" ? trailer : versions[v],
+      30,
+      undefined,
+      [explicitCut],
+    );
+    expect(cutEdits[0]).toMatchObject({ label: "Cut the long setup", kind: "cut", at: 0 });
+    expect(cutEdits[0]!.beforeCut?.version).toBe("main_head");
+  });
+
+  it("keeps ranged framing edits as zooms even when a non-excerpt save also trims a pause at their clip boundary", () => {
+    const base = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 60 }]), version: "v0" };
+    const framed = emptyTimeline("project");
+    framed.version = "v1";
+    framed.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 25, 0, { id: "c1", volume: 0, transform: { x: 0, y: 0, scale: 1.25, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }),
+      makeMediaClip("cam", 25.5, 60, 25, { id: "c2", volume: 0, transform: { x: 0, y: 0, scale: 1.4, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }),
+    ];
+    framed.tracks[1]!.clips = [
+      makeMediaClip("cam", 0, 25, 0, { id: "a1" }),
+      makeMediaClip("cam", 25.5, 60, 25, { id: "a2" }),
+    ];
+    const save = Change.parse({
+      ...change,
+      id: "chg_frame_trim",
+      fromVersion: "v0",
+      toVersion: "v1",
+      appliedOnto: "v0",
+      appliedVersion: "v1",
+      timelineEdits: [
+        { label: "Medium framing", range: { start: 0, end: 25 } },
+        { label: "Close framing", range: { start: 25, end: 59.5 } },
+      ],
+    });
+    const versions: Record<string, typeof base> = { v0: base, v1: framed };
+    const edits = threadTimeline(
+      thread([save]),
+      framed,
+      [{ version: "v0", parent: null }, { version: "v1", parent: "v0" }],
+      v => versions[v],
+      30,
+      undefined,
+      [save],
+    );
+    const medium = edits.find(e => e.label === "Medium framing")!;
+    const close = edits.find(e => e.label === "Close framing")!;
+    expect([medium.kind, medium.beforeCut, medium.range]).toEqual(["zoom", undefined, { start: 0, end: 25 }]);
+    expect([close.kind, close.beforeCut, close.range]).toEqual(["zoom", undefined, { start: 25, end: 59.5 }]);
+    // The 0.5 s pause cut at the boundary is still tracked separately as a real cut on v0.
+    const boundaryCut = edits.find(e => e.beforeCut);
+    expect(boundaryCut).toMatchObject({ kind: "cut", at: 25, beforeCut: { version: "v0", removed: { start: 25, end: 25.5 } } });
+  });
+
+  it("ignores multi-minute leftOut skips when an ops-based short rebuild pulls highlights from a long parent cut", () => {
+    const main = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 1100 }]), version: "main_head" };
+    const shortTl = emptyTimeline("project");
+    shortTl.version = "short_v1";
+    shortTl.tracks[0]!.clips = [
+      makeMediaClip("cam", 60, 85, 0, { id: "s1", volume: 0, transform: { x: 0, y: 0, scale: 3.1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }),
+      makeMediaClip("cam", 785, 815, 25, { id: "s2", volume: 0, transform: { x: 0, y: 0, scale: 3.2, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }),
+    ];
+    shortTl.tracks[1]!.clips = [
+      makeMediaClip("cam", 60, 85, 0, { id: "a1" }),
+      makeMediaClip("cam", 785, 815, 25, { id: "a2" }),
+    ];
+    const save = Change.parse({
+      ...change,
+      id: "chg_ops_short",
+      fromVersion: "main_head",
+      toVersion: "short_v1",
+      appliedOnto: "main_head",
+      appliedVersion: "short_v1",
+      ops: [
+        { op: "addClip", trackId: "v1", clip: shortTl.tracks[0]!.clips[0]! },
+        { op: "addClip", trackId: "v1", clip: shortTl.tracks[0]!.clips[1]! },
+      ],
+      leftOut: { version: "left_out_ver", joins: [{ at: 25, removed: { start: 25, end: 725 } }] },
+      timelineEdits: [
+        { label: "Opening hook", range: { start: 0, end: 25 } },
+        { label: "Payoff reveal", range: { start: 25, end: 55 } },
+      ],
+    });
+    const versions: Record<string, typeof main> = { main_head: main, short_v1: shortTl };
+    const edits = threadTimeline(
+      thread([save]),
+      shortTl,
+      [{ version: "main_head", parent: null }, { version: "short_v1", parent: "main_head" }],
+      v => versions[v],
+      30,
+      undefined,
+      [save],
+    );
+    expect(edits.map(e => [e.label, e.beforeCut, e.range])).toEqual([
+      ["Opening hook", undefined, { start: 0, end: 25 }],
+      ["Payoff reveal", undefined, { start: 25, end: 55 }],
+    ]);
+  });
 });
 
 it("names a cut saved without a summary by what came out, not by why it was made", () => {
