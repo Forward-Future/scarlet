@@ -86,6 +86,27 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
 });
 
+it("tells a request on one version of the others, so \"not the same topic as the other shorts\" points somewhere", async () => {
+  const { first, cut } = twoVersions();
+  const promptOf = async () => {
+    const task = createTask(workspace.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Make a short, not about the same topic as the others",
+      context: {}, createdBy: { type: "human", name: "Editor" } });
+    return (await api("GET", `/tasks/${task.id}/prompt`)).json.systemPrompt as string;
+  };
+  // One version: nothing to compare with, so the prompt says nothing of others.
+  expect(await promptOf()).not.toContain("# Other versions of this project");
+
+  expect((await api("POST", path("/branches"), { name: "Short 1", from: first.version, expectedHead: cut.version, expectedBranch: "main",
+    settings: { ...project.settings, aspect: "9:16", width: 1080, height: 1920 } })).status).toBe(200);
+  expect((await api("POST", path("/branches"), { name: "Short 2", from: cut.version, expectedHead: first.version, expectedBranch: "Short 1" })).status).toBe(200);
+  const prompt = await promptOf();
+  const section = prompt.slice(prompt.indexOf("# Other versions of this project"));
+  expect(section).toContain('You are editing the version "Short 2".');
+  expect(section).toContain(`- "Short 1": 9:16, 60.0 s, version ${first.version}`);
+  expect(section).toContain(`- "main": ${project.settings.aspect}, 58.0 s, version ${cut.version}`);
+  expect(section.split("# ")[1]).not.toContain('- "Short 2"');
+});
+
 it("stores independent aspect ratios and resolutions per version, and renames and deletes versions safely", async () => {
   const { cut } = twoVersions();
   const uhd = await api("PATCH", path(), { settings: { aspect: "16:9", width: 3840, height: 2160 } });

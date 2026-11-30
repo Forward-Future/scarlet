@@ -75,6 +75,11 @@ export interface PromptContext {
    * one conversation, so the editor's words may refer to any of them.
    */
   earlier?: EarlierRequest[];
+  /**
+   * The project's other versions, each its own edit of the same footage (a short made from the long video, say), so
+   * words such as "the others" or "not the same topic as the other shorts" have something to point at.
+   */
+  otherVersions?: { current: string; versions: Array<{ name: string; version: string; aspect: string; duration: number }> };
   skills: Skill[];
   /** Imported custom video transition packs available when the Transitions alpha feature is on. */
   transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
@@ -406,6 +411,16 @@ function earlierInChat(earlier: PromptContext["earlier"]): string[] {
   return [`# Earlier in this chat\n\nThe editor reads their requests in this project as one conversation with you, so their words now may refer to an earlier request or to what you told them. These are the latest, oldest first.\n\n${blocks.join("\n")}`];
 }
 
+/**
+ * The project's other versions. A request on one version was told nothing of the rest, so "make sure it's not about
+ * the same topic as the others", sent on a second short, had nothing to compare with.
+ */
+function otherVersionsSection(other: PromptContext["otherVersions"]): string[] {
+  if (!other?.versions.length) return [];
+  const lines = other.versions.map(v => `- "${v.name}": ${v.aspect}, ${v.duration.toFixed(1)} s, version ${v.version}`);
+  return [`# Other versions of this project\n\nYou are editing the version "${other.current}". The project also has these versions, each its own edit of the same footage, such as the long video and shorts made from it. When the editor's words point past this version, such as "the others", "the other shorts", "the long one" or "not the same topic as the others", these are what they mean. Read what one plays with \`timeline_transcript\` and its version before comparing. Edit only the version you are on.\n\n${lines.join("\n")}`];
+}
+
 /** Earlier question/answer pairs, for a run that starts again after the editor answered. */
 function earlierAnswers(qa: PromptContext["qa"]): string[] {
   if (!qa?.length) return [];
@@ -594,6 +609,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   // Project summary. A long timeline lists only the clips near where the request points, if it points anywhere.
   const summary = typeof ctx.project === "string" ? ctx.project : summarizeProject(ctx.project.project, ctx.project.timeline, { most: PROMPT_CLIPS, near: requestRange(ctx.task), requestedAt: ctx.task?.createdAt });
   parts.push(`# Project\n\n${summary}`);
+  parts.push(...otherVersionsSection(ctx.otherVersions));
 
   // Task
   if (ctx.task) {

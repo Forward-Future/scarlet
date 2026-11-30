@@ -378,3 +378,22 @@ describe("the chat before a request", () => {
     expect(buildSystemPrompt({ project: "", skills: [], task })).not.toContain("# Earlier in this chat");
   });
 });
+
+describe("the project's other versions", () => {
+  const task = { kind: "edit" as const, instruction: "Make it about something the other shorts don't cover", agent: "claude" as const, context: {} };
+
+  it("names each with its shape, length and version after the project, so words about the others point at them", () => {
+    const prompt = buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "Short 2", versions: [
+      { name: "Short 1", version: "v_s1", aspect: "9:16", duration: 74.2 },
+      { name: "main", version: "v_main", aspect: "16:9", duration: 1800 },
+    ] } });
+    expect(prompt).toContain('You are editing the version "Short 2".');
+    expect(prompt).toContain('- "Short 1": 9:16, 74.2 s, version v_s1\n- "main": 16:9, 1800.0 s, version v_main');
+    expect(prompt).toContain("`timeline_transcript`");
+    expect(prompt.indexOf("# Project")).toBeLessThan(prompt.indexOf("# Other versions of this project"));
+  });
+
+  it("adds nothing when the project has one version", () => {
+    expect(buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "main", versions: [] } })).toBe(buildSystemPrompt({ project: "", skills: [], task }));
+  });
+});
