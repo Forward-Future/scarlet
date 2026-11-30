@@ -463,3 +463,28 @@ it("connects a cut to the one beside it when its edge is dragged onto it, and ke
   expect(gone.rejects).toBe(true);
   expect(clipsOf(alone.head!)).toEqual([[0, 0, 10], [10, 12, 60]]);
 });
+
+it("adjusts and rejects an applied cut under a colour backdrop a later edit laid across its join", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
+  const first = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+  // A pass cut 10–12 s; a later edit sat a screen section on a black backdrop from 4 s to 20 s, across the join.
+  const cut = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 12, end: 60 }]);
+  cut.tracks.push({ id: "v_screen", kind: "video", name: "Screen background", muted: false, hidden: false,
+    clips: [{ id: "bg", kind: "color", timelineIn: 4, timelineOut: 20, color: "#000000", opacity: 1, enabled: true }] });
+  const backed = storeVersion(ctx, project.id, cut, { parent: first.version });
+  ctx.repos.projects.update(project.id, { head: backed.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const target = { changeId: "chg_pass", spot: 0, label: "Cut pause", range: { start: 10, end: 10 }, at: 10, before: { version: first.version, removed: { start: 10, end: 12 } } };
+  const backdrop = (version: string) => ctx.repos.versions.get(project.id, version)!.timeline.tracks.find(t => t.id === "v_screen")!.clips[0]!;
+  // The cut's start dragged 1 s earlier: a second more goes, and the backdrop ends a second earlier.
+  const { project: longer } = adjustAppliedCut(ctx, user, project.id, "thread", target, { start: 9, end: 12 }, backed.version, branch);
+  const tl = ctx.repos.versions.get(project.id, longer.head!)!.timeline;
+  expect(tl.tracks[0]!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut])).toEqual([[0, 0, 9], [9, 12, 60]]);
+  expect(backdrop(longer.head!)).toMatchObject({ timelineIn: 4, timelineOut: 19 });
+  // Rejected from there, the footage comes back with no model and the backdrop runs on over it.
+  const { project: back } = rejectEdits(ctx, user, project.id, "thread",
+    [{ ...target, at: 9, before: { version: first.version, removed: { start: 9, end: 12 } } }], longer.head!, branch);
+  expect(backdrop(back.head!)).toMatchObject({ timelineIn: 4, timelineOut: 22 });
+});
