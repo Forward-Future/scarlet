@@ -118,8 +118,10 @@ describe("an applied cut's edges", () => {
     await act(async () => root.render(<Applied removed={{ start: 13, end: 20 }} at={11} otherCuts={[{ start: 10, end: 12 }]} />));
     expect(adjust?.bounds.minStart).toBeCloseTo(12, 6);
     expect(adjust?.meets?.start?.at).toBeCloseTo(12, 6);
-    // Less than two frames left between the two is a sliver: dragged past there, the start meets the cut before.
-    expect(adjust?.meets?.start?.short).toBeCloseTo(12 + 2 / FPS, 6);
+    // A frame is the least that can be left between the two; less than two is a sliver, where the start meets the cut
+    // before unless Shift is held.
+    expect(adjust?.meets?.start?.short).toBeCloseTo(12 + 1 / FPS, 6);
+    expect(adjust?.meets?.start?.sliver).toBeCloseTo(12 + 2 / FPS, 6);
     expect(adjust?.meets?.end).toBeUndefined();
     expect(adjust?.describeEdge?.("start", 13, adjust.meets!.start!.at, { start: adjust.meets!.start!.at, end: 20 })?.text).toBe("Joins the cut before");
     expect(adjust?.describeEdge?.("start", 13, 12.5, { start: 12.5, end: 20 })?.text).toBe("Cut");

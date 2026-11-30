@@ -201,9 +201,12 @@ export function useCutAdjust({
     // keeps the edge off.
     const meetStart = raw.connectStart && appliedCut.start + raw.connectStart.delta;
     const meetEnd = raw.connectEnd && appliedCut.end + raw.connectEnd.delta;
+    // Less than two frames left between them flashes by, so the edge lands on the cut instead, unless Shift is held.
+    const startShort = meetStart !== undefined ? appliedCut.start + raw.connectStart!.short : 0;
+    const endShort = meetEnd !== undefined ? appliedCut.end + raw.connectEnd!.short : 0;
     const meets = {
-      ...(meetStart !== undefined && prevEnd <= meetStart + 1.5 / fps && { start: { at: meetStart, short: appliedCut.start + raw.connectStart!.short } }),
-      ...(meetEnd !== undefined && nextStart >= meetEnd - 1.5 / fps && { end: { at: meetEnd, short: appliedCut.end + raw.connectEnd!.short } }),
+      ...(meetStart !== undefined && prevEnd <= meetStart + 1.5 / fps && { start: { at: meetStart, short: startShort, sliver: Math.max(startShort, meetStart + 2 / fps) } }),
+      ...(meetEnd !== undefined && nextStart >= meetEnd - 1.5 / fps && { end: { at: meetEnd, short: endShort, sliver: Math.min(endShort, meetEnd - 2 / fps) } }),
     };
     const reachStart = raw.connectStart?.short ?? raw.minStartDelta, reachEnd = raw.connectEnd?.short ?? raw.maxEndDelta;
     const minStart = Math.min(appliedCut.start, meets.start?.at ?? Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + reachStart));

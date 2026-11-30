@@ -364,11 +364,11 @@ const pieces = (timeline: Timeline) => timeline.tracks.map(t => t.clips.map(c =>
 
 it("connects a cut to the one before it when its start is dragged onto that cut, the second between them going too", () => {
   const faded = cutsASecondApart();
-  // The second's start can go back a little under a second while a clip is left there (the sound's fades need their
-  // length), and back to the first cut's join at 10 s, where the two meet.
+  // The second's start can go back a little under a second while a clip is left there (a frame, and the length the
+  // sound's fade needs), and back to the first cut's join at 10 s, where the two meet.
   const bounds = cutAdjustBounds(faded, 11, 7, FPS)!;
   expect(bounds.connectStart!.delta).toBeCloseTo(-1);
-  expect(bounds.connectStart!.short).toBeCloseTo(-1 + 2 / FPS);
+  expect(bounds.connectStart!.short).toBeCloseTo(-(1.02 - 0.04 - 1 / FPS));
   expect(bounds.minStartDelta).toBeCloseTo(-1);
   const met = adjustCut(faded, 11, 7, -1, 0, FPS)!;
   expect(timelineDuration(met)).toBeCloseTo(50);
@@ -376,6 +376,8 @@ it("connects a cut to the one before it when its start is dragged onto that cut,
   // One join, crossfaded as both were.
   expect(met.tracks[1]!.clips.map(c => [c.timelineIn, clipEnd(c)].map(t => Math.round(t * 1e3) / 1e3))).toEqual([[0, 10.02], [9.98, 50]]);
   // Dragged short of it, where too little would be left for a clip, it connects all the same; past it, it doesn't move.
+  // Where a clip can be left, it is, however short.
+  expect(pieces(adjustCut(faded, 11, 7, -0.94, 0, FPS)!)[0]).toEqual([[0, 0, 10], [10, 12, 12.06], [10.06, 20, 60]]);
   expect(rounded(adjustCut(faded, 11, 7, -0.95, 0, FPS)!)).toEqual(rounded(met));
   expect(adjustCut(faded, 11, 7, -1.2, 0, FPS)).toBeUndefined();
   // The first cut's end dragged onto the second's join meets it the same way.

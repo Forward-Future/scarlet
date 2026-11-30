@@ -437,9 +437,9 @@ it("connects a cut to the one beside it when its edge is dragged onto it, and ke
   const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
   const clipsOf = (version: string) => ctx.repos.versions.get(project.id, version)!.timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut]);
 
-  // The tangent's start, dragged to a frame short of the pause's end, meets it: the second between them goes too.
+  // The tangent's start, dragged onto the pause's end, meets it: the second between them goes too.
   const tangent = { changeId: "chg_pass", spot: 1, label: "Cut tangent", range: { start: 11, end: 11 }, at: 11, before: { version: first.version, removed: { start: 13, end: 20 } } };
-  const { project: met, change } = adjustAppliedCut(ctx, user, project.id, "thread", tangent, { start: 12 + 1 / 60, end: 20 }, cut.version, branch);
+  const { project: met, change } = adjustAppliedCut(ctx, user, project.id, "thread", tangent, { start: 12, end: 20 }, cut.version, branch);
   expect(clipsOf(met.head!)).toEqual([[0, 0, 10], [10, 20, 60]]);
   expect(change.leftOut).toEqual({ version: first.version, joins: [{ at: 10, removed: { start: 12, end: 20 } }] });
   const headTl = ctx.repos.versions.get(project.id, met.head!)!.timeline;

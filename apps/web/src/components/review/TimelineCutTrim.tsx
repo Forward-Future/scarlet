@@ -25,10 +25,12 @@ export interface CutAdjustOptions {
   /** Legal bounds for the open edit's start and end edges, in the timeline's displayed clock. */
   bounds: { minStart: number; maxStart: number; minEnd: number; maxEnd: number };
   /**
-   * The cut beside this one, where an edge can meet it (`at`, the bound on that side): an edge dragged near it, or past
-   * `short`, which would leave less footage between the two than is worth keeping, lands on it.
+   * The cut beside this one, where an edge can meet it (`at`, the bound on that side). `short` is the last place that
+   * still leaves footage between the two; past it there is none to leave, so the edge meets the cut. An edge dragged
+   * near the cut, or past `sliver`, which would leave less than is worth keeping, lands on it too, unless Shift is held:
+   * then it goes where it's dragged, and stops at `short` instead of meeting the cut.
    */
-  meets?: { start?: { at: number; short: number }; end?: { at: number; short: number } };
+  meets?: { start?: CutMeet; end?: CutMeet };
   /** Visual tone matching the open band: coral for an applied cut, amber for a waiting call, light for a timed edit. */
   tone?: "cut" | "call" | "edit";
   /** Prefix for the live band duration pill while dragging ("Took out", "Takes out", or the edit kind like "Text" / "Zoom"). */
@@ -42,6 +44,8 @@ export interface CutAdjustOptions {
   /** Commit the adjusted range (in the timeline's displayed clock) on drag release or keyboard nudge. */
   onCommit(next: TimeRange): void;
 }
+
+export interface CutMeet { at: number; short: number; sliver: number }
 
 interface CutTrimInputs {
   slider: RefObject<HTMLDivElement | null>;
@@ -87,6 +91,8 @@ interface Gesture {
   at: number;
   last: TimeRange;
   precise?: { time: number; x: number; at: number };
+  /** Shift is held: the edge doesn't snap onto the cut beside it. */
+  free: boolean;
   paint?: number;
   stop(): void;
 }
@@ -137,8 +143,12 @@ export function useCutTrim({
     }
   });
 
-  /** `from` is where the edge was: one leaving the cut it meets steps out to the first place worth keeping. `magnet` is in seconds. */
-  const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, adj: CutAdjustOptions, rate: number, lo: number, hi: number, from: number, magnet = 0) => {
+  /**
+   * `from` is where the edge was: one leaving the cut it meets steps out to the first place worth keeping. `magnet` is in
+   * seconds. `free` (Shift held) goes where it's dragged, short of meeting the cut.
+   */
+  const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, adj: CutAdjustOptions, rate: number, lo: number, hi: number, from: number,
+    magnet = 0, free = false) => {
     const { bounds } = adj;
     const snapped = toFrame(raw, rate);
     const clamped = edge === "start"
@@ -147,10 +157,11 @@ export function useCutTrim({
     const meet = edge === "start" ? adj.meets?.start : adj.meets?.end;
     if (!meet) return clamped;
     const toward = edge === "start" ? -1 : 1;
-    const past = (t: number) => (t - meet.short) * toward > 0;
+    const past = (t: number, limit: number) => (t - limit) * toward > 0;
+    if (free) return past(clamped, meet.short) ? meet.short : clamped;
     if (Math.abs(clamped - meet.at) <= Math.max(magnet, 1e-6)) return meet.at;
-    if (!past(clamped)) return clamped;
-    return Math.abs(from - meet.at) <= 0.5 / rate ? meet.short : meet.at;
+    if (!past(clamped, meet.sliver)) return clamped;
+    return Math.abs(from - meet.at) <= 0.5 / rate ? meet.sliver : meet.at;
   };
 
   const place = (g: Gesture) => {
@@ -163,7 +174,7 @@ export function useCutTrim({
     const raw = g.precise
       ? g.precise.time + (g.x - g.precise.x) / LOUPE_PX_PER_FRAME / rate
       : g.from + (g.x - g.left) * perPixel;
-    const at = clampEdge(g.edge, raw, g.orig, adj, rate, lo, hi, g.edge === "start" ? g.orig.start : g.orig.end, g.precise ? 0 : MEET_PX * perPixel);
+    const at = clampEdge(g.edge, raw, g.orig, adj, rate, lo, hi, g.edge === "start" ? g.orig.start : g.orig.end, g.precise ? 0 : MEET_PX * perPixel, g.free);
     g.at = at;
     const next: TimeRange = g.edge === "start" ? { start: at, end: g.orig.end } : { start: g.orig.start, end: at };
     g.last = next;
@@ -186,7 +197,7 @@ export function useCutTrim({
     const startAt = edge === "start" ? orig.start : orig.end;
     const g: Gesture = {
       id, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, x: e.clientX,
-      moved: false, stillX: e.clientX, at: startAt, last: orig, stop: () => {},
+      moved: false, stillX: e.clientX, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
     };
 
     const holdStill = () => {
@@ -202,6 +213,7 @@ export function useCutTrim({
     const move = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== id) return;
       g.x = event.clientX;
+      g.free = event.shiftKey;
       if (!g.precise && Math.abs(g.x - g.x0) > HOLD_SLOP_PX) {
         g.moved = true;
         clearTimeout(g.hold);
@@ -231,7 +243,13 @@ export function useCutTrim({
       finishDrag(event.type === "pointercancel", event.clientX);
     };
     const key = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // Shift pressed or let go with the pointer still: the edge goes free of the cut beside it, or lands on it again.
+      if (event.key === "Shift") {
+        g.free = event.type === "keydown";
+        if (g.moved || g.precise) g.paint ??= requestAnimationFrame(() => place(g));
+        return;
+      }
+      if (event.type !== "keydown" || event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       finishDrag(true);
@@ -249,6 +267,7 @@ export function useCutTrim({
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
       window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", key, true);
       window.removeEventListener("blur", lost);
       if (drag.current === held) drag.current = null;
       lifetime.abort();
@@ -265,6 +284,7 @@ export function useCutTrim({
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
     window.addEventListener("keydown", key, true);
+    window.addEventListener("keyup", key, true);
     window.addEventListener("blur", lost);
 
     g.hold = window.setTimeout(() => {
@@ -319,7 +339,7 @@ export function useCutTrim({
           className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
           aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${playbackClock(time)}`}
-          title={`Drag edge to adjust ${subject} · hold for frame steps · ← → one frame`}
+          title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · hold for frame steps · ← → one frame`}
           data-cut-handle={edge}
           data-no-scrub-preview=""
           onPointerDown={e => {

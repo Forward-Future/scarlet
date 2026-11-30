@@ -79,8 +79,8 @@ export interface CutAdjustBounds {
   /**
    * The footage before the join starts at another cut's join of the same recording: the start edge dragged that far
    * takes all of it out and the two cuts meet. `delta` is the start delta that does (`minStartDelta` then), and
-   * `short` the most negative one that leaves footage worth keeping there (two frames and the fades); one between
-   * them connects the cuts.
+   * `short` the most negative one that still leaves a clip there (a frame and its fades); one between them
+   * can't leave a clip, so it connects the cuts.
    */
   connectStart?: { delta: number; short: number };
   /** The same after the join: the end edge dragged `delta` takes out all the footage up to the next cut's join. */
@@ -396,9 +396,8 @@ export function cutAdjustBounds(head: Timeline, at: number, length: number, fps:
   if (minStartDelta > maxStartDelta + 1e-6 || minEndDelta > maxEndDelta + 1e-6) return;
   const before = hasLeft && !led ? neighbourJoin(head, at, length, fps, "start", missing) : undefined;
   const after = hasRight && !trailed ? neighbourJoin(head, at, length, fps, "end", missing) : undefined;
-  // A frame left between two cuts flashes by: an edge that would leave less than two connects instead.
-  const connectStart = before !== undefined && before - at < minStartDelta ? { delta: before - at, short: Math.min(0, Math.max(minStartDelta, before - at + 2 / fps)) } : undefined;
-  const connectEnd = after !== undefined && after - at > maxEndDelta ? { delta: after - at, short: Math.max(0, Math.min(maxEndDelta, after - at - 2 / fps)) } : undefined;
+  const connectStart = before !== undefined && before - at < minStartDelta ? { delta: before - at, short: Math.min(0, minStartDelta) } : undefined;
+  const connectEnd = after !== undefined && after - at > maxEndDelta ? { delta: after - at, short: Math.max(0, maxEndDelta) } : undefined;
   return {
     minStartDelta: connectStart?.delta ?? Math.min(0, minStartDelta),
     maxStartDelta: Math.max(0, maxStartDelta),
@@ -430,7 +429,7 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
   const bounds = cutAdjustBounds(head, at, length, fps, media, neighbours);
   if (!bounds) return;
   const eps = 1e-4;
-  // Past the last frame the edge can leave, it connects: a frame or two of footage left between two cuts is never wanted.
+  // Past the last frame the edge can leave, it connects: there is no clip shorter than that to leave.
   const { connectStart, connectEnd } = bounds;
   if (connectStart && deltaStart < connectStart.short - eps && deltaStart >= connectStart.delta - near) deltaStart = connectStart.delta;
   if (connectEnd && deltaEnd > connectEnd.short + eps && deltaEnd <= connectEnd.delta + near) deltaEnd = connectEnd.delta;
