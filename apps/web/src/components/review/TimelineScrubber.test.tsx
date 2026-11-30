@@ -500,6 +500,91 @@ it("keeps cut edge handles visible at 0% / 100% under float rounding and ignores
   expect(container.querySelector(".timeline-slider")?.classList.contains("is-gap-aimed")).toBe(false);
 });
 
+it("lands a cut's edge on the cut beside it when dragged near it, or where it would leave a sliver between them", async () => {
+  const onCommit = vi.fn();
+  const describe = vi.fn((_edge: "start" | "end", _old: number, at: number) => ({ text: at === 1 ? "Joins the cut before" : "Cut", tone: "take-out" as const }));
+  // A cut at 0:02–0:04, 100 px a second, the cut before it ending at 0:01: 0.05 s is the least that can be left between
+  // them, and less than 0.2 s is a sliver.
+  const render = (band: { start: number; end: number }) => act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={2} fps={30} frameAt={() => undefined}
+      onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "cut-1", view: { start: 0, end: 10 }, band, bandLabel: "Cut · 2.0 s" }}
+      cutAdjust={{ bounds: { minStart: 1, maxStart: 4, minEnd: 2, maxEnd: 6 }, meets: { start: { at: 1, short: 1.05, sliver: 1.2 } }, tone: "cut", bandPrefix: "Cut",
+        describeEdge: describe, onCommit }} />));
+  await render({ start: 2, end: 4 });
+  await zoomed();
+  const handle = () => container.querySelector<HTMLButtonElement>('[data-cut-handle="start"]')!;
+  const move = (x: number) => act(async () => {
+    document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 3, clientX: x, bubbles: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  await act(async () => { handle().dispatchEvent(new PointerEvent("pointerdown", { pointerId: 3, button: 0, isPrimary: true, clientX: 200, bubbles: true })); });
+  // Well short of it, the edge goes where it's dragged.
+  await move(130);
+  expect(seeks.at(-1)).toBeCloseTo(1.3, 5);
+  expect(handle().classList.contains("is-meeting")).toBe(false);
+  // Where it would leave less than is worth keeping, it lands on the cut before; within a few pixels of it, too.
+  await move(115);
+  expect(seeks.at(-1)).toBe(1);
+  expect(handle().classList.contains("is-meeting")).toBe(true);
+  expect(container.querySelector(".timeline-cut-readout")?.textContent).toContain("Joins the cut before");
+  await move(127);
+  expect(seeks.at(-1)).toBeCloseTo(38 / 30, 5);
+  await move(106);
+  expect(seeks.at(-1)).toBe(1);
+  // With Shift held it goes where it's dragged, and stops at the least it can leave instead of meeting the cut.
+  const shifted = (x: number) => act(async () => {
+    document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 3, clientX: x, shiftKey: true, bubbles: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  await shifted(115);
+  expect(seeks.at(-1)).toBeCloseTo(35 / 30, 5);
+  expect(handle().classList.contains("is-meeting")).toBe(false);
+  await shifted(100);
+  expect(seeks.at(-1)).toBe(1.05);
+  // Let go of Shift with the pointer still, and it lands on the cut again.
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  expect(seeks.at(-1)).toBe(1);
+  await act(async () => { document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 3, clientX: 100, bubbles: true })); });
+  expect(onCommit).toHaveBeenCalledWith({ start: 1, end: 4 });
+
+  // ← from the last place worth keeping meets it as well.
+  onCommit.mockClear();
+  await render({ start: 1.2, end: 4 });
+  await act(async () => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+  expect(onCommit).toHaveBeenCalledWith({ start: 1, end: 4 });
+});
+
+it("opens another cut's edit on a click in its footage, whether or not the playing side skips it, and still scrubs on a drag", async () => {
+  const opened: string[] = [], heard: string[] = [];
+  const gap = (start: number, label: string, skipped: boolean, open = true): TimelineGap =>
+    ({ start, end: start + 1, label, title: label, skipped, ...(open && { open: () => opened.push(label) }) });
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={5} fps={30} frameAt={() => undefined}
+      onSeek={t => seeks.push(t)} onScrubStart={() => released} onGap={g => heard.push(g.label)}
+      highlight={{ key: "cut-1", view: { start: 0, end: 10 }, band: { start: 5, end: 6 }, bandLabel: "Cut · 1.0 s" }}
+      gaps={[gap(1, "Skipped", true), gap(3, "Played", false), gap(7, "Unknown", true, false)]} />));
+  await zoomed();
+  const click = async (x: number) => { await pointer("pointerdown", x); await pointer("pointerup", x); };
+  await click(150);
+  await click(350);
+  expect(opened).toEqual(["Skipped", "Played"]);
+  expect(heard).toEqual([]);
+  // Footage no edit is known for still plays in Before.
+  await click(750);
+  expect(heard).toEqual(["Unknown"]);
+  // A drag that starts on one scrubs instead.
+  seeks.length = 0;
+  await pointer("pointerdown", 150);
+  await pointer("pointermove", 190);
+  await pointer("pointerup", 190);
+  expect(opened).toEqual(["Skipped", "Played"]);
+  expect(seeks.at(-1)).toBeCloseTo(1.9, 5);
+});
+
 /** An open cut's band, at `start` for a second, zoomed to as `focusAround` does: five seconds either side. */
 const openCut = (start: number, duration = 3000, playhead = start - 2) => act(async () => root.render(
   <TimelineScrubber start={0} duration={duration} playhead={playhead} frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}

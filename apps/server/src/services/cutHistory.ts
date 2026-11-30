@@ -1,5 +1,5 @@
 import type { User } from "@scarlet/shared";
-import { adjustCut, adjustEdit, clipEnd, diffTimelines, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, clipEnd, cutAdjustBounds, diffTimelines, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
@@ -289,10 +289,10 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
     const oldRemoved = cut.before.removed;
     const oldLength = oldRemoved.end - oldRemoved.start;
     if (oldLength <= 0.5 / rate) throw unclear();
-    const target = alignMovedEdges(oldRemoved, nextRemoved, rate);
+    let target = alignMovedEdges(oldRemoved, nextRemoved, rate);
     const pullsToZero = target.end - target.start <= 0.5 / rate;
-    const deltaStart = target.start - oldRemoved.start;
-    const deltaEnd = target.end - oldRemoved.end;
+    let deltaStart = target.start - oldRemoved.start;
+    let deltaEnd = target.end - oldRemoved.end;
     if (!pullsToZero && Math.abs(deltaStart) < 0.5 / rate && Math.abs(deltaEnd) < 0.5 / rate) throw conflict("unchanged", "Cut edges did not move.");
     const media = ctx.repos.projects.get(projectId)?.media;
     const dur = timelineDuration(timeline);
@@ -301,14 +301,33 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
     if (isOpening && oldRemoved.start > 1 / rate) throw unclear();
     const isClosing = !isOpening && dur > 0.5 / rate && !timeline.tracks.some(t => t.clips.some(c => c.timelineIn >= cut.at - 0.5 / rate))
       && Math.abs(oldRemoved.end - timelineDuration(before)) <= 1.5 / rate;
+    // Where the join's edges were on `before`'s clock. Footage missing there besides this cut's is another cut's that
+    // meets it at this join, before it (`lead`) or after it (`trail`).
+    const beforeDur = timelineDuration(before);
+    const oldJoin = isOpening ? { at: 0, leftAt: 0, rightAt: 0 } : findVideoJoinEdges(timeline, cut.at, rate);
+    const backBefore = makeTimeMap(timeline, before, rate);
+    const oldLeft = !isOpening && oldJoin.leftAt > 0.5 / rate ? backBefore(oldJoin.leftAt, "left") : 0;
+    const oldRight = !isClosing && oldJoin.rightAt < dur - 0.5 / rate ? backBefore(oldJoin.rightAt, "right") : beforeDur;
+    const beside = (gap: number) => gap > 1.5 / rate ? gap : 0;
+    // Only a join that doesn't match this cut alone is taken to hold another's footage too.
+    const plain = cutAdjustBounds(timeline, cut.at, oldLength, rate, media);
+    const neighbours: CutNeighbours = plain ? {} : { lead: oldLeft === null ? 0 : beside(oldRemoved.start - oldLeft), trail: oldRight === null ? 0 : beside(oldRight - oldRemoved.end) };
+    // An edge dragged where it would leave a sliver of footage before the next cut along meets that cut instead.
+    const reach = pullsToZero ? undefined : plain ?? cutAdjustBounds(timeline, cut.at, oldLength, rate, media, neighbours);
+    const connectsStart = !!reach?.connectStart && deltaStart < reach.connectStart.short - 1e-4 && deltaStart >= reach.connectStart.delta - 0.5 / rate;
+    const connectsEnd = !!reach?.connectEnd && deltaEnd > reach.connectEnd.short + 1e-4 && deltaEnd <= reach.connectEnd.delta + 0.5 / rate;
+    if (connectsStart) deltaStart = reach!.connectStart!.delta;
+    if (connectsEnd) deltaEnd = reach!.connectEnd!.delta;
+    if (connectsStart || connectsEnd) target = { start: oldRemoved.start + deltaStart, end: oldRemoved.end + deltaEnd };
     const fullDelta = isOpening
       ? { ds: 0, de: -oldLength }
       : isClosing
         ? { ds: oldLength, de: 0 }
         : { ds: deltaStart, de: deltaEnd };
+    const besideNone = !neighbours.lead && !neighbours.trail;
     const result = pullsToZero
-      ? (putBackCut(timeline, cut.at, oldLength, rate) ?? adjustCut(timeline, cut.at, oldLength, fullDelta.ds, fullDelta.de, rate, media))
-      : adjustCut(timeline, cut.at, oldLength, deltaStart, deltaEnd, rate, media);
+      ? ((besideNone ? putBackCut(timeline, cut.at, oldLength, rate) : undefined) ?? adjustCut(timeline, cut.at, oldLength, fullDelta.ds, fullDelta.de, rate, media, neighbours))
+      : adjustCut(timeline, cut.at, oldLength, deltaStart, deltaEnd, rate, media, neighbours);
     if (!result) throw unclear();
     const approxJoin = Math.max(0, cut.at + deltaStart);
     const newJoin = pullsToZero || isOpening ? { at: isOpening ? 0 : approxJoin, leftAt: 0, rightAt: 0 } : findVideoJoinEdges(result, approxJoin, rate);
@@ -319,16 +338,14 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
     if (!pullsToZero) {
       // Verify the footage still plays cleanly right up to the adjusted join on `before`'s clock. Compare against the
       // pre-adjustment join map when available so a later whole-track picture-sync offset doesn't cause a false mismatch.
-      const beforeDur = timelineDuration(before);
-      const oldJoin = isOpening ? { at: 0, leftAt: 0, rightAt: 0 } : findVideoJoinEdges(timeline, cut.at, rate);
-      const backBefore = makeTimeMap(timeline, before, rate);
-      const oldLeft = !isOpening && oldJoin.leftAt > 0.5 / rate ? backBefore(oldJoin.leftAt, "left") : 0;
-      const oldRight = !isClosing && oldJoin.rightAt < dur - 0.5 / rate ? backBefore(oldJoin.rightAt, "right") : beforeDur;
+      // An edge that met the next cut along plays up to where that cut's join did.
       const back = makeTimeMap(result, before, rate);
       const leftEdge = !isOpening && newJoin.leftAt > 0.5 / rate ? back(newJoin.leftAt, "left") : 0;
       const rightEdge = !isClosing && newJoin.rightAt < timelineDuration(result) - 0.5 / rate ? back(newJoin.rightAt, "right") : beforeDur;
-      const expectedLeft = oldLeft !== null ? oldLeft + deltaStart : target.start;
-      const expectedRight = oldRight !== null ? oldRight + deltaEnd : target.end;
+      const metLeft = connectsStart ? backBefore(findVideoJoinEdges(timeline, cut.at + deltaStart, rate).leftAt, "left") : undefined;
+      const metRight = connectsEnd ? backBefore(findVideoJoinEdges(timeline, cut.at + deltaEnd, rate).rightAt, "right") : undefined;
+      const expectedLeft = metLeft ?? (oldLeft !== null ? oldLeft + deltaStart : target.start);
+      const expectedRight = metRight ?? (oldRight !== null ? oldRight + deltaEnd : target.end);
       if (leftEdge === null || rightEdge === null || Math.abs(leftEdge - expectedLeft) > 1.5 / rate || Math.abs(rightEdge - expectedRight) > 1.5 / rate) {
         throw unclear();
       }

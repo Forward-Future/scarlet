@@ -52,7 +52,7 @@ describe("Reject edit sent from a safe edit", () => {
     vi.unstubAllGlobals();
   });
 
-  it("goes on to the next safe edit when a Reject edit Scarlet is asked for is sent from a safe edit", async () => {
+  it("closes the card to show the timeline instead of moving on when Scarlet is asked to reject a safe edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -131,8 +131,10 @@ describe("Reject edit sent from a safe edit", () => {
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(createTask.mock.calls[0]![1].context).toMatchObject({ changeId: batchChange.id, editIndex: 1 });
 
-    // The card goes on down Safe edits to the one after it, not up to the sponsor segment that needs review.
-    expect(aim()).toContain("Hum taken out");
+    // The card closes to show the timeline instead of moving to the next safe edit or up to Needs review.
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(aim()).toBe("");
+    expect(aim()).not.toContain("Hum taken out");
     expect(aim()).not.toContain("Sponsor segment");
   });
 });

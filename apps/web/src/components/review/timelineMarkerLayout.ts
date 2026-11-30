@@ -1,6 +1,7 @@
 /**
  * Footage the timeline shows that the playing side doesn't have: another cut in the same pass took it out.
- * A skipped gap greys out and hands a click to `onGap`. On Before it's outlined and a click opens its edit.
+ * A skipped gap greys out; on Before it's outlined. A click on either opens its edit, and one with no edit known hands the
+ * click to `onGap`.
  */
 export interface TimelineGap {
   start: number;
@@ -15,7 +16,7 @@ export interface TimelineGap {
   skipped: boolean;
   /** A cut of a call still waiting on the editor, shown as staged: amber, as its dot is. */
   call?: boolean;
-  /** Opens the edit that made this cut. On Before, clicking a dotted cut opens it instead of scrubbing. */
+  /** Opens the edit that made this cut: a click on its gap, on either side, opens it instead of scrubbing. */
   open?(): void;
 }
 

@@ -179,7 +179,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onPressReject, onEngineReject, onSentReject, madeBy }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -225,7 +225,6 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   rejectTarget?: AgentContext;
   openEditKey?: string;
   rejectedEdits?: RejectedEdit[];
-  onPressReject?(): void;
   onEngineReject(asked: boolean): void;
   onSentReject(sent: { task?: Task; version?: string }): void;
   /** The task model that made it, when the chat's model handed it off. */
@@ -281,11 +280,11 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
           approve={onKeep}
           approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"} />
         {/* Reject (X) is a pill after Keep, as on a call's card: it puts back just this edit, also on
-            a moment's card, and moves straight to the next edit in line. A to-do marked for the editor has it too:
+            a moment's card, and closes the card to show the timeline without it. A to-do marked for the editor has it too:
             its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}
         {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
           edits={rejectedEdits} editsOn={appliedTarget.version}
-          onPress={onPressReject} onEngine={onEngineReject} onSent={onSentReject} />}
+          onEngine={onEngineReject} onSent={onSentReject} />}
       </span>
     </div>
   </section>;
