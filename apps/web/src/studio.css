@@ -108,12 +108,13 @@
   .grid:has(.is-selected) .project-selector,
   .grid .project-actions:has([aria-expanded="true"]) { opacity: 1; }
 }
-.project-collection { --row-columns: 92px minmax(0, 1fr) minmax(120px, 16%) minmax(84px, 11%) 28px; }
+/* The list leads each row with a still big enough to tell projects apart by their footage. */
+.project-collection { --row-columns: 192px minmax(0, 1fr) minmax(120px, 16%) minmax(84px, 11%) 28px; }
 .project-columns, .list .project-link {
   display: grid;
   grid-template-columns: var(--row-columns);
   align-items: center;
-  column-gap: 18px;
+  column-gap: 22px;
 }
 /* The 12px under the headings leaves the bar's buttons, which are taller than the headings, clear of the first project.
    The 16px above them, taken back out of the row's margin, leaves the bar clear of the window's edge. */
@@ -126,7 +127,7 @@
 .list .project-card { border-top: 1px solid var(--color-line); }
 .list .project-card:last-child { border-bottom: 1px solid var(--color-line); }
 .project-link { color: var(--color-fg); cursor: pointer; user-select: none; }
-.list .project-link { padding: 14px; transition: background .15s ease; }
+.list .project-link { padding: 12px 14px; transition: background .15s ease; }
 .project-columns, .list .project-link { padding-left: 48px; }
 .list .project-link:hover, .list .project-link:focus-visible { background: var(--color-panel); }
 .list .is-selected .project-link { background: var(--color-raised); }
@@ -138,6 +139,9 @@
   aspect-ratio: 16 / 9;
 }
 .project-still img { width: 100%; height: 100%; object-fit: cover; }
+.list .project-still { border-radius: 7px; }
+.list .project-caption h2 { font-size: 16px; }
+.list .project-caption p { font-size: 12.5px; }
 .project-still img.portrait { width: auto; aspect-ratio: 9/16; object-fit: cover; margin: auto; }
 .project-still .project-flip { position: absolute; inset: 0; }
 .project-placeholder {
@@ -262,7 +266,7 @@
 }
 @media (max-width: 640px) {
   .project-columns { display: none; }
-  .list .project-link { grid-template-columns: 70px minmax(0, 1fr) auto; gap: 4px 12px; padding: 14px 0; }
+  .list .project-link { grid-template-columns: 120px minmax(0, 1fr) auto; gap: 4px 12px; padding: 14px 0; }
   .list .project-still { grid-row: 1 / 3; }
   .list .project-caption { grid-column: 2; }
   .list .project-review { grid-row: 2; grid-column: 2; }
