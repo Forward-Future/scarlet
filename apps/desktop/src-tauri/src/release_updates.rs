@@ -380,13 +380,14 @@ fn is_install_dir_helper(install_dir: &Path, exe_path: &Path) -> bool {
 fn stop_install_dir_helpers() {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SYNCHRONIZE,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
 
     let Ok(current) = std::env::current_exe() else { return };
@@ -407,7 +408,7 @@ fn stop_install_dir_helpers() {
             let nul = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let name = OsString::from_wide(&entry.szExeFile[..nul]).to_string_lossy().to_ascii_lowercase();
             if WINDOWS_UPDATE_HELPER_EXES.contains(&name.as_str()) {
-                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) };
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
                 if !handle.is_null() {
                     let mut buf = vec![0u16; 1024];
                     let mut len = buf.len() as u32;
