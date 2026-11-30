@@ -5,7 +5,8 @@ import { api, errorMessage, IS_DESKTOP } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
-import { clock } from "../lib/format";
+import { clock, plural } from "../lib/format";
+import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
 import { useProjectStore } from "../stores/project";
 import { ImportTranscriptionNotice, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
@@ -111,8 +112,12 @@ function AudioTrackPicker({ media, onError }: { media: MediaAsset; onError(messa
 
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
 
-export function MediaPage({ uploads, onPlay }: {
+export function MediaPage({ uploads, notesMode = false, openId, onPlay }: {
   uploads: ReturnType<typeof useUploader>;
+  /** A video or sound file's row has a Take notes button that opens it on the player in Notes mode. */
+  notesMode?: boolean;
+  /** The file open in Notes mode now: its row says Watching instead. */
+  openId?: string;
   onPlay(id: string): void;
 }) {
   const current = useProjectStore((s) => s.current);
@@ -171,6 +176,9 @@ export function MediaPage({ uploads, onPlay }: {
     }
   };
   const { media } = current;
+  const notes = notesMode ? notesByFile(current.notes) : undefined;
+  // Video and sound files are the ones to watch and leave notes on, once they can play.
+  const notable = (m: MediaAsset) => notesMode && (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
 
   return (
     <>
@@ -207,7 +215,7 @@ export function MediaPage({ uploads, onPlay }: {
           {media.map((m) => (
             <li key={m.id} className="media-row">
               {canPreviewMedia(m) ? (
-                <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`} title="Preview source" onClick={() => onPlay(m.id)}>
+                <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`} title={notable(m) ? "Watch and take notes" : "Preview source"} onClick={() => onPlay(m.id)}>
                   <Thumb m={m} /><span className="media-thumb-play"><Icon name="play" size={14} /></span>
                 </button>
               ) : <Thumb m={m} />}
@@ -224,10 +232,15 @@ export function MediaPage({ uploads, onPlay }: {
                     <>
                       {m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}
                       {m.storage === "linked" && <span className="text-dim" title={m.path}> · Linked</span>}
+                      {notes?.get(m.id)?.length ? <span> · {plural(notes.get(m.id)!.length, "note")}</span> : null}
                     </>
                   )}
                 </div>
                 {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
+                {notable(m) && (m.id === openId
+                  ? <span className="media-open is-open" aria-current="true"><Icon name="note" size={13} />Watching</span>
+                  : <button type="button" className="media-open" aria-label={`Take notes on ${m.name}`} title="Watch this file and take notes for Scarlet"
+                    onClick={() => onPlay(m.id)}><Icon name="note" size={13} />Take notes</button>)}
               </div>
               <div className="media-jobs">
                 {m.missing ? (

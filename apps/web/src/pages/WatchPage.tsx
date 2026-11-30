@@ -142,8 +142,6 @@ interface PreviewProps {
     quiet?: { current: boolean };
     /** Called after switching, creating, or deleting a video version. */
     onVersionSwitched?(): void;
-    /** At the right of the row over the picture: the picker for what the player shows. */
-    showing?: ReactNode;
     /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
     notice?: ReactNode };
   /**
@@ -693,11 +691,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
       {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
-      {(showMarkTools || showVersionSwitcher || (!expanded && simple.showing)) && (
+      {(showMarkTools || showVersionSwitcher) && (
         <div className="stage-topbar">
           {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
           <span className="stage-topbar-end">
-            {!expanded && simple.showing}
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
           </span>
         </div>

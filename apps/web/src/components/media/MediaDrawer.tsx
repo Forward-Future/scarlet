@@ -4,9 +4,13 @@ import { Dropzone, type useUploader } from "./UploadDropzone";
 
 const MediaPage = lazy(async () => ({ default: (await import("../../pages/MediaPage")).MediaPage }));
 
-export function MediaDrawer({ uploads, notice, onPlay, onClose }: {
+export function MediaDrawer({ uploads, notice, notesMode, openId, onPlay, onClose }: {
   uploads: ReturnType<typeof useUploader>;
   notice?: string;
+  /** Opening a video or sound file watches it in Notes mode (the three-column layout). */
+  notesMode?: boolean;
+  /** The file open in Notes mode now. */
+  openId?: string;
   onPlay(id: string): void;
   onClose(): void;
 }) {
@@ -17,7 +21,7 @@ export function MediaDrawer({ uploads, notice, onPlay, onClose }: {
         {contents}
       </Dropzone>
     )}>
-      <Suspense fallback={<Loading label="Opening media…" />}><MediaPage uploads={uploads} onPlay={onPlay} /></Suspense>
+      <Suspense fallback={<Loading label="Opening media…" />}><MediaPage uploads={uploads} notesMode={notesMode} openId={openId} onPlay={onPlay} /></Suspense>
     </Drawer>
   );
 }

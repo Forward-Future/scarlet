@@ -397,6 +397,11 @@
 .media-thumb-play { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 5px; background: #0008; color: #fff; opacity: 0; transition: opacity .12s; }
 .media-thumb-button:hover .media-thumb-play, .media-thumb-button:focus-visible .media-thumb-play { opacity: 1; }
 .media-thumb { flex: none; width: 68px; height: 40px; border-radius: 5px; }
+/* Take notes: opens a video or sound file on the player in Notes mode. The file open now says Watching. */
+.media-open { display: inline-flex; margin-top: 7px; align-items: center; gap: 6px; padding: 4px 9px 4px 7px; border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 8px; background: rgba(255, 255, 255, .04); color: var(--color-fg); font: 500 12px/1.2 var(--font-sans); white-space: nowrap; cursor: pointer; }
+.media-open:is(:hover, :focus-visible) { background: rgba(255, 255, 255, .1); }
+.media-open.is-open { border-color: transparent; background: none; color: var(--color-dim); cursor: default; }
 .media-glyph { display: grid; place-items: center; background: var(--color-raised); color: var(--color-muted); }
 .settings-page { max-width: 980px; }
 /* The way back, the title and every tab share one row at the window's narrowest (1100px). */
