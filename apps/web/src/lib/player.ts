@@ -84,7 +84,7 @@ let endedPassage = false;
  * The attached media waits under it, and its clock isn't read: a pause or a seek of its own that lands late would
  * put the playhead back where the media stopped.
  */
-let borrower: { pause(): void } | undefined;
+let borrower: { pause(): void; playing?(): boolean } | undefined;
 let pendingPlay: AbortController | undefined;
 /** Who hears the editor pause the video. */
 const editorPauses = new Set<() => void>();
@@ -379,11 +379,12 @@ export const player = {
   /**
    * Play one spot with its skips. The returned callback ends the audition. `again` takes up the listen the editor
    * is already on, after something around it changed: it stays where it is, and plays only if it was playing.
+   * `paused` seeks to the listen's start without starting playback (e.g. advancing after a revision while paused).
    */
-  audition(next: Audition, fps: number, again = false) {
-    const resume = again && (carry || isPlaying());
+  audition(next: Audition, fps: number, again = false, paused = false) {
+    const resume = again && !paused && (carry || isPlaying());
     playbackLog("transport listen", { start: next.start, end: next.end, from: next.from, skips: next.skips.map(s => [s.start, s.end, s.removed ? "removed" : "skip"]),
-      again, resume, joined: !!clock, at: usePlayerStore.getState().time, by: calledBy(2) });
+      again, resume, paused: paused || undefined, joined: !!clock, at: usePlayerStore.getState().time, by: calledBy(2) });
     this.pause();
     passage = undefined;
     ranOut = false;
@@ -397,7 +398,7 @@ export const player = {
     this.seek(again ? time : owned.from ?? owned.start, true);
     // A listen that had played to its end is still at its end: Play carries on from there.
     finished = again && Math.abs(time - owned.end) < 0.5 / fps;
-    if (again ? resume : true) this.play();
+    if (again ? resume : !paused) this.play();
     return () => {
       if (audition !== owned) return;
       letGo();
@@ -556,7 +557,7 @@ export const player = {
    * Hand the playhead to a clip that plays over the monitor. The attached media pauses, and its clock isn't read
    * until the returned callback takes the playhead back, when the media goes to where the clip left it.
    */
-  lendPlayhead(to: { pause(): void }) {
+  lendPlayhead(to: { pause(): void; playing?(): boolean }) {
     this.pause();
     borrower = to;
     return () => {
@@ -658,6 +659,10 @@ export const player = {
   },
   element() {
     return video;
+  },
+  /** Whether playback is running on the attached player or a clip borrowing the playhead (Before). */
+  isPlaying() {
+    return isPlaying() || !!borrower?.playing?.() || (!video && !borrower && usePlayerStore.getState().playing);
   },
   /**
    * Map element `el`'s media clock onto the transport's, when the media is a version with footage removed and the

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Sending a revision while the video is paused now keeps the video paused when the card moves on to the next edit.
 - Safe edits and Done list every edit on its own row, each at its own time, so the count on Safe edits is the number of rows. Edits are no longer grouped into rows like "91 dialogue cuts".
 - Rejecting an edit now closes its card and shows the timeline without that edit instead of moving to the next one.
 - The "needs you" count on the Projects list now matches what’s waiting inside each edit’s active version, including flagged edits and to-do items you haven’t kept yet.

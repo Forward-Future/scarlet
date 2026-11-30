@@ -318,6 +318,7 @@ export function useCallListen({ current, pass, passThread, revisionInput, listen
       const sample = conflict ?? cutOverride;
       const chosen = `${listening.key}/${listening.side}/${listening.take}` + (sample ? `/${sample.version}/${heard?.start}/${heard?.end}` : "");
       const again = quietOpen.current || playedListen.current === chosen;
+      const paused = !again && !!listening.paused;
       quietOpen.current = false;
       playedListen.current = chosen;
       // The working cut changed under a listen already begun. A playhead inside that listen follows the footage it was
@@ -332,13 +333,13 @@ export function useCallListen({ current, pass, passThread, revisionInput, listen
         if (Math.abs(at - time) > 1e-6) player.seek(at, true);
       }
       playedOn.current = cut && shownOn ? { timeline: shownOn, listen, cut: cut.start } : undefined;
-      return again ? player.audition(listen, fps, true) : player.audition(listen, fps);
+      return again ? player.audition(listen, fps, true) : paused ? player.audition(listen, fps, false, true) : player.audition(listen, fps);
     });
   }, [audition, playedAudition, fps, listenPending, listenJoined?.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const listenSide = (side: Side) => {
     player.pause();
     if (listening && visit?.side === "before" && side === "after") setCallVisit({ ...visit, take: listening.take + 1, side: "after", at: visit.end });
-    setListening(l => l && { ...l, side, take: l.take + 1, at: undefined });
+    setListening(l => l && { ...l, side, take: l.take + 1, at: undefined, paused: undefined });
   };
   // A click inside a grey gap: the footage another cut took out there plays in Before from that point, through to its end.
   const hearGapInCall = (gap: TimelineGap, time: number) => {
@@ -346,10 +347,10 @@ export function useCallListen({ current, pass, passThread, revisionInput, listen
     player.pause();
     const take = listening.take + 1;
     setCallVisit({ key: listening.key, take, side: "before", at: Math.max(gap.start, Math.min(gap.end, time)), start: gap.start, end: gap.end, label: gap.shortLabel ?? gap.label });
-    setListening(l => l && { ...l, side: "before", take, at: undefined });
+    setListening(l => l && { ...l, side: "before", take, at: undefined, paused: undefined });
   };
   // A click inside the call's cut on the timeline: After steps over that footage, so it plays in Before from there.
-  const listenFrom = (time: number) => { player.pause(); setListening(l => l && { ...l, side: "before", take: l.take + 1, at: time }); };
+  const listenFrom = (time: number) => { player.pause(); setListening(l => l && { ...l, side: "before", take: l.take + 1, at: time, paused: undefined }); };
   return {
     returningCall, review, liveReview, passRemovals, listenRemovals, callSiblings, stagedOn, toWorkingCut, placing, placeCut, placed,
     overrideForCall, cutOverride, rechecking, conflict, answeringCut, versionBefore, callPlaybackKey, beforeVersion, preparedCall, savedBefore,
