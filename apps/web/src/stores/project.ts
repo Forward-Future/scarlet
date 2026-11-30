@@ -142,6 +142,8 @@ interface ProjectState {
   rewordTask(taskId: string, text: string, skillIds?: string[]): Promise<void>;
   /** Start a queued request without waiting for the editor's calls on a dialogue pass. */
   startBeforeCalls(taskId: string): Promise<void>;
+  /** Steer: send a waiting request's words into the request Scarlet is on that it waits behind. */
+  steerTask(taskId: string): Promise<void>;
   loadTaskEvents(taskId: string, scope?: "all" | "conversation"): Promise<void>;
 
   transcribe(mediaId: string): Promise<Task>;
@@ -967,6 +969,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async startBeforeCalls(taskId) {
       return taskAnswered(api.startBeforeCalls(taskId), "started-before-calls", { task: taskId });
+    },
+    async steerTask(taskId) {
+      return taskAnswered(api.steerTask(taskId), "steered", { task: taskId });
     },
     async rewordTask(taskId, text, skillIds) {
       return taskAnswered(api.rewordTask(taskId, text, skillIds), "reworded", { task: taskId, chars: text.length });

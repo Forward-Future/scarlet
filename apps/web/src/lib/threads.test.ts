@@ -108,6 +108,19 @@ describe("buildThreads", () => {
     expect(threadConversation(thread(), []).entries).toMatchObject([{ kind: "request", text: "Keep the sponsor read." }]);
   });
 
+  it("shows what the editor steered into a run as their message under that request, in the order said, and not the queued request it came in", () => {
+    const run = task("whole", "running", { instruction: "Tighten the whole video", startedAt: at(1),
+      steers: [{ taskId: "later", text: "Keep it under two minutes", at: at(3) }] });
+    const steered = task("later", "cancelled", { instruction: "Keep it under two minutes", steeringInto: "whole", createdAt: at(2), finishedAt: at(3) });
+    const events = { whole: [{ id: "e1", taskId: "whole", at: at(2), type: "log" as const, text: "Reading the transcript", data: { kind: "editor_progress" } },
+      { id: "e2", taskId: "whole", at: at(4), type: "log" as const, text: "Cutting the long pauses", data: { kind: "editor_progress" } }] };
+    const threads = buildThreads({ tasks: [run, steered], changes: [], notes: [] });
+    const said = threadConversation(threads.find(th => th.tasks.some(t => t.id === "whole"))!, [], events).entries
+      .map(e => [e.kind, e.taskId, (e as { text: string }).text]);
+    expect(said).toEqual([["request", "whole", "Tighten the whole video"], ["progress", "whole", "Reading the transcript"],
+      ["answer", "whole", "Keep it under two minutes"], ["progress", "whole", "Cutting the long pauses"]]);
+  });
+
   it("keeps the links in Scarlet's reply to a request that changed nothing", () => {
     // Scarlet's answer to "find both of those clips" was two links; the chat left out every sentence holding one (2026-11-23).
     const summary = "Found both clips in your doc. Kontorovich starts at 8:28: https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s Ellenberg: [Watch from 1:26](https://www.youtube.com/watch?v=zqzk43bSdDI&t=86s)";

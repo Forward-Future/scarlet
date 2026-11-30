@@ -57,6 +57,7 @@ export {
   queueWaits,
   requestTargetKey,
   sameRun,
+  steerTargets,
   type QueueChange,
   type QueueTask,
   type QueueWait,

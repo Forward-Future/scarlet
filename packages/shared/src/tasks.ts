@@ -246,6 +246,15 @@ export const Task = z.object({
    * its turn behind what Scarlet is on and what is ahead of it in line.
    */
   startsBeforeCalls: z.boolean().optional(),
+  /**
+   * Steer: the editor sent this queued request's words into the request Scarlet is on (this id) instead of waiting its
+   * turn. While that run is at work no host claims it, and the run hears the words on its next tool call, as the
+   * editor's latest word; then this request leaves the queue (`cancelled`, never started) and the words are one of that
+   * run's `steers`. If the run stops first, the request takes its turn as it would have.
+   */
+  steeringInto: Id.optional(),
+  /** Words the editor steered into this run while it worked, in the order its run heard them. */
+  steers: z.array(z.object({ taskId: Id, text: z.string(), at: z.string().datetime() })).optional(),
   /** The CLI session that asked the pending question; the host resumes it with the answer. */
   session: z.object({ agent: AgentId, id: z.string().min(1) }).optional(),
   /**

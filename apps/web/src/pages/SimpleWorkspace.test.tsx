@@ -6967,9 +6967,10 @@ it("runs one request at a time: what Scarlet is on stays pinned above the messag
   const zoom = later("task_zoom", "Zoom into the browser window during the demo.", 1000);
   const title = later("task_title", "Add a lower third with my name.", 2000);
   const cancelTask = vi.fn().mockResolvedValue(undefined);
+  const steerTask = vi.fn().mockResolvedValue(undefined);
   // Only the pass is running in this project.
   data = { ...data, tasks: [...data.tasks.map(t => ["queued", "claimed", "running", "waiting_for_user"].includes(t.state) ? { ...t, state: "done" as const } : t), pass, title, zoom] };
-  useProjectStore.setState({ current: data, cancelTask });
+  useProjectStore.setState({ current: data, cancelTask, steerTask });
   await show();
   // The request Scarlet is on stays in the chat above the message box: its message joined to its work.
   const active = container.querySelector<HTMLElement>('.simple-chat .unit[data-run="task_pass"]')!;
@@ -6982,15 +6983,18 @@ it("runs one request at a time: what Scarlet is on stays pinned above the messag
   const tray = container.querySelector<HTMLElement>('[aria-label="Queued requests"]')!;
   expect(tray.querySelector(".queue-head")?.textContent).toBe("NextZoom into the browser window during the demo.2 queued");
   expect(tray.getAttribute("title")).toBe("Starts when Scarlet finishes what it’s on");
-  // It opens into every queued request, each with a way to take it out of the queue.
+  // It opens into every queued request, each with a way to take it out of the queue, and, since each waits behind the
+  // run Scarlet is on, Steer, which sends its words into that run now.
   await click(tray.querySelector(".queue-head")!);
-  expect([...tray.querySelectorAll(".queue-row")].map(r => r.textContent)).toEqual(["NextZoom into the browser window during the demo.", "Add a lower third with my name."]);
+  expect([...tray.querySelectorAll(".queue-row")].map(r => r.textContent)).toEqual(["NextZoom into the browser window during the demo.Steer", "Add a lower third with my name.Steer"]);
+  await click(tray.querySelector<HTMLButtonElement>('[aria-label="Steer: Zoom into the browser window during the demo."]')!);
+  expect(steerTask).toHaveBeenCalledWith("task_zoom");
   await click(tray.querySelectorAll<HTMLButtonElement>(".queue-remove")[1]!);
   expect(cancelTask).toHaveBeenCalledWith("task_title", true);
   // The engine cancels it before it ever started. It never ran, so it leaves the tray without joining the chat as a
   // stopped request with a Resume and a run time.
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_title" ? { ...t, state: "cancelled" as const, hostId: null, finishedAt: new Date().toISOString() } : t) }));
-  expect(container.querySelector('[aria-label="Queued requests"] .queue-row')?.textContent).toBe("NextZoom into the browser window during the demo.");
+  expect(container.querySelector('[aria-label="Queued requests"] .queue-row')?.textContent).toBe("NextZoom into the browser window during the demo.Steer");
   expect(container.querySelector(".simple-thread")?.textContent).not.toContain("Add a lower third with my name.");
   expect([...container.querySelectorAll(".simple-thread button")].some(b => b.textContent === "Resume")).toBe(false);
   // A request stopped after Scarlet began it is another matter: it stays, with its Resume.

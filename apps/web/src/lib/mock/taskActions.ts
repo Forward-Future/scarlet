@@ -1,4 +1,4 @@
-import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, sameRun, type PictureMarks, type RunChoice, type CreateTaskRequest, type Task, type TaskAttachment } from "@scarlet/shared";
+import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, sameRun, steerTargets, type PictureMarks, type RunChoice, type CreateTaskRequest, type Task, type TaskAttachment } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { markRenderDone } from "./renders";
 import { runTask, retryAttempt, runRetry, stopTask } from "./runs";
@@ -73,6 +73,27 @@ export function startBeforeCalls(store: MockStore, taskId: string) {
   const task = store.taskById(taskId);
   if (task.state !== "queued") throw new ScarletApiError(409, "already_started", "Scarlet has already started on this request.");
   if (!task.startsBeforeCalls) store.updateTask(task, { startsBeforeCalls: true });
+  return { task };
+}
+
+/**
+ * The engine's Steer: the words wait on the run Scarlet is on, which hears them on its next tool call, a moment later
+ * here. Then the request leaves the queue and the words are one of the run's `steers`. If the run ends first, the
+ * request takes its turn.
+ */
+export function steerTask(store: MockStore, taskId: string) {
+  const task = waitingToReword(store, taskId);
+  const into = steerTargets([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id))(task);
+  if (!into) throw new ScarletApiError(409, "nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
+  store.updateTask(task, { steeringInto: into.id, rewordingUntil: undefined });
+  store.log(task.projectId, "request.steered", `${store.currentUser().name} steered a waiting request into the one Scarlet is on: “${task.context.message ?? task.instruction}”`);
+  void (async () => {
+    await sleep(2500);
+    if (task.state !== "queued" || task.steeringInto !== into.id || (into.state !== "running" && into.state !== "claimed")) return;
+    const at = now();
+    store.updateTask(task, { state: "cancelled", finishedAt: at });
+    store.updateTask(into, { steers: [...into.steers ?? [], { taskId: task.id, text: task.context.message ?? task.instruction, at }] });
+  })();
   return { task };
 }
 

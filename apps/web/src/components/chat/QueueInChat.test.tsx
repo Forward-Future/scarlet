@@ -80,6 +80,27 @@ it("says in amber what the first request waits for, and starts it early with the
   expect(onStart).toHaveBeenCalledWith("q1");
 });
 
+it("steers a request that waits behind the run Scarlet is on, and says Steering… until the run hears it", async () => {
+  const onSteer = vi.fn();
+  const waiting: QueuedRequest[] = [{ id: "q1", text: "Keep it under two minutes", steer: "ready" }, { id: "q2", text: "Add captions" },
+    { id: "q3", text: "Check the levels", fixed: true, steer: "ready" }];
+  await show({ items: waiting, onSteer });
+  const steer = labelled("Steer: Keep it under two minutes")!;
+  expect(steer.textContent).toBe("Steer");
+  expect(steer.title).toBe("Send this to Scarlet now, as your latest word on what it’s doing");
+  // Only a request that waits behind a run, and one the editor asked for, can be steered.
+  expect(labelled("Steer: Add captions")).toBeNull();
+  expect(labelled("Steer: Check the levels")).toBeNull();
+  await act(async () => steer.click());
+  expect(onSteer).toHaveBeenCalledWith("q1");
+  await show({ items: [{ ...waiting[0]!, steer: "steering" }, waiting[1]!], onSteer });
+  expect(labelled("Steer: Keep it under two minutes")).toBeNull();
+  expect(markers()).toEqual(["Steering…", "Queued"]);
+  // Paused, nothing is under way to steer into.
+  await show({ items: waiting, onSteer, paused: true });
+  expect(labelled("Steer: Keep it under two minutes")).toBeNull();
+});
+
 it("hands a request's words to the box from its pencil or its words, but never a request Scarlet made", async () => {
   const onReword = vi.fn();
   const onRemove = vi.fn();

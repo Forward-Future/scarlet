@@ -1534,6 +1534,26 @@ describe("transcript tools", () => {
       expect(first).toContain("“Kept the cube solve animation” (chg_round4, edit 2)");
     } finally { await editor.close(); mock.state.extra = before; }
   });
+  it("tells a request's run, on its next tool call, what the editor steered in while it works, as their latest word", async () => {
+    const task = Task.parse({ id: "tsk_whole", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
+      instruction: "Tighten the whole video", context: {}, createdBy: { type: "human", name: "Editor" } });
+    const before = mock.state.extra;
+    let waiting = [{ text: "Actually, keep it under two minutes and leave the jokes in.", at: "2026-11-29T17:00:00Z" }];
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/tasks/tsk_whole/steers")) return before?.(req, res) ?? false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ steers: waiting }));
+      waiting = [];
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    try {
+      const first = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 0, toWord: 1 } }) as CallToolResult);
+      expect(first).toContain("The editor sent this while you work on their request, as their latest word on it:");
+      expect(first).toContain("- “Actually, keep it under two minutes and leave the jokes in.”");
+      expect(first).toContain("Where this differs from what they asked before, this wins.");
+      expect(mock.requests.filter(r => r.path.endsWith("/steers"))).toHaveLength(1);
+    } finally { await editor.close(); mock.state.extra = before; }
+  });
   it("music_beats returns the engine's reading in source seconds, with the levels only when asked", async () => {
     const before = mock.state.extra;
     const reading = { mediaId: "m2", from: 0, to: 20, tempo: { bpm: 120, confidence: 0.8, alternatives: [60, 240] }, beatSeconds: 0.5, beats: [0.25, 0.75],
