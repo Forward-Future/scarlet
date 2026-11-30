@@ -5,7 +5,7 @@ import { ThreadAction } from "../../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../../components/review/threadEditState";
 import { editTransitionWord } from "../../../lib/editDetail";
 import { editRowWord } from "../../../lib/editKind";
-import { changeForEdit, cutRemovedSeconds, editRowTooltip } from "../../../lib/editRowTooltip";
+import { changeForEdit, editRowTooltip } from "../../../lib/editRowTooltip";
 import { lengthLabel } from "../../../lib/format";
 import { editKey } from "../../../lib/keptEdits";
 import { madeSentence } from "../../../lib/madeSentence";
@@ -219,7 +219,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const { row, members: entryMembers, more, moment: momentKey, unfolded: momentOpen, place } = entry;
     const isCall = row.n > 0;
     const singleEdit = !isCall && !row.rejected && !row.onlyForYou && !momentKey ? editByKey.get(row.key) : undefined;
-    const singleChange = singleEdit ? changeForEdit(thread, singleEdit.changeId) : undefined;
     const momentEdits = momentKey ? moments.find(m => m.key === momentKey)?.edits : undefined;
     const rowEdits = momentEdits ?? (singleEdit ? [singleEdit] : []);
     const railMembers: RailEditMember[] = rowEdits.map(e => ({
@@ -280,12 +279,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       countsAsNeed,
       hasNeedNest,
       isCall,
-      isDialoguePass: true,
-      batchTitle: singleChange?.batchTitle?.trim() || undefined,
-      batchContext: singleChange?.description?.trim() || undefined,
-      requestText: thread.title?.trim() || undefined,
-      reason: singleEdit?.reason?.trim() || undefined,
-      threadWorking: !!working,
       isMarker: !!singleEdit?.marker,
       on: row.on,
       version: row.version,
@@ -294,7 +287,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       tipText,
       tipMeta,
       tipDetail,
-      removedSeconds: row.removedSeconds,
       logControl: "open-pass-item",
       logLabel: momentKey ? "Moment" : "Pass item",
       open: row.open,
@@ -478,7 +470,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         canUnkeep: !e.marker && canUnkeep(e),
       }));
       const shownChange = changeForEdit(thread, shown.changeId);
-      const removed = !!shown.beforeCut || shown.kind === "cut" ? cutRemovedSeconds(shown, shownChange) : undefined;
       const rowTip = editRowTooltip(shown, {
         change: shownChange,
         timeline,
@@ -511,11 +502,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         place: rowTabPlace,
         label,
         rawLabel: shown.label,
-        batchTitle: shownChange?.batchTitle?.trim() || undefined,
-        batchContext: shownChange?.description?.trim() || undefined,
-        requestText: thread.title?.trim() || undefined,
-        reason: shown.reason?.trim() || undefined,
-        threadWorking: !!working,
         editKind: continuousBroll ? "broll" : shown.kind,
         stretch,
         clipIds: allClipIds.size ? [...allClipIds] : undefined,
@@ -545,7 +531,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         tipText: rowTip.tip,
         tipMeta: brollTipMeta ?? rowTip.meta,
         tipDetail: brollTipDetail ?? rowTip.detail ?? checkTitle,
-        removedSeconds: removed,
         logControl: "open-edit",
         logLabel: "Edit",
         open: () => actions.openEdit(thread, shown),

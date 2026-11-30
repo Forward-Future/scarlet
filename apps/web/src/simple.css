@@ -1128,8 +1128,6 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req .simple-pass-label > .simple-pass-more { flex: none; }
 .simple-pass-more { margin-left: 7px; font-size: 11.5px; color: var(--color-dim); cursor: pointer; font-variant-numeric: tabular-nums; }
 .simple-pass-more:hover, .simple-pass-more[aria-expanded="true"] { color: var(--color-muted); text-decoration: underline; text-underline-offset: 3px; }
-/* How many edits a grouped row holds, when its name doesn't say: the same small dim words, with nothing to press. */
-.simple-pass-more.is-count, .simple-pass-more.is-count:hover { color: var(--color-dim); text-decoration: none; cursor: inherit; }
 /* The moment's own edits, under its row: no times, since they all play in its stretch, their words in line with the
    moment's, and a rule at their left as a request under its row has. */
 .simple-pass-list.is-moment, .req .simple-pass-list.is-moment { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: start; max-height: none; overflow: visible; margin: 0 0 2px 46px; padding-left: 4px; border-top: 0; border-left: 1px solid var(--color-line); contain: inline-size; }
