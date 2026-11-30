@@ -10,7 +10,7 @@ vi.mock("@scarlet/render", async actual => {
   const render = await actual<typeof import("@scarlet/render")>();
   return { ...render, hashFile: (...args: Parameters<typeof render.hashFile>) => { hashing.count++; return render.hashFile(...args); } };
 });
-import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpu, bundledWhisperModel, devWhisperCli, renameWithRetry, supportsWhisperAvx2 } from "./localModel.js";
+import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpu, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperAvx2 } from "./localModel.js";
 
 const bytes = Buffer.from("test model");
 const model = { name: "test.bin", url: "https://example.invalid/test.bin", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -317,4 +317,60 @@ it("keeps a shared model download alive when one transcription is cancelled", as
 it("keys bundled Whisper readings on the revision the desktop build compiles", () => {
   const script = readFileSync(fileURLToPath(new URL("../../../desktop/scripts/build-whisper.mjs", import.meta.url)), "utf8");
   expect(/const revision = "([0-9a-f]{40})"/.exec(script)?.[1]).toBe(BUNDLED_WHISPER_CPP);
+});
+
+it("resumes a dropped download using HTTP Range and verifies the full checksum", async () => {
+  const ranges: Array<string | undefined> = [];
+  const fetchModel = vi.fn(async (_url: string, init?: RequestInit) => {
+    const range = (init?.headers as Record<string, string> | undefined)?.Range;
+    ranges.push(range);
+    if (!range) {
+      // First attempt drops after 4 bytes.
+      return new Response(bytes.subarray(0, 4), { status: 200 });
+    }
+    expect(range).toBe("bytes=4-");
+    return new Response(bytes.subarray(4), {
+      status: 206,
+      headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` },
+    });
+  });
+  vi.stubGlobal("fetch", fetchModel);
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 3, retryDelayMs: 0 });
+  expect(await readFile(await cache.get(signal))).toEqual(bytes);
+  expect(ranges).toEqual([undefined, "bytes=4-"]);
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+});
+
+it("keeps partial bytes across failed get() calls and recovers on a later retry or HTTP 416", async () => {
+  const fetchModel = vi.fn()
+    .mockResolvedValueOnce(new Response(bytes.subarray(0, 4), { status: 200 }))
+    .mockResolvedValueOnce(new Response("Range Not Satisfiable", { status: 416 }))
+    .mockResolvedValueOnce(new Response(bytes, { status: 200 }));
+  vi.stubGlobal("fetch", fetchModel);
+  // First get() gives up after 1 attempt, leaving valid partial bytes behind.
+  const first = new LocalWhisperModel(dir, model, log, { maxAttempts: 1, retryDelayMs: 0 });
+  await expect(first.get(signal)).rejects.toThrow("model download ended early");
+  expect(await readdir(dir)).toEqual(["test.bin.part"]);
+  // Second get() resumes with Range, receives 416, clears the partial file and downloads cleanly from byte 0.
+  const second = new LocalWhisperModel(dir, model, log, { maxAttempts: 2, retryDelayMs: 0 });
+  expect(await readFile(await second.get(signal))).toEqual(bytes);
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+});
+
+it("deletes a resumed partial file if the assembled checksum is corrupt and parses Retry-After headers", async () => {
+  const fetchModel = vi.fn()
+    .mockResolvedValueOnce(new Response(bytes.subarray(0, 4), { status: 200 }))
+    .mockResolvedValueOnce(new Response(Buffer.alloc(bytes.length - 4), {
+      status: 206,
+      headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` },
+    }));
+  vi.stubGlobal("fetch", fetchModel);
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 3, retryDelayMs: 0 });
+  await expect(cache.get(signal)).rejects.toThrow("checksum mismatch");
+  expect(await readdir(dir)).toEqual([]);
+
+  expect(parseRetryAfterMs("5")).toBe(5000);
+  expect(parseRetryAfterMs("999")).toBe(30_000);
+  expect(parseRetryAfterMs(null)).toBeUndefined();
+  expect(parseRetryAfterMs("not-a-date")).toBeUndefined();
 });

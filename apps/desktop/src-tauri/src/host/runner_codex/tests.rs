@@ -1,3 +1,4 @@
+use super::command::{app_server_args, build_codex_command_with_fallback};
 use super::*;
 use super::command::toml_string;
 use super::events::is_retry_notice;
@@ -285,7 +286,7 @@ fn parses_live_codex_rate_limits_notification() {
 #[cfg(unix)]
 mod runs {
     use super::super::*;
-    use crate::host::types::RunnerEvent;
+    use crate::host::types::{RunnerEvent, Workspace};
     use crate::host::runner::testing::{fake_cli, options as runner_options};
 
     fn options(agent: &str, cwd: &Path, bin: Option<String>) -> (RunOptions, Arc<Mutex<Vec<RunnerEvent>>>) {
@@ -479,6 +480,52 @@ cat >/dev/null
         let run = run_codex(opts).await;
         assert_eq!((run.ok, run.error.as_deref(), run.aborted), (false, Some("cancelled"), true));
     }
+
+    #[tokio::test]
+    async fn retries_codex_without_mxc_or_shell_when_native_mxc_is_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth_home = tempfile::tempdir().unwrap();
+        std::fs::write(auth_home.path().join("auth.json"), "{}").unwrap();
+        let bin = dir.path().join("fake-mxc-app-server");
+        std::fs::write(&bin, r#"#!/bin/sh
+set -eu
+test "$1" = app-server
+args="$*"
+read -r request
+printf '%s\n' '{"id":1,"result":{}}'
+read -r request
+read -r request
+case "$args" in
+  *'windows.sandbox="unelevated"'*)
+    case "$args" in *'--disable shell_tool'*) ;; *) exit 5 ;; esac
+    case "$args" in *'":root"="deny"'*) exit 6 ;; esac
+    printf '%s\n' '{"id":2,"result":{"thread":{"id":"t_fb","ephemeral":false},"model":"m","approvalPolicy":"never","activePermissionProfile":{"id":"scarlet"}}}'
+    read -r request
+    cat <<'EVENTS'
+{"id":3,"result":{"turn":{"id":"turn1"}}}
+{"method":"item/completed","params":{"threadId":"t_fb","turnId":"turn1","item":{"type":"agentMessage","phase":"final_answer","text":"Recovered without MXC."}}}
+{"method":"turn/completed","params":{"threadId":"t_fb","turn":{"id":"turn1","status":"completed"}}}
+EVENTS
+    cat >/dev/null
+    ;;
+  *)
+    printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"failed to load AGENTS.md instructions for environment '\''local'\'': failed to prepare fs sandbox: failed to prepare MXC sandbox: native MXC is unavailable on this executor"}}'
+    exit 0
+    ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (mut opts, _) = options("codex", dir.path(), Some(bin.to_string_lossy().into_owned()));
+        opts.env.insert("CODEX_HOME".into(), auth_home.path().to_string_lossy().into_owned());
+        opts.workspace = Some(Workspace { bin_dir: None, read_dirs: vec!["/opt/ff/bin".into()] });
+        opts.timeout = Some(std::time::Duration::from_secs(10));
+        let result = run_codex(opts).await;
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.summary, "Recovered without MXC.");
+        std::fs::remove_dir_all(codex_home_dir(dir.path())).unwrap();
+    }
 }
 
 #[test]
@@ -495,6 +542,18 @@ fn gives_a_request_its_shell_a_look_at_pictures_the_live_web_and_reads_of_its_pr
     assert_eq!(disabled(&side.args)[..2], ["shell_tool", "view_image"]);
     assert!(side.args.contains(&r#"web_search="disabled""#.to_string()));
     assert!(side.args.contains(&"permissions.scarlet.network.enabled=false".to_string()));
+
+    // When native MXC is unavailable on Windows, fallback drops MXC and `:root=deny` and disables shell/image tools.
+    let fb = build_codex_command_with_fallback(None, None, None, "SYS", "x", false, Some(&ws), &mcp(), Path::new("/w"), "codex", Path::new("/w/.scarlet"), true).cmd;
+    assert!(fb.args.contains(&r#"windows.sandbox="unelevated""#.to_string()));
+    assert!(!fb.args.contains(&r#"windows.sandbox="mxc""#.to_string()));
+    assert_eq!(disabled(&fb.args)[..2], ["shell_tool", "view_image"]);
+    assert!(fb.args.contains(&r#"permissions.scarlet.filesystem={":workspace_roots"={"."="write"}}"#.to_string()));
+    assert!(fb.args.contains(&"permissions.scarlet.network.enabled=false".to_string()));
+    assert!(fb.args.contains(&r#"web_search="live""#.to_string()));
+    assert!(is_mxc_unavailable("failed to prepare fs sandbox: failed to prepare MXC sandbox: native MXC is unavailable on this executor (code -32603)"));
+    assert!(is_mxc_unavailable("Error loading config.toml: unknown variant `mxc`, expected one of `elevated`, `unelevated`"));
+    assert!(is_terminal_codex_error("failed to prepare MXC sandbox: native MXC is unavailable on this executor"));
 }
 
 #[test]

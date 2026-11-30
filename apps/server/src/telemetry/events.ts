@@ -36,9 +36,15 @@ export function recordTaskFinished(ctx: Recorder, task: Task): void {
   }));
 }
 
-/** Exports only. The other renders are playback and preview work the app starts on its own. */
-export function recordRenderFinished(ctx: Recorder, render: Render): void {
-  if (render.kind !== "export") return;
+/**
+ * Exports only. The other renders are playback and preview work the app starts on its own.
+ * Default video exports use `kind: "full", quality: "delivery"` with an `export` save record,
+ * while custom exports use `kind: "export"`. Pass `exported: true` when a cancelled render just
+ * had its `export` record cleared before reporting.
+ */
+export function recordRenderFinished(ctx: Recorder, render: Render, options: { exported?: boolean } = {}): void {
+  const isExport = render.kind === "export" || Boolean(render.export) || options.exported === true;
+  if (!isExport) return;
   // Asked now, before this export's own entry in the project's log is written.
   const exportedBefore = render.state === "done" && ctx.telemetry.active && libraryHasExported(ctx, render.id);
   ctx.db.afterCommit(() => {
@@ -92,7 +98,7 @@ export function recordYouTubeUploadFinished(ctx: Recorder, upload: {
 function libraryHasExported(ctx: Pick<Ctx, "db">, renderId = ""): boolean {
   try {
     return !!ctx.db.prepare(`SELECT 1 FROM activity WHERE type IN ('export.completed', 'youtube.published')
-      UNION ALL SELECT 1 FROM renders WHERE kind = 'export' AND state = 'done' AND id != ? LIMIT 1`).get(renderId);
+      UNION ALL SELECT 1 FROM renders WHERE (kind = 'export' OR (kind = 'full' AND json_extract(json, '$.quality') = 'delivery')) AND state = 'done' AND id != ? LIMIT 1`).get(renderId);
   } catch {
     return false;
   }

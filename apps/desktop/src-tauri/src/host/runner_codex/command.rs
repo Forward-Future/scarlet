@@ -31,7 +31,7 @@ pub(super) fn codex_executable(bin: &str) -> Option<String> {
 /// Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made.
 const CODEX_OFF: [&str; 5] = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
 
-fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&Workspace>) -> Vec<String> {
+fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&Workspace>, mxc_fallback: bool) -> Vec<String> {
     // Forward slashes keep the TOML readable and work for node on Windows.
     let to_toml = |p: &str| p.replace('\\', "/");
     // The programs the shell's launchers point at: readable, never writable. Everything else outside the task folder stays closed.
@@ -39,13 +39,25 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
         .chain(workspace.iter().flat_map(|w| w.read_dirs.iter().map(|d| d.to_string_lossy().into_owned())))
         .map(|path| format!(",{}=\"read\"", toml_string(&to_toml(&path)))).collect();
     let mut args = Vec::new();
-    // The legacy Windows sandboxes cannot enforce this profile's denied root reads.
-    #[cfg(windows)]
-    args.extend(["-c".into(), r#"windows.sandbox="mxc""#.into()]);
-    let off: Vec<&str> = if workspace.is_some() { CODEX_OFF.to_vec() } else { ["shell_tool", "view_image"].into_iter().chain(CODEX_OFF).collect() };
+    // On Windows 11 24H2+, MXC enforces denied root reads. When native MXC is unavailable (e.g. Windows 10 or
+    // Windows 11 22H2/23H2), retry once with `unelevated` and shell/image tools disabled so Codex can still run
+    // Scarlet's MCP tools without exposing the local filesystem.
+    if mxc_fallback {
+        args.extend(["-c".into(), r#"windows.sandbox="unelevated""#.into()]);
+    } else {
+        #[cfg(windows)]
+        args.extend(["-c".into(), r#"windows.sandbox="mxc""#.into()]);
+    }
+    let allow_shell = workspace.is_some() && !mxc_fallback;
+    let off: Vec<&str> = if allow_shell { CODEX_OFF.to_vec() } else { ["shell_tool", "view_image"].into_iter().chain(CODEX_OFF).collect() };
     for feature in off {
         args.extend(["--disable".into(), feature.into()]);
     }
+    let filesystem = if mxc_fallback {
+        r#"permissions.scarlet.filesystem={":workspace_roots"={"."="write"}}"#.to_string()
+    } else {
+        format!(r#"permissions.scarlet.filesystem={{":root"="deny",":minimal"="read",":workspace_roots"={{"."="write"}}{reads}}}"#)
+    };
     args.extend([
         "-c".into(), r#"approval_policy="never""#.into(),
         // Codex's own usage metrics to OpenAI stay off. Its private home drops the editor's own config.toml, so an
@@ -56,10 +68,10 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
         // Long edit prompts include the timeline, editor's notes and earlier answers.
         "-c".into(), "project_doc_max_bytes=4194304".into(),
         "-c".into(), r#"default_permissions="scarlet""#.into(),
-        "-c".into(), format!(r#"permissions.scarlet.filesystem={{":root"="deny",":minimal"="read",":workspace_roots"={{"."="write"}}{reads}}}"#),
+        "-c".into(), filesystem,
         // A request's shell reaches the web, for the pages and clips it brings in. Scarlet's token stays out of the shell
         // (`shell_environment_policy` below), so the engine is no nearer than before.
-        "-c".into(), format!("permissions.scarlet.network.enabled={}", workspace.is_some()),
+        "-c".into(), format!("permissions.scarlet.network.enabled={allow_shell}"),
         "-c".into(), r#"mcp_servers.scarlet.default_tools_approval_mode="approve""#.into(),
         "-c".into(), "mcp_servers.scarlet.required=true".into(),
         "-c".into(), "mcp_servers.scarlet.startup_timeout_sec=60".into(),
@@ -79,6 +91,11 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_codex_command(model: Option<&str>, effort: Option<&str>, service_tier: Option<&str>, system_prompt: &str, instruction: &str, plan: bool, workspace: Option<&Workspace>, mcp: &McpSpec, cwd: &Path, bin: &str, tmp_dir: &Path) -> CodexCommand {
+    build_codex_command_with_fallback(model, effort, service_tier, system_prompt, instruction, plan, workspace, mcp, cwd, bin, tmp_dir, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_codex_command_with_fallback(model: Option<&str>, effort: Option<&str>, service_tier: Option<&str>, system_prompt: &str, instruction: &str, plan: bool, workspace: Option<&Workspace>, mcp: &McpSpec, cwd: &Path, bin: &str, tmp_dir: &Path, mxc_fallback: bool) -> CodexCommand {
     let last_message_path = tmp_dir.join("last-message.md");
     let mut args: Vec<String> = vec![
         "exec".into(),
@@ -96,7 +113,7 @@ pub(super) fn build_codex_command(model: Option<&str>, effort: Option<&str>, ser
         "project_root_markers=[]".into(),
     ];
     let executable = codex_executable(bin);
-    args.extend(codex_tool_args(mcp, executable.as_deref(), workspace));
+    args.extend(codex_tool_args(mcp, executable.as_deref(), workspace, mxc_fallback));
     args.extend([
         "--output-last-message".into(),
         last_message_path.to_string_lossy().to_string(),
@@ -123,9 +140,14 @@ pub(super) fn build_codex_command(model: Option<&str>, effort: Option<&str>, ser
     CodexCommand { cmd: RunnerCommand { file: executable.unwrap_or_else(|| bin.into()), args, stdin: Some(instruction.to_string()), files }, last_message_path }
 }
 
+#[cfg(test)]
 pub(super) fn app_server_args(opts: &RunOptions, executable: Option<&str>) -> Vec<String> {
+    app_server_args_with_fallback(opts, executable, false)
+}
+
+pub(super) fn app_server_args_with_fallback(opts: &RunOptions, executable: Option<&str>, mxc_fallback: bool) -> Vec<String> {
     let mut args = vec!["app-server".into(), "--strict-config".into()];
-    args.extend(codex_tool_args(&opts.mcp, executable, opts.workspace.as_ref()));
+    args.extend(codex_tool_args(&opts.mcp, executable, opts.workspace.as_ref(), mxc_fallback));
     args.extend([
         "--disable".into(), "goals".into(),
         "-c".into(), "project_root_markers=[]".into(),

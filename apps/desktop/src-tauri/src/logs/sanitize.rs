@@ -121,7 +121,9 @@ fn support_path(value: &str) -> Option<String> {
             "review-cut" | "review-decisions" | "threads" | "disposition" | "edits" | "edit-reviews" | "edit-flags" | "activity" |
             "contact-sheet" | "source-audio" | "sound-picture" | "picture-activity" | "dialogue-scan" | "dialogue-detections" |
             "dialogue-acoustic-words" | "dialogue-cuts" | "dialogue-checkpoints" | "restore" | "trash" | "cleanup" | "under-way" |
-            "attachments" | "graphics" | "templates" | "documents" | "read" | "style-guide" | "speech" |
+            "attachments" | "graphics" | "templates" | "documents" | "read" | "style-guide" | "style-guides" | "sounds" | "builtin" | "assets" | "source" | "active" |
+            "batch-summaries" | "kept-edits" | "rejected-edits" | "adjusted-cut" | "adjusted-edit" | "youtube" | "publish" | "uploads" | "import-file" |
+            "default" | "preview-clip" | "stop-editing" | "resume-editing" | "status" | "channel" | "speech" |
             "decline" | "skills" | "skill" | "skill-edit" | "from-change" | "local-model" | "tool-diagnostic" | "health" | "ws" |
             ":id" | ":projectId" | ":taskId" | ":changeId" | ":mediaId" | ":attachmentId" | ":noteId" | ":version" | ":v" |
             ":renderId" | ":owner" | ":hostId" | ":index" | ":threadId" | ":skillId" | ":templateId" | ":learningId" | ":a" | ":b") {
@@ -150,7 +152,8 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             entity_id(value) || matches!(value, "unknown" | "none"),
         "id" | "el" => entity_id(value) || (value.len() <= 9 && matches!(value.as_bytes().first(), Some(b'v' | b's')) && value[1..].bytes().all(|c| c.is_ascii_digit())),
         "attempt" => numeric(value) || TIME.is_match(value) || value == "unknown",
-        "version" | "revision" => value.len() >= 7 && value.len() <= 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
+        "version" | "revision" | "expected" | "actual" => value == "unknown"
+            || value.len() >= 7 && value.len() <= 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
             || value.len() <= 20 && value.split('.').count() == 3 && value.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())),
         "method" => matches!(value, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"),
         "state" => log_state(value) || matches!(value, "idle" | "loading" | "offline"),
@@ -159,7 +162,8 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "InvalidAccessError" | "InvalidStateError" | "NetworkError" | "NotAllowedError" | "NotFoundError" | "NotReadableError" |
             "NotSupportedError" | "OperationError" | "QuotaExceededError" | "RangeError" | "ReferenceError" | "SecurityError" |
             "SyntaxError" | "TimeoutError" | "TypeError" | "UnknownError" | "ValidationError" | "ScarletApiError" | "unknown" |
-            "InvalidShape" | "InvalidEntry" | "invalid-json" | "invalid-entries" | "invalid-record"),
+            "InvalidShape" | "InvalidEntry" | "invalid-json" | "invalid-entries" | "invalid-record" |
+            "scarlet-engine.exe" | "whisper-cli.exe" | "chrome-headless-shell.exe"),
         "reason" => matches!(value,
             "active_run" | "api_key" | "app_server_unavailable" | "auth_unavailable" | "branch_changed" | "cached_preview" |
             "capability" | "connect" | "cut_changed" | "decode_retry" | "earlier_request" | "editor" | "engine_stopped" |
@@ -169,6 +173,10 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "shutdown" | "stale" | "thread_policy_mismatch" | "thread_start_failed" | "timeout" | "transcripts" | "unsettled" |
             "viewer_gone" | "worker_gone" | "worker_lost" | "write" | "cli_unavailable" | "request_failed" | "invalid_response" |
             "repeated_cursor" | "timed_out" | "process_failed" | "incomplete_response" |
+            // Safe startup crash codes recorded on `[desktop] engine-exit`
+            "ERR_DLOPEN_FAILED" | "SQLITE_CORRUPT" | "SQLITE_CANTOPEN" | "SQLITE_IOERR" | "SQLITE_READONLY" | "SQLITE_BUSY" | "SQLITE_FULL" |
+            "EADDRINUSE" | "EACCES" | "EPERM" | "ENOSPC" | "ENOMEM" | "ENOENT" | "MODULE_NOT_FOUND" | "ERR_MODULE_NOT_FOUND" |
+            "SyntaxError" | "ReferenceError" | "TypeError" |
             // Why a press of send, a recording or an undo did nothing (`[ui] [request]`, `[voice]`, `[action]`).
             "empty" | "slash-only" | "time-only" | "still-sending" | "listening" | "no-model" | "no-question" | "busy" |
             "unsupported" | "send" | "discard" | "cap" | "too-short" | "before-start" | "unmount" | "failed"),
@@ -180,7 +188,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "toggle-transcript" | "toggle-before" | "undo-edit" | "revise-edit" | "keep-edit" | "mark-done" | "apply-edit" |
             "export" | "reveal-export" | "open-pass-item" | "open-edit" | "button" | "a" | "tab" | "option" | "menuitem" |
             "menuitemradio" | "switch" | "checkbox" | "radio" | "summary" | "input" | "select" | "textarea" | "label" | "video"),
-        "cmd" | "operation" | "code" | "stage" | "phase" | "origin" | "event" | "outcome" | "failure" |
+        "cmd" | "operation" | "code" | "stage" | "phase" | "origin" | "event" | "outcome" | "failure" | "fallback" |
         "tool" | "lane" | "work" | "blocker_work" | "kind" | "choice" | "encoder" | "format" | "how" | "dest" | "aim" | "via" | "did" |
         // The computer (`[lifecycle] machine os=win32 arch=x64`), which Whisper build read a dictation (`whisper_build=GPU`) and
         // what background work yielded to (`[media] background_yields why=dictation`).
@@ -218,10 +226,68 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         "gpu" | "busy" | "used_gb" | "total_gb" |
         // A file's rate and bitrate, the library disk's space, render settings, and a slow picture's wait and decode.
         "fps" | "mbps" | "disk_free_gb" | "disk_total_gb" | "preview_height" | "render_concurrency" | "waited_ms" | "ran_ms" |
-        "waiting" | "running" => numeric(value),
+        "waiting" | "running" | "port" | "delayMs" | "failedStarts" => numeric(value),
         _ => false,
     };
     safe.then(|| value.to_owned())
+}
+
+/// Extract a strictly allowlisted error code or failure category from a diagnostic line, never returning
+/// paths, filenames, project names, or free-form user text.
+fn safe_error_code(detail: &str) -> Option<String> {
+    static OS_ERROR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(os error (\d{1,6})\)").unwrap());
+    static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"exited with code (-?\d{1,10})\b").unwrap());
+    const CODES: &[(&str, &str)] = &[
+        ("ERR_DLOPEN_FAILED", "ERR_DLOPEN_FAILED"),
+        ("SQLITE_CORRUPT", "SQLITE_CORRUPT"),
+        ("SQLITE_CANTOPEN", "SQLITE_CANTOPEN"),
+        ("SQLITE_IOERR", "SQLITE_IOERR"),
+        ("SQLITE_READONLY", "SQLITE_READONLY"),
+        ("SQLITE_BUSY", "SQLITE_BUSY"),
+        ("SQLITE_FULL", "SQLITE_FULL"),
+        ("EADDRINUSE", "EADDRINUSE"),
+        ("ENOSPC", "ENOSPC"),
+        ("NO SPACE LEFT", "out-of-disk"),
+        ("DISK FULL", "out-of-disk"),
+        ("ENOENT", "ENOENT"),
+        ("NO SUCH FILE", "ENOENT"),
+        ("EACCES", "EACCES"),
+        ("EPERM", "EPERM"),
+        ("EBUSY", "EBUSY"),
+        ("ENOMEM", "ENOMEM"),
+        ("OUT OF MEMORY", "ENOMEM"),
+        ("ECONNREFUSED", "ECONNREFUSED"),
+        ("ECONNRESET", "ECONNRESET"),
+        ("ETIMEDOUT", "ETIMEDOUT"),
+        ("ENOTFOUND", "ENOTFOUND"),
+        ("MODULE_NOT_FOUND", "MODULE_NOT_FOUND"),
+        ("ERR_MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"),
+        ("NATIVE MXC IS UNAVAILABLE", "mxc-unavailable"),
+        ("FAILED TO PREPARE MXC SANDBOX", "mxc-unavailable"),
+        ("MOOV ATOM NOT FOUND", "media-unreadable"),
+        ("INVALID DATA FOUND", "media-unreadable"),
+        ("ERROR OPENING INPUT", "media-unreadable"),
+        ("NO SUCH FILTER", "missing-filter"),
+        ("DEVICE LOST", "device-lost"),
+        ("ERROR REINITIALIZING FILTERS", "filter-failed"),
+        ("SYNTAXERROR", "SyntaxError"),
+        ("REFERENCEERROR", "ReferenceError"),
+        ("TYPEERROR", "TypeError"),
+        ("RANGEERROR", "RangeError"),
+    ];
+    let upper = detail.to_ascii_uppercase();
+    for (needle, code) in CODES {
+        if upper.contains(needle) {
+            return Some((*code).to_string());
+        }
+    }
+    if let Some(cap) = OS_ERROR.captures(detail) {
+        return Some(format!("os_error_{}", &cap[1]));
+    }
+    if let Some(cap) = EXIT_CODE.captures(detail) {
+        return Some(format!("exit_{}", &cap[1]));
+    }
+    None
 }
 
 /// A sentence the engine writes in one fixed shape, as the fields a report can carry. Each rule keeps only what its
@@ -355,6 +421,11 @@ pub(super) fn support_log(text: &str) -> String {
                 out.push_str(&known);
             } else if let Some(entity) = entity_pattern.find(detail) {
                 let _ = write!(out, " {}", entity.as_str());
+                if component == "render" && entity.as_str().contains(" failed") {
+                    if let Some(code) = safe_error_code(detail) {
+                        let _ = write!(out, " code={code}");
+                    }
+                }
             } else if let Some(event) = event_pattern.captures(detail).filter(|e| e[2].split_whitespace().next().is_some_and(|f| f.contains('='))) {
                 let _ = write!(out, " {}", &event[1]);
                 write_fields(&mut out, &event[2]);
@@ -370,8 +441,24 @@ pub(super) fn support_log(text: &str) -> String {
                 if detail.starts_with("A run failed on the GPU build") { out.push_str(" cpu-fallback"); }
                 else if detail.starts_with("That run finished on the CPU build") { out.push_str(" cpu-fallback-finished"); }
             } else if component == "error" {
-                if detail.starts_with("engine stopped on an uncaught error:") { out.push_str(" uncaught"); }
-                else if detail.starts_with("engine stopped on an unhandled rejection:") { out.push_str(" unhandled-rejection"); }
+                if detail.starts_with("engine stopped on an uncaught error:") {
+                    out.push_str(" uncaught");
+                    if let Some(code) = safe_error_code(detail) { let _ = write!(out, " code={code}"); }
+                } else if detail.starts_with("engine stopped on an unhandled rejection:") {
+                    out.push_str(" unhandled-rejection");
+                    if let Some(code) = safe_error_code(detail) { let _ = write!(out, " code={code}"); }
+                } else {
+                    let mut parts = detail.split_whitespace();
+                    if let (Some(method @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")), Some(raw_path)) = (parts.next(), parts.next()) {
+                        let _ = write!(out, " {method}");
+                        if let Some(path) = support_path(raw_path.trim_end_matches(':')) {
+                            let _ = write!(out, " path={path}");
+                        }
+                    }
+                    if let Some(code) = safe_error_code(detail) {
+                        let _ = write!(out, " code={code}");
+                    }
+                }
             }
         } else if let Some(native) = native_pattern.captures(message) {
             let _ = write!(out, "[{}]", &native[1]);
@@ -383,14 +470,32 @@ pub(super) fn support_log(text: &str) -> String {
             out.push_str("[host]");
             if let Some(entity) = entity_pattern.find(task) { let _ = write!(out, " {}", entity.as_str()); }
         } else {
-            out.push_str(match message {
-                m if m.starts_with("panic:") => "[desktop] panic",
-                m if m.starts_with("[ui] startup failed:") => "[ui] [app] startup-failed",
-                m if m.starts_with("[ui] uncaught error:") => "[ui] [error] uncaught",
-                m if m.starts_with("[ui] unhandled rejection:") => "[ui] [error] unhandled-rejection",
-                m if m.starts_with("[engine]") => "[engine]",
-                _ => "[desktop]",
-            });
+            if let Some(rest) = message.strip_prefix("[engine]") {
+                out.push_str("[engine]");
+                if let Some(code) = safe_error_code(rest) {
+                    let _ = write!(out, " code={code}");
+                }
+            } else if message.starts_with("panic:") {
+                out.push_str("[desktop] panic");
+            } else if message.starts_with("[ui] startup failed:") {
+                out.push_str("[ui] [app] startup-failed");
+            } else if message.starts_with("[ui] uncaught error:") {
+                out.push_str("[ui] [error] uncaught");
+            } else if message.starts_with("[ui] unhandled rejection:") {
+                out.push_str("[ui] [error] unhandled-rejection");
+            } else if message.starts_with("preparing the Scarlet workspace:") {
+                out.push_str("[desktop] workspace-prepare-failed");
+                if let Some(code) = safe_error_code(message) { let _ = write!(out, " code={code}"); }
+            } else if message.starts_with("engine exited; restarting") {
+                out.push_str("[desktop] engine-restart");
+            } else if message.starts_with("release update: installing ") && message.contains(" failed:") {
+                out.push_str("[desktop] release-update-install-failed");
+                if let Some(code) = safe_error_code(message) { let _ = write!(out, " code={code}"); }
+            } else if message.starts_with("release update: installed ") {
+                out.push_str("[desktop] release-update-installed");
+            } else {
+                out.push_str("[desktop]");
+            }
         }
         out.push('\n');
     }
@@ -661,5 +766,41 @@ mod tests {
         let settings = support_settings(old).unwrap();
         assert_eq!(settings, serde_json::json!({"timeoutMinutes": null, "stallMinutes": 10, "maxParallel": 3}));
         assert!(support_settings("invalid configuration").is_none());
+    }
+
+    #[test]
+    fn preserves_diagnostic_codes_and_newer_routes_without_leaking_user_paths() {
+        let raw = [
+            "[engine] [http] GET /api/style-guides → 404 in 2ms route=unmatched",
+            "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 1: No space left on device at C:\\Users\\ana\\export.mp4",
+            "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 234: C:\\Users\\ana\\clip.mp4: Invalid data found when processing input",
+            "[engine] [error] POST /api/projects/prj_123456789abc/rejected-edits: SqliteError: SQLITE_BUSY: database is locked",
+            "[engine] Error: ERR_DLOPEN_FAILED C:\\Users\\ana\\better_sqlite3.node",
+            "[engine]     at Object.<anonymous> (C:\\Users\\ana\\secret\\cli.js:12:3)",
+            "preparing the Scarlet workspace: could not restrict workspace permissions: 拒绝访问。 (os error 5)",
+            "[desktop] engine-version-mismatch pid=42 expected=0.1.700 actual=0.1.576",
+            "[desktop] workspace-owner-denied code=5 fallback=dacl_only",
+            "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
+            "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
+        ].map(|line| format!("{RECORD} {line}\n")).concat();
+        let safe = support_log(&raw);
+        for expected in [
+            "[http] GET 404 in 2ms route=unmatched path=/api/style-guides",
+            "[render] rnd_123456789abc failed code=out-of-disk",
+            "[render] rnd_123456789abc failed code=media-unreadable",
+            "[error] POST path=/api/projects/prj_123456789abc/rejected-edits code=SQLITE_BUSY",
+            "[engine] code=ERR_DLOPEN_FAILED",
+            "[INFO] [engine]\n",
+            "[desktop] workspace-prepare-failed code=os_error_5",
+            "[desktop] engine-version-mismatch pid=42 expected=0.1.700 actual=0.1.576",
+            "[desktop] workspace-owner-denied code=5 fallback=dacl_only",
+            "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
+            "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
+        ] {
+            assert!(safe.contains(expected), "missing {expected:?} in:\n{safe}");
+        }
+        for private in ["ana", "export.mp4", "clip.mp4", "secret", "拒绝访问", "better_sqlite3"] {
+            assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
+        }
     }
 }

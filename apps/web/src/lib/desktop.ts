@@ -23,6 +23,7 @@ export interface EngineStatus {
   logDir: string;
   engine: string | null;
   engineKind: string | null;
+  engineVersion?: string | null;
   pid: number | null;
   restarts: number;
   version: string;

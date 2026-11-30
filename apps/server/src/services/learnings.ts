@@ -1,4 +1,4 @@
-import { isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
+import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
@@ -87,11 +87,13 @@ export function startLearningCheck(ctx: Ctx, task: Task): Task | undefined {
   if (!editsDialogue(task.kind) || task.createdBy.type !== "human" || task.resumeRootId || task.agent === "api") return;
   // The check is Scarlet's own. Whatever goes wrong starting it, the request it reads is already saved and runs.
   try {
-    if (ONLY_A_SKILL.test(wordsOf(task)) || !enabledSkills(ctx).length) return;
+    const words = wordsOf(task);
+    // Built-in action labels ("Reject edit", "Add it") carry no words of the editor's; decision patterns are read separately.
+    if (!words || words === REJECT_MESSAGE || words === ADD_MESSAGE || ONLY_A_SKILL.test(words) || !enabledSkills(ctx).length) return;
     if (assistantUnavailableForLearning(ctx, task.agent, task.model)) return;
     return createTask(ctx, {
       projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, fast: task.fast,
-      instruction: wordsOf(task), context: { checksTaskId: task.id }, createdBy: task.createdBy,
+      instruction: words, context: { checksTaskId: task.id }, createdBy: task.createdBy,
     });
   } catch (err) {
     ctx.log(`[learning] ${task.id} wasn’t read for a rule: ${err instanceof Error ? err.message : String(err)}`);

@@ -3,11 +3,11 @@ import { clock } from "../../lib/format";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildThreads, REVISED_CHECK, threadEditList, type VersionSummary } from "@scarlet/shared";
+import { buildThreads, REVISED_CHECK, ScarletApiError, threadEditList, type VersionSummary } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
-import { addInstruction, rejectInstruction, ThreadAction, ThreadEdits } from "./ThreadEdits";
+import { addInstruction, RejectEdit, rejectInstruction, ThreadAction, ThreadEdits } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
 
@@ -320,4 +320,35 @@ it("keeps a consistent type tag on every row, including cuts and v2 revisions", 
     ["v2", "Edit", null, false],
     [null, "Audio", null, false],
   ]);
+});
+
+it("refreshes edit positions and retries engine rejection on 409 cut_changed instead of spawning an AI task", async () => {
+  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
+  const head = data.project.head!;
+  const stale = [{ changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2,
+    before: { version: "ver_1", removed: { start: 2, end: 3 } } }];
+  const freshEdit: ThreadEdit = { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 4,
+    beforeCut: { version: "ver_1", removed: { start: 2, end: 3 } }, previous: [] };
+  const rejectEdits = vi.fn()
+    .mockRejectedValueOnce(new ScarletApiError(409, "cut_changed", "The video changed. Try again."))
+    .mockResolvedValueOnce("ver_after_2");
+  const createTask = vi.fn();
+  const threadEditsSpy = vi.spyOn(api, "threadEdits").mockResolvedValue({ version: "ver_after_1", edits: [freshEdit] });
+  vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+  useProjectStore.setState({ current: data, status: "ready", rejectEdits: rejectEdits as never, createTask: createTask as never });
+  const sent: { task?: unknown; version?: string }[] = [];
+  await act(async () => root.render(
+    <RejectEdit projectId={PRJ} thread={thread} target={{ clipIds: [], changeId: "chg_approved_2", editIndex: 1, label: "captions", time: 2 }}
+      edits={stale} editsOn={head} onSent={s => sent.push(s)} />,
+  ));
+  await click(container.querySelector(".edit-card-reject")!);
+  await act(async () => {});
+  expect(threadEditsSpy).toHaveBeenCalledWith(PRJ, thread.id);
+  expect(rejectEdits).toHaveBeenCalledTimes(2);
+  expect(rejectEdits.mock.calls[1]).toEqual([thread.id, "ver_after_1", [{
+    changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 4,
+    before: { version: "ver_1", removed: { start: 2, end: 3 } },
+  }]]);
+  expect(createTask).not.toHaveBeenCalled();
+  expect(sent).toEqual([{ version: "ver_after_2" }]);
 });

@@ -23,6 +23,29 @@ pub fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Apply a Windows security descriptor: try setting owner + protected DACL first, and fall back to
+/// setting the protected DACL alone when `ERROR_ACCESS_DENIED` (5) blocks changing the directory owner
+/// (for example on folders created under an administrator or redirected profile where the current user
+/// has `WRITE_DAC` but not `WRITE_OWNER`). Returns `Ok(true)` if owner+DACL succeeded, `Ok(false)` if
+/// DACL-only fallback succeeded, or `Err(code)` on failure.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn apply_owner_then_dacl_only<F>(mut set_acl: F) -> std::result::Result<bool, u32>
+where
+    F: FnMut(bool) -> u32,
+{
+    const SUCCESS: u32 = 0;
+    const ACCESS_DENIED: u32 = 5;
+    let first = set_acl(true);
+    if first == SUCCESS {
+        return Ok(true);
+    }
+    if first == ACCESS_DENIED {
+        let fallback = set_acl(false);
+        return if fallback == SUCCESS { Ok(false) } else { Err(fallback) };
+    }
+    Err(first)
+}
+
 /// Give the folder to the current user alone: they own it, and its access list holds only them, with full control
 /// that its files and folders inherit. Nothing is inherited from the folder above.
 #[cfg(windows)]
@@ -75,15 +98,26 @@ fn owner_only(path: &Path) -> Result<()> {
     let made = unsafe { SetEntriesInAclW(1, &access, std::ptr::null(), &mut acl) };
     anyhow::ensure!(made == ERROR_SUCCESS, "could not restrict workspace permissions: {}", std::io::Error::from_raw_os_error(made as i32));
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    // SAFETY: the path is NUL-terminated, and the SID and list live until after the call.
-    let set = unsafe {
-        let set = SetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, info, sid, std::ptr::null_mut(), acl, std::ptr::null());
-        LocalFree(acl.cast());
-        set
-    };
-    anyhow::ensure!(set == ERROR_SUCCESS, "could not restrict workspace permissions: {}", std::io::Error::from_raw_os_error(set as i32));
-    Ok(())
+    // SAFETY: the path is NUL-terminated, and the SID and list live until LocalFree after both attempts.
+    let result = apply_owner_then_dacl_only(|with_owner| unsafe {
+        let info = if with_owner {
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+        };
+        let owner = if with_owner { sid } else { std::ptr::null_mut() };
+        SetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, info, owner, std::ptr::null_mut(), acl, std::ptr::null())
+    });
+    // SAFETY: `acl` was allocated by `SetEntriesInAclW` above and is no longer referenced.
+    unsafe { LocalFree(acl.cast()); }
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            log::warn!("[desktop] workspace-owner-denied code=5 fallback=dacl_only");
+            Ok(())
+        }
+        Err(set) => Err(anyhow::anyhow!("could not restrict workspace permissions: {}", std::io::Error::from_raw_os_error(set as i32))),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -518,5 +552,27 @@ mod tests {
         assert!(private_directory(&file).is_err());
         assert!(private_directory(&file.join("under-a-file")).is_err());
         assert!(Paths { work_dir: file, ..paths }.ensure().is_err());
+    }
+
+    #[test]
+    fn falls_back_to_dacl_only_when_owner_change_is_denied() {
+        let mut calls = Vec::new();
+        assert_eq!(apply_owner_then_dacl_only(|with_owner| { calls.push(with_owner); 0 }), Ok(true));
+        assert_eq!(calls, [true]);
+
+        // Access denied (5) on owner change retries with the protected DACL alone.
+        calls.clear();
+        assert_eq!(apply_owner_then_dacl_only(|with_owner| { calls.push(with_owner); if with_owner { 5 } else { 0 } }), Ok(false));
+        assert_eq!(calls, [true, false]);
+
+        // When setting the DACL itself is also denied, the error is still surfaced.
+        calls.clear();
+        assert_eq!(apply_owner_then_dacl_only(|with_owner| { calls.push(with_owner); 5 }), Err(5));
+        assert_eq!(calls, [true, false]);
+
+        // Non-permission errors stop without retrying.
+        calls.clear();
+        assert_eq!(apply_owner_then_dacl_only(|with_owner| { calls.push(with_owner); 32 }), Err(32));
+        assert_eq!(calls, [true]);
     }
 }

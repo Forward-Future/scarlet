@@ -136,7 +136,7 @@ async function runServe(argv: string[]) {
     const token = accessToken(ctx);
     if (solo) {
       publishDesktopSession(ctx, info.port);
-      const ready = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, userId: user.id, dataDir };
+      const ready = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, userId: user.id, dataDir, version: SCARLET_VERSION };
       console.log(`SCARLET_READY ${JSON.stringify(ready)}`);
       logReady(info.port);
       return;

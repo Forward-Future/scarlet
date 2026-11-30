@@ -296,28 +296,36 @@ export class RenderQueue {
     );
     if (found) {
       // The export follows whichever render supplies its file, including one already finished.
+      const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
       const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
       // A finished local export can acquire a verified hash after the import completes.
-      if (same.previewContentKey !== previewContentKey) return this.ctx.repos.renders.put({ ...same, previewContentKey });
-      if (same.state !== "done" && !workerAlive(this.ctx, workerPid(same))) this.ctx.db.afterCommit(() => this.recover());
-      const owners = this.owners.get(same.id);
+      const updated = same.previewContentKey !== previewContentKey
+        ? this.ctx.repos.renders.put({ ...same, previewContentKey })
+        : same;
+      if (newExport && updated.state === "done") {
+        recordRenderFinished(this.ctx, updated);
+        this.recordExportActivity(updated);
+      }
+      if (same.previewContentKey !== previewContentKey) return updated;
+      if (updated.state !== "done" && !workerAlive(this.ctx, workerPid(updated))) this.ctx.db.afterCommit(() => this.recover());
+      const owners = this.owners.get(updated.id);
       if (owners && owner) this.ctx.db.afterCommit(() => owners.set(owner, input.speculative ? "preparation" : "viewer"));
       else if (owners) {
         // An explicit long-lived request now needs the same bytes, even if every viewer leaves.
         this.ctx.db.afterCommit(() => {
-          this.owners.delete(same.id);
-          this.backgroundCaches.delete(same.id);
+          this.owners.delete(updated.id);
+          this.backgroundCaches.delete(updated.id);
         });
-        return this.ctx.repos.renders.put({ ...same, demandPid: undefined });
+        return this.ctx.repos.renders.put({ ...updated, demandPid: undefined });
       }
-      if (owner && !input.speculative && input.kind === "playback" && same.state !== "done") {
+      if (owner && !input.speculative && input.kind === "playback" && updated.state !== "done") {
         this.ctx.db.afterCommit(() => {
-          const queued = this.queue.find(job => job.id === same.id);
+          const queued = this.queue.find(job => job.id === updated.id);
           if (queued) queued.playback = true;
           this.pump();
         });
       }
-      return same;
+      return updated;
     }
     let cached = previewContentKey ? this.cachedPreview(previewContentKey) : undefined;
     if (!cached && format.hwaccel === "auto" && isVideoExport(input)) {
@@ -356,7 +364,10 @@ export class RenderQueue {
     });
     this.ctx.bus.publish({ type: "render.updated", projectId: render.projectId, render });
     if (cached) {
-      if (kept) this.recordExportActivity(render);
+      if (kept) {
+        recordRenderFinished(this.ctx, render);
+        this.recordExportActivity(render);
+      }
       return render;
     }
     this.ctx.db.afterCommit(() => {
@@ -372,14 +383,23 @@ export class RenderQueue {
 
   /** The owner no longer needs this render: it saved the file, gave up, or the editor cancelled. */
   release(id: string, owner: string) {
-    // Releasing an ordinary playback reader only touches the in-memory owners.
-    if (this.ctx.repos.renders.get(id)?.export?.owner === owner) {
+    const owners = this.owners.get(id);
+    const hadExportOwner = this.ctx.repos.renders.get(id)?.export?.owner === owner;
+    // Cancel before clearing `export` when the last owner leaves so cancellation telemetry knows this was an export.
+    if (owners?.delete(owner)) {
+      if (!owners.size) {
+        this.cancel(id);
+        return;
+      }
+      if (hadExportOwner) {
+        this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+      }
+      if (this.preparingOnly(id)) this.pump();
+      return;
+    }
+    if (hadExportOwner) {
       this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
     }
-    const owners = this.owners.get(id);
-    if (!owners?.delete(owner)) return;
-    if (!owners.size) this.cancel(id);
-    else if (this.preparingOnly(id)) this.pump();
   }
 
   /** Exports the desktop app still has to save, or to report as failed. */
@@ -409,6 +429,7 @@ export class RenderQueue {
   }
 
   private finish(id: string, outcome: Partial<Render> & { state: "done" | "failed" | "cancelled" }): Render | null {
+    const hadExport = Boolean(this.ctx.repos.renders.get(id)?.export);
     const saved = this.update(id, () => ({ ...outcome, queuePid: undefined, demandPid: undefined,
       ...(outcome.state === "cancelled" && { export: undefined }) }));
     this.owners.delete(id);
@@ -416,7 +437,7 @@ export class RenderQueue {
     if (!saved) return null;
     this.ctx.bus.publish({ type: "render.updated", projectId: saved.projectId, render: saved });
     this.ctx.bus.renderFinished({ renderId: saved.id, projectId: saved.projectId, state: outcome.state });
-    recordRenderFinished(this.ctx, saved);
+    recordRenderFinished(this.ctx, saved, { exported: hadExport });
     if (outcome.state === "done" && saved.export) this.recordExportActivity(saved);
     return saved;
   }
