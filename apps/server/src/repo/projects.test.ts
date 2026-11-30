@@ -154,3 +154,53 @@ it("keeps a project's threads until one of its edits, requests or notes changes,
   task("words", { kind: "transcribe", agent: "api", createdAt: new Date(2000).toISOString() });
   expect(repos.projects.threads(project.id)).toBe(kept);
 });
+
+it("counts unkept flagged edits and to-do markers on approved changes, updates when kept/unkept, and scopes by active branch", () => {
+  const project = repos.projects.insert(createProject("Video"));
+  const count = () => repos.projects.summaries(project.id)[0]!.pendingChanges;
+  const v0 = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 100 }]), version: "ver_0" };
+  const v1 = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 100 }]), version: "ver_1" };
+  const vShort = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), version: "ver_short" };
+  repos.versions.insert({ version: "ver_0", projectId: project.id, parent: null, timeline: v0, changeId: null, createdAt: new Date(0).toISOString() });
+  repos.versions.insert({ version: "ver_1", projectId: project.id, parent: "ver_0", timeline: v1, changeId: "chg_flagged", createdAt: new Date(1000).toISOString() });
+  repos.versions.insert({ version: "ver_short", projectId: project.id, parent: "ver_1", timeline: vShort, changeId: null, createdAt: new Date(2000).toISOString() });
+  repos.projects.update(project.id, { head: "ver_1" });
+
+  repos.tasks.put(Task.parse({
+    id: "tsk_main", projectId: project.id, kind: "edit", agent: "codex", instruction: "First cut", state: "done",
+    context: { threadId: "tsk_main", branch: "main" },
+    createdBy: { type: "human", name: "Editor" }, createdAt: new Date(500).toISOString(),
+  }));
+  const flagged = repos.changes.put(Change.parse({
+    id: "chg_flagged", projectId: project.id, threadId: "tsk_main", taskId: "tsk_main",
+    description: "Applied edits", fromVersion: "ver_0", toVersion: "ver_1",
+    author: { type: "agent", name: "Scarlet" }, state: "approved", createdAt: new Date(1000).toISOString(),
+    timelineEdits: [
+      { label: "Opening take", range: { start: 0, end: 5 }, check: "Check the opening take." },
+      { label: "Sponsor segment", range: { start: 50, end: 50 } },
+    ],
+    ops: [{ op: "addMarker", marker: { id: "todo_sponsor", time: 50, kind: "todo", text: "Insert sponsor.", resolved: false } }],
+  }));
+
+  // No ready changes and no pending tasks, yet both the flagged edit and to-do marker wait on the editor.
+  expect(count()).toBe(2);
+
+  // Keeping one drops the count to 1; keeping both drops it to 0; unkeeping restores it.
+  repos.changes.put({ ...flagged, kept: [{ spot: 0, threadId: "tsk_main", at: new Date(1500).toISOString() }] });
+  expect(count()).toBe(1);
+  repos.changes.put({ ...flagged, kept: [
+    { spot: 0, threadId: "tsk_main", at: new Date(1500).toISOString() },
+    { spot: 1, threadId: "tsk_main", at: new Date(1600).toISOString() },
+  ] });
+  expect(count()).toBe(0);
+  repos.changes.put({ ...flagged, kept: [] });
+  expect(count()).toBe(2);
+
+  // Switching to a clean branch ("short 1") invalidates the cached count and reports 0 for that branch.
+  db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?)")
+    .run(project.id, "short 1", "ver_short", JSON.stringify(project.settings));
+  db.prepare("UPDATE projects SET branch = 'short 1', head = 'ver_short' WHERE id = ?").run(project.id);
+  expect(count()).toBe(0);
+  db.prepare("UPDATE projects SET branch = 'main', head = 'ver_1' WHERE id = ?").run(project.id);
+  expect(count()).toBe(2);
+});

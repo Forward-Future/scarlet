@@ -12,7 +12,7 @@ function mapRange(map: ReturnType<typeof makeTimeMap>, range: TimeRange): { star
   return { start, end };
 }
 
-type ReviewVersionLink = Parameters<typeof historyLineage>[0][number] & { createdAt?: string };
+export type ReviewVersionLink = Parameters<typeof historyLineage>[0][number] & { createdAt?: string };
 
 const CLOCK = /\b(?:\d+:)?\d+:[0-5]\d(?:\.\d+)?(?![\d:]|\.\d)/g;
 const seconds = (clock: string) => clock.split(":").reduce((total, part) => total * 60 + Number(part), 0);

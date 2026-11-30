@@ -150,6 +150,10 @@ function toEngine(send: () => Promise<unknown>, failed: (error: unknown) => void
   onTheWay++;
   outbox = sending.finally(() => { onTheWay--; });
 }
+/** Whether a Keep or Unkeep write to the engine is still in flight. */
+export const hasPendingKeptEdits = () => onTheWay > 0;
+/** Resolves once in-flight Keep/Unkeep writes have reached the engine. */
+export const whenKeptEditsSent = () => outbox;
 /** Keeps taken back on this session, which the engine's record may still hold until it hears of it. */
 const unkept = new Set<string>();
 

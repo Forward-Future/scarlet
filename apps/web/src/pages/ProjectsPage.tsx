@@ -8,6 +8,7 @@ import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths"
 import { plural } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
 import { useProjectStore } from "../stores/project";
+import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
 import { rememberProject } from "../lib/updatePlace";
 import { Dropzone, type ImportSource } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
@@ -153,13 +154,17 @@ export function ProjectsPage() {
   const error = useProjectStore((s) => s.listError);
   const loadList = useProjectStore((s) => s.loadList);
   useEffect(() => {
+    let live = true;
     const refresh = () => { if (!document.hidden) void loadList(); };
     // The first load doesn't wait for the window to show: a library opened behind another window is there when looked at.
     void loadList();
+    // If the editor just clicked Keep/Unkeep before returning here, refresh once that write lands on the engine.
+    if (hasPendingKeptEdits()) void whenKeptEditsSent().then(() => { if (live) void loadList(); });
     // The library can stay open while a background edit finishes.
     const timer = window.setInterval(refresh, 10_000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
+      live = false;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };

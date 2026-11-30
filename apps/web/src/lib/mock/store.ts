@@ -45,15 +45,24 @@ export class MockStore {
     if (!s) throw notFound("Project");
     const project = this.projectById(projectId);
     const tasks = this.db.tasks.filter(t => t.projectId === projectId);
+    const head = this.db.timelines[project.head ?? ""];
     s.pendingChanges = countReviewDecisions({
       changes: this.db.changes.filter(c => c.projectId === projectId),
       tasks,
       notes: this.db.notes.filter(n => n.projectId === projectId),
-    }, project.completedThreads);
+    }, project.completedThreads, {
+      branch: project.branch ?? "main",
+      ...(head && {
+        head,
+        links: this.db.versions[projectId] ?? [],
+        readVersion: v => this.db.timelines[v],
+        fps: project.settings.fps,
+        media: this.db.media[projectId] ?? [],
+      }),
+    });
     s.mediaPaused = project.mediaPaused;
     const editing = tasks.filter(task => isProjectEditTask(task) && (task.state === "claimed" || task.state === "running")).length;
     s.activity = editing ? [{ kind: "editing", count: editing }] : undefined;
-    const head = this.db.timelines[project.head ?? ""];
     s.duration = head && timelineDuration(head);
     return s;
   }
