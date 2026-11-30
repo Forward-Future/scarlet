@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { makeProxy, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { extractFrame, makeProxy, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewIdentity, previewPictures, sourceCheckpointDir } from "./previewPictures.js";
 
 it("uses complete, frame-aligned source checkpoints before the full proxy is available", async () => {
@@ -37,5 +37,55 @@ it("uses complete, frame-aligned source checkpoints before the full proxy is ava
     expect(await resolve(asset, 61, 62, 54)).toBeUndefined();
     await utimes(file, new Date(), new Date(Date.now() + 1000));
     expect(await resolve(asset, at, at + 1, 54)).toBeUndefined();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("uses a complete passthrough preview copy for recordings whose frame rate drifts slightly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-vfr-proxy-"));
+  try {
+    const media = join(root, "media"), proxies = join(root, "proxies");
+    await mkdir(media);
+    await mkdir(proxies);
+    const file = join(media, "drifting.mp4");
+    // Drop two frames so avg_frame_rate differs from r_frame_rate (no steady previewClock), as OBS and phone captures do.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
+      "nullsrc=s=96x54:r=30000/1001:d=6,geq=lum='16+mod(N*37,210)':cb=128:cr=128",
+      "-f", "lavfi", "-i", "sine=duration=6:sample_rate=48000",
+      "-vf", "select='not(between(n\\,40\\,41))'", "-fps_mode", "passthrough",
+      "-c:v", "libx264", "-threads", "1", "-crf", "0", "-c:a", "aac", file]);
+    const m = await probeMedia(file);
+    expect(m.previewClock).toBeUndefined();
+    const asset = { id: "camera", path: "drifting.mp4", name: "Drifting", kind: "video" as const, ...probeToAssetFields(m), previewClock: m.previewClock };
+    const { local } = await previewIdentity(media, asset);
+    const proxy = join(proxies, `cached-${local}.mp4`);
+    await makeProxy(file, proxy, { height: 54 });
+
+    const resolve = previewPictures(media);
+    const hit = await resolve(asset, 0.5, 5.5, 54);
+    expect(hit).toEqual({ file: proxy, start: 0 });
+    expect(await previewPictures(media, {})(asset, 2.5, 2.6, 54)).toEqual({ file: proxy, start: 0 });
+    // Still rejects when more resolution is asked for than the copy holds.
+    expect(await resolve(asset, 0.5, 5.5, 55)).toBeUndefined();
+
+    // Frames decoded from the proxy with indexed MP4 reads match the original before and after the dropped frames.
+    const luma = async (buf: Buffer) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "mjpeg", "-i", "pipe:0",
+      "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { stdin: buf })).stdout[0]!;
+    for (const t of [0.5, 1.0, 2.5, 4.2, 5.3]) {
+      const [orig, copy] = await Promise.all([
+        extractFrame(file, t, { width: 96, fps: asset.fps }),
+        extractFrame(proxy, t - hit!.start, { width: 96, indexedMp4: true, fps: asset.fps }),
+      ]);
+      expect(Math.abs(await luma(orig) - await luma(copy))).toBeLessThan(6);
+    }
+
+    // A truncated copy under the same key is rejected.
+    await makeProxy(file, proxy, { height: 54, range: { start: 0, end: 3 } });
+    expect(await resolve(asset, 0.5, 2.5, 54)).toBeUndefined();
+
+    // And a source file change invalidates the identity.
+    await makeProxy(file, proxy, { height: 54 });
+    expect(await resolve(asset, 0.5, 5.5, 54)).toEqual({ file: proxy, start: 0 });
+    await utimes(file, new Date(), new Date(Date.now() + 1000));
+    expect(await resolve(asset, 0.5, 5.5, 54)).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
