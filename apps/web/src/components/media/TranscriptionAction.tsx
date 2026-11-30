@@ -120,7 +120,7 @@ function ReplaceTranscript({ asset, retry, cloud, start }: { asset: MediaAsset; 
  * in a few words with the one thing to do beside them, and a bar under them while it runs. A finished one says
  * Transcribed in gray, so the line that showed its progress doesn't just go.
  */
-export function TranscriptLine({ asset, available, cloud = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean }) {
+export function TranscriptLine({ asset, available, cloud = false, quietDone = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean; quietDone?: boolean }) {
   const transcribe = useProjectStore((s) => s.transcribe);
   const cancelTask = useProjectStore((s) => s.cancelTask);
   const [error, setError] = useState("");
@@ -181,7 +181,8 @@ export function TranscriptLine({ asset, available, cloud = false }: { asset: Med
   const failure = error || (latest?.state === "failed" ? failureReason(latest.error) ?? "Transcription failed." : "");
   const blocked = available === undefined || mediaPaused;
   const status = failure ? { text: failure, tone: "bad" as const } : savedStatus;
-  return <MediaStatusLine name={name} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · paused" } : status}>
+  const quiet = quietDone && Boolean(transcriptId) && !failure && !mediaPaused;
+  return <MediaStatusLine name={name} quiet={quiet} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · paused" } : status}>
     {transcriptId && !blocked ? <ReplaceTranscript asset={asset} retry={!!failure} cloud={cloud} start={start} />
       : transcriptId && !failure ? <RetranscribeIcon asset={asset} blockedReason={mediaPaused ? "Resume media processing to re-transcribe this file." : "Checking transcription settings…"} />
       : <button type="button" className="simple-link" disabled={blocked}

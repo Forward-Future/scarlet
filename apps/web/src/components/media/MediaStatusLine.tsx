@@ -7,15 +7,17 @@ import { Icon } from "../ui/primitives";
  * them out while that isn't known yet. A finished job stays on the row as a gray tick and its word (`done`), so a
  * line that showed progress doesn't just go.
  */
-export function MediaStatusLine({ name, status, bar, children }: {
+export function MediaStatusLine({ name, status, bar, quiet = false, children }: {
   name: string;
   status: { text: string; tone: "ok" | "busy" | "idle" | "bad" | "done" };
   bar?: { label: string; fraction?: number; percent?: string };
+  /** Finished healthy jobs stay tucked away visually so Media stays calm; any trailing icon reveals on row hover/focus. */
+  quiet?: boolean;
   children?: ReactNode;
 }) {
   const said = bar?.percent ? `${status.text} · ${bar.percent}` : status.text;
   const hasAction = Boolean(children);
-  return <div className={`media-status${bar ? " has-bar" : ""}${bar && hasAction ? " has-action" : ""}`}>
+  return <div className={`media-status${bar ? " has-bar" : ""}${bar && hasAction ? " has-action" : ""}${quiet ? " is-quiet-done" : ""}`}>
     <div className="media-cache-line">
       <span className={`media-cache is-${status.tone}`} role="status" aria-label={`${name}: ${said}`}
         title={status.tone === "bad" ? status.text : undefined}>

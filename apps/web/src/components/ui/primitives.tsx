@@ -208,15 +208,18 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
 }
 
 /** Right-side drawer. */
-export function Drawer({ open, onClose, title, children, width = 380, wrapContents }: { open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode }) {
+export function Drawer({ open, onClose, title, headerAction, children, width = 380, wrapContents }: { open: boolean; onClose: () => void; title: string; headerAction?: ReactNode; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode }) {
   if (!open) return null;
   const contents = <>
     {/* Headed as the workspace's columns are: 54px tall over the faint seam, its title in their 13px semibold (studio.css). */}
-    <div className="drawer-head flex items-center justify-between px-5 py-2.5 min-h-[54px]">
+    <div className="drawer-head flex items-center justify-between gap-2 px-5 py-2.5 min-h-[54px]">
       <h2>{title}</h2>
-      <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-        <CloseIcon />
-      </button>
+      <div className="flex items-center gap-2">
+        {headerAction}
+        <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+          <CloseIcon />
+        </button>
+      </div>
     </div>
     <div className="px-5 py-4 overflow-y-auto flex-1">{children}</div>
   </>;

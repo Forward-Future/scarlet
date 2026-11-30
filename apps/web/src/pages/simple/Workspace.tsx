@@ -66,7 +66,7 @@ import { WorkspaceComposer as WorkspaceComposerBeta } from "./beta/WorkspaceComp
 import { SimpleHeader } from "./SimpleHeader";
 import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
-import { NoteSavedNotice, NotesList, NotesModeHeader, ShowingPicker, THE_VIDEO, notesByFile } from "./NotesMode";
+import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile } from "./NotesMode";
 import { savedRewording, saveRewording } from "./rewordingStorage";
 import { savedCollapsed, savedDockList, savedOpenLists, saveCollapsed, saveDockList, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
@@ -566,15 +566,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setSourceChoice({ id: "", play: false });
   };
   // Notes mode (the new layout): a raw file the editor picked is on the player, and what they write or say is saved as a
-  // note on it for Scarlet to read when they ask for an edit. The picker over the player says what it shows.
+  // note on it for Scarlet to read when they ask for an edit. A file is opened from Media, and its heading names it.
   const notesMode = beta && !!chosenSource && source === chosenSource;
   const fileNotes = useMemo(() => notesByFile(current.notes), [current.notes]);
-  const rawFiles = previewable.filter(m => m.kind === "video" || m.kind === "audio");
   // The tag's × sends the message being written as an edit instead, until it is sent or another file is picked.
   const [noteAsEdit, setNoteAsEdit] = useState(false);
   useEffect(() => setNoteAsEdit(false), [chosenSource?.id]);
   const [noteSaved, setNoteSaved] = useState<{ note: Note; text: string }>();
-  const showOnPlayer = (value: string) => value === THE_VIDEO ? backToVideo() : previewSource(value, false);
 
   // Reply and Answer aim the box at one request. Sending clears it. Scarlet's own work in that request doesn't:
   // a run that resumes or asks a question while the editor types leaves their message aimed where it was.
@@ -3479,8 +3477,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       },
       onCancel: () => setRewording(undefined) },
   };
-  const showingPicker = <ShowingPicker files={rawFiles} notes={fileNotes} value={notesMode ? chosenSource!.id : THE_VIDEO} hasCut={hasCut}
-    cutDuration={cutDuration ?? 0} onChange={showOnPlayer} />;
   // A raw file's notes are dots on its timeline, at their times in the file: a press goes there.
   const noteDots: TimelineDot[] = notesMode ? (fileNotes.get(chosenSource!.id) ?? []).map(n => ({ time: n.time, group: "note",
     title: `Note at ${clockLabel(n.time)}`, summary: n.text, open: () => player.seek(n.time, true) })) : [];
@@ -3615,10 +3611,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           onDoneLow={keepLowRisk} onHover={lightMark} />}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
-          {notesMode && <NotesModeHeader picker={showingPicker} onBack={backToVideo} />}
+          {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ seekFromMessage, typedTimes, showing: beta && !notesMode && rawFiles.length ? showingPicker : undefined,
+          <CutPreview simple={{ seekFromMessage, typedTimes,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onDone={() => setNoteSaved(undefined)} /> : undefined,
             marks: source ? noteDots : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
@@ -3656,7 +3652,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           draft={previewTimeline} source={source} beside={beta ? ["simple-chat", "simple-review-rail"] : undefined} onAsk={askAbout} onClose={() => setTranscript(false)} />}
       </div>
     </main>
-    {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice}
+    {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} notesMode={beta} openId={notesMode ? chosenSource!.id : undefined}
+      hasCut={hasCut} cutDuration={cutDuration ?? 0} onBackToEdit={() => { backToVideo(); setPanel(null); }}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} onClose={() => setPanel(null)} />}
   </>;

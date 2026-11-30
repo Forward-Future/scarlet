@@ -16609,26 +16609,35 @@ it("keeps a call's timeline and its pictures while a dragged edge's revision com
   expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
 });
 
-it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to your edit to return", () => inNewLayout(async () => {
+it("opens Notes mode on a raw file from Media's Take notes, with Esc or Back to your edit to return", () => inNewLayout(async () => {
   const file = data.media.find(m => m.kind === "video")!;
   useProjectStore.setState({ current: { ...data, notes: [...data.notes,
     { id: "note_raw", projectId: data.id, version: data.project.head!, mediaId: file.id, time: 4, clipIds: [], text: "Best take", author: { type: "human", name: "Ana" }, state: "open" }] } });
   await show();
   await act(async () => {});
-  const picker = () => container.querySelector<HTMLButtonElement>(".stage-topbar-end .preference-select, .notes-mode-head .preference-select");
-  expect(picker()?.textContent).toContain("Your edit");
+  // Nothing over the player picks what it shows: a raw file is opened from Media.
+  expect(container.querySelector(".stage-topbar-end .preference-select")).toBeNull();
   expect(container.querySelector(".notes-mode-head")).toBeNull();
   expect(composer.props!.notes).toBeUndefined();
+  const takeNotes = async () => {
+    await openMedia();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    return vi.waitFor(() => {
+      const b = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${file.name}"]`);
+      if (!b) throw new Error("no Take notes yet");
+      return b;
+    });
+  };
 
-  // The raw files are listed under the video, each with how many notes it has.
-  await click(picker()!);
-  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes(file.name))!;
-  expect(option.textContent).toContain("1 note");
-  await click(option);
+  // Each video or sound file's row in Media says how many notes it has, and Take notes opens it.
+  const open = await takeNotes();
+  expect(open.closest(".media-row")?.textContent).toContain("1 note");
+  await click(open);
   const heading = container.querySelector(".notes-mode-head")!;
   expect(heading.textContent).toContain("Notes mode");
   expect(heading.querySelector('[role="tooltip"]')?.textContent).toContain("Nothing gets edited now.");
-  expect(picker()?.textContent).toContain(file.name);
+  expect(heading.querySelector(".notes-mode-file")?.textContent).toBe(`${file.name} · 1 note`);
+  expect(heading.querySelector(".preference-select")).toBeNull();
   // It is a mode of its own: the edits column steps aside, and the chat's column lists the file's notes instead of the
   // conversation. A press on a note goes to it; its × takes it off.
   expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(true);
@@ -16661,8 +16670,7 @@ it("lets the editor pick what the player shows, and opens Notes mode on a raw fi
   expect(container.querySelector<HTMLElement>(".simple-chat")?.hidden).toBe(false);
 
   // Esc goes back too.
-  await click(picker()!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes(file.name))!);
+  await click(await takeNotes());
   expect(container.querySelector(".notes-mode-head")).not.toBeNull();
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector(".notes-mode-head")).toBeNull();

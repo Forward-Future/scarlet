@@ -345,7 +345,7 @@
 .mic-voice { box-shadow: 0 0 0 calc(1.5px + var(--voice, 0) * 6px) color-mix(in srgb, var(--color-bad) 32%, transparent); }
 .skill-search { margin-bottom: 24px; padding-block: 12px; border-block: 1px solid var(--color-line); }
 .skill-list { overflow: hidden; }
-.skill-row, .media-row { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.skill-row { display: flex; align-items: center; gap: 12px; padding: 14px; }
 .skill-row:hover { background: #ffffff04; }
 .skill-star {
   flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px;
@@ -361,15 +361,42 @@
 .skill-star:disabled { opacity: .4; cursor: default; }
 @media (hover: none) { .skill-star { opacity: .55; } }
 .skill-date { flex: none; width: 62px; text-align: right; font-size: 11.5px; color: var(--color-dim); }
-/* A row is the file at the left, its name and under it its length, and its jobs at the right: reading the file, then
-   its cache, then its transcript. A job is one line: a word or two, a bar and a percent while it runs, a gray tick and
-   its word once done (Cached, Transcribed). A row too narrow for both puts the jobs under the file. */
-.media-row { flex-wrap: wrap; padding: 10px 14px; }
-.media-file { flex: 1 1 180px; min-width: 0; }
-.media-meta { margin-top: 2px; font-size: 11.5px; color: var(--color-dim); }
-.media-jobs { flex: 0 0 232px; min-width: 0; display: grid; gap: 5px; }
+/* Media switcher (the editor's design of 2026-11-29): borderless rows grouped under faint hairline dividers. Your edit
+   sits at the top, then Raw files and Images. Finished Cached/Transcribed words stay tucked away at rest so the list
+   reads cleanly as a clip picker; active progress, missing transcripts, pauses, and failures appear right under the
+   file's length, and the Re-transcribe icon fades in gently on row hover or keyboard focus. */
+.media-header-add { padding: 4px 10px; font-size: 12px; }
+.media-sections { display: flex; flex-direction: column; gap: 2px; }
+.media-section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-seam); }
+.media-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.media-section-head { display: flex; align-items: center; gap: 6px; margin: 0 0 6px 2px; font-size: 11.5px; font-weight: 500; color: var(--color-dim); letter-spacing: .01em; }
+.media-section-count { font-family: var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); opacity: .7; }
+.media-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.media-row { display: flex; align-items: center; gap: 12px; width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px;
+  border: 0; border-radius: 9px; background: transparent; color: var(--color-fg); text-align: left; transition: background .12s; }
+.media-row.is-clickable { cursor: pointer; }
+.media-row.is-clickable:hover:not(.is-watching):not(.is-active-edit) { background: rgba(255, 255, 255, .055); }
+.media-row.is-active-edit { background: rgba(255, 255, 255, .045); cursor: default; }
+.media-row.is-watching { background: rgb(116 69 184 / 13%); cursor: default; }
+.media-file { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.media-name { font-size: 13.5px; line-height: 1.35; color: var(--color-fg); }
+.media-subrow { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; }
+.media-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11.5px; color: var(--color-dim); }
+.media-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
+.media-dot-sep { color: var(--color-dim); opacity: .5; }
+.media-note-count { font-weight: 500; color: var(--color-accent-soft); }
+.media-jobs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; }
 .media-jobs:empty { display: none; }
-.media-jobs .media-cache-line { flex-wrap: nowrap; min-width: 0; margin-top: 0; }
+.media-jobs:has(.has-bar) { flex-basis: 100%; display: grid; gap: 5px; margin-top: 4px; }
+.media-jobs .media-cache-line { flex-wrap: nowrap; min-width: 0; margin-top: 0; gap: 6px; }
+.media-subrow > .media-jobs:not(:has(.has-bar)) > .media-status:not(.is-quiet-done) { display: inline-flex; align-items: center; gap: 6px; }
+.media-subrow > .media-jobs:not(:has(.has-bar)) > .media-status:not(.is-quiet-done)::before { content: "·"; color: var(--color-dim); opacity: .5; }
+/* Finished healthy jobs hide their words at rest; a trailing Re-transcribe icon fades in gently on row hover/focus. */
+.media-status.is-quiet-done:not(:has(.media-retranscribe)) { display: none; }
+.media-status.is-quiet-done .media-cache { display: none; }
+.media-status.is-quiet-done .media-retranscribe { opacity: 0; transition: opacity .12s; }
+.media-row:is(:hover, :focus-within) .media-status.is-quiet-done .media-retranscribe { opacity: 1; }
+@media (hover: none) { .media-status.is-quiet-done .media-retranscribe { opacity: .6; } }
 .media-status.has-bar { display: grid; grid-template-columns: minmax(74px, max-content) minmax(0, 1fr) 30px; align-items: center; gap: 8px; }
 .media-status.has-bar.has-action { grid-template-columns: minmax(74px, max-content) minmax(0, 1fr) 30px auto; }
 .media-status.has-bar .activity-progress { max-width: none; margin-top: 0; }
@@ -378,25 +405,36 @@
 .media-jobs .media-cache.is-bad { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .media-jobs .simple-link { flex: none; }
 .media-retranscribe { display: inline-flex; position: relative; flex: none; }
-.media-retranscribe .edit-card-icon { width: 22px; height: 22px; }
+.media-retranscribe .edit-card-icon { width: 20px; height: 20px; }
 .media-retranscribe .edit-card-icon[aria-disabled="true"] { opacity: .4; background: none; cursor: default; }
 .media-transcription-tip {
-  position: absolute; z-index: 5; right: 0; bottom: 100%; display: grid; gap: 2px;
+  position: absolute; z-index: 5; left: 0; bottom: calc(100% + 4px); display: grid; gap: 2px;
   width: max-content; max-width: min(260px, 75vw); padding: 5px 9px; overflow-wrap: anywhere;
   border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel);
   box-shadow: 0 3px 12px rgb(0 0 0 / 40%); font-size: 12px; line-height: 1.4; color: var(--color-muted);
 }
 .media-transcription-tip strong { font-weight: 500; color: var(--color-fg); }
-/* A file Scarlet couldn't read ends in a small × that takes it out of the project. The × has the right end of the
-   jobs' column, so the row's jobs still start where the other rows' do. */
-.media-row:has(> .media-remove) .media-jobs { flex-basis: 194px; }
 .media-row .simple-link { font-size: 11.5px; }
-/* The thumbnail previews the source. */
-.media-thumb-button { position: relative; flex: none; padding: 0; border: 0; border-radius: 5px; background: none; cursor: pointer; }
+/* The thumbnail opens the source; hovering anywhere on a clickable row reveals its play mark. */
+.media-thumb-button { position: relative; flex: none; padding: 0; border: 0; border-radius: 6px; background: none; cursor: pointer; }
 .media-thumb-button img { display: block; }
-.media-thumb-play { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 5px; background: #0008; color: #fff; opacity: 0; transition: opacity .12s; }
-.media-thumb-button:hover .media-thumb-play, .media-thumb-button:focus-visible .media-thumb-play { opacity: 1; }
-.media-thumb { flex: none; width: 68px; height: 40px; border-radius: 5px; }
+.media-thumb-play { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 6px; background: #0008; color: #fff; opacity: 0; transition: opacity .12s; }
+.media-thumb-button:hover .media-thumb-play, .media-thumb-button:focus-visible .media-thumb-play,
+.media-row.is-clickable:hover .media-thumb-play { opacity: 1; }
+.media-thumb { flex: none; width: 64px; height: 38px; border-radius: 6px; }
+.media-row-end { flex: none; display: flex; align-items: center; gap: 8px; }
+/* Take notes: opens a video or sound file in Notes mode. The file open now wears Scarlet's purple Watching pill. */
+.media-open { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--color-muted); font: 500 12px/1.2 var(--font-sans); white-space: nowrap; cursor: pointer; transition: background .12s, color .12s; }
+.media-row.is-clickable:hover .media-open, .media-open:is(:hover, :focus-visible) { background: rgba(255, 255, 255, .09); color: var(--color-fg); }
+.media-pill-watching { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px 4px 8px; border-radius: 999px;
+  background: var(--color-accent); color: #fff; font: 600 11.5px/1.2 var(--font-sans); white-space: nowrap; }
+.media-watching-chip { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+  background: rgba(255, 255, 255, .09); color: var(--color-fg); font: 500 11.5px/1.2 var(--font-sans); white-space: nowrap; }
+.media-return-action { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap; transition: color .12s; }
+.media-edit-row:hover .media-return-action { color: var(--color-fg); }
+.media-quiet-hint { font-size: 12px; color: var(--color-dim); opacity: 0; transition: opacity .12s; }
+.media-row:hover .media-quiet-hint { opacity: 1; }
 .media-glyph { display: grid; place-items: center; background: var(--color-raised); color: var(--color-muted); }
 .settings-page { max-width: 980px; }
 /* The way back, the title and every tab share one row at the window's narrowest (1100px). */
@@ -1931,8 +1969,7 @@
   display: block;
 }
 @media (max-width: 540px) {
-  .media-row { gap: 7px 10px; }
-  .media-jobs { flex-basis: 100%; }
+  .media-row { gap: 8px 10px; }
   .skill-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; padding: 12px; gap: 7px 12px; }
   .skill-date { display: none; }
   .skill-row a > .truncate { overflow: visible; white-space: normal; }
