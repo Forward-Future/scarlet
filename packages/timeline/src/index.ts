@@ -24,6 +24,7 @@ export * from "./joinCrossfade.js";
 export * from "./doubledSound.js";
 export * from "./pictureSync.js";
 export * from "./putBack.js";
+export * from "./reviewCopy.js";
 export * from "./adjustEdit.js";
 export * from "./volume.js";
 
