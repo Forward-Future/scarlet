@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## November 30, 2026
 
 - Hovering a cut in the edits column reads "Cut 5:13 – 6:17 · 1:04" again, with no dot between Cut and what it took out.
+- Settings › Models has a Custom endpoint: point Scarlet at any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM or your own router), with a key if it needs one, and its models appear in the model selector under their own name. Its runs aren’t limited to one at a time the way a model on your computer is.
 
 ## November 29, 2026
 

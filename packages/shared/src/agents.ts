@@ -12,10 +12,11 @@ export const ModelTuning = z.object({
 });
 
 /**
- * Known agent runtimes. Hosts report which are installed and logged in. `ollama`, `lmstudio` and `openrouter` are
- * model providers rather than harnesses: their runs go through Claude Code pointed at the provider (`EXTRA_PROVIDERS`).
+ * Known agent runtimes. Hosts report which are installed and logged in. `ollama`, `lmstudio`, `openrouter` and
+ * `custom` are model providers rather than harnesses: their runs go through Claude Code pointed at the provider
+ * (`EXTRA_PROVIDERS`).
  */
-export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter"]);
+export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
 export type AgentId = z.infer<typeof AgentId>;
 
 /** What each agent is called, in the interface and in the sentences the engine keeps in a project's history. */
@@ -27,14 +28,16 @@ export const AGENT_LABEL: Record<AgentId, string> = {
   ollama: "Ollama",
   lmstudio: "LM Studio",
   openrouter: "OpenRouter",
+  custom: "Custom endpoint",
 };
 
 /**
- * Providers beside the three plans: two that run models on this computer and one that routes to many hosted models.
- * Each is offered only once it is set up (its server running, or its key saved), and Claude Code runs the agent loop
- * against its Anthropic-compatible endpoint, so Scarlet's tools and prompt are the same as for any other model.
+ * Providers beside the three plans: two that run models on this computer, one that routes to many hosted models, and
+ * a custom endpoint, any server or proxy the editor names that speaks Anthropic's API (a company gateway, LiteLLM).
+ * Each is offered only once it is set up (its server running, or its key or address saved), and Claude Code runs the
+ * agent loop against its Anthropic-compatible endpoint, so Scarlet's tools and prompt are the same as for any other model.
  */
-export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter"] as const satisfies readonly AgentId[];
+export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter", "custom"] as const satisfies readonly AgentId[];
 export type ExtraProvider = typeof EXTRA_PROVIDERS[number];
 
 export function isExtraProvider(agent: string | undefined): agent is ExtraProvider {
@@ -46,18 +49,22 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
   return isExtraProvider(agent) ? "claude" : agent;
 }
 
-/** Where each extra provider is reached by default, and the variable that moves it. */
-export const PROVIDER_DEFAULT_URL: Record<ExtraProvider, string> = {
+/** Where each extra provider is reached by default. A custom endpoint has none: it is wherever the editor says. */
+export const PROVIDER_DEFAULT_URL: Record<Exclude<ExtraProvider, "custom">, string> = {
   ollama: "http://127.0.0.1:11434",
   lmstudio: "http://127.0.0.1:1234",
   openrouter: "https://openrouter.ai/api",
 };
 
-/** How an extra provider is set up on a host: a server address for a local one, an API key for OpenRouter. */
+/**
+ * How an extra provider is set up on a host: a server address for a local one, an API key for OpenRouter, and an
+ * address with an optional key for a custom endpoint.
+ */
 export const ProviderSettings = z.object({
   ollama: z.object({ url: z.string().url().optional() }).optional(),
   lmstudio: z.object({ url: z.string().url().optional() }).optional(),
   openrouter: z.object({ apiKey: z.string().optional() }).optional(),
+  custom: z.object({ url: z.string().url().optional(), apiKey: z.string().optional() }).optional(),
 });
 export type ProviderSettings = z.infer<typeof ProviderSettings>;
 

@@ -120,7 +120,7 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
     const { out } = output();
     await main(["status"]);
     expect(out()).toEqual([
-      expect.stringMatching(/^claude  2\.1\.0  logged in \(subscription: max\).*\ncodex   not installed\ngemini  not installed\nollama  not available\nlmstudio not available\nopenrouter not available$/),
+      expect.stringMatching(/^claude  2\.1\.0  logged in \(subscription: max\).*\ncodex   not installed\ngemini  not installed\nollama  not available\nlmstudio not available\nopenrouter not available\ncustom  not available$/),
       "\nnot connected (scarlet-agent connect --server URL)",
     ]);
     await saveConfig({ server: "http://localhost:4000", token: "agent-token", hostId: "host_9", models: { claude: "opus" } }, { SCARLET_HOME: dir });

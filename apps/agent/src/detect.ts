@@ -2,7 +2,7 @@
  * Detect installed AI CLIs (Claude Code, Codex, Gemini) and whether they look
  * logged in. Heuristics only: a CLI is reported as loggedIn=true when it is
  * installed and we cannot tell otherwise. The extra model providers (Ollama,
- * LM Studio, OpenRouter) are asked over the network (`providers.ts`).
+ * LM Studio, OpenRouter, a custom endpoint) are asked over the network (`providers.ts`).
  */
 import type { ProvidersConfig } from "./config.js";
 import { discoverModels, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
@@ -282,7 +282,7 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   return { id: "gemini", installed: true, version, loggedIn: loggedIn ?? false, ...(auth ? { auth } : {}) };
 }
 
-/** Detect the three CLIs and the three extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter. */
+/** Detect the three CLIs and the four extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, custom. */
 export async function detect(opts: DetectOptions = {}): Promise<AgentAvailability[]> {
   const env = opts.env ?? process.env;
   // Probe the CLIs without API-key vars so their status reflects the subscription sign-in.
@@ -323,7 +323,7 @@ function loginLabel(a: AgentAvailability): string {
 function providerLine(a: AgentAvailability): string {
   const name = a.id.padEnd(7);
   if (!a.installed) return `${name} not available`;
-  const state = a.loggedIn === false ? "key refused" : a.id === "openrouter" ? "key saved" : "running";
+  const state = a.loggedIn === false ? "key refused" : a.id === "openrouter" ? "key saved" : a.id === "custom" ? "reachable" : "running";
   const models = a.models ?? [];
   const listed = !models.length ? "  (no models)" : models.length > 10 ? `  (${models.length} models)` : `  (models: ${models.join(", ")})`;
   return `${name} ${a.version ? `${a.version}  ` : ""}${state}${a.model ? `  model ${a.model}` : ""}${listed}`;

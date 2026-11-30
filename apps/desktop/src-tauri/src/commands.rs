@@ -34,7 +34,7 @@ pub async fn host_refresh_quota(state: State<'_, AppState>, force: Option<bool>)
     Ok(state.host.refresh_quota(force.unwrap_or(false)).await)
 }
 
-/// Ollama, LM Studio and OpenRouter as Settings › Models shows them. Whether there is an OpenRouter key, never the key.
+/// Ollama, LM Studio, OpenRouter and a custom endpoint as Settings › Models shows them. Whether there is a key, never the key.
 #[tauri::command]
 pub async fn provider_settings(state: State<'_, AppState>) -> Result<crate::host::providers::SettingsView, String> {
     let home = state.paths.home.clone();

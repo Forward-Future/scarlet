@@ -201,8 +201,8 @@ describe("brief tools", () => {
     }
   });
 
-  it("keeps every tool inside Claude Code's 4,096-character description cap on Ollama, LM Studio and OpenRouter", async () => {
-    for (const agent of ["ollama", "lmstudio", "openrouter"] as const) {
+  it("keeps every tool inside Claude Code's 4,096-character description cap on Ollama, LM Studio, OpenRouter and a custom endpoint", async () => {
+    for (const agent of ["ollama", "lmstudio", "openrouter", "custom"] as const) {
       const [brief, full] = await Promise.all([listed(agent), listed("claude")]);
       for (const tool of brief) {
         expect(tool.description?.length ?? 0, `${agent}:${tool.name}`).toBeLessThanOrEqual(4_000);

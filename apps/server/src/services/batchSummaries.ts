@@ -280,7 +280,7 @@ function pickFastModel(agent: string, models?: readonly string[]): string | unde
 function pickOnlineSummaryAgent(ctx: Ctx): { agent: AgentId; model?: string } | undefined {
   const online = ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
   const candidates = online.flatMap(h => h.agents).filter(a => a.installed && a.loggedIn !== false && a.id !== "api");
-  const preference = ["claude", "gemini", "codex", "openrouter", "ollama", "lmstudio"];
+  const preference = ["claude", "gemini", "codex", "openrouter", "custom", "ollama", "lmstudio"];
   candidates.sort((a, b) => {
     const ia = preference.indexOf(a.id), ib = preference.indexOf(b.id);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
