@@ -36,6 +36,19 @@
 :root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar:not(dialog *)) { padding-left: 100px; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar:not(dialog *) { min-height: 54px; }
 
+/* Like a native app, the interface itself never highlights: a quick double-click on a button, a Shift+click on the
+   timeline or a drag that slips off a slider leaves no blue wash over labels, rows or panels. Only words worth copying
+   opt back in: what is typed, what the editor and Scarlet said in the chat, code and paths, and error details.
+   (`selection.ts` also lets go of a stray highlight when the editor presses anywhere else.) */
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+:is(input, textarea, [contenteditable]:not([contenteditable="false"]), .said, .req-say, code, pre, .select-text) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Window drag regions behave like a native title bar: no text-selection I-beam on header labels, while embedded inputs keep text selection. */
 [data-tauri-drag-region]:not([data-tauri-drag-region="false"]) {
   cursor: default;
