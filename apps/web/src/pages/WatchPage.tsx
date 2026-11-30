@@ -203,13 +203,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // A pass saves a new working cut every few seconds, and its timeline is read a moment after its head arrives. Until it
   // is, the timeline's lanes keep the working cut they drew instead of being built again for a gap: on 2026-11-21 that
   // gap rebuilt them as often as the saves did, and a busy engine never filled them.
-  const lastLanes = useRef<{ projectId: string; timeline: Timeline; strip: typeof previewStrip }>(undefined);
-  const heldLanes = cut && missingTimeline && !timelineFailed && lastLanes.current?.projectId === current.id ? lastLanes.current : undefined;
+  const lastLanes = useRef<{ projectId: string; branch?: string; timeline: Timeline; strip: typeof previewStrip }>(undefined);
+  const heldLanes = cut && missingTimeline && !timelineFailed
+    && lastLanes.current?.projectId === current.id && lastLanes.current?.branch === shownCut.branch ? lastLanes.current : undefined;
   const laneTimeline = displayedTimeline ?? heldLanes?.timeline ?? null;
   const laneStrip = heldLanes ? heldLanes.strip : previewStrip;
   useLayoutEffect(() => {
-    if (cut && displayedTimeline) lastLanes.current = { projectId: current.id, timeline: displayedTimeline, strip: previewStrip };
-  }, [cut, displayedTimeline, previewStrip, current.id]);
+    if (cut && displayedTimeline) lastLanes.current = { projectId: current.id, branch: shownCut.branch, timeline: displayedTimeline, strip: previewStrip };
+  }, [cut, displayedTimeline, previewStrip, current.id, shownCut.branch]);
   const readyUrl = joined ? joined.file ?? (IS_MOCK ? api.renderFileUrl(joined.version) : undefined)
     : cache?.url ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
   const selection = joined ? `joined:${joined.version}` : source?.id ?? cacheVersion;
@@ -782,7 +783,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline activeShortcuts={active && !expanded} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.shiftTimes && simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}

@@ -273,16 +273,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const [rail] = useState(() => new RailStore());
   const [chatSlots] = useState(() => new ChatSlotStore());
   useEffect(() => () => rail.dispose(), [rail]);
-  const railProject = useRef(`${current.id}:${activeBranch}`);
-  useEffect(() => {
-    const key = `${current.id}:${activeBranch}`;
-    if (railProject.current === key) return;
-    railProject.current = key;
-    rail.resetLinger();
-    setRailOpen({ working: false, done: false, low: false });
-    setFocus(undefined);
-    setOpenList(undefined);
-  }, [rail, current.id, activeBranch]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
   const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
@@ -1391,23 +1381,27 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const onBand = cutKey ? (appliedSide === "after" ? hearCutFrom : undefined)
     : openCall && !conflict && listening?.side === "after" ? callView ? (time: number) => listenFrom(callView.toWorking.toMedia(time)) : listenFrom : undefined;
   // Closing a call shown on an earlier version goes back to the working cut at the same footage, or at the join of the
-  // cut whose footage was playing.
-  const leftCallView = useRef<JoinClock>(undefined);
+  // cut whose footage was playing. Switching to another video version never carries the old version's seek across.
+  const leftCallView = useRef<{ branch: string; clock: JoinClock }>(undefined);
   useEffect(() => {
-    if (callView) { leftCallView.current = callView.toWorking; return; }
-    const clock = leftCallView.current;
+    if (callView) { leftCallView.current = { branch: activeBranch, clock: callView.toWorking }; return; }
+    const saved = leftCallView.current;
     leftCallView.current = undefined;
-    if (clock && !listening && !reviewingEdit && !suggestion && !source) player.seek(clock.toMedia(usePlayerStore.getState().time), true);
-  }, [callView?.toWorking, !!listening]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (saved && saved.branch === activeBranch && !listening && !reviewingEdit && !suggestion && !source) {
+      player.seek(saved.clock.toMedia(usePlayerStore.getState().time), true);
+    }
+  }, [callView?.toWorking, !!listening, activeBranch]); // eslint-disable-line react-hooks/exhaustive-deps
   // Closing the cut goes back to the working cut at its join, not at the same time on the earlier version.
-  const leftCut = useRef<number>(undefined);
+  const leftCut = useRef<{ branch: string; at: number }>(undefined);
   useEffect(() => {
-    if (cutKey) { leftCut.current = shownAt; return; }
-    const at = leftCut.current;
+    if (cutKey && shownAt !== undefined) { leftCut.current = { branch: activeBranch, at: shownAt }; return; }
+    const saved = leftCut.current;
     leftCut.current = undefined;
     // A call, a suggestion or a clip opened straight from the cut has the player now: it starts where it means to.
-    if (at !== undefined && !reviewingEdit && !listening && !suggestion && !source) player.seek(at, true);
-  }, [cutKey, !!reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (saved && saved.branch === activeBranch && !reviewingEdit && !listening && !suggestion && !source) {
+      player.seek(saved.at, true);
+    }
+  }, [cutKey, !!reviewingEdit, activeBranch]); // eslint-disable-line react-hooks/exhaustive-deps
   // Settings and a restart to update come back to this page, and first ask it where the editor is. The answer is a
   // time on the working cut, which the player's own time isn't while something else plays: an open cut is on the
   // version before it, so its place is its join, as when it closes; behind a clip from Media it is where the cut was
@@ -3318,6 +3312,45 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Words erased while the video plays leave nothing written either, and the video has moved on: the time goes then too.
   useLayoutEffect(() => { if (!written && usePlayerStore.getState().playing) setPausedAt(undefined); }, [written]);
   useLayoutEffect(() => () => setPausedAt(undefined), [replyTo]);
+  // Switching between video versions (e.g. Main ↔ Short) starts clean on the new version's timeline: drop open cuts,
+  // calls, suggestions, composer targets, and lingering rail rows from the old version, and reset the playhead when the
+  // version's timeline head changed.
+  const branchScope = useRef({ projectId: current.id, branch: activeBranch, head: current.project.head });
+  useEffect(() => {
+    const prev = branchScope.current;
+    if (prev.projectId === current.id && prev.branch === activeBranch) {
+      branchScope.current.head = current.project.head;
+      return;
+    }
+    const sameProject = prev.projectId === current.id;
+    const headChanged = prev.head !== current.project.head;
+    branchScope.current = { projectId: current.id, branch: activeBranch, head: current.project.head };
+    rail.resetLinger();
+    setRailOpen({ working: false, done: false, low: false });
+    leftCut.current = undefined;
+    leftCallView.current = undefined;
+    cutPlace.current = undefined;
+    setFocus(undefined);
+    setOpenList(undefined);
+    threadTimeline.clear();
+    setListening(undefined);
+    setReviewId(undefined);
+    setCutSide(undefined);
+    setScriptFor(undefined);
+    setPicked(undefined);
+    setOpenedFrom(undefined);
+    setAutoClearWorking(undefined);
+    setReplyTo(undefined);
+    setTargetLabel(undefined);
+    setPausedAt(undefined);
+    setBackgroundReview(new Map());
+    const ui = useUiStore.getState();
+    if (ui.agentContext && ui.agentContext !== "whole" && !ui.agentContext.mediaId) ui.setAgentContext(null);
+    if (sameProject && headChanged) {
+      player.pause();
+      usePlayerStore.getState().setTime(0);
+    }
+  }, [rail, current.id, activeBranch, current.project.head]); // eslint-disable-line react-hooks/exhaustive-deps
   // A press, a scrub, a skip on the timeline, a pause, or N aims a new edit at that moment at once in the box's tag,
   // without writing anything into the input box. A message aimed at a cut or an edit, or one being written, stays where
   // it was. Words chosen in the transcript or a stretch marked on the ruler stay through a seek or pause; only N takes

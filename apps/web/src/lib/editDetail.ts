@@ -136,21 +136,10 @@ export function editTransitionWord(
  */
 export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
   { timeline, before, media, fps }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number }): string | undefined {
-  if (!change?.ops?.length || !edit.kind || !DETAILED.has(edit.kind)) return;
+  if (!change || !edit.kind || !DETAILED.has(edit.kind)) return;
   if (edit.kind === "transition") {
     const tx = findEditTransition(change, edit, timeline);
     if (tx) return transitionWords(tx);
-  }
-  const ops = change.ops as Op[];
-  const clips = new Map<string, Clip>();
-  const trackOf = new Map<string, { kind: string; name: string }>();
-  for (const track of timeline?.tracks ?? []) {
-    trackOf.set(track.id, { kind: track.kind, name: track.name });
-    for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
-  }
-  for (const op of ops) {
-    const track = op.op === "addTrack" ? op.track as { id?: string; kind?: string; name?: string } | undefined : undefined;
-    if (track?.id && track.kind) trackOf.set(track.id, { kind: track.kind, name: track.name ?? "" });
   }
   const mediaName = (clip: Clip | undefined) => {
     if (clip?.kind !== "media") return;
@@ -168,22 +157,115 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     && (edit.range.end - edit.range.start <= TOUCH || range.end - range.start <= TOUCH
       || Math.min(range.end, edit.range.end) - Math.max(range.start, edit.range.start) > TOUCH));
 
-  const said = (op: Op): (string | undefined)[] => {
-    if (op.op === "addClip") {
-      const clip = op.clip as Clip | undefined;
-      if (!clip || !near(rangeOf(clip))) return [];
-      if (clip.kind === "caption") return [quote(clip.text)];
-      if (clip.kind === "color") return ["A color card"];
-      const name = mediaName(clip);
-      const track = typeof op.trackId === "string" ? trackOf.get(op.trackId) : undefined;
-      const moves = levelWords(clip.volumeKeyframes, clip.volume ?? 1), cleaned = voiceWords(clip.effects);
-      const sound = [moves && `${name ?? "Sound"} ${moves}`, cleaned !== undefined ? `Voice cleanup${cleaned ? ` ${cleaned}` : ""}` : undefined];
-      if (track?.kind === "audio") {
-        const added = name ? `Added ${name}${clip.volume !== undefined && clip.volume !== 1 ? `, ${gain(clip.volume)}` : ""}`
-          : clip.volume !== undefined && clip.volume !== 1 ? `Added sound, ${gain(clip.volume)}` : undefined;
-        return [added, ...sound];
+  // Whole-timeline saves carry no ops: read the framing, text, speed, or overlay directly from the clips in this range.
+  if (!change?.ops?.length) {
+    if (!timeline) return;
+    const overlapOf = (r: TimeRange | undefined) => !r ? 0
+      : Math.min(r.end, edit.range.end) - Math.max(r.start, edit.range.start);
+    const baseVideoId = timeline.tracks.find(t => t.kind === "video")?.id;
+    if (edit.kind === "zoom" || edit.kind === "reframe") {
+      type Candidate = { clip: Extract<Clip, { kind: "media" }>; overlap: number; startDist: number; isBase: boolean };
+      const hits: Candidate[] = [];
+      for (const track of timeline.tracks) {
+        if (track.kind !== "video") continue;
+        for (const clip of track.clips) {
+          if (clip.kind !== "media" || clip.enabled === false) continue;
+          const r = rangeOf(clip);
+          const ov = overlapOf(r);
+          if (!r || ov <= TOUCH) continue;
+          hits.push({ clip, overlap: ov, startDist: Math.abs(r.start - edit.range.start), isBase: track.id === baseVideoId });
+        }
       }
-      return [name, ...sound];
+      hits.sort((a, b) => Number(b.isBase) - Number(a.isBase) || b.overlap - a.overlap || a.startDist - b.startDist);
+      for (const { clip } of hits) {
+        const rawKfs = clip.keyframes ?? [];
+        const scales = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
+        if (scales.length > 1 && scales[0] !== scales.at(-1)) {
+          if (edit.kind === "zoom" && scales.some(s => s > 1.001)) return `Zooms ${percent(scales[0]!)} → ${percent(scales.at(-1)!)}`;
+          if (edit.kind === "reframe" && scales.every(s => s <= 1.001)) return `Scales ${percent(scales[0]!)} → ${percent(scales.at(-1)!)}`;
+        }
+        if (edit.kind === "reframe") {
+          const maskKfs = rawKfs.filter(k => k.mask);
+          if (clip.mask || maskKfs.length) return maskWords(clip.mask ?? maskKfs[0]?.mask, maskKfs.length > 1);
+          const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
+          if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) return `Rotates ${degrees(rotations[0]!)} → ${degrees(rotations.at(-1)!)}`;
+        }
+        const tr = clip.transform;
+        if (tr) {
+          if (edit.kind === "zoom" && typeof tr.scale === "number" && tr.scale > 1.001) return `Zoom to ${percent(tr.scale)}`;
+          if (edit.kind === "reframe") {
+            if (typeof tr.scale === "number" && tr.scale < 0.999) return `Inset at ${percent(tr.scale)}`;
+            if (typeof tr.rotation === "number" && Math.abs(tr.rotation) > 0.1) return `Rotated ${degrees(tr.rotation)}`;
+          }
+        }
+      }
+      return;
+    }
+    if (edit.kind === "text") {
+      const caps = timeline.tracks.flatMap(t => t.clips)
+        .filter((c): c is Extract<Clip, { kind: "caption" }> => c.kind === "caption" && c.enabled !== false && near(rangeOf(c)))
+        .map(c => quote(c.text)).filter((s): s is string => !!s);
+      const unique = [...new Set(caps)];
+      if (!unique.length) return;
+      return unique.length > 2 ? `${unique.slice(0, 2).join(" · ")} · ${unique.length - 2} more` : unique.join(" · ");
+    }
+    if (edit.kind === "speed") {
+      for (const track of timeline.tracks) {
+        for (const clip of track.clips) {
+          if (clip.kind !== "media" || clip.enabled === false || overlapOf(rangeOf(clip)) <= TOUCH) continue;
+          if (clip.freezeFrame) return "Freeze frame";
+          if (clip.reverse) return "Reversed";
+          if (typeof clip.speed === "number" && Math.abs(clip.speed - 1) > 0.01) return `${Math.round(clip.speed * 100) / 100}× speed`;
+        }
+      }
+      return;
+    }
+    if (edit.kind === "broll" || edit.kind === "graphic" || edit.kind === "overlay") {
+      const names = [...new Set(timeline.tracks
+        .filter(t => t.kind === "video" && t.id !== baseVideoId)
+        .flatMap(t => t.clips)
+        .filter(c => c.enabled !== false && overlapOf(rangeOf(c)) > TOUCH)
+        .map(c => c.kind === "color" ? "A color card" : mediaName(c))
+        .filter((s): s is string => !!s))];
+      if (!names.length) return;
+      return names.length > 2 ? `${names.slice(0, 2).join(" · ")} · ${names.length - 2} more` : names.join(" · ");
+    }
+    return;
+  }
+
+  const ops = change.ops as Op[];
+  const clips = new Map<string, Clip>();
+  const trackOf = new Map<string, { kind: string; name: string }>();
+  for (const track of timeline?.tracks ?? []) {
+    trackOf.set(track.id, { kind: track.kind, name: track.name });
+    for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
+  }
+  for (const op of ops) {
+    const track = op.op === "addTrack" ? op.track as { id?: string; kind?: string; name?: string } | undefined : undefined;
+    if (track?.id && track.kind) trackOf.set(track.id, { kind: track.kind, name: track.name ?? "" });
+  }
+
+  const saidAddedClip = (clip: Clip | undefined, trackId: unknown): (string | undefined)[] => {
+    if (!clip || !near(rangeOf(clip))) return [];
+    if (clip.kind === "caption") return [quote(clip.text)];
+    if (clip.kind === "color") return ["A color card"];
+    const name = mediaName(clip);
+    const track = typeof trackId === "string" ? trackOf.get(trackId) : undefined;
+    const moves = levelWords(clip.volumeKeyframes, clip.volume ?? 1), cleaned = voiceWords(clip.effects);
+    const sound = [moves && `${name ?? "Sound"} ${moves}`, cleaned !== undefined ? `Voice cleanup${cleaned ? ` ${cleaned}` : ""}` : undefined];
+    if (track?.kind === "audio") {
+      const added = name ? `Added ${name}${clip.volume !== undefined && clip.volume !== 1 ? `, ${gain(clip.volume)}` : ""}`
+        : clip.volume !== undefined && clip.volume !== 1 ? `Added sound, ${gain(clip.volume)}` : undefined;
+      return [added, ...sound];
+    }
+    return [name, ...sound];
+  };
+
+  const said = (op: Op): (string | undefined)[] => {
+    if (op.op === "addClip") return saidAddedClip(op.clip as Clip | undefined, op.trackId);
+    if (op.op === "addTrack") {
+      const track = op.track as { id?: string; clips?: Clip[] } | undefined;
+      return Array.isArray(track?.clips) ? track.clips.flatMap(clip => saidAddedClip(clip, track.id)) : [];
     }
     if (op.op === "updateClip") {
       const clip = typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;

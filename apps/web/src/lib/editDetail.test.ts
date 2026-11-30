@@ -236,4 +236,34 @@ describe("editDetail", () => {
     expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { transform: { x: 0.1 } } }]), { kind: "reframe", range: at }, { timeline, media }))
       .toBeUndefined();
   });
+
+  it("reads framing and captions from whole-timeline saves without ops and from addTrack caption imports", () => {
+    const portraitTimeline = {
+      version: "v2",
+      tracks: [
+        {
+          id: "v1", kind: "video", name: "V1", clips: [
+            { id: "c1", kind: "media", mediaId: "med_main", timelineIn: 0, sourceIn: 0, sourceOut: 12, speed: 1, transform: { x: -0.04, y: 0, scale: 3.21 } },
+            { id: "c2", kind: "media", mediaId: "med_main", timelineIn: 12, sourceIn: 12, sourceOut: 24, speed: 1, transform: { x: -0.05, y: 0.02, scale: 3.43 } },
+          ],
+        },
+      ],
+    } as unknown as Timeline;
+    const whole = { ops: undefined } as unknown as Pick<Change, "ops">;
+    expect(editDetail(whole, { kind: "zoom", range: { start: 0, end: 12 } }, { timeline: portraitTimeline, media })).toBe("Zoom to 321%");
+    expect(editDetail(whole, { kind: "zoom", range: { start: 12, end: 24 } }, { timeline: portraitTimeline, media })).toBe("Zoom to 343%");
+
+    const addCaptionTrack = change([{
+      op: "addTrack",
+      track: {
+        id: "cap_1", kind: "caption", name: "Dialogue captions", clips: [
+          { id: "k1", kind: "caption", timelineIn: 0, timelineOut: 2, text: "First line" },
+          { id: "k2", kind: "caption", timelineIn: 2, timelineOut: 4, text: "Second line" },
+          { id: "k3", kind: "caption", timelineIn: 4, timelineOut: 6, text: "Third line" },
+        ],
+      },
+    }]);
+    expect(editDetail(addCaptionTrack, { kind: "text", range: { start: 0, end: 6 } }, { timeline, media }))
+      .toBe("“First line” · “Second line” · 1 more");
+  });
 });

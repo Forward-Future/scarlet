@@ -99,6 +99,9 @@ interface Clocks {
   after?: Timeline;
   /** The project's files, so a clip laid over the picture can be told for a graphic or for B-roll by what its file is. */
   media?: readonly Pick<MediaAsset, "id" | "kind" | "source">[];
+  fps?: number;
+  /** The save rebuilt a short or excerpt from a much longer timeline, so overall shortening isn't a cut edit. */
+  excerpt?: boolean;
 }
 
 /**
@@ -351,7 +354,23 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         }
         return [{ facet: "neutral", ...(clipId && { clipId }) }];
       }
-      case "addTrack": case "splitClip": case "removeTrack":
+      case "addTrack": {
+        const track = op.track as Partial<Track> | undefined;
+        if (!track?.id || !Array.isArray(track.clips) || !track.clips.length) return [{ facet: "neutral" }];
+        const addedClips = (track.clips as Clip[]).flatMap((clip): Placed[] => {
+          const facet = placed(clip, track.id);
+          const isOverlay = facet !== "picture" && facet !== "neutral";
+          const span = range(clip);
+          return [{
+            facet,
+            range: span,
+            clipId: clip.id,
+            ...(isOverlay && { placedClip: { id: clip.id, ...(clip.kind === "media" ? { mediaId: clip.mediaId } : {}), trackId: track.id, ...(span && { range: span }) } }),
+          }];
+        });
+        return addedClips.length ? addedClips : [{ facet: "neutral" }];
+      }
+      case "splitClip": case "removeTrack":
         return [{ facet: "neutral" }];
       case "addMarker": case "updateMarker": {
         // A marker added or changed is left on the timeline, at its point. One marked resolved asks nothing more.
@@ -378,11 +397,147 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
   });
 }
 
+type MediaClip = Extract<Clip, { kind: "media" }>;
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+function normTransform(t: MediaClip["transform"] | undefined) {
+  return {
+    x: t?.x ?? 0, y: t?.y ?? 0, scale: t?.scale ?? 1, rotation: t?.rotation ?? 0,
+    cropLeft: t?.cropLeft ?? 0, cropRight: t?.cropRight ?? 0, cropTop: t?.cropTop ?? 0, cropBottom: t?.cropBottom ?? 0,
+    cornerRadius: t?.cornerRadius ?? 0, flipX: !!t?.flipX, flipY: !!t?.flipY,
+    borderWidth: t?.borderWidth ?? 0, borderColor: t?.borderColor ?? "", shadow: t?.shadow ?? false,
+  };
+}
+
+/**
+ * Facets read directly from comparing `before` and `after` for a whole-timeline save that has no `ops` (such as a
+ * vertical short built with `save_timeline` where each clip is portrait-framed/zoomed, or captions/overlays added whole).
+ */
+function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media"], fps: number): Placed[] {
+  const laid = laidFiles(media);
+  const halfFrame = 0.5 / fps;
+  const baseVideoAfter = after.tracks.find(t => t.kind === "video")?.id;
+  const baseVideoBefore = before.tracks.find(t => t.kind === "video")?.id;
+  const rangeOf = (clip: Clip) => {
+    try { return clipRange(clip); } catch { return undefined; }
+  };
+  const beforeMainClips: MediaClip[] = [];
+  const beforeOverlayClips: Clip[] = [];
+  const beforeAudioClips: MediaClip[] = [];
+  const beforeCaptions: Extract<Clip, { kind: "caption" }>[] = [];
+  for (const track of before.tracks) {
+    for (const clip of track.clips) {
+      if (clip.enabled === false) continue;
+      if (clip.kind === "caption") beforeCaptions.push(clip);
+      else if (track.kind === "audio" && clip.kind === "media") beforeAudioClips.push(clip);
+      else if (track.kind === "video" && track.id === baseVideoBefore && clip.kind === "media") beforeMainClips.push(clip);
+      else if (track.kind === "video" && track.id !== baseVideoBefore) beforeOverlayClips.push(clip);
+    }
+  }
+  const matchMedia = (clip: MediaClip, pool: readonly MediaClip[]): MediaClip | undefined => {
+    let best: { clip: MediaClip; score: number } | undefined;
+    for (const other of pool) {
+      if (other.mediaId !== clip.mediaId) continue;
+      const overlap = Math.min(other.sourceOut, clip.sourceOut) - Math.max(other.sourceIn, clip.sourceIn);
+      if (overlap <= halfFrame && other.id !== clip.id) continue;
+      const score = (other.id === clip.id ? 1e9 : 0) + Math.max(0, overlap);
+      if (!best || score > best.score) best = { clip: other, score };
+    }
+    return best?.clip;
+  };
+  const placed: Placed[] = [];
+  for (const track of after.tracks) {
+    for (const clip of track.clips) {
+      if (clip.enabled === false) continue;
+      const span = rangeOf(clip);
+      if (!span) continue;
+      if (clip.kind === "caption") {
+        const had = beforeCaptions.some(c =>
+          (c.id === clip.id || (c.text === clip.text && Math.abs(c.timelineIn - clip.timelineIn) <= TOUCH))
+          && c.text === clip.text && sameJson(c.style, clip.style));
+        if (!had) placed.push({ facet: "text", range: span, clipId: clip.id });
+        continue;
+      }
+      if (track.kind === "video" && track.id !== baseVideoAfter) {
+        const match = beforeOverlayClips.find(c =>
+          c.id === clip.id || (clip.kind === "media" && c.kind === "media" && c.mediaId === clip.mediaId
+            && Math.min(c.sourceOut, clip.sourceOut) - Math.max(c.sourceIn, clip.sourceIn) > halfFrame));
+        const changed = !match || match.kind !== clip.kind
+          || (clip.kind === "media" && match.kind === "media" && (
+            clip.mediaId !== match.mediaId
+            || !sameJson(normTransform(clip.transform), normTransform(match.transform))
+            || !sameJson(clip.keyframes ?? [], match.keyframes ?? [])
+            || !sameJson(clip.mask ?? null, match.mask ?? null)
+            || (clip.opacity ?? 1) !== (match.opacity ?? 1)
+            || (clip.blendMode ?? "normal") !== (match.blendMode ?? "normal")
+            || !sameJson(clip.effects ?? [], match.effects ?? [])))
+          || (clip.kind === "color" && match.kind === "color" && (clip.color !== match.color || (clip.opacity ?? 1) !== (match.opacity ?? 1)));
+        if (changed) placed.push({ facet: clip.kind === "color" ? "overlay" : laid(clip), range: span, clipId: clip.id });
+        continue;
+      }
+      if (clip.kind !== "media") continue;
+      if (track.kind === "video" && track.id === baseVideoAfter) {
+        const match = matchMedia(clip, beforeMainClips);
+        const afterTr = normTransform(clip.transform);
+        const beforeTr = normTransform(match?.transform);
+        const trChanged = !sameJson(afterTr, beforeTr);
+        const kfsChanged = !sameJson(clip.keyframes ?? [], match?.keyframes ?? []);
+        const maskChanged = !sameJson(clip.mask ?? null, match?.mask ?? null);
+        if (trChanged || kfsChanged || maskChanged) {
+          const kfZoom = kfsChanged && (clip.keyframes ?? []).some(k => scaledUp(k.transform?.scale));
+          const trZoom = trChanged && scaledUp(afterTr.scale) && Math.abs(afterTr.scale - beforeTr.scale) > 0.001;
+          placed.push({ facet: kfZoom || trZoom ? "zoom" : "reframe", range: span, clipId: clip.id });
+        }
+        if (clip.transitionIn && !sameJson(clip.transitionIn, match?.transitionIn)) {
+          placed.push({ facet: "transition", range: { start: clip.timelineIn, end: clip.timelineIn }, clipId: clip.id });
+        }
+        if ((clip.speed ?? 1) !== (match?.speed ?? 1)
+            || !sameJson(clip.speedKeyframes ?? [], match?.speedKeyframes ?? [])
+            || !!clip.reverse !== !!match?.reverse
+            || !!clip.freezeFrame !== !!match?.freezeFrame) {
+          placed.push({ facet: "speed", range: span, clipId: clip.id });
+        }
+        if (!sameJson(clip.effects ?? [], match?.effects ?? [])) {
+          const had = match?.effects ?? [];
+          const now = clip.effects ?? [];
+          if (cleansVoice(now) && !cleansVoice(had)) {
+            placed.push({ facet: "voice", range: span, clipId: clip.id });
+          } else {
+            const differs = [...now.filter(e => !had.some(h => sameJson(h, e))),
+              ...had.filter(h => !now.some(e => sameJson(e, h)))];
+            const sound = differs.length > 0 && differs.every(e => typeof e?.type === "string" && AUDIO_EFFECTS.has(e.type));
+            placed.push({ facet: sound ? "audio" : "overlay", range: span, clipId: clip.id });
+          }
+        }
+        continue;
+      }
+      if (track.kind === "audio") {
+        const match = matchMedia(clip, beforeAudioClips);
+        if (clip.splitEdit && !sameJson(clip.splitEdit, match?.splitEdit)) {
+          for (const r of splitAt(clip, clip.splitEdit)) placed.push({ facet: "split", range: r, clipId: clip.id });
+        }
+        const had = match?.effects ?? [];
+        const now = clip.effects ?? [];
+        if (!sameJson(now, had)) {
+          placed.push({ facet: cleansVoice(now) && !cleansVoice(had) ? "voice" : "audio", range: span, clipId: clip.id });
+        }
+        if (!sameJson(clip.volumeKeyframes ?? [], match?.volumeKeyframes ?? [])) {
+          placed.push({ facet: dips(clip.volumeKeyframes) ? "dip" : "audio", range: span, clipId: clip.id });
+        } else if (match && Math.abs((clip.volume ?? 1) - (match.volume ?? 1)) > 0.01) {
+          placed.push({ facet: "audio", range: span, clipId: clip.id });
+        }
+      }
+    }
+  }
+  return placed;
+}
+
 /** What an edit did, or `marker` when all it did was leave markers for the editor. */
 type Verdict = EditKind | "marker";
 
 /** `whole`: the facets are all the change's, so how much longer or shorter it left the cut is this edit's doing. */
-function decide(facets: Facet[], { before, after }: Clocks, whole = false): Verdict {
+function decide(facets: Facet[], { before, after, excerpt }: Clocks, whole = false): Verdict {
   const set = new Set(facets.filter(f => f !== "neutral"));
   const lengths = () => before && after ? timelineDuration(after) - timelineDuration(before) : 0;
   // A marker beside anything that changed the video is a note on that edit, which is what the edit is.
@@ -390,7 +545,7 @@ function decide(facets: Facet[], { before, after }: Clocks, whole = false): Verd
     if (set.size > 1) set.delete("marker");
     else {
       // Markers alone take nothing out, so a change that left the cut shorter did it with steps that say nothing.
-      const moved = whole ? lengths() : 0;
+      const moved = whole && !excerpt ? lengths() : 0;
       return moved < -SAME_LENGTH ? "cut" : moved > SAME_LENGTH ? "restore" : "marker";
     }
   }
@@ -412,6 +567,7 @@ function decide(facets: Facet[], { before, after }: Clocks, whole = false): Verd
   const laidOver = (f: Facet) => f === "overlay" || f === "broll" || f === "graphic" || f === "audio";
   if ((set.has("overlay") || set.has("broll") || set.has("graphic")) && [...set].every(laidOver)) return "overlay";
   if (set.size === 0) {
+    if (excerpt) return "other";
     // Only neutral steps: a removed or re-timed clip. Whether the cut got shorter or longer says which it was.
     const moved = lengths();
     return moved < -SAME_LENGTH ? "cut" : moved > SAME_LENGTH ? "restore" : "other";
@@ -498,8 +654,11 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
   // Known joins stand for the steps, so only the markers are read from them, and only when there are any.
   const marks = rippleJoins && ((change.ops ?? []) as Op[]).some(op => op.op === "addMarker" || op.op === "updateMarker");
   const steps = !rippleJoins || marks ? opFacets(change, clocks, fallbackPlaced).filter(f => f.facet !== "neutral") : [];
-  const facets: Placed[] = rippleJoins ? [...rippleJoins.map(({ range, facet }) => ({ facet: facet ?? "cut" as const, range })),
-    ...steps.filter(f => f.facet === "marker")] : steps;
+  const wholeFacets = !change.ops?.length && clocks.before && clocks.after
+    ? wholeSaveFacets(clocks.before, clocks.after, clocks.media, clocks.fps ?? 30) : [];
+  const facets: Placed[] = rippleJoins
+    ? [...rippleJoins.map(({ range, facet }) => ({ facet: facet ?? "cut" as const, range })), ...wholeFacets, ...steps.filter(f => f.facet === "marker")]
+    : [...steps, ...wholeFacets];
   const verdict = (here: Placed[], all = false) => ({ verdict: decide(here.map(f => f.facet), clocks, all), here });
   let found: { verdict: Verdict; here: Placed[]; nothing?: true }[];
   if (ranges.length <= 1 || !facets.length) {
@@ -521,9 +680,12 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       const near = candidates(range.start, range.end + 0.5);
       // The slack reaches a join or a marker at an edit's edge. A stretch that only touches the edit there belongs to
       // the edit beside it: Scarlet names its edits end to end, and a punch-in that ended where a demo's picture began
-      // took the demo's overlay too and read as neither (2026-11-17).
-      const here = range.end - range.start > TOUCH ? near.filter(f => f.range.end - f.range.start <= TOUCH
-        || Math.min(f.range.end, range.end) - Math.max(f.range.start, range.start) > TOUCH) : near;
+      // took the demo's overlay too and read as neither (2026-11-17). Likewise a cut join on the boundary of a ranged
+      // clip (such as a portrait framing) doesn't make that clip a cut; only a cut strictly inside the range does.
+      const here = range.end - range.start > TOUCH ? near.filter(f =>
+        f.range.end - f.range.start <= TOUCH
+          ? (f.facet === "cut" ? f.range.start > range.start + TOUCH && f.range.start < range.end - TOUCH : true)
+          : Math.min(f.range.end, range.end) - Math.max(f.range.start, range.start) > TOUCH) : near;
       // With nothing of its own, an edit takes what only touches it, unless another edit it names runs over that
       // stretch: then it is that edit's. A one-second spot left just after a demo laid over the picture took the
       // demo's B-roll and its card said B-roll, when the spot changed nothing (ant crash, 2026-11-21).
@@ -534,7 +696,10 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       const elsewhere = (f: Placed & { range: TimeRange }) => (f.range.start < range.start - TOUCH || f.range.end > range.end + TOUCH) &&
         ranges.some(other => other !== range && overlaps(other, f.range));
       const marked = here.some(f => f.facet === "marker") ? here.filter(f => f.facet === "marker" || !elsewhere(f)) : here;
-      const own = marked.length ? marked : near.filter(f => !ranges.some(other => other !== range && overlaps(other, f.range)));
+      const own = marked.length ? marked : near.filter(f => !ranges.some(other => other !== range && (
+        f.range.end - f.range.start <= TOUCH
+          ? f.range.start >= other.start - TOUCH && f.range.start <= other.end + TOUCH
+          : overlaps(other, f.range))));
       return own.length ? verdict(own) : unplaced;
     });
   }

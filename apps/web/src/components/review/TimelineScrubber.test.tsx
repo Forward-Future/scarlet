@@ -664,3 +664,36 @@ it("holds an open edit's edges still while its last move is being saved, and kee
     window.removeEventListener("keydown", pageKeys);
   }
 });
+
+it("resets carried zoom when subjectKey changes across video versions", async () => {
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:main" start={0} duration={600} playhead={300} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} />,
+  ));
+  const zoomSlider = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  expect(zoomSlider().value).toBe("0");
+
+  // Zoom in on Main so the scrubber holds a zoomed-in view.
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+  });
+  await zoomed();
+  expect(Number(zoomSlider().value)).toBeGreaterThan(0);
+
+  // Staying on the same version (same subjectKey) carries the zoomed stretch across an edit.
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:main" start={0} duration={598} playhead={300} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} />,
+  ));
+  expect(Number(zoomSlider().value)).toBeGreaterThan(0);
+
+  // Switching to a short version with a different subjectKey starts fitted to the whole short instead of carrying Main's zoom.
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:short 1" start={0} duration={55} playhead={0} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} />,
+  ));
+  expect(zoomSlider().value).toBe("0");
+  expect(zoomSlider().getAttribute("aria-valuetext")).toBe("Showing the whole video");
+});

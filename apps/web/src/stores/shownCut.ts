@@ -77,12 +77,12 @@ function sync(force = false) {
     if (!useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: true });
     return;
   }
-  const caughtUp = heldBack && shown.projectId === now.projectId && shown.timeline && now.timeline && now.timeline.version !== shown.timeline.version
+  const caughtUp = heldBack && shown.projectId === now.projectId && shown.branch === now.branch && shown.timeline && now.timeline && now.timeline.version !== shown.timeline.version
     ? { id: ++catchUps, from: shown.timeline, to: now.timeline, time: usePlayerStore.getState().time } : undefined;
   heldBack = false;
   if (useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: false });
-  // Another project's catch-up isn't this one's.
-  if (shown.projectId !== now.projectId && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
+  // Another project's or version's catch-up isn't this one's.
+  if ((shown.projectId !== now.projectId || shown.branch !== now.branch) && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
   if (caughtUp) {
     // With nothing open, the playhead stays on the footage it was on, wherever the edits since put it.
     const fps = useProjectStore.getState().current?.project.settings.fps ?? 30;

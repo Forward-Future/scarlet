@@ -371,4 +371,36 @@ describe("telling an edit that only left a marker for the editor", () => {
     expect(editKinds(change([{ op: "setTimeline", patch: { audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] } }]), [one], { before: base }))
       .toEqual(["audio"]);
   });
+
+  it("classifies an addTrack with caption clips as text", () => {
+    const capOp = {
+      op: "addTrack",
+      track: {
+        id: "cap_1",
+        kind: "caption",
+        name: "Dialogue captions",
+        muted: false,
+        hidden: false,
+        clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 2, text: "Hello world", enabled: true }],
+      },
+    };
+    expect(editKinds(change([capOp]), [{ start: 0, end: 2 }])).toEqual(["text"]);
+  });
+
+  it("classifies whole-timeline saves from clip diffs (zoom, reframe, captions, excerpt) and ignores boundary cut joins on ranged edits", () => {
+    const zoomed = after(t => {
+      t.tracks[0]!.clips[0] = {
+        ...t.tracks[0]!.clips[0]!,
+        transform: { x: -0.04, y: 0, scale: 3.21, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+      };
+    });
+    const wholeChange = { ...change([]), ops: undefined };
+    expect(editKinds(wholeChange, [{ start: 0, end: 60 }], { before: base, after: zoomed })).toEqual(["zoom"]);
+    // A boundary cut at 0 doesn't turn a zoomed ranged clip into a cut.
+    expect(editKinds(wholeChange, [{ start: 0, end: 30 }, { start: 30, end: 60 }], { before: base, after: zoomed },
+      [{ range: { start: 0, end: 0 } }, { range: { start: 30, end: 30 } }])).toEqual(["zoom", "zoom"]);
+    // On an excerpt rebuild without zoom, shortening doesn't force "cut".
+    const shortUnzoomed = after(t => { t.tracks[0]!.clips[0]!.sourceOut = 10; });
+    expect(editKinds(wholeChange, [{ start: 0, end: 10 }], { before: base, after: shortUnzoomed, excerpt: true })).toEqual(["other"]);
+  });
 });

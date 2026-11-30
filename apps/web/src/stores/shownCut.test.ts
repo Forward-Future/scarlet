@@ -117,3 +117,18 @@ it("stops saying edits are ready when the working cut goes back to the one on sc
   useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: project.head }, timeline } });
   expect(useCaughtUpStore.getState().waiting).toBe(false);
 });
+
+it("clears caught-up state instead of cross-mapping when switching to another version while a save was held", () => {
+  const { timeline } = open();
+  showingWorkingCut(true);
+  usePlayerStore.getState().setTime(20);
+  usePlayerStore.getState().setPlaying(true);
+  save("v2");
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  const cur = useProjectStore.getState().current!;
+  const shortTl = { ...timeline, version: "short-v1" };
+  useProjectStore.setState({ current: { ...cur, project: { ...cur.project, branch: "short 1", head: "short-v1" }, timeline: shortTl } });
+  expect(useShownCutStore.getState()).toMatchObject({ branch: "short 1", head: "short-v1", timeline: shortTl });
+  expect(useCaughtUpStore.getState().waiting).toBe(false);
+  expect(useCaughtUpStore.getState().caughtUp).toBeUndefined();
+});
