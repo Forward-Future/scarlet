@@ -2,7 +2,7 @@ import { z } from "zod/v3";
 import { startDecisionCheck } from "../services/learnings.js";
 import { adjustAppliedCut, adjustAppliedEdit, checkoutVersion, recordHistoryEdit, rejectEdits } from "../services/cutHistory.js";
 import { Hono } from "hono";
-import { aspectSize, CaptionExportError, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
+import { aspectSize, CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
@@ -61,33 +61,38 @@ export function timelineRoutes(ctx: Ctx) {
   r.post("/projects/:id/branches", async c => {
     const body = await jsonBody(c, z.object({
       name: z.string().trim().min(1).max(80),
-      from: z.string().optional(),
-      expectedHead: z.string(),
+      // A version to start the new one from; null starts it from the version open now.
+      from: z.string().nullable().optional(),
+      // Null for a project with no saved edit yet: its first version is the footage that loaded in it.
+      expectedHead: z.string().nullable(),
       expectedBranch: z.string(),
       settings: ProjectSettings.partial().optional(),
     }));
     return c.json(ctx.db.transaction(() => {
-      const project = ensureProjectHead(ctx, c.req.param("id"));
+      const before = requireProjectHeader(ctx, c.req.param("id"));
+      const project = ensureProjectHead(ctx, before.id);
       const { head } = project;
-      if (head !== body.expectedHead || project.branch !== body.expectedBranch) throw conflict("cut_changed", "The edit changed. Check history and try again.");
+      const sameHead = head === body.expectedHead || (body.expectedHead === null && hasInitialTimeline(before));
+      if (!sameHead || project.branch !== body.expectedBranch) throw conflict("cut_changed", "The edit changed. Check history and try again.");
+      const from = body.from === null ? head : body.from;
       ctx.db.prepare("UPDATE cut_branches SET settings = coalesce(settings, ?) WHERE project_id = ? AND name = ?")
         .run(JSON.stringify(project.settings), project.id, project.branch);
-      if (body.from) {
-        if (!ctx.repos.versions.exists(project.id, body.from)) throw notFound("version");
+      if (from) {
+        if (!ctx.repos.versions.exists(project.id, from)) throw notFound("version");
         const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
           .get(project.id, body.name);
         if (exists) throw conflict("branch_exists", "A version with this name already exists.");
         const createdSettings = resolveBranchSettings(project.settings, body.settings);
         if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
-          .run(project.id, body.name, body.from, JSON.stringify(createdSettings)).changes)
+          .run(project.id, body.name, from, JSON.stringify(createdSettings)).changes)
           throw conflict("branch_exists", "A version with this name already exists.");
       }
       const ref = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
         .get(project.id, body.name) as { head: string; settings: string | null } | undefined;
       if (!ref) throw notFound("branch");
       const savedSettings = ref.settings ? ProjectSettings.parse(JSON.parse(ref.settings)) : project.settings;
-      const nextSettings = !body.from && body.settings ? resolveBranchSettings(savedSettings, body.settings) : savedSettings;
-      if (!body.from && body.settings) {
+      const nextSettings = !from && body.settings ? resolveBranchSettings(savedSettings, body.settings) : savedSettings;
+      if (!from && body.settings) {
         ctx.db.prepare("UPDATE cut_branches SET settings = ? WHERE project_id = ? AND name = ?")
           .run(JSON.stringify(nextSettings), project.id, body.name);
       }
@@ -103,9 +108,9 @@ export function timelineRoutes(ctx: Ctx) {
       const updated = ctx.repos.projects.get(project.id)!;
       ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
       logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
-        summary: `${body.from ? "Created" : "Switched to"} branch “${body.name}”`,
+        summary: `${from ? "Created" : "Switched to"} branch “${body.name}”`,
         data: { branch: body.name, version: ref.head, fromBranch: project.branch, fromVersion: head,
-          ...(body.from && { createdFrom: body.from }), ...(settingsChanged && { settings: nextSettings }) } });
+          ...(from && { createdFrom: from }), ...(settingsChanged && { settings: nextSettings }) } });
       return { project: updated };
     }, "immediate")());
   });

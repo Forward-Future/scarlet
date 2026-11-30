@@ -238,3 +238,50 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(el.querySelector(".version-menu")).toBeNull();
 });
+
+it("is there from the start, before any edit, and makes a version from the footage that loaded", async () => {
+  const db = buildDb();
+  const baseProject = { ...db.projects[0]!, head: null };
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const shortsSettings: typeof baseProject.settings = { ...mainSettings, aspect: "9:16", width: 1080, height: 1920 };
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: [{ name: "main", head: null, settings: mainSettings }] });
+  const switchBranch = vi.spyOn(api, "switchBranch").mockImplementation(async (_id, name) =>
+    ({ project: { ...baseProject, branch: name, settings: shortsSettings } }));
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: undefined,
+      media: baseProject.media,
+      changes: [],
+      notes: [],
+      renders: [],
+      tasks: [],
+      taskEvents: [],
+      versions: [],
+      branches: undefined,
+    },
+  } as never);
+
+  await act(async () => { root.render(<VersionSwitcher />); });
+  const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill).not.toBeNull();
+  expect(pill.textContent).toContain("Main");
+
+  await click(pill);
+  await click(el.querySelector<HTMLButtonElement>(".version-new-btn")!);
+  const input = document.querySelector<HTMLInputElement>("#new-version-name")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Shorts");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    document.querySelector<HTMLFormElement>("#new-version-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+
+  // With no saved edit, the new version starts from the one open now: the engine puts it on the project's first version.
+  expect(switchBranch).toHaveBeenCalledWith(baseProject.id, "Shorts", null, "main", null, { aspect: "9:16" });
+  expect(useProjectStore.getState().current?.project).toMatchObject({ branch: "Shorts", settings: { aspect: "9:16" } });
+});

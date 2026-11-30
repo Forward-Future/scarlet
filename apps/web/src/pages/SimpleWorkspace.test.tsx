@@ -7864,6 +7864,23 @@ it("says in an empty chat that editing can start while the video caches, and sto
   expect(composer.props?.welcome).toBe(true);
 });
 
+it("offers Versions over the footage as soon as a video has loaded, before any edit", async () => {
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: [{ name: "main", head: null, settings: data.project.settings }] });
+  const loading = data.media.map(m => m.kind === "video" ? { ...m, status: "ingesting" as const } : m);
+  data = { ...data, project: { ...data.project, head: null }, timeline: null, tasks: [], changes: [], notes: [], media: loading };
+  useProjectStore.setState({ current: data });
+  await show();
+  await act(async () => {});
+  const pill = () => container.querySelector(".stage-topbar-end .version-pill");
+  // Nothing has loaded yet: there's no version to offer.
+  expect(pill()).toBeNull();
+  // The video loads: that's the project's first version, though nothing has been edited.
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!,
+    media: s.current!.media.map(m => m.kind === "video" ? { ...m, status: "ready" as const } : m) } })));
+  await act(async () => {});
+  expect(pill()?.textContent).toContain("Main");
+});
+
 it("draws a line at the foot of Media only while videos cache, and shows its status on hover", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   const others = rest.map(m => ({ mediaId: m.id, state: "ready" as const }));

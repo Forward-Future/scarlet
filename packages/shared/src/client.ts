@@ -334,7 +334,11 @@ export class ScarletClient extends ClientTransport {
       `/projects/${projectId}/branches${opts?.duration ? "?include=duration" : ""}`,
     );
   }
-  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
+  /**
+   * Switch to a version, or make one when `from` is given. `from: null` makes it from the version open now, and with
+   * `expectedHead: null` that works before the project's first edit, from the footage that loaded.
+   */
+  switchBranch(projectId: string, name: string, expectedHead: string | null, expectedBranch: string, from?: string | null, settings?: Partial<ProjectSettings>) {
     return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
   }
   renameBranch(projectId: string, currentName: string, name: string) {
