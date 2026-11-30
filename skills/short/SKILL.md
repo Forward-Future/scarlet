@@ -1,6 +1,6 @@
 ---
 name: short
-description: Turn a long video into one 60 to 120 second short that a stranger stops for, follows and finishes: one idea, a hook in the first seconds, a payoff at the end, cut tight, framed for its shape and captioned.
+description: Turn a long video into one 60 to 120 second short that a stranger stops for, follows and finishes: one idea, a hook in the first seconds, a payoff at the end, cut tight and high energy, with constant movement, lots of B-roll and captions.
 category: Story and pacing
 ---
 
@@ -30,28 +30,39 @@ Fewer strong seconds beat a full minute of weak ones. Don't pad a moment to reac
 
 Build the short from the source with `timeline_first_cut`: the chosen lines as keeps by their transcript words, in the order the short plays, hook first. Keep every synchronized track, camera and screen together.
 
-Cut tighter than the long video, never breathless:
+Cut tight and keep the energy up the whole way. A short moves faster than the long video:
 
-- Take out every aside, repeated point, recap, false start, filler and wait inside the moment. A sentence that only leads to the next one usually goes.
-- Inside a sentence, the next word follows the last as if said in one breath, about five hundredths of a second apart. Between sentences, about a tenth of a second. Keep a beat only before a reveal or for a result the viewer needs to see.
-- Every word that stays plays whole, and every join makes sense as heard: no question cut from its answer, no "the second thing" without the first.
+- Take out every aside, repeated point, recap, false start, filler, breath and wait inside the moment. A sentence that only leads to the next one goes. When a point is made twice, keep the punchier delivery.
+- Keep the lines said with the most energy. A flat stretch that only explains goes, or is cut down to the words that carry it.
+- Inside a sentence, the next word comes straight in, about three hundredths of a second after the last. Between sentences, about five hundredths. No pause survives unless it holds a beat before a reveal or a result the viewer needs to see, and then only as long as it takes to land.
+- Every word that stays plays whole, and every join makes sense as heard: tight never means a clipped word, a question cut from its answer, or "the second thing" without the first.
 - End on the last word of the payoff, or a reaction just after it, with no outro, call to action or sign-off. An ending that flows back into the opening line, so the short loops, is a bonus.
 
-## The look
+## Movement
 
-Something changes on screen every few seconds: a cut, a framing, a screen, the captions. Straight cuts only: no dissolves, wipes or whooshes.
+The picture never sits still for long: something changes every two or three seconds, a cut, a framing, a move, a B-roll shot, a screen. Straight cuts only between shots: no dissolves, wipes or whooshes.
 
-- **Framing.** /punch-in, with these changes: in a vertical short the face fills more of the frame, eyes about a third down, and the framing changes on most cuts and on the lines that land hardest, about every three to six seconds. Place each frame from where the face actually is.
-- **Screens.** /frame-screen, with these changes: in a vertical short, frame the part of the screen being used or read tight enough to read on a phone, and go back to the face once it has been seen.
-- **Captions.** /add-captions, with these changes: big and bold, one to four words at a time, the spoken word highlighted as it is said, a quick pop in. Place them a little below the middle of the frame, clear of the face, the bottom fifth of the picture and the right edge, where the apps put their buttons and text.
+- **Punch-ins.** /punch-in, with these changes: in a vertical short the face fills more of the frame, eyes about a third down, and the framing changes on nearly every cut, stepping between about 100, 115 and 130 percent so no two framings in a row are the same. Go tighter still on the hook and the punchline. Place each frame from where the face actually is.
+- **Moves.** Between cuts, keep the picture alive: a slow push in through a line that builds, a quick zoom in, about a quarter of a second, on the word that hits hardest, and a pull back out where the thought turns. Make them with `timeline_framing`, never so many in a row that the face drifts or the moves start to look like a pattern.
+- **Screens.** /frame-screen, with these changes: in a vertical short, frame the part of the screen being used or read tight enough to read on a phone, move to each new thing it shows, and cut back to the face once it has been seen.
+
+## B-roll
+
+Cover a lot of the short with B-roll: something new to see roughly every few seconds wherever the speaker names a thing, a place, a product, a result, a number or a story, often a third to half of the running time.
+
+/b-roll, with these changes: in a short, don't stop at To dos. Place the B-roll yourself: footage in the project's Media first, then what the line is about on the web, a page, a post, a product or the part of a video that shows it (`web_capture`, `web_video`, `asset_add`), framed to fill the vertical picture. Each shot holds about one to three seconds, cuts in on the word it shows and out on a beat, and a run of quick shots is fine where the speaker lists things. A still moves: a slow push or pan across it. The voice runs on under every shot. The hook and the punchline stay on the speaker's face. Leave a To do only where nothing that fits can be found or made, saying what to shoot or find.
+
+## Captions and sound
+
+- **Captions.** /add-captions, with these changes: big and bold, one to four words at a time, the spoken word highlighted as it is said, a quick pop in. Place them a little below the middle of the frame, clear of the face, the bottom fifth of the picture and the right edge, where the apps put their buttons and text. They stay over B-roll as well.
 - **Sound.** Speech loud, clear and even. No music unless the editor asks, and then well under the voice.
 
 Add no title card, logo, progress bar or effect unless asked.
 
 ## Checking it
 
-Watch the first three seconds as a stranger would: if they don't say why to stay, change the opening. Then check every join with `timeline_join_audit`, and the framing and captions on the picture with `frame_contact_sheet`, at the hook, at each change of framing and at the end.
+Watch the first three seconds as a stranger would: if they don't say why to stay, change the opening. Then check every join with `timeline_join_audit`, and the framing, B-roll and captions on the picture with `frame_contact_sheet`, at the hook, at each change of shot and at the end. Look for any stretch of more than about three seconds where nothing changes, and any line where the energy drops, and fix it.
 
-In your reply, say what the short is about in a sentence, its length, and its opening line. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
+In your reply, say what the short is about in a sentence, its length, its opening line, and any B-roll To dos left for the editor. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
 
-`timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `captions_generate`, `timeline_propose`, `timeline_join_audit` and `frame_contact_sheet` cover what this needs.
+`timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `web_capture`, `web_video`, `asset_add`, `captions_generate`, `timeline_propose`, `timeline_join_audit` and `frame_contact_sheet` cover what this needs.
