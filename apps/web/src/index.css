@@ -36,6 +36,18 @@
 :root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar:not(dialog *)) { padding-left: 100px; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar:not(dialog *) { min-height: 54px; }
 
+/* Window drag regions behave like a native title bar: no text-selection I-beam on header labels, while embedded inputs keep text selection. */
+[data-tauri-drag-region]:not([data-tauri-drag-region="false"]) {
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+[data-tauri-drag-region="deep"] :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Every time label is set in --font-time; even-width digits keep a running clock from jittering. */
 :where(.composer-aim-time, .monitor-clock, .ruler-major > span, .timeline-clock, .timeline-zoom-level, .timeline-playhead-time,
   .timeline-range-loupe-head b, .other-take-time, .reading-time, .simple-pass-time, .composer-ask-time, .rev-target-time, .edit-row-time,

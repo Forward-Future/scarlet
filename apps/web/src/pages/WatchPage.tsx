@@ -112,6 +112,8 @@ interface PreviewProps {
     /** Changes each time the editor asks to see the whole timeline. */
     fit?: number;
     focus?: ProgressFocus; label?: string; compareHost?: HTMLElement | null; above?: ReactNode;
+    /** A heading sits above the player (Notes mode) and already owns the window's top drag row. */
+    hasTopHeader?: boolean;
     /** In the timeline's bottom row: why the last ⌘Z couldn't take its step back. */
     foot?: ReactNode;
     gaps?: TimelineGap[]; skippedRanges?: TimeRange[]; onGap?(gap: TimelineGap, time: number): void;
@@ -683,6 +685,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
   const showVersionSwitcher = !expanded && !source && !!current.project.head;
+  const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
   const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
 
@@ -692,13 +695,15 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
       {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
-      {(showMarkTools || showVersionSwitcher) && (
-        <div className="stage-topbar">
+      {(showMarkTools || showVersionSwitcher) ? (
+        <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
           {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
           <span className="stage-topbar-end">
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
           </span>
         </div>
+      ) : topDrag && (
+        <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
       )}
       <div className="watch-viewport">
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}

@@ -46,6 +46,7 @@ it("draws a line, a box and a point on the frame, in fractions of the picture, a
   expect(container.querySelector(".picture-marks")).toBeNull();
   // The tools are always over the picture, with no time beside them.
   expect(container.querySelector(".picture-mark-tools")?.textContent).toBe("");
+  expect(container.querySelector(".picture-mark-tools")?.getAttribute("data-tauri-drag-region")).toBe("false");
   expect(container.querySelector('[aria-label="Draw"]')?.getAttribute("aria-pressed")).toBe("false");
   await act(async () => toggleMarking("prj", { time: 7, version: "v1", picture: "frame://7" }));
   expect(player.pause).toHaveBeenCalled();

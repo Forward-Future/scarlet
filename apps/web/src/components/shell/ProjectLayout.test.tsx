@@ -42,6 +42,7 @@ it("restores a trashed project from a deep link and opens the original destinati
       <Route path="/p/:id" element={<ProjectLayout />}><Route path="media" element={<Destination />} /></Route>
     </Routes></MemoryRouter>));
     await act(async () => vi.waitFor(() => expect(useProjectStore.getState().trashedProject?.id).toBe(project.id)));
+    expect(container.querySelector('.window-drag-strip[data-tauri-drag-region="deep"]')).not.toBeNull();
     expect(container.textContent).toContain("This project is in Trash");
     expect(container.textContent).toContain(project.name);
     const button = container.querySelector("button")!;

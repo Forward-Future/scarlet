@@ -642,3 +642,11 @@ it("saves the Imported footage storage setting on General and updates its descri
   expect(save).toHaveBeenLastCalledWith({ mediaStorage: "copy" });
   expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
 });
+
+it("keeps a fixed top window drag strip above the scrolling Settings page", async () => {
+  await open("/settings");
+  const strip = el.querySelector(".window-drag-strip");
+  expect(strip?.getAttribute("data-tauri-drag-region")).toBe("deep");
+  expect(strip?.nextElementSibling?.querySelector(".page-wrap.settings-page")).not.toBeNull();
+  expect(el.querySelector("header.page-heading")?.getAttribute("data-tauri-drag-region")).toBe("deep");
+});

@@ -441,11 +441,15 @@
 .settings-page .page-heading { column-gap: 16px; }
 .settings-page .page-heading h1 { font-size: clamp(24px, 2.4vw, 36px); }
 .settings-page .heading-actions { flex-wrap: nowrap; gap: 6px; }
-/* macOS: Settings scrolls under a strip that doesn't, so the window still moves by its top edge once the heading has
-   scrolled away. Windows and Linux keep their own title bar, and full screen has none to move. */
+/* macOS: scrollable pages (Projects, Settings, project fallbacks) scroll under a fixed 54px strip matching the rest of
+   the app's headers, so the window always moves from its top edge even once the heading has scrolled away, and scrolled
+   content stays clear of the traffic lights. Windows and Linux keep their own title bar, and full screen has none. */
 .window-drag-strip { display: none; }
-:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip { display: block; flex: none; height: 28px; }
-:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .page-wrap { padding-top: 10px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip { display: block; flex: none; height: 54px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .page-wrap { padding-top: 0; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-page { padding-top: 4px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-page .library-heading { margin-top: -4px; padding-top: 4px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-welcome { min-height: 100%; }
 .transcription-preferences { container-type: inline-size; }
 .transcription-header {
   display: grid;
