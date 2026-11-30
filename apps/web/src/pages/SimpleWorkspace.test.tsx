@@ -2480,7 +2480,7 @@ it("leaves the message box where it is now aimed when an earlier message lands",
 /** Reject edit on an applied edit's card: a small × after Keep, named on hover. */
 const rejectIcon = () => openHead()!.querySelector<HTMLButtonElement>('.edit-card-acts > .edit-card-reject[aria-label="Reject edit"]')!;
 
-it("rejects one applied edit with the × after Keep, asking Scarlet to put back just that edit, and goes on as Keep does", async () => {
+it("rejects one applied edit with the × after Keep, asking Scarlet to put back just that edit, and closes the card instead of moving on", async () => {
   appliedEdits();
   let sent!: () => void;
   const createTask = vi.fn(() => new Promise(resolve => { sent = () => resolve({ id: "task_reject" }); }));
@@ -2503,8 +2503,8 @@ it("rejects one applied edit with the × after Keep, asking Scarlet to put back 
   }));
   await act(async () => { sent(); });
   expect(vi.mocked(api.recordEditReview).mock.calls).toEqual([[PRJ, { changeId: "chg_approved_2", spot: 1, decision: "undo" }]]);
-  // It goes on as Keep would: at the end of Confident edits, wraps back to the flagged edit still waiting.
-  expect(openTitle()).toBe("wrap");
+  // Rejecting closes the card and shows the timeline instead of moving to the next edit.
+  expect([openTitle(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
   expect(localStorage.getItem(`scarlet.kept-edits.v1/${PRJ}/${threadWith("chg_approved_2").id}`) ?? "").not.toContain("chg_approved_2/1");
   // ⌘Z takes the rejection back as it would a revision: the request stops, and the card goes back to the edit.
   expect(container.querySelector(".timeline-foot .timeline-undo")).toBeNull();
@@ -2554,7 +2554,7 @@ const landVersion = (version: string) => {
 const rejectedCard = () => container.querySelector<HTMLElement>('.cut-transport > .edit-card[aria-label="Rejected edit"]');
 const rejectedSays = () => rejectedCard() && [rejectedCard()!.querySelector(".edit-card-length")!.textContent, rejectedCard()!.querySelectorAll("button").length];
 
-it("puts a rejected cut back on the engine at once, moves straight to the next edit in line, and ⌘Z takes that version out", async () => {
+it("puts a rejected cut back on the engine at once, shows the timeline without it, and ⌘Z takes that version out", async () => {
   appliedEdits();
   const listed = withCut();
   const head = data.project.head;
@@ -2582,8 +2582,9 @@ it("puts a rejected cut back on the engine at once, moves straight to the next e
     before: { version: head, removed: { start: 2, end: 2.4 } } }]]]);
   expect(createTask).not.toHaveBeenCalled();
   expect(vi.mocked(api.recordEditReview).mock.calls).toEqual([[PRJ, { changeId: "chg_approved_2", spot: 1, decision: "undo" }]]);
-  // Rejecting moves straight to the next edit in line ("wrap", the flagged edit still waiting), with no Rejected card.
-  expect([openTitle(), rejectedCard(), !!buttonIn(editPanel()!, "Keep")]).toEqual(["wrap", null, true]);
+  // Rejecting closes the card and shows the working timeline without that edit (no next edit opened, no Rejected card or band).
+  expect([openTitle(), editPanel(), rejectedCard(), container.querySelector(".simple-timeline-band, .simple-timeline-cut")])
+    .toEqual([undefined, null, null, null]);
   expect(container.querySelector(".timeline-foot .timeline-undo")).toBeNull();
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
   await act(async () => {});
@@ -2600,7 +2601,7 @@ it("puts a rejected cut back on the engine at once, moves straight to the next e
   expect(container.querySelector(".timeline-foot .timeline-undo")).toBeNull();
 });
 
-it("advances straight to the next safe edit even when the new timeline lands first, and closes the card on the last edit", async () => {
+it("closes the card to show the timeline without the rejected edit even when the new timeline lands first, and still opens a rejected row from Done", async () => {
   appliedEdits();
   const head = data.project.head!;
   const editsAt = (rejectedSpots: number[]) => vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({
@@ -2629,17 +2630,23 @@ it("advances straight to the next safe edit even when the new timeline lands fir
   });
   useProjectStore.setState({ createTask: vi.fn(), rejectEdits: rejectEdits as never });
   await show();
-  // Rejecting the first safe edit ("music bed") moves straight to the next safe edit ("captions"), not jumping to "wrap".
+  // Rejecting the first safe edit ("music bed") closes the card to show the timeline without it.
   await click(rowNamedIn(turnFor("chg_approved_2"), "music bed"));
   await act(async () => {});
   await click(rejectIcon());
   await act(async () => {});
-  expect([openTitle(), rejectedCard()]).toEqual(["captions", null]);
-  // Rejecting the last safe edit ("captions") wraps to the flagged edit still waiting ("wrap").
+  expect([openTitle(), editPanel(), rejectedCard(), container.querySelector(".simple-timeline-band, .simple-timeline-cut")])
+    .toEqual([undefined, null, null, null]);
+  // Opening and rejecting "captions" also closes the card to show the timeline without it.
+  await click(rowNamedIn(turnFor("chg_approved_2"), "captions"));
+  await act(async () => {});
   await click(rejectIcon());
   await act(async () => {});
-  expect([openTitle(), rejectedCard()]).toEqual(["wrap", null]);
-  // Rejecting the final remaining edit closes the card.
+  expect([openTitle(), editPanel(), rejectedCard(), container.querySelector(".simple-timeline-band, .simple-timeline-cut")])
+    .toEqual([undefined, null, null, null]);
+  // Opening and rejecting the final edit ("wrap") closes the card as well.
+  await click(rowNamedIn(turnFor("chg_approved_2"), "wrap"));
+  await act(async () => {});
   await click(rejectIcon());
   await act(async () => {});
   expect([openTitle(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
@@ -2669,7 +2676,7 @@ it("leaves the edit the editor stepped to open if they move on before an engine 
   expect([openTitle(), rejectedCard()]).toEqual(["music bed", null]);
 });
 
-it("rejects just the edit a moment's card is named for, and moves straight to what is left of the moment", async () => {
+it("rejects just the edit a moment's card is named for, closes the card to show the timeline without it, and keeps what is left of the moment together", async () => {
   const later = passWithMoment(false);
   const before = later.lists[later.earlier] as { changeId: string; spot: number; label: string }[];
   const rejectEdits = vi.fn(async () => {
@@ -2689,8 +2696,8 @@ it("rejects just the edit a moment's card is named for, and moves straight to wh
   await act(async () => {});
   // One × is one edit: the one the card was named for, not the three of its moment.
   expect(rejectEdits.mock.calls.map(call => (call as unknown as [string, string, { spot: number; label: string }[]])[2].map(e => [e.spot, e.label]))).toEqual([[[4, "Cube inset"]]]);
-  // The card moves straight to what is left of the moment, whole, named for what leads it now.
-  expect([openPassRow(), editPanel()?.querySelector(".edit-card-length")?.textContent, rejectedCard()]).toEqual(["Cube reveal", "2 edits", null]);
+  // The card closes to show the timeline without it, and the two that are left stay together as one moment row.
+  expect([openPassRow(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
   expect(listRows().map(row => [rowText(row), row.querySelector(".simple-pass-more")?.textContent ?? "", row.matches(".is-rejected")]))
     .toEqual([["captions", "", false], ["Cube reveal", "+ zoom", false], ["Cube inset", "", true], ["wrap", "", false]]);
 });
@@ -3006,7 +3013,7 @@ it("marks a to-do Done with D: no request to Scarlet and no rejection, it is kep
   expect(kept()).not.toContain("chg_approved_2/1");
 });
 
-it("rejects a to-do with its ×: the engine takes its marker off with no request to Scarlet, and moves straight to the next edit", async () => {
+it("rejects a to-do with its ×: the engine takes its marker off with no request to Scarlet, and closes the card to show the timeline without it", async () => {
   appliedEdits();
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
@@ -3026,7 +3033,7 @@ it("rejects a to-do with its ×: the engine takes its marker off with no request
   expect(rejectEdits.mock.calls).toEqual([[threadWith("chg_approved_2").id, head,
     [{ changeId: "chg_approved_2", spot: 1, label: "Boat comparison footage", range: { start: 7.7, end: 10.7 }, marker: true }]]]);
   expect(createTask).not.toHaveBeenCalled();
-  expect([openTitle(), rejectedCard()]).toEqual(["music bed", null]);
+  expect([openTitle(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
 });
 
 it("has Scarlet add what a to-do asks for with Add (A): one request about that to-do, which reads Add it, and the card goes on", async () => {
@@ -16025,8 +16032,8 @@ it("reopens a cut's card with Keep and Revise when ⌘Z immediately takes back R
     expect(buttonIn(editPanel()!, "Keep")).not.toBeUndefined();
     await click(openHead()!.querySelector<HTMLButtonElement>('.edit-card-acts > .edit-card-reject[aria-label="Reject edit"]')!);
     await act(async () => {});
-    // Rejecting moves straight to the next edit in line ("wrap"), with no Rejected card.
-    expect([openTitle(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]')]).toEqual(["wrap", null]);
+    // Rejecting closes the card to show the timeline without that edit, with no Rejected card.
+    expect([openTitle(), editPanel(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]')]).toEqual([undefined, null, null]);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
     await act(async () => {});
     await act(async () => {});

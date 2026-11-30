@@ -64,12 +64,10 @@ function serializeProjectReject<T>(projectId: string, run: () => Promise<T>): Pr
  * named for, never the whole moment. The editor pressed Reject and wrote nothing, so that request reads "Reject edit" under its edit's
  * tag, in the chat and in the queue; what Scarlet is asked to do is the instruction, which is for the agent.
  */
-export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOverride, onPress, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
+export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOverride, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
   edits?: RejectedEdit[]; editsOn?: string;
   /** Optional label override (e.g. "Reject just this edit" when inspecting one edit in a grouped batch). */
   titleOverride?: string;
-  /** The press, before anything is sent: the card can note where it goes on to while the edit is still in its list. */
-  onPress?(): void;
   /** The engine is asked to put the edit back (`true`), or didn't after all (`false`): the video may change under the card meanwhile. */
   onEngine?(asked: boolean): void;
   onSent(sent: { task?: Task; version?: string }): void }) {
@@ -84,7 +82,6 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     if (busy) return;
     setBusy(true);
     setError("");
-    onPress?.();
     // ⌘Z pressed before the rejection is in waits for it and takes this one back, not the step before it.
     const settled = beginPendingUndo(projectId, { word: "Reject" });
     try {

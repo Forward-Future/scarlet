@@ -900,7 +900,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (thread.id !== focus?.threadId) wentSince.current = newest;
     setFocus({ threadId: thread.id, changeId: change.id });
   }
-  function playEdit(edit: ThreadEdit, single?: boolean | "moment") {
+  function playEdit(edit: ThreadEdit, single?: boolean) {
     setAutoClearWorking(undefined);
     leaveForEdit();
     threadTimeline.choose(edit, "chat", single);
@@ -2224,7 +2224,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     appLog("action", "keep-low-risk", { count: parts.reduce((n, part) => n + part.refs.length, 0), requests: parts.length });
     if (wasOpen && !openWaiting()) closeEdit();
   }
-  // Keep, Add and Reject edit go on to the same place: the next edit or call that still waits, else the card closes.
+  // Keep and Add go on to the same place: the next edit or call that still waits, else the card closes.
   function moveOnFromShown() {
     if (beta) return moveOnInColumn();
     if (dockHasTabs && !dock.explicitAllReport(threadIds) && reviewingEdit) {
@@ -2237,7 +2237,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     else if (nextCallAfterKeep) latestActions.current.listen(pass!, nextCallAfterKeep);
     else closeEdit();
   }
-  /** Next row in the new layout's edits column after keeping or rejecting the open edit. */
+  /** Next row in the new layout's edits column after keeping the open edit. */
   function nextRailAfterKeep(): UnifiedRailRow | undefined {
     const view = rail.view();
     const current = (reviewingEdit && focusThread ? view.findForEdit(focusThread.id, reviewingEdit) : undefined)
@@ -2255,7 +2255,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return nextRowAfter(waits, current, whereAt)
       ?? view.sections.low.find(r => isSteppableRailRow(r) && r.key !== current?.key);
   }
-  /** Keep, Add and Reject edit in the new layout go on down the column: the next row that waits in Needs review (then
+  /** Keep and Add in the new layout go on down the column: the next row that waits in Needs review (then
    * the first low-risk row), or from a low-risk row to the next one (then what waits), else the card closes. */
   function moveOnInColumn() {
     if (openMoment && reviewingEdit && nextEditAfterKeep && openMoment.edits.includes(nextEditAfterKeep)) {
@@ -2386,7 +2386,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       player.pause();
       takeUpLatest();
     }
-    // A Keep, Add or Reject edit moved the card on: taken back, the card goes back to the edit it was about.
+    // A Keep, Add or Reject edit moved or closed the card: taken back, the card goes back to the edit it was about.
     const opened = step?.kind === "keep" ? step : step?.kind === "revision" && step.edit && step.threadId ? { threadId: step.threadId, edit: step.edit } : undefined;
     const thread = opened && threadsNow.current.find(t => t.id === opened.threadId);
     if (opened && thread) latestActions.current.openEdit(thread, opened.edit, undefined, opened.edit.single);
@@ -2565,12 +2565,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (sec === "working" && prev.openKey === openKey) return;
     setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
   }, [openDisplaySection, reviewingEdit, focusThread, openEditKey, openCall, pass]);
-  // The edit that's open, for a rejection that lands after the editor stepped on: only the edit it was sent from moves on.
+  // The edit that's open, for a rejection that lands after the editor stepped on: only the edit it was sent from closes.
   const openEditNow = useRef(openEditKey);
   openEditNow.current = openEditKey;
-  // Snapshot the next edit in line before an engine put-back mutates `dock` or `rail`, so advancing stays in line even
-  // when the new timeline lands before `rejectEdits` / `adjustCut` / `adjustEdit` resolves.
-  const plannedAfterReject = useRef<{ forKey: string; dockKey?: string; railKey?: string; fallback?: () => void }>(undefined);
   const findRailRowByKey = (view: ReturnType<RailStore["view"]>, key: string): UnifiedRailRow | undefined => {
     for (const sec of ["you", "low", "working", "done"] as const) {
       for (const row of view.sections[sec]) {
@@ -2581,75 +2578,31 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     return undefined;
   };
-  // Where Reject edit goes on to, noted at the press while the edit is still in its list: by the time a rejection Scarlet
-  // is asked for is in, its row is Working's, and going on from there went up to Needs review instead of on down Safe edits.
-  const planAfterReject = () => {
-    if (openEditKey && reviewingEdit) {
-      if (beta) {
-        if (openBatchItems && openBatchIndex >= 0) {
-          const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
-          plannedAfterReject.current = { forKey: openEditKey, railKey: nextInBatch?.key, fallback: nextInBatch?.open };
-        } else {
-          const next = nextRailAfterKeep();
-          plannedAfterReject.current = { forKey: openEditKey, railKey: next?.key, fallback: next?.open };
-        }
-      } else if (dockHasTabs && !dock.explicitAllReport(threadIds)) {
-        const next = nextDockAfterKeep(reviewingEdit.at ?? reviewingEdit.range.start);
-        plannedAfterReject.current = { forKey: openEditKey, dockKey: next?.key, fallback: next?.row.open };
-      } else {
-        plannedAfterReject.current = undefined;
-      }
-    }
-  };
   const beginEngineReject = () => {
-    planAfterReject();
     threadTimeline.leave();
   };
-  // The engine didn't put it back after all: Scarlet is asked next, and the card still goes on from the same place.
+  // The engine didn't put it back after all: Scarlet is asked next, and the hold comes off.
   const cancelEngineReject = () => {
     threadTimeline.stay();
   };
-  // Rejecting an edit — whether the engine puts it back at once or asks Scarlet to — moves straight to the next edit
-  // in line (the editor asked on 2026-11-26): the rest of its moment or grouped batch first, then the next review item,
-  // closing the card once none is left.
-  const advanceAfterReject = (version?: string) => {
+  // Rejecting an edit — whether the engine puts it back at once or asks Scarlet to — closes the card and shows the
+  // timeline without that edit instead of moving to the next one (the editor asked on 2026-11-30).
+  const finishAfterReject = (version?: string) => {
     // An edit the editor stepped to meanwhile stays open: the rejection wasn't about it.
-    if (openEditNow.current !== openEditKey) { plannedAfterReject.current = undefined; return; }
-    const planned = plannedAfterReject.current?.forKey === openEditKey ? plannedAfterReject.current : undefined;
-    plannedAfterReject.current = undefined;
+    if (openEditNow.current !== openEditKey) return;
     if (version) {
       player.pause();
       takeUpLatest();
-    }
-    const remaining = threadTimeline.selectedMoment?.edits.filter(e => e !== reviewingEdit);
-    const rest = remaining?.length ? (version ? listMoments(remaining)[0]?.main : remaining[0]) : undefined;
-    if (rest) return latestActions.current.playEdit(rest, version ? "moment" : true);
-    if (beta && openMoment && reviewingEdit && nextEditAfterKeep && openMoment.edits.includes(nextEditAfterKeep)) {
-      return latestActions.current.playEdit(nextEditAfterKeep, true);
-    }
-    if (planned && (version || beta)) {
-      if (beta) {
-        if (planned.railKey) {
-          const live = findRailRowByKey(rail.view(), planned.railKey);
-          if (live?.open) { live.open(); return; }
-          if (planned.fallback) { planned.fallback(); return; }
+      if (!cutKey && reviewingEdit) {
+        const at = usePlayerStore.getState().time;
+        const range = openContinuousBroll?.range ?? reviewingEdit.range;
+        const start = reviewingEdit.at ?? range.start;
+        if (reviewingEdit.kind === "insert" || at < range.start || at > range.end) {
+          player.seek(start, true);
         }
-        closeEdit();
-        return;
       }
-      if (planned.dockKey) {
-        const live = dock.allEntries(threadIds).find(e => e.key === planned.dockKey);
-        if (live?.row.open) { live.row.open(); return; }
-        if (planned.fallback) { planned.fallback(); return; }
-      }
-      closeEdit();
-      return;
     }
-    if (openBatchItems && openBatchIndex >= 0) {
-      const nextInBatch = openBatchItems[openBatchIndex + 1] ?? openBatchItems[openBatchIndex - 1];
-      if (nextInBatch?.open) return nextInBatch.open();
-    }
-    moveOnFromShown();
+    closeEdit();
   };
   const playCheck = () => {
     if (!reviewRange) return;
@@ -2695,8 +2648,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         // An Add that couldn't be sent brings its to-do's card back, with the reason, so it isn't lost behind the next one.
         onFailedAdd={() => latestActions.current.openEdit(focusThread, reviewingEdit)}
         appliedTarget={appliedTarget} rejectTarget={rejectTarget} openEditKey={openEditKey} rejectedEdits={rejectedEdits}
-        // From the press, hold the card steady while the engine puts the edit back and remember the next edit in line.
-        onPressReject={planAfterReject}
+        // From the press, hold the card steady while the engine puts the edit back.
         onEngineReject={asked => asked ? beginEngineReject() : cancelEngineReject()}
         onSentReject={sent => {
           follow.current = true;
@@ -2706,7 +2658,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           recordUndo({ kind: "revision", word: "Reject", projectId: current.id, taskId: sent.task?.id, version: sent.version, threadId: focusThread.id,
             edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(threadTimeline.single && { single: true }) },
             ...(named && { name: tagOf(named) }) });
-          advanceAfterReject(sent.version);
+          finishAfterReject(sent.version);
         }} /> : undefined;
 
   // A call the pass wasn't sure about opens the same card, as the same single row: Scarlet's reason, then Revise (R),
@@ -3550,7 +3502,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     selectedMoment: !!threadTimeline.selectedMoment || (!!openContinuousBroll && openContinuousBroll.members.length > 1), hasReviewRange: !!reviewRange, singleEdit: threadTimeline.single, leaving: threadTimeline.leaving,
     cutKey, appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide,
     onEngineLeave: asked => asked ? beginEngineReject() : cancelEngineReject(),
-    onAppliedRejected: version => advanceAfterReject(version),
+    onAppliedRejected: version => finishAfterReject(version),
     ...(adjustName && { cutName: tagOf(adjustName) }),
     pass, openCall, listening, setListening, conflict: !!conflict, openCallBack, deciding: !!deciding,
     heard, callTimeline, callView, passRemovals: callSiblings,
