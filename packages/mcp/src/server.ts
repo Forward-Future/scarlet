@@ -98,8 +98,8 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
 const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "batch_summary", "skill_edit", "style_guide_edit", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
-const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats"]);
-const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save"]);
+const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats"]);
+const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save"]);
 
 /** When the tool call under way has to have answered by, in ms since the epoch: its harness's tool wait from when it began. */
 const callDeadline = new AsyncLocalStorage<number>();
@@ -269,8 +269,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "listen_check" && !(ctx.task.context.watchCheck ? WATCH_CHECK_TOOLS : LISTEN_CHECK_TOOLS).has(name)) return false;
     if (ctx.task?.kind === "batch_summary") return false;
     // A hand-off does one piece of a request's work for the model running it. Nobody waits on its questions: what it
-    // can't settle goes back in its closing words.
-    if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off")) return false;
+    // can't settle goes back in its closing words. Neither a hand-off nor a version spawned by another request creates more versions.
+    if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off" || name === "version_create")) return false;
+    if (name === "version_create" && ctx.task?.context.spawnedFromTaskId) return false;
     return true;
   }
 

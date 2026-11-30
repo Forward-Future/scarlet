@@ -566,6 +566,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
+        case "branches.updated":
+          patch(cur.id, () => ({ branches: ev.branches }));
+          break;
         case "media.updated":
           patch(cur.id, (d) => ({ media: upsert(d.media, ev.media) }));
           break;

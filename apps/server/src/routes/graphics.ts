@@ -15,7 +15,8 @@ import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES
   saveAttachment, saveStyleGuide } from "../services/graphics.js";
 import { publicWebAddress } from "../services/publicWeb.js";
 import { aboutWebVideo, readWebVideoPart, saveWebVideoPart, webVideoCaptions } from "../services/webVideo.js";
-import { jsonBody, multipartError, requireProject, requireProjectHeader } from "./util.js";
+import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
+import { jsonBody, multipartError, requireProjectHeader } from "./util.js";
 
 const WebCaptureRequest = z.object({
   url: z.string().trim().max(4096),
@@ -101,8 +102,9 @@ export function graphicRoutes(ctx: Ctx) {
   // -- graphics -------------------------------------------------------------
 
   r.post("/projects/:id/graphics", async (c) => {
-    const project = requireProject(ctx, c.req.param("id"));
+    const id = c.req.param("id");
     const attempt = requestAttempt(c.req.raw);
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, attempt));
     const check = () => requireProjectLocalPauseTarget(ctx, attempt, project.id);
     check();
     let options: GraphicRenderRequest | undefined;

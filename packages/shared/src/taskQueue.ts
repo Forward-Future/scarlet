@@ -55,7 +55,7 @@ export function aboutChange(task: QueueTask, change: Pick<QueueChange, "id" | "t
 function reviewIndex<C extends QueueChange>(tasks: readonly QueueTask[], changes: readonly C[]) {
   const makers = new Map(tasks.map(task => [task.id, task]));
   const byBranch = new Map<string, C[]>();
-  const key = (projectId: string, branch?: string) => JSON.stringify([projectId, branch]);
+  const key = (projectId: string, branch?: string) => JSON.stringify([projectId, branch ?? "main"]);
   for (const change of changes) {
     const maker = change.taskId ? makers.get(change.taskId) : undefined;
     if (!maker || !openDialogueReview(change, tasks)) continue;
@@ -176,6 +176,7 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
     return keys.get(task);
   };
   const others = (task: T, other: T) => task.id !== other.id && task.projectId === other.projectId
+    && (task.context.branch ?? "main") === (other.context.branch ?? "main")
     && takeTurns(task, keyOf(task), other, keyOf(other));
   // A pass's calls hold back requests built on the video before they're decided. An applied edit's revision isn't one:
   // the pass's cuts are anchored in the footage and carry onto the video it leaves, one at a time, as the editor's own

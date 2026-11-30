@@ -15,6 +15,7 @@ import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from 
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges } from "./taskRecap.js";
+import { resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 
 /**
@@ -65,8 +66,7 @@ export function pairQuestionsAndAnswers(events: Pick<TaskEvent, "type" | "text">
  * it with just the answer; otherwise the answers go in the system prompt.
  */
 export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number } = {}): TaskPrompt {
-  const project = ctx.repos.projects.get(task.projectId);
-  if (!project) throw notFound("project");
+  const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
   const c = task.context;
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
   if (isSkillEdit(task) && !editSkill) throw notFound("the skill this request revises");
@@ -245,9 +245,10 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
   const thread = task.context.threadId ?? root;
   // A resumed attempt is told the chat as it stood when its request was first sent.
   const since = (task.resumeRootId && ctx.repos.tasks.get(task.resumeRootId)?.createdAt) || task.createdAt;
+  const branch = task.context.branch ?? "main";
   const before = ctx.repos.tasks.select("project_id = ? AND created_at < ? AND kind IN (SELECT value FROM json_each(?))",
     [task.projectId, since, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at DESC, rowid DESC LIMIT 60");
-  const roots = [...new Set(before.filter(t => runRoot(t) !== root && (t.context.threadId ?? runRoot(t)) !== thread).map(runRoot))];
+  const roots = [...new Set(before.filter(t => runRoot(t) !== root && (t.context.threadId ?? runRoot(t)) !== thread && (t.context.branch ?? "main") === branch).map(runRoot))];
   const out: EarlierRequest[] = [];
   let chars = 0;
   for (const id of roots) {
