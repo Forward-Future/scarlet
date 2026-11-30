@@ -33,12 +33,12 @@ export function rejectInstruction(target: Partial<Pick<AgentContext, "label" | "
 export type RejectedEdit = Parameters<ReturnType<typeof useProjectStore.getState>["rejectEdits"]>[2][number];
 
 /**
- * Reject an applied edit: a small × after Keep on its card, named "Reject edit" on hover, as a call's × skips it.
+ * Reject an applied edit: a Reject (X) pill after Keep on its card, named "Reject edit" on hover, as a call's Reject skips it.
  * Wherever the engine knows exactly what the edit changed it goes back there, at once and with no model: a cut's
  * footage, a look an edit gave its clips, a whole request's only edit (`edits`, located on the version `editsOn`). An
  * edit the engine can't put back itself, or one a later edit changed, is a request to Scarlet to put back just that
  * edit, with the same agent and the same target as typing it would. On a moment's card it is the edit the card is
- * named for, never the whole moment. The editor pressed the × and wrote nothing, so that request reads "Reject edit" under its edit's
+ * named for, never the whole moment. The editor pressed Reject and wrote nothing, so that request reads "Reject edit" under its edit's
  * tag, in the chat and in the queue; what Scarlet is asked to do is the instruction, which is for the agent.
  */
 export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOverride, onPress, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
@@ -101,8 +101,8 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
   const baseTitle = titleOverride ?? "Reject edit";
   return <>
     {error && <span className="simple-error" role="alert">{error}</span>}
-    <button type="button" className="edit-card-icon edit-card-reject" data-log-control="reject-edit" aria-label={baseTitle} aria-busy={busy || undefined}
-      aria-keyshortcuts={ariaKeyShortcut(rejectBinding)} title={busy ? "Rejecting…" : rejectLabel ? `${baseTitle} (${rejectLabel})` : baseTitle} disabled={busy} onClick={e => { blurOnPointerClick(e); void reject(); }}><Icon name="x" size={12} /></button>
+    <button type="button" className="btn-ghost edit-card-reject" data-key={rejectLabel || undefined} data-log-control="reject-edit" aria-label={baseTitle} aria-busy={busy || undefined}
+      aria-keyshortcuts={ariaKeyShortcut(rejectBinding)} title={busy ? "Rejecting…" : rejectLabel ? `${baseTitle} (${rejectLabel})` : baseTitle} disabled={busy} onClick={e => { blurOnPointerClick(e); void reject(); }}>Reject</button>
   </>;
 }
 

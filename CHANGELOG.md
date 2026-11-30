@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- The × on an edit's card is now a Reject button, so it no longer looks like it just closes the card. X still rejects.
 - The player’s picker now calls your edited video “Your edit” instead of “The video”, and Notes mode’s way back reads “Back to your edit”.
 - Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
 - Replacing a track’s color look now updates paused frames, playback and exports. Paused captions also pick up a newly installed style guide font.
