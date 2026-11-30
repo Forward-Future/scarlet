@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { buildSystemPrompt, type EarlierRequest } from "@scarlet/mcp/prompt";
 import { agentCapabilities, cutText, wellFormed, isAsideTask, isBatchSummary, isHandOff, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
-import { timelineDuration, type Project } from "@scarlet/timeline";
+import type { Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
@@ -150,7 +150,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     // A resumed session already holds the earlier questions and answers.
     qa: resumeSession ? undefined : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
-    otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersions(ctx, project),
+    otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
     skills: activeSkills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,
@@ -280,19 +280,12 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
   return out;
 }
 
-/** The project's versions other than the one being edited, each with its shape and length. */
-export function otherVersions(ctx: Ctx, project: Project): { current: string; versions: Array<{ name: string; version: string; aspect: string; duration: number }> } | undefined {
+/** How many other versions exist in this project besides the one being edited. */
+export function otherVersionsSummary(ctx: Ctx, project: Project): { current: string; count: number } | undefined {
   const current = project.branch ?? "main";
-  const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? AND name != ? AND head IS NOT NULL ORDER BY name LIMIT 20")
-    .all(project.id, current) as Array<{ name: string; head: string; settings: string | null }>;
-  const versions = rows.flatMap(row => {
-    try {
-      const settings = row.settings ? JSON.parse(row.settings) as { aspect?: string } : undefined;
-      return [{ name: row.name, version: row.head, aspect: settings?.aspect ?? project.settings.aspect,
-        duration: timelineDuration(resolveTimeline(ctx, project, row.head)) }];
-    } catch { return []; }
-  });
-  return versions.length ? { current, versions } : undefined;
+  const row = ctx.db.prepare("SELECT count(*) AS count FROM cut_branches WHERE project_id = ? AND name != ? AND head IS NOT NULL")
+    .get(project.id, current) as { count: number } | undefined;
+  return row && row.count > 0 ? { current, count: row.count } : undefined;
 }
 
 /**

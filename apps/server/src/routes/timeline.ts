@@ -43,13 +43,18 @@ export function timelineRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/branches", c => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
+    const withDuration = c.req.query("include") === "duration";
     const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
       .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
-    const branches = rows.map(row => ({
-      name: row.name,
-      head: row.head,
-      settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : project.settings,
-    }));
+    const branches = rows.map(row => {
+      const duration = withDuration && row.head ? ctx.repos.versions.duration(project.id, row.head) : undefined;
+      return {
+        name: row.name,
+        head: row.head,
+        settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : project.settings,
+        ...(duration !== undefined && { duration }),
+      };
+    });
     return c.json({ branches });
   });
 

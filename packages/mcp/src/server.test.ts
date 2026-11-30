@@ -388,6 +388,49 @@ describe("project_get", () => {
       await editor.close();
     }
   });
+  it("lists other versions of the project on demand, omitting the current version and empty branches", async () => {
+    const prevBranch = mock.state.project.branch;
+    const prevExtra = mock.state.extra;
+    mock.state.project.branch = "Short 2";
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
+        expect(req.query.get("include")).toBe("duration");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          branches: [
+            { name: "main", head: "v_main", settings: { ...mock.state.project.settings, aspect: "16:9", width: 1920, height: 1080 }, duration: 1800 },
+            { name: "Short 1", head: "v_s1", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 74.2 },
+            { name: "Short 2", head: "v_s2", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 1800 },
+            { name: "Empty", head: null },
+          ],
+        }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      const body = JSON.parse(textOf(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(body.branch).toBe("Short 2");
+      expect(body.otherVersions).toEqual([
+        { name: "main", version: "v_main", aspect: "16:9", width: 1920, height: 1080, duration: 1800 },
+        { name: "Short 1", version: "v_s1", aspect: "9:16", width: 1080, height: 1920, duration: 74.2 },
+      ]);
+      // A project with only one version omits otherVersions.
+      mock.state.extra = (req, res) => {
+        if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ branches: [{ name: "Short 2", head: "v_s2" }] }));
+          return true;
+        }
+        return false;
+      };
+      const single = JSON.parse(textOf(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(single).not.toHaveProperty("otherVersions");
+    } finally {
+      mock.state.project.branch = prevBranch;
+      mock.state.extra = prevExtra;
+    }
+  });
 });
 
 describe("timeline_first_cut", () => {

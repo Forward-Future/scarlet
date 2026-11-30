@@ -6,7 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
-- Scarlet now knows about your project's other versions while it edits one, so "don't make it about the same topic as the other shorts" means something to it: it can read what each other version plays.
+- Scarlet can now look up your project's other versions when you mention them (such as "don't make it about the same topic as the other shorts"), and read what each one plays on demand.
 - New `/short` skill turns a long video into one 60 to 120 second short: it picks one standalone moment, opens on its strongest line, ends on the payoff, cuts it tight and fast, and fills it with movement, B-roll and captions for a vertical version.
 - Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
 - Replacing a track’s color look now updates paused frames, playback and exports. Paused captions also pick up a newly installed style guide font.

@@ -382,18 +382,15 @@ describe("the chat before a request", () => {
 describe("the project's other versions", () => {
   const task = { kind: "edit" as const, instruction: "Make it about something the other shorts don't cover", agent: "claude" as const, context: {} };
 
-  it("names each with its shape, length and version after the project, so words about the others point at them", () => {
-    const prompt = buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "Short 2", versions: [
-      { name: "Short 1", version: "v_s1", aspect: "9:16", duration: 74.2 },
-      { name: "main", version: "v_main", aspect: "16:9", duration: 1800 },
-    ] } });
-    expect(prompt).toContain('You are editing the version "Short 2".');
-    expect(prompt).toContain('- "Short 1": 9:16, 74.2 s, version v_s1\n- "main": 16:9, 1800.0 s, version v_main');
-    expect(prompt).toContain("`timeline_transcript`");
-    expect(prompt.indexOf("# Project")).toBeLessThan(prompt.indexOf("# Other versions of this project"));
+  it("hints in one line that other versions exist and project_get lists them", () => {
+    const two = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "Short 2", count: 2 } });
+    expect(two).toContain('Version "Short 2" (2 other versions in this project; `project_get` lists them).');
+    expect(two).not.toContain("# Other versions");
+    const one = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "Short 1", count: 1 } });
+    expect(one).toContain('Version "Short 1" (1 other version in this project; `project_get` lists it).');
   });
 
   it("adds nothing when the project has one version", () => {
-    expect(buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "main", versions: [] } })).toBe(buildSystemPrompt({ project: "", skills: [], task }));
+    expect(buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "main", count: 0 } })).toBe(buildSystemPrompt({ project: "", skills: [], task }));
   });
 });
