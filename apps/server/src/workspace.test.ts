@@ -33,6 +33,7 @@ import { alignmentVersion } from "./transcribe/wordAlign.js";
 import { LocalWhisperModel } from "./transcribe/localModel.js";
 import { audioWorker } from "./transcribe/audioWorker.js";
 import { recoverIngest } from "./services/ingest.js";
+import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
@@ -697,6 +698,11 @@ it.each(["custom", "whispercpp", "crisperwhisper"] as const)("saves the transcri
   }, "Interview ASR 1.2");
   try {
     const transcript = await transcribeMedia(t.ctx, project.id, t.media);
+    // CrisperWhisper already reads Pass 1 in verbatim mode and ignores Whisper prompts, so transcription skips the
+    // Pass 2 reread; standard Whisper and custom models still run it. Check before pending scan-ahead pages run.
+    const rereads = t.reader.mock.calls.filter(call => call[4] === VERBATIM_PROMPT).length;
+    if (localModel === "crisperwhisper") expect(rereads).toBe(0);
+    else expect(rereads).toBeGreaterThan(0);
     // A pass can read the words while the first turn runs. After it, the first word is final and the second still Whisper's.
     expect(seen).toEqual([{ through: 0, state: "running", localModel, words: [10, 400] }, { through: 10.5, state: "running", localModel, words: [10.1, 400] }]);
     expect(transcript).toMatchObject({ provider: "whispercpp", localModel, segments: [{ words: [{ start: 10.1 }] }, { words: [{ start: 400.1 }] }] });
@@ -712,6 +718,52 @@ it.each(["custom", "whispercpp", "crisperwhisper"] as const)("saves the transcri
       media: [{ id: t.media.id, lastTranscription: { completedAt: t.task().finishedAt, model } }],
     });
   } finally { t.restore(); }
+});
+
+it("finishes one background recording through alignment and post-align before starting the next on a shared lane", async () => {
+  const { ctx } = workspace;
+  ctx.whisperCli = process.execPath;
+  // A custom executable shares the engine's audio lane with alignment (just like CrisperWhisper or CPU Whisper).
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", localModel: "custom", whisperCppPath: process.execPath, whisperModelPath: "fixture" } });
+  ctx.paths.ensureProject(project.id);
+  // 130 s gives restoreTidiedWords three minute-long pages per recording, exposing page-by-page interleaving.
+  const first = ctx.repos.projects.putMedia(project.id, { id: "clip-a", name: "Clip A", path: "a.wav", kind: "audio", duration: 130 }, "ready");
+  const second = ctx.repos.projects.putMedia(project.id, { id: "clip-b", name: "Clip B", path: "b.wav", kind: "audio", duration: 130 }, "ready");
+  writeFileSync(join(ctx.paths.media(project.id), first.path), "a");
+  writeFileSync(join(ctx.paths.media(project.id), second.path), "b");
+  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { writeFileSync(wav, silentWav(130)); });
+  const lane = audioLane(ctx);
+  const realRun = lane.run.bind(lane);
+  const turns: string[] = [];
+  const laneSpy = vi.spyOn(lane, "run").mockImplementation((work, sig, job, opts) =>
+    realRun(work, sig, async () => {
+      if (work.kind === "transcript" || work.kind === "alignment") turns.push(`${work.mediaId}:${work.kind}`);
+      return job();
+    }, opts));
+  const reader = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async () => {
+    // Yield a macrotask so a competing queued transcription would jump in if the lane were released early.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return { language: "en", segments: [{ id: "s1", start: 1, end: 2, text: "hello", words: [{ text: "hello", start: 1, end: 1.5 }] }] };
+  });
+  const models = vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
+  const speakers = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.from("[]"));
+  const worker = vi.spyOn(audioWorker, "request").mockImplementation(async message => {
+    if (message.kind !== "align") return [] as never;
+    const request = JSON.parse(readFileSync(message.request, "utf8")) as { groups: Array<{ words: Array<{ start: number; end: number }> }> };
+    return request.groups.map(g => g.words.map(w => ({ start: w.start, end: w.end, score: 1 }))) as never;
+  });
+  try {
+    const a = transcribeMedia(ctx, project.id, first);
+    const b = transcribeMedia(ctx, project.id, second);
+    await Promise.all([a, b]);
+    const bStart = turns.indexOf("clip-b:transcript");
+    expect(bStart).toBeGreaterThan(0);
+    // Clip A ran Pass 1, alignment, and all three reread pages continuously before Clip B started Pass 1.
+    expect(turns.slice(0, bStart)).toEqual(["clip-a:transcript", "clip-a:alignment", "clip-a:transcript", "clip-a:transcript", "clip-a:transcript"]);
+    expect(turns.slice(bStart)).toEqual(["clip-b:transcript", "clip-b:alignment", "clip-b:transcript", "clip-b:transcript", "clip-b:transcript"]);
+  } finally {
+    laneSpy.mockRestore(); worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore();
+  }
 });
 
 it("resumes the remaining alignment turn when the library reopens", async () => {

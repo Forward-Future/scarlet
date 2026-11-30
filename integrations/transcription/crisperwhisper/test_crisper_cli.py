@@ -11,8 +11,9 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-from crisper_cli import (Piece, Word, forget_recognizer, preferred_device, recognize_locally, recognizer_on, reconcile,
-                         restore_times, save_json, sounding_pieces, whisper_json)
+from crisper_cli import (Piece, Word, accelerate_engine, forget_recognizer, preferred_device, quiet_threshold_db,
+                         recognize_locally, recognizer_on, reconcile, restore_times, save_json, sounding_pieces,
+                         whisper_json)
 import crisper_cli
 
 try:
@@ -263,6 +264,176 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         pcm = numpy.concatenate([numpy.zeros(16000), numpy.full(16000, .1), numpy.full(8000, .0005), numpy.full(100, .1)])
         quiet = crisper_cli.quiet_steps(pcm)
         self.assertEqual(quiet, [True] * 50 + [False] * 50 + [True] * 25 + [False])
+
+    @unittest.skipUnless(numpy, "numpy measures the levels")
+    def test_adaptive_quiet_gate_skips_ungated_room_tone_and_bridges_noise_jitter(self):
+        # Ungated mic: -54 dBFS room tone (amplitude ~0.002) with a 40 ms jitter spike at -49 dBFS (~0.0035)
+        # surrounded by quiet, plus -20 dBFS speech (amplitude 0.1).
+        room = numpy.full(16000 * 3, 0.002, dtype=numpy.float32)
+        jitter = numpy.full(640, 0.0035, dtype=numpy.float32)  # 40 ms, within 6 dB of ceiling
+        loud_blip = numpy.full(320, 0.05, dtype=numpy.float32)  # 20 ms, > 6 dB above ceiling -> must stay sounding
+        speech = numpy.full(16000 * 2, 0.1, dtype=numpy.float32)
+        pcm = numpy.concatenate([room, jitter, room, speech, room, loud_blip, room])
+        quiet = crisper_cli.quiet_steps(pcm)
+        pieces = sounding_pieces(quiet, len(pcm) / 16000)
+        # First 6.04 s of room tone + jitter collapses into one long quiet (only 0.5 s kept before speech).
+        self.assertGreater(pieces[0].source, 5.4)
+        # The loud 20 ms blip between the last two room stretches is NOT bridged away.
+        self.assertEqual(len(pieces), 2)
+
+    @unittest.skipUnless(numpy, "numpy measures the levels")
+    def test_adaptive_quiet_gate_never_clips_continuous_or_whisper_only_audio(self):
+        # Continuous loud speech (narrow SNR between p2 and p95) stays at -60 dBFS.
+        continuous = numpy.concatenate([numpy.full(16000, 0.03), numpy.full(16000, 0.1)]).astype(numpy.float32)
+        self.assertEqual(quiet_threshold_db(numpy.array([-30.0] * 50 + [-20.0] * 50)), -60.0)
+        self.assertEqual(crisper_cli.quiet_steps(continuous), [False] * 100)
+        # Whisper-only audio (low SNR) stays at -60 dBFS.
+        whisper_only = numpy.concatenate([numpy.full(16000, 0.002), numpy.full(16000, 0.005)]).astype(numpy.float32)
+        self.assertEqual(crisper_cli.quiet_steps(whisper_only), [False] * 100)
+
+    def test_accelerate_engine_skips_unrecognized_engines_safely(self):
+        self.assertFalse(accelerate_engine(None))
+        self.assertFalse(accelerate_engine(SimpleNamespace(device="cpu")))
+
+    def test_accelerate_engine_uses_sdpa_caches_encoder_and_captures_cross_attn_in_one_pass(self):
+        # Fake torch / transformers / crisperwhisper primitives to verify SDPA + encoder cache + eager TF restore.
+        attn_history = []
+        encode_calls = []
+        generate_calls = []
+        decoder_calls = []
+
+        class FakeTensor:
+            def __init__(self, data):
+                self.data = data
+                self.device = "fake"
+
+            @property
+            def shape(self):
+                if isinstance(self.data, list) and self.data and isinstance(self.data[0], list):
+                    return (len(self.data), len(self.data[0]))
+                return (len(self.data),)
+
+            def tolist(self):
+                return self.data
+
+            def to(self, *args, **kwargs):
+                return self
+
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return self
+
+            def astype(self, _dtype):
+                return self.data
+
+            def __getitem__(self, idx):
+                return FakeTensor(self.data[idx]) if isinstance(idx, int) else self
+
+            def __iadd__(self, other):
+                rhs = other.data if isinstance(other, FakeTensor) else other
+                self.data = [[a + b for a, b in zip(r1, r2)] for r1, r2 in zip(self.data, rhs)]
+                return self
+
+            def __itruediv__(self, val):
+                self.data = [[x / val for x in r] for r in self.data]
+                return self
+
+        class FakeNoGrad:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        class FakeNP:
+            float32 = "float32"
+            @staticmethod
+            def zeros(shape, dtype=None): return shape
+
+        class FakeTorch:
+            long = "long"
+            float32 = "float32"
+            nn = SimpleNamespace(functional=SimpleNamespace(scaled_dot_product_attention=object()))
+            no_grad = staticmethod(FakeNoGrad)
+            @staticmethod
+            def tensor(data, device=None, dtype=None): return FakeTensor(data)
+            @staticmethod
+            def zeros(shape, dtype=None, device=None):
+                return FakeTensor([[0.0] * shape[1] for _ in range(shape[0])])
+
+        class FakeBaseModelOutput:
+            def __init__(self, last_hidden_state):
+                self.last_hidden_state = last_hidden_state
+
+        cfg = SimpleNamespace(_attn_implementation="eager")
+
+        def fake_encoder(features):
+            encode_calls.append((features, cfg._attn_implementation))
+            return SimpleNamespace(last_hidden_state=("encoded", features))
+
+        def fake_decoder(input_ids, encoder_hidden_states, output_attentions=False, use_cache=False):
+            decoder_calls.append((cfg._attn_implementation, output_attentions, use_cache, input_ids.data, encoder_hidden_states))
+            if encoder_hidden_states == ("encoded", "boom"):
+                raise RuntimeError("decoder failed")
+            # layer 0, batch 0, head 0: [L_in=3, F_enc=2] -> slice [1:3] gives [[1.0, 2.0], [3.0, 4.0]]
+            class CrossLayer:
+                shape = (1, 1, 3, 2)
+                def __getitem__(self, idx):
+                    return FakeTensor([[1.0, 2.0], [3.0, 4.0]])
+            return SimpleNamespace(cross_attentions=(CrossLayer(),), last_hidden_state=FakeTensor([[0.0]]))
+
+        def fake_generate(**kwargs):
+            generate_calls.append((cfg._attn_implementation, kwargs.get("output_attentions"), kwargs["encoder_outputs"].last_hidden_state))
+            seq = FakeTensor([[10, 11, 20, 21]])
+            return SimpleNamespace(sequences=seq) if kwargs.get("return_dict_in_generate") else seq
+
+        model = SimpleNamespace(
+            config=cfg,
+            model=SimpleNamespace(config=cfg, encoder=fake_encoder, decoder=fake_decoder),
+            proj_out=lambda x: x,
+            generate=fake_generate,
+        )
+        engine = SimpleNamespace(
+            model=model,
+            device="fake",
+            eot_id=99,
+            _resolve_suppress=lambda s: s or [],
+            _resolved_alignment_heads=lambda: [(0, 0)],
+            _run_generate=lambda *a, **kw: None,
+            _run_generate_with_attention=lambda *a, **kw: None,
+            _cross_attention_rows=lambda *a, **kw: None,
+            eot_probability=lambda *a, **kw: None,
+            greedy_stops_and_decode=lambda *a, **kw: None,
+        )
+        fake_mods = {
+            "numpy": FakeNP,
+            "torch": FakeTorch,
+            "transformers": SimpleNamespace(LogitsProcessorList=list),
+            "transformers.modeling_outputs": SimpleNamespace(BaseModelOutput=FakeBaseModelOutput),
+            "crisperwhisper.transformers_engine": SimpleNamespace(_EotGate=Mock(), _FirstStepBan=Mock()),
+        }
+        with patch.dict(sys.modules, fake_mods):
+            self.assertTrue(accelerate_engine(engine))
+            self.assertEqual(cfg._attn_implementation, "sdpa")
+            feat1 = object()
+            gen_ids, attn = engine._run_generate_with_attention(feat1, [10, 11], 64)
+            self.assertEqual(gen_ids, [20, 21])
+            self.assertEqual(attn, [[1.0, 2.0], [3.0, 4.0]])
+            # A second call on the same features tensor reuses the cached encoder output.
+            self.assertEqual(engine._run_generate(feat1, [10, 11], 64), [20, 21])
+            self.assertEqual(len(encode_calls), 1)
+            self.assertEqual(encode_calls[0][1], "sdpa")
+            self.assertEqual([(impl, out_attn) for impl, out_attn, _ in generate_calls], [("sdpa", None), ("sdpa", None)])
+            self.assertEqual([(impl, out_attn, use_cache, ids) for impl, out_attn, use_cache, ids, _ in decoder_calls],
+                             [("eager", True, False, [[10, 11, 20]])])
+            self.assertEqual(cfg._attn_implementation, "sdpa")
+            # Clearing cache forces re-encoding; an error during eager decoder pass still restores sdpa.
+            engine._clear_encoder_cache()
+            with self.assertRaisesRegex(RuntimeError, "decoder failed"):
+                engine._cross_attention_rows("boom", [10, 11], [20, 21])
+            self.assertEqual(cfg._attn_implementation, "sdpa")
 
     @unittest.skipUnless(numpy, "numpy measures the levels")
     @patch("crisper_cli.recognize_locally")

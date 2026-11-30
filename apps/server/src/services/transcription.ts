@@ -253,7 +253,7 @@ interface PostAlignContext {
  * skip a remark after a long wait: sound at speaking level with no word on it. Those stretches are read again, and
  * the transcript is saved with what they held. A read that fails leaves the transcript as it was aligned.
  */
-async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, segments: TranscriptSegment[]): Promise<TranscriptSegment[]> {
+async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAfter: boolean, segments: TranscriptSegment[]): Promise<TranscriptSegment[]> {
   if (!alignable) return segments;
   const full = p.wav ?? join(p.ctx.paths.tmp, newId("recording") + ".wav");
   try {
@@ -262,11 +262,13 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, segment
       wav: full, segments, tmpDir: p.ctx.paths.tmp, signal: p.signal,
       log: message => p.ctx.log(`${message} (${p.asset.id})`),
       read: p.provider.name !== "whispercpp" ? undefined : async laid =>
-        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: laid, dialogueWindow: {}, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }))).segments,
+        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: laid, dialogueWindow: {}, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }),
+          { more: !p.lane.focusedOn(p.asset.id) && (p.lane === audioLane(p.ctx) || moreAfter) })).segments,
       align: async found => alignTranscript(p.ctx, {
         source: p.src, wav: full, audio: heardAudio(p.asset),
         language: p.language, segments: found, signal: p.signal,
         emissions: await emissionStore(p.ctx, p.projectId, p.src, heardAudio(p.asset)), work: p.alignment,
+        more: moreAfter && p.lane === audioLane(p.ctx),
       }),
     });
   } catch (error) {
@@ -276,6 +278,15 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, segment
   } finally {
     if (!p.wav) await rm(full, { force: true });
   }
+}
+
+/**
+ * Whether this local model needs a second minute-by-minute verbatim read for words standard Whisper tidied away.
+ * CrisperWhisper already transcribes Pass 1 in native verbatim mode and ignores Whisper prompts, so repeating the
+ * recording a minute at a time adds almost nothing while roughly doubling total time.
+ */
+export function rereadsTidiedWords(provider: Pick<TranscriptionProvider, "name" | "localModel">, language?: string) {
+  return provider.name === "whispercpp" && provider.localModel !== "crisperwhisper" && readsEnglishSpeech(language);
 }
 
 /**
@@ -290,7 +301,7 @@ async function restoreTidiedWords(
   onProgress: (fraction: number) => void,
   segments: TranscriptSegment[],
 ): Promise<TranscriptSegment[]> {
-  if (!alignable || alignmentFailed || p.provider.name !== "whispercpp" || !readsEnglishSpeech(p.language)) return segments;
+  if (!alignable || alignmentFailed || !rereadsTidiedWords(p.provider, p.language)) return segments;
   const full = p.wav ?? join(p.ctx.paths.tmp, newId("recording") + ".wav");
   const file = await emissionStore(p.ctx, p.projectId, p.src, heardAudio(p.asset));
   let store: EmissionFile | null = null;
@@ -302,13 +313,14 @@ async function restoreTidiedWords(
       log: message => p.ctx.log(`${message} (${p.asset.id})`),
       onProgress,
       read: async (page, prompt) =>
-        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: page, dialogueWindow: { prompt }, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }))).segments,
+        (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: page, dialogueWindow: { prompt }, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }),
+          { more: !p.lane.focusedOn(p.asset.id) })).segments,
       frames: async (start, end) => {
         let emissions = await opened();
         if (!emissions) return undefined;
         const [from, to] = emissions.frameRange(start, end);
         if (emissions.missing(from, to).length) {
-          await measureInTurn(p.ctx, { file, wav: async () => full }, [{ start, end }], p.signal, p.alignment);
+          await measureInTurn(p.ctx, { file, wav: async () => full }, [{ start, end }], p.signal, p.alignment, p.lane === audioLane(p.ctx) && !p.lane.focusedOn(p.asset.id));
           await emissions.close();
           store = null;
           emissions = await opened();
@@ -337,6 +349,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     ? join(ctx.paths.tmp, newId("recording") + ".wav") : undefined;
   const work: AudioWork = { mediaId: asset.id, kind: "transcript" };
   const alignment: AudioWork = { mediaId: asset.id, kind: "alignment" };
+  const lane = whisperLane(ctx, provider.separateWhisperLane);
   let labeling: Promise<void> | undefined;
   /** The transcript was saved with its alignment still to come. */
   let early = false;
@@ -370,7 +383,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     }, "immediate")();
     early = !!saved.alignment;
     // Whether the recording is read again is known once Whisper names its language; until then the setting says.
-    const progress = transcriptionProgress(ctx, task, provider.name, readsEnglishSpeech(ctx.settings().transcription.language === "auto" ? undefined : ctx.settings().transcription.language));
+    const progress = transcriptionProgress(ctx, task, provider.name,
+      rereadsTidiedWords(provider, ctx.settings().transcription.language === "auto" ? undefined : ctx.settings().transcription.language));
     ctx.speakers.begin(ctx, projectId, asset);
     const recognized = saved.fraction ?? (asset.duration ? Math.min(1, saved.recognition.through / asset.duration) : 0);
     const transcribe = () => {
@@ -387,7 +401,6 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     else if (recognized > 0) progress.transcribing(recognized);
     else if (provider.name === "whispercpp") progress.queued();
     // Word alignment follows. In the same lane, the lane waits for it rather than starting another recording.
-    const lane = whisperLane(ctx, provider.separateWhisperLane);
     if (saved.aligned) ctx.log(`[transcribe] recognition_reused ${target} provider=${provider.name}`);
     else if (provider.name === "whispercpp") ctx.log(`[transcribe] recognition_queued ${target} provider=${provider.name}`);
     const result = saved.aligned ?? (provider.name === "whispercpp" ? await lane.run(work, signal, transcribe, { more: lane === audioLane(ctx) }) : await transcribe());
@@ -457,7 +470,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const finishedAlignment = saved.alignment?.complete;
     const aligned = finishedAlignment ? result.segments : await alignTranscript(ctx, { source: src, wav, audio: heardAudio(asset), language, segments: result.segments, signal, resume: saved.alignment,
       emissions: alignable ? await emissionStore(ctx, projectId, src, heardAudio(asset)) : undefined, hold: speakersFirst,
-      work: alignment, onProgress: progress.aligning,
+      work: alignment, more: provider.name === "whispercpp" && lane === audioLane(ctx), onProgress: progress.aligning,
       onFailure: () => { alignmentFailed = true; },
       onTurn: (soFar, through, cursor) => {
         publishedThrough = through;
@@ -469,7 +482,12 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       save(aligned, { through: publishedThrough, fraction: 1, complete: true });
     }
     const postCtx: PostAlignContext = { ctx, projectId, asset, src, wav, provider, language, lane, work, alignment, signal };
-    const stored = save(await restoreTidiedWords(postCtx, alignable, alignmentFailed, progress.rereading, await fillAlignedHoles(postCtx, alignable, aligned)));
+    const willReread = alignable && !alignmentFailed && rereadsTidiedWords(provider, language);
+    const finalized = await restoreTidiedWords(postCtx, alignable, alignmentFailed, progress.rereading,
+      await fillAlignedHoles(postCtx, alignable, willReread, aligned));
+    lane.finish(work, alignment);
+    audioLane(ctx).finish(work, alignment);
+    const stored = save(finalized);
     // The run was cancelled while it aligned, so nobody will finish: the saved transcript keeps the times it has.
     if (!stored && early) keepTimes(ctx, asset.id, task.id);
     if (stored?.speakerSource) {
@@ -496,6 +514,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     if (early && !(running && interrupted.aborted)) keepTimes(ctx, asset.id, task.id);
     throw e;
   } finally {
+    lane.finish(work, alignment);
     audioLane(ctx).finish(work, alignment);
     if (wav) {
       const remove = () => rm(wav, { force: true });
