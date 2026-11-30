@@ -220,7 +220,7 @@ it("shows a video's cache and its transcription the same way, at the right of it
     await aligning("running");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual(
       { text: "Transcribing | 40%", said: "first.mov: Transcribing · 40%", bar: ["activity-progress", "Transcribing first.mov", 0.4] });
-    // Once alignment finishes, the finished word stays tucked away quietly while Re-transcribe stays available on hover/focus.
+    // Once alignment finishes, the finished word stays tucked away quietly while Re-transcribe stays on the poster on hover/focus.
     await aligning("done");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual({ text: "Transcribed", said: "first.mov: Transcribed", bar: null });
     expect(container.querySelector(".media-row .media-status:last-child")?.className).toContain("is-quiet-done");
@@ -445,11 +445,14 @@ it("confirms a saved recording's replacement, shows its progress, and lets a fai
   await showMedia({ media: [video] }, async container => {
     const job = () => container.querySelector(".media-row .media-status:last-child")!;
     const action = () => job().querySelector<HTMLButtonElement>("button")!;
+    // A finished transcript's ↻ is on the poster, just before the Transcribed mark and the length.
+    const corner = () => container.querySelector<HTMLButtonElement>('.media-card-corner button[aria-label="Re-transcribe"]');
     const dialog = () => container.querySelector("dialog");
     const choose = (label: string) => act(async () => [...dialog()!.querySelectorAll("button")].find(b => b.textContent === label)!.click());
-    expect(action().getAttribute("aria-label")).toBe("Re-transcribe");
-    expect(action().textContent).toBe("");
-    await act(async () => action().click());
+    expect(corner()?.textContent).toBe("");
+    expect(corner()?.closest(".media-card-corner")?.querySelector(".media-card-transcribed")?.getAttribute("title")).toBe("Transcribed");
+    expect(job().querySelector("button")).toBeNull();
+    await act(async () => corner()!.click());
     expect(dialog()!.querySelector("h2")?.textContent).toBe("Re-transcribe “camera.mov”?");
     expect(dialog()!.textContent).toContain("replace this file’s saved words and timings");
     expect(dialog()!.textContent).toContain("Its audio will be sent to OpenAI.");
@@ -457,24 +460,26 @@ it("confirms a saved recording's replacement, shows its progress, and lets a fai
     expect(submit).not.toHaveBeenCalled();
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Transcribed");
 
-    await act(async () => action().click());
+    await act(async () => corner()!.click());
     const confirm = [...dialog()!.querySelectorAll("button")].find(b => b.textContent === "Re-transcribe")!;
     await act(async () => { confirm.click(); confirm.click(); });
     expect(submit).toHaveBeenCalledExactlyOnceWith(video.id);
     expect(dialog()).toBeNull();
     expect(job().textContent).toContain("Transcribing");
     expect(job().querySelector("button")).toBeNull();
+    expect(corner()).toBeNull();
     await act(async () => accept());
     expect(job().querySelector("button")?.getAttribute("aria-label")).toBe("Cancel transcription for camera.mov");
     await act(() => useProjectStore.setState(s => ({ current: { ...s.current!, tasks: [{ ...task, state: "failed", error: "Model could not be opened." }] } })));
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Model could not be opened.");
     expect(action().textContent).toBe("Retry");
+    expect(corner()).toBeNull();
     await act(async () => action().click());
     await choose("Re-transcribe");
     expect(submit.mock.calls).toEqual([[video.id], [video.id]]);
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Transcribed");
-    expect(action().getAttribute("aria-label")).toBe("Re-transcribe");
-    expect(action().textContent).toBe("");
+    expect(corner()?.textContent).toBe("");
+    expect(job().querySelector("button")).toBeNull();
   });
 });
 
