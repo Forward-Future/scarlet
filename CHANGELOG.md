@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- New `/short` skill turns a long video into one 60 to 120 second short: it picks one standalone moment, opens on its strongest line, ends on the payoff, cuts it tight, and frames and captions it for a vertical version.
 - Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
 - Replacing a track’s color look now updates paused frames, playback and exports. Paused captions also pick up a newly installed style guide font.
 - Checking a paused frame from a slow external drive now lets the rest of Scarlet keep responding.

@@ -10,6 +10,7 @@ Every project uses the same library. A skill command pins its guide to the task.
 | Story and pacing | [Split edits](split-edits/SKILL.md) | J and L cuts: let the next voice lead into its shot, or a line carry on over the listener, in interviews, conversations and reactions. |
 | Story and pacing | [Multi-camera editing](multi-cam/SKILL.md) | Sync multiple cameras and audio tracks, match speakers to angles, and switch shots with natural pacing for podcasts and interviews. |
 | Story and pacing | [Hook](hook/SKILL.md) | Suggest the strongest moment from later in the video as a cold open at the very start, for the editor to keep or send back for another. |
+| Story and pacing | [Make a short](short/SKILL.md) | Turn a long video into one 60 to 120 second short: one standalone idea, a hook in the first seconds, a payoff at the end, cut tight, framed for its shape and captioned. |
 | Sound | [Clean up audio](clean-up-audio/SKILL.md) | Take out hiss, hum, rumble and a roomy echo so the voice sounds clear and natural, without the processing being heard. |
 | Sound | [Even out the levels](even-levels/SKILL.md) | Keep every voice at one steady level and bring the finished mix to the loudness the platform expects. |
 | Sound | [Music under speech](music-under-speech/SKILL.md) | Dip music under speech so every word is clear, and let it swell back up in the pauses and where nobody speaks. |
