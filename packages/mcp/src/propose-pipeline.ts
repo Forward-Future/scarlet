@@ -32,11 +32,15 @@ import {
   type MetRecordingCut,
 } from "./brief-pictures.js";
 import {
+  ADDED_SOUND_NEXT,
   BACKGROUND_NEXT,
+  BENEATH_NEXT,
   INSET_LOOK_NEXT,
   INSET_LOOK_WIDTH,
   UNFRAMED_NEXT,
+  addedSounds,
   backgroundShows,
+  pictureBeneathShows,
   insetsToLook,
   unframedBeside,
   type InsetToLook,
@@ -328,13 +332,15 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const action = change.state === "approved" ? "Applied" : "Proposed";
     const lines = diffDescription ?? (before && timeline ? describeDiff(diffTimelines(before, timeline), undefined, clipById) : []);
     const unframed = made && !notApplied ? unframedBeside(before, made) : [];
+    const loud = made && !notApplied ? await readProject().then(({ project }) => addedSounds(before, made, project.media)).catch(withoutOnce("failed to check the sound of the pictures this edit added", [])) : [];
     const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
     // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;
     let framing: Promise<Awaited<ReturnType<typeof framedOn>> | undefined> = Promise.resolve(undefined);
-    const [bare, briefNow, framedNow, insetNow, eyesNow] = await together(
-      async () => checked ? await readProject().then(({ project }) => backgroundShows(before, checked, project.media, project.settings)).catch(withoutOnce("failed to check what this edit shows with nothing behind it", [])) : [],
+    const [{ bare, beneath }, briefNow, framedNow, insetNow, eyesNow] = await together(
+      async () => checked ? await readProject().then(({ project }) => ({ bare: backgroundShows(before, checked, project.media, project.settings), beneath: pictureBeneathShows(before, checked, project.media, project.settings) }))
+        .catch(withoutOnce("failed to check what this edit shows with nothing behind it", { bare: [], beneath: [] })) : { bare: [], beneath: [] },
       async () => checked ? await briefOn(before, checked, early, readProject).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined,
       () => framing = checked ? framedOn(before, checked, undefined, readProject).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : framing,
       async () => caps.images && checked ? await insetLooks(before, checked, readProject).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined,
@@ -360,7 +366,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(onWholeFrames.length && { onWholeFrames }),
       ...(notApplied && { notApplied: { ...notApplied, next: notApplied.editorAsked?.length ? `${NOT_APPLIED_NEXT} ${EDITOR_ASKED_NEXT}` : NOT_APPLIED_NEXT } }),
       ...(unframed.length && { unframedBeside: unframed, next: UNFRAMED_NEXT }),
+      ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
+      ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: BRIEF_PICTURES_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),

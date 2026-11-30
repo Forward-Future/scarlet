@@ -6,7 +6,7 @@ import { createProject } from "@scarlet/timeline";
 import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import type { Ctx } from "../context.js";
-import { listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
+import { heardAnswer, listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
@@ -197,4 +197,51 @@ describe("watching", () => {
     expect(taskPrompt(ctx, slowed, { workDir: "/tmp/run" }).systemPrompt).toMatch(/`slow` 4/);
     await expect(watchFor(ctx, claude.id, { ...watchAsk, mediaId: "mic" }, 0)).rejects.toThrow(/no picture/);
   });
+});
+
+// A run closed with nothing to say ("Done.") or a helper that couldn't open the file heard nothing: neither is handed
+// back as an answer, nor kept for the next ask (2026-11-30).
+it("hands back no answer for a reply that heard nothing, and listens again on the next ask", async () => {
+  expect(heardAnswer("Done.")).toEqual({ error: "The helper finished without an answer." });
+  expect(heardAnswer("  ")).toEqual({ error: "The helper finished without an answer." });
+  expect(heardAnswer("NOT HEARD: the file played no sound.")).toEqual({ error: "the file played no sound." });
+  expect(heardAnswer("NOT SEEN\nThe clip wouldn't open.")).toEqual({ error: "The clip wouldn't open." });
+  expect(heardAnswer("He says “we can verify” twice, at 1460.2 s and 1462.9 s.")).toEqual({ answer: "He says “we can verify” twice, at 1460.2 s and 1462.9 s." });
+
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+  const claude = request("claude");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+  await listenFor(ctx, claude.id, ask, 0);
+  const [first] = ctx.repos.tasks.select("kind = 'listen_check'");
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "done", summary: "Done." });
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+  const checks = ctx.repos.tasks.select("kind = 'listen_check'");
+  expect(checks).toHaveLength(2);
+  const second = checks.find(t => t.id !== first!.id)!;
+  completeTask(ctx, ctx.repos.tasks.get(second.id)!, { state: "done", summary: "NOT HEARD: the WAV wouldn't open." });
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(3);
+});
+
+it("listens afresh when the request asks again, and hears the edit itself pinned to the version asked about", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+  const claude = request("claude");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+  await listenFor(ctx, claude.id, ask, 0);
+  const [first] = ctx.repos.tasks.select("kind = 'listen_check'");
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "done", summary: "The first try ends at 1077.9 s." });
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "heard" });
+  expect(await listenFor(ctx, claude.id, ask, 0, true)).toMatchObject({ state: "listening" });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
+  // The edit: no recording named, its head pinned so the helper hears what was asked about.
+  const edit = { version: "head", from: 0, to: 25, question: "What is said, and does any point sound like a rough edit?" };
+  expect(await listenFor(ctx, claude.id, edit, 0)).toMatchObject({ state: "listening" });
+  const heardEdit = ctx.repos.tasks.select("kind = 'listen_check'").find(t => t.context.listenCheck?.version)!;
+  const head = heardEdit.context.listenCheck!.version!;
+  expect(head).not.toBe("head");
+  expect(heardEdit.context.listenCheck).toEqual({ version: head, from: 0, to: 25, question: edit.question });
+  const prompt = taskPrompt(ctx, heardEdit, { workDir: "/tmp/run" }).systemPrompt;
+  expect(prompt).toMatch(/^# You are listening to one passage of the edit/);
+  expect(prompt).toContain(`\`version\` ${head}, \`from\` 0 and \`to\` 25`);
+  expect(prompt).toContain("make the first line of your reply NOT HEARD");
 });

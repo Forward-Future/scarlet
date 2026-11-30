@@ -23,3 +23,6 @@ Cover what's being said with something the viewer can see. Plan in words first; 
 - For a graphic, follow the library's skill for graphics, if it has one. Choose deliberately between a transparent overlay on A-cam (for callouts, key stats, short lists, and moments where seeing the speaker helps — keeping the speaker's face and silhouette clear, reframing A-cam smoothly if needed) and a full-screen graphic (for title/end cards or complex animated diagrams and visual explainers that genuinely need the whole frame).
 - Keep the speaker's voice running under B-roll. Never cover the face on the line that carries the point.
 - Hold B-roll about 2 to 5 seconds and come in and out on a beat, not mid-word.
+- B-roll plays silent: give each clip volume 0 unless its own sound is meant to be heard, as a clip from the web brings its sound with it.
+- Fill the picture: a clip of another shape gets framed to fill the video, so no black bars or strip of the camera beneath show round it.
+- Once it is placed, look at each spot in the edit (`timeline_frame`) and watch the stretch back (`watch_video`, or `watch` when you can’t watch yourself): the picture lands with the words, fills the frame and covers no face that carries the point.

@@ -383,8 +383,12 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
   for (const { amend, ...given } of body.assessments) {
     const span = review.cuts[given.index]?.removed;
     if (!span) throw badRequest("wrong_cut", `This pass has no cut ${given.index}. Its cuts are numbered 0 to ${review.cuts.length - 1}.`);
-    if (Math.abs(span.start - given.start) > slack || Math.abs(span.end - given.end) > slack) {
-      throw badRequest("wrong_cut", `Cut ${given.index} of this pass is ${span.start.toFixed(3)}–${span.end.toFixed(3)} s, not ${given.start.toFixed(3)}–${given.end.toFixed(3)} s. Give its range, or the index of the cut you mean.`);
+    // A cut moved on a newer version (cutEdits) is named by the range it has there too: dialogue_revise_cut hands that
+    // range back, and an agent that saved its call with it was refused and kept the retake (2026-11-30).
+    const edit = change.cutEdits?.find(e => e.index === given.index);
+    const near = (r: { start: number; end: number }) => Math.abs(r.start - given.start) <= slack && Math.abs(r.end - given.end) <= slack;
+    if (!near(span) && !(edit && near(edit.range))) {
+      throw badRequest("wrong_cut", `Cut ${given.index} of this pass is ${span.start.toFixed(3)}–${span.end.toFixed(3)} s${edit ? ` (moved to ${edit.range.start.toFixed(3)}–${edit.range.end.toFixed(3)} s on version ${edit.version})` : ""}, not ${given.start.toFixed(3)}–${given.end.toFixed(3)} s. Give its range, or the index of the cut you mean.`);
     }
     const item = { ...given, start: span.start, end: span.end };
     const suggestOnly = item.verdict === "cut" && change.cutReasons?.some(r => r.legacySuggest &&

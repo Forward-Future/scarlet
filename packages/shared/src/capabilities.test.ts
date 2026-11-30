@@ -66,7 +66,9 @@ describe("agentCapabilities", () => {
 
 describe("video and what each model can take in", () => {
   it("counts only the Gemini models that watched a test clip, picture and sound, as watching video", () => {
-    for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"]) {
+    // The same models at another thinking effort watch the same way: `pnpm hear` runs gemini-4-neon-medium.
+    for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
+      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon"]) {
       expect(modelWatchesVideoFiles("gemini", model), String(model)).toBe(true);
       expect(agentCapabilities("gemini", undefined, model).videoFiles, String(model)).toBe(true);
     }
@@ -175,6 +177,9 @@ describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
     }
     // Only OpenRouter's and a gateway's names say what a model reads; a local model's never turn pictures on.
     expect(modelSeesImages("ollama", "anthropic/claude")).toBe(false);
+    // GPT-6 reads pictures as GPT-5 does, through a gateway too.
+    expect(modelSeesImages("openrouter", "openai/gpt-6.2-sol")).toBe(true);
+    expect(modelSeesImages("custom", "gpt-6.2-sol")).toBe(true);
     expect(agentCapabilities("custom").resultChars).toBe(40_000);
     for (const model of ["claude-sonnet-4-5", "anthropic/claude-opus-4", "gemini-2.5-pro", "gpt-5", "openai/gpt-4o", "o4-mini", "o3"]) {
       expect(agentCapabilities("custom", undefined, model).images, model).toBe(true);

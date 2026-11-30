@@ -145,10 +145,12 @@ export function createRevisionTracker(client: ScarletClient, task: Task | undefi
     },
     revisionVersions: new Set<string>(),
     cutInspections: [],
+    // Every passage read counts, whichever pass is running. Kept only for a request about one staged cut, a pass that
+    // read a passage before moving one of its own cuts had that read dropped, was refused for not having read it, and
+    // read it again; its own pauseAfterWord was refused the range Scarlet had measured for it (2026-11-30).
     readPassage(version: string, range: TimeRange, edges = false) {
-      if (stagedCut || version === tracker.cutConflict?.version || tracker.revisionVersions.has(version)) {
-        tracker.cutInspections.push({ version, range, edges });
-      }
+      tracker.cutInspections.push({ version, range, edges });
+      if (tracker.cutInspections.length > 600) tracker.cutInspections.splice(0, tracker.cutInspections.length - 600);
     },
   };
   return tracker;

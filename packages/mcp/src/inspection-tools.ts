@@ -294,17 +294,49 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const watches = watching(caps, !!writeArtifact);
   const canWatchTool = watches ? "watch_video"
     : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
-  const overAudioLimit = (limit: number, mediaId: string, from: number, to: number) =>
-    `Choose a passage of up to ${limit} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
+  const overAudioLimit = (limit: number, what: string, from: number, to: number) =>
+    `Choose a passage of up to ${limit} s: ${what} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
     `Split a longer passage into consecutive windows of up to ${limit} s${canWatchTool ? `, or use ${canWatchTool} for a longer stretch` : ""}.`;
+
+  /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
+  async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
+    const ask = { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined, from, to };
+    let res = await client.editAudio(projectId, ask);
+    while (res.state === "preparing" && waitLeft(15) > 0) {
+      if (await rendersDone(res.renderIds)) res = await client.editAudio(projectId, ask);
+      else await delay(500);
+    }
+    if (res.state === "preparing") {
+      notePreparing();
+      return `Scarlet is preparing the edit's sound for ${from}–${to} s (version ${res.version}). Call again with the same stretch and version ${res.version} to hear it.`;
+    }
+    const meta = { clock: "edit", version: res.version, from: res.from, to: res.to };
+    if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
+    const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
+    return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, seconds: +(res.to - res.from).toFixed(2),
+      how: "Open this WAV file with your own file viewer to hear the edit as the viewer will: every cut, crossfade, level, effect and music bed. Its start is the edit's timeline second `from`." }) }];
+  }
+
+  // Either clock: a recording in its own seconds (mediaId), or the edit as the viewer hears it (version, default head).
+  const HearOptions = {
+    ...SourceAudioOptions,
+    mediaId: z.string().min(1).optional().describe("A recording to hear, in its own seconds. Omit to hear the edit"),
+    version: z.string().min(1).optional().describe("The edit's version to hear, in timeline seconds; default head. Only without mediaId"),
+  };
 
   // Offered only to a model that can hear (see agentCapabilities).
   tool("source_audio",
-    `Listen to up to ${listen?.most ?? SOURCE_AUDIO_IN_RESULT} seconds of an original microphone or video, in source seconds: hear where a restart's abandoned attempt starts and ends, compare takes, or hear an edge before deciding a cut.` +
+    `Listen to up to ${listen?.most ?? SOURCE_AUDIO_IN_RESULT} seconds of an original microphone or video, in source seconds (mediaId), or of the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). ` +
+      "A recording: hear where a restart's abandoned attempt starts and ends, compare takes, or hear an edge before deciding a cut. The edit: hear a join after you cut it, an audio effect or cleanup, a music bed under speech, levels across a cut." +
       (listen?.by === "file" ? " Scarlet writes the passage as a WAV file to your task folder and says where: open it with your own file viewer to hear it." : ""),
-    SourceAudioOptions, async ({ mediaId, from, to, voice }) => {
+    HearOptions, async ({ mediaId, version, from, to, voice }) => {
       const most = listen?.most ?? SOURCE_AUDIO_IN_RESULT;
-      if (to - from > most + 1e-6) return text(overAudioLimit(most, mediaId, from, to));
+      if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
+      if (to - from > most + 1e-6) return text(overAudioLimit(most, mediaId ?? "the edit", from, to));
+      if (!mediaId) {
+        const got = await editHeard(version, from, to);
+        return typeof got === "string" ? text(got) : { content: got };
+      }
       return { content: await heard(mediaId, from, to, voice) };
     });
 
@@ -319,16 +351,24 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   // A request whose model can't hear has another model listen for it, when one that can is signed in.
   const listenerName = listener && modelDisplayName(listener);
   if (!listen && listener && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("listen",
-    `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds of an original microphone or video for you, in source seconds, and answer your question about it in words. You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum or a click. Ask what you need to decide, such as where a restart's abandoned attempt ends and the kept line begins, or whether a word sounds whole; for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine. It answers from the sound, with times in source seconds, and says what it is unsure of. A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given.`,
-    { ...SourceAudioOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words") },
-    async ({ mediaId, from, to, voice, question }) => {
-      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(overAudioLimit(SOURCE_AUDIO_MOST, mediaId, from, to));
-      const heard = await client.listen(projectId, { taskId, mediaId, from, to, ...(voice && { voice }), question }, waitLeft(10));
+    `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds for you and answer your question about it in words: an original microphone or video in its own seconds (mediaId), or the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum or a click. ` +
+      "Hear a recording to decide where a restart's abandoned attempt ends and the kept line begins; for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine. Hear the edit to check what you did: a join after a cut, an audio effect or cleanup, a music bed under speech. " +
+      "Ask an open question, such as what is said there and whether any point sounds like a rough edit, and don't name the flaw you expect: a listener told what to find tends to find it. It answers from the sound, with times on the clock you gave, and says what it is unsure of. " +
+      "A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given. When that answer doesn't hold up (it contradicts what you measured, or misses what you asked), ask with `again` for a fresh listen.",
+    { ...HearOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words"),
+      again: z.literal(true).optional().describe("Listen afresh instead of returning the answer already given") },
+    async ({ mediaId, version, from, to, voice, question, again }) => {
+      if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
+      const what = mediaId ?? "the edit";
+      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(overAudioLimit(SOURCE_AUDIO_MOST, what, from, to));
+      const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
+      const heard = await client.listen(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(voice && { voice }), question, ...(again && { again }) }, waitLeft(10));
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
-      if (heard.state === "heard") return json({ mediaId, from, to, heardBy: by, heard: heard.answer });
-      if (heard.state === "listening") return text(`${by} is still listening to ${mediaId} ${from}–${to} s. Call listen again with the same passage and question for its answer.`);
-      if (heard.state === "failed") return text(`${by} couldn't listen to ${mediaId} ${from}–${to} s: ${heard.error}`);
+      const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
+      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, heardBy: by, heard: heard.answer });
+      if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
+      if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
       return text(`No model that can hear is available now: ${heard.reason}`);
     });
 
@@ -390,21 +430,22 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. "
         : "You can't see pictures or watch video, so ask it whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. ") +
-      "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound." +
+      "Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound." +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
-      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given.",
-    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words") },
-    async ({ mediaId, version, from, to, slow, question }) => {
+      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch.",
+    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words"),
+      again: z.literal(true).optional().describe("Watch afresh instead of returning the answer already given") },
+    async ({ mediaId, version, from, to, slow, question, again }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
       const pinned = mediaId ? undefined : version ?? (await getHeader()).project.head ?? undefined;
-      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question }, waitLeft(10));
+      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question, ...(again && { again }) }, waitLeft(10));
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
       if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
       if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
-      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error}`);
+      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.`);
       return text(`No model that watches video is available now: ${seen.reason}`);
     });
 
@@ -503,6 +544,25 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ...(seen.length && { pictures: seen.map(i => `source ${i.look} s`) }) };
       if (!seen.length) return json(body);
       return { content: [{ type: "text" as const, text: JSON.stringify(body) }, ...seen.map(i => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
+    },
+  );
+
+  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
+  if (caps.images) tool(
+    "timeline_frame",
+    "Look at the edit itself as the viewer will see it, sharp: frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
+      "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour, after you save it. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
+    {
+      version: z.string().min(1).optional().describe("The edit's version; default head"),
+      times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
+      width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
+    },
+    async ({ version, times, width }) => {
+      const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
+      if (!pinned) throw new Error("The timeline has no footage yet.");
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280 });
+      return { content: [{ type: "text" as const, text: `The edit (version ${pinned}) at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
+        ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );
 

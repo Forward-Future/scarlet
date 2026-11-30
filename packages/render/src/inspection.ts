@@ -383,6 +383,8 @@ export interface WatchClipOptions {
   picture?: { file: string; start: number };
   /** The file's HDR transfer: the picture is tone-mapped to SDR, so the model sees what a normal screen shows. */
   hdr?: HdrTransfer;
+  /** A camera Log file's conversion to ordinary colour, as its frames and sheets get: flat Log footage misreads as washed out. */
+  log?: LogConversion;
   /** A folder for the clip while it is encoded. */
   tempDir: string;
   signal?: AbortSignal;
@@ -405,7 +407,7 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
   // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it.
-  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, `fps=${slow > 1 ? 2 * slow : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? 2 * slow : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   const silent = opts.audio === false || slow > 1;
   // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
   const copy = opts.picture;

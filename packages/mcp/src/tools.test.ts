@@ -902,6 +902,37 @@ describe("hand_off", () => {
   });
 });
 
+describe("hearing and seeing the edit itself", () => {
+  it("hears the edit as the viewer will with source_audio and no mediaId, after its preview is made", async () => {
+    let made = false;
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/edit-audio"
+      ? reply(res, made ? { state: "ready", wav: "UklGRg==", version: (req.body as { version: string }).version, from: 10, to: 14 } : { state: "preparing", renderIds: ["rnd_edit"], version: (req.body as { version: string }).version })
+      : req.path === "/projects/prj_test/renders/rnd_edit" ? (made = true, reply(res, { render: { id: "rnd_edit", state: "done" } })) : false;
+    mock.state.project.head = "v7";
+    const c = await hearing();
+    try {
+      const r = await ok(c, "source_audio", { from: 10, to: 14 });
+      expect(r.content).toEqual([{ type: "text", text: JSON.stringify({ clock: "edit", version: "v7", from: 10, to: 14 }) }, { type: "audio", mimeType: "audio/wav", data: "UklGRg==" }]);
+      expect(sent("/projects/prj_test/edit-audio")[0]!.body).toEqual({ version: "v7", from: 10, to: 14 });
+      expect(sent("/projects/prj_test/source-audio")).toHaveLength(0);
+      expect(textOf(await call(c, "source_audio", { mediaId: "m2", version: "v7", from: 10, to: 14 }))).toBe("Give a recording (mediaId) or a version of the edit, not both.");
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
+  it("shows the edit sharp, every layer drawn, at the timeline seconds asked for", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
+      ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/" })) }) : false;
+    mock.state.project.head = "v7";
+    const c = await connect();
+    try {
+      const r = await ok(c, "timeline_frame", { times: [3.5, 12] });
+      expect(r.content.map(part => part.type)).toEqual(["text", "image", "image"]);
+      expect(textOf(r)).toBe("The edit (version v7) at 3.500 s, 12.000 s, 1280px wide, in that order.");
+      expect(sent("/projects/prj_test/timeline-pictures")[0]!.body).toEqual({ version: "v7", times: [3.5, 12], width: 1280 });
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+});
+
 describe("listen", () => {
   const base = { state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "human", name: "Editor" } } as const;
   const edit = Task.parse({ ...base, id: "edit-task", kind: "edit", instruction: "Cut the dialogue", context: {} });
@@ -920,9 +951,19 @@ describe("listen", () => {
       answer = { state: "listening", by: { agent: "gemini" } };
       expect(textOf(await ok(c, "listen", { mediaId: "m2", from: 1074.5, to: 1089.75, question: "Where does the abandoned first try end?" })))
         .toBe("Gemini is still listening to m2 1074.5–1089.75 s. Call listen again with the same passage and question for its answer.");
+      // The edit itself, pinned to its head, for a question about a join it cut; and a fresh listen when asked again.
+      mock.state.project.head = "v7";
+      answer = { state: "heard", answer: "“about ‖ we can verify” plays cleanly.", by: { agent: "gemini" } };
+      expect(JSON.parse(textOf(await ok(c, "listen", { from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?" }))))
+        .toEqual({ version: "v7", from: 578, to: 584, heardBy: "Gemini", heard: "“about ‖ we can verify” plays cleanly." });
+      await ok(c, "listen", { from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?", again: true });
+      const edits = sent("/projects/prj_test/listen").slice(-2).map(r => r.body);
+      expect(edits).toEqual([{ taskId: "edit-task", version: "v7", from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?" },
+        { taskId: "edit-task", version: "v7", from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?", again: true }]);
+      mock.state.project.head = pristine.head;
       const long = await call(c, "listen", { mediaId: "m2", from: 0, to: 65, question: "What is said?" });
       expect(textOf(long)).toBe("Choose a passage of up to 60 s: m2 0–65 is 65.00 s. Split a longer passage into consecutive windows of up to 60 s.");
-      expect(sent("/projects/prj_test/listen")).toHaveLength(2);
+      expect(sent("/projects/prj_test/listen")).toHaveLength(4);
     } finally { await c.close(); }
   });
   it("is offered only where it helps: never to a model that hears, nor with no listener signed in", async () => {

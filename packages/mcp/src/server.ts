@@ -67,7 +67,7 @@ export { doubledSoundText, validateOps } from "./timeline-validation.js";
 export { transcriptionNote } from "./media-state.js";
 
 const SKILL_FROM_CHANGE_TOOLS: ReadonlySet<string> = new Set(["task_log", "task_question", "change_get", "timeline_get", "skill_save_from_change"]);
-const IMAGE_TOOLS: ReadonlySet<string> = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "sound_picture"]);
+const IMAGE_TOOLS: ReadonlySet<string> = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "timeline_frame", "sound_picture"]);
 const SKILL_EDIT_TOOLS: ReadonlySet<string> = new Set(["task_log", "task_question", "skills_list", "skill_save_edit"]);
 const STYLE_GUIDE_EDIT_TOOLS: ReadonlySet<string> = new Set([
   "task_log",

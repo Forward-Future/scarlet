@@ -118,6 +118,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
       return typeof replace === "string" && replace.trim() ? `Writing “${replace.trim().slice(0, 40)}” in the transcript` : "Correcting the transcript";
     }
     case "media_frame": return `Looking at the picture${span(input, "t")}`;
+    case "timeline_frame": return "Looking at the edit";
     case "screen_text": {
       const query = field(input, "query");
       return typeof query === "string" && query.trim() ? `Searching the screen for “${query.trim().slice(0, 40)}”` : `Reading the text on screen${span(input, "from", "to")}`;

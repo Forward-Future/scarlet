@@ -10,7 +10,7 @@ import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletA
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageProject } from "./storage.js";
-import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
+import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
@@ -196,16 +196,20 @@ export class ScarletClient extends ClientTransport {
   sourceAudio(projectId: string, request: z.input<typeof SourceAudioRequest>) {
     return this.post<{ wav: string }>(`/projects/${encodeURIComponent(projectId)}/source-audio`, request);
   }
+  /** The edit's own mixed audio over a stretch of timeline seconds, or the preview render it waits on. */
+  editAudio(projectId: string, request: z.input<typeof EditAudioRequest>) {
+    return this.post<EditAudioResult>(`/projects/${encodeURIComponent(projectId)}/edit-audio`, request);
+  }
   /** A small MP4 of a stretch of a recording or of the edit, for a model that watches video. */
   watchClip(projectId: string, request: z.input<typeof WatchClipRequest>, wait = 20) {
     return this.post<WatchClipResult>(`/projects/${encodeURIComponent(projectId)}/watch-clip?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Have a model that watches video watch a stretch for this run, and wait up to `wait` seconds for what it saw. */
-  watch(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string }, wait: number) {
+  watch(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string; again?: boolean }, wait: number) {
     return this.post<WatchResult>(`/projects/${encodeURIComponent(projectId)}/watch?wait=${Math.max(0, Math.round(wait))}`, request);
   }
-  /** Have a model that hears listen to a passage for this run, and wait up to `wait` seconds for what it heard. */
-  listen(projectId: string, request: { taskId: string; mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string }, wait: number) {
+  /** Have a model that hears listen to a passage of a recording (`mediaId`) or of the edit (`version`) for this run. */
+  listen(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string; again?: boolean }, wait: number) {
     return this.post<ListenResult>(`/projects/${encodeURIComponent(projectId)}/listen?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
