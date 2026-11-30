@@ -110,7 +110,7 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
   // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
   gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
-  // Ollama, LM Studio and OpenRouter run through Claude Code pointed at their Anthropic-compatible endpoint, so the
+  // Ollama, LM Studio, OpenRouter and a custom endpoint run through Claude Code pointed at their Anthropic-compatible endpoint, so the
   // harness is Claude Code's, but the model is not Claude. Claude Code turns its tool search off for an endpoint that
   // isn't Anthropic's, and would then send all of Scarlet's definitions (about 117 KB) every turn, more than a local
   // model's context holds; listed briefly they are about 43 KB. Images reach only a model that reads them
@@ -119,13 +119,20 @@ const KNOWN: Record<string, AgentCapabilities> = {
   ollama: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
   lmstudio: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
   openrouter: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
+  // A custom endpoint is usually a gateway in front of hosted models, so its pages are OpenRouter's length.
+  custom: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
 };
 
 /**
  * Models that read images where their provider's others may not. OpenRouter's Claude, Gemini and GPT models all take
- * pictures; a model that takes none fails the whole request when a frame reaches it, so the rest stay text-only.
+ * pictures; a model that takes none fails the whole request when a frame reaches it, so the rest stay text-only. A
+ * custom endpoint's gateway names its models as their makers do (`claude-sonnet-4-5`, `anthropic/claude-sonnet-4-5`,
+ * `gemini-2.5-pro`, `gpt-5`), so the same families read pictures there.
  */
-const IMAGE_MODELS: Record<string, RegExp> = { openrouter: /^(anthropic\/|google\/gemini|openai\/(gpt-(4o|4\.1|5)|o\d))/i };
+const IMAGE_MODELS: Record<string, RegExp> = {
+  openrouter: /^(anthropic\/|google\/gemini|openai\/(gpt-(4o|4\.1|5)|o\d))/i,
+  custom: /(?:^|\/)(?:claude-|gemini-|gpt-(?:4o|4\.1|5)|o\d(?:$|-))/i,
+};
 
 /** Whether this model reads images, though its provider's other models may not. */
 export function modelSeesImages(agent: string | undefined, model: string | undefined): boolean {

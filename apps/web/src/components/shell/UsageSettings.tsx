@@ -36,7 +36,7 @@ interface UsageState {
 const INITIAL_ROWS = 6;
 const ACTIVITY_DAYS = 14;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const KNOWN_PROVIDERS = new Set<string>(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "api"]);
+const KNOWN_PROVIDERS = new Set<string>(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom", "api"]);
 
 /** Compact numeric token count without unit word: 900, 48.2K, 1.3M, 1.2B. */
 function compactNumber(n: number): string {
@@ -538,7 +538,7 @@ export function UsageSettings() {
                         const friendly = modelCatalog.labels.get(g.key) ?? formatModelId(g.key);
                         primary = friendly;
                         if (friendly !== g.key) secondaryCode = g.key;
-                        // A model a live host serves through Ollama, LM Studio or OpenRouter is that provider's, whatever
+                        // A model a live host serves through Ollama, LM Studio, OpenRouter or a custom endpoint is that provider's, whatever
                         // its name suggests (Ollama's gpt-oss is not Codex's).
                         const owner = modelCatalog.owners.get(g.key);
                         providerIconId = (owner && isExtraProvider(owner) ? owner : inferProviderFromModel(g.key) ?? owner) ?? null;

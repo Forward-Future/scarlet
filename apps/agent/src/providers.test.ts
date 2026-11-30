@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { detect, formatAvailability, type ExecFn } from "./detect.js";
 import { claimableAgents } from "./host.js";
 import {
-  detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
+  detectCustom, detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
   type FetchFn,
 } from "./providers.js";
 import { buildClaudeCommand, runAgent, RUNNERS, runnerFor } from "./runners/index.js";
@@ -27,6 +27,7 @@ function fakeFetch(routes: Record<string, unknown | ((init: RequestInit | undefi
 
 const OLLAMA = "http://127.0.0.1:11434";
 const LMSTUDIO = "http://127.0.0.1:1234";
+const CUSTOM = "http://127.0.0.1:10100";
 const show = (model: string) => `POST ${OLLAMA}/api/show ${JSON.stringify({ model })}`;
 
 describe("resolveProviders", () => {
@@ -42,6 +43,9 @@ describe("resolveProviders", () => {
     expect(normalizeHost("  ", 11434)).toBeUndefined();
     expect(normalizeHost("ftp://x", 11434)).toBeUndefined();
     expect(normalizeHost(undefined, 11434)).toBeUndefined();
+    // A custom endpoint has no port of its own, and its address goes on Claude Code's command line: no password.
+    expect(normalizeHost("gateway.example", 0)).toBe("http://gateway.example");
+    expect(normalizeHost("https://ana:s3cret@gateway.example/anthropic/v1?x=1", 0)).toBe("https://gateway.example/anthropic");
   });
 
   it("takes agent.json first, then the environment, then the defaults", () => {
@@ -49,6 +53,7 @@ describe("resolveProviders", () => {
       ollama: { url: OLLAMA, disabled: false },
       lmstudio: { url: LMSTUDIO, disabled: false },
       openrouter: { url: "https://openrouter.ai/api", disabled: false },
+      custom: { disabled: false },
     });
     const env = { OLLAMA_HOST: "0.0.0.0", LMSTUDIO_HOST: "studio:4321", OPENROUTER_API_KEY: "sk-or-env" };
     expect(resolveProviders(undefined, env)).toMatchObject({
@@ -60,6 +65,12 @@ describe("resolveProviders", () => {
     });
     // An empty key in the file leaves the environment's.
     expect(resolveProviders({ openrouter: { apiKey: " " } }, env).openrouter.apiKey).toBe("sk-or-env");
+    // A custom endpoint: agent.json, else SCARLET_CUSTOM_URL and SCARLET_CUSTOM_API_KEY, else not set up.
+    const customEnv = { SCARLET_CUSTOM_URL: "127.0.0.1:10100/v1", SCARLET_CUSTOM_API_KEY: "sk-gw-env" };
+    expect(resolveProviders(undefined, customEnv).custom).toEqual({ url: CUSTOM, apiKey: "sk-gw-env", disabled: false });
+    expect(resolveProviders({ custom: { url: "https://gw.example", apiKey: "sk-gw-file", disabled: true } }, customEnv).custom)
+      .toEqual({ url: "https://gw.example", apiKey: "sk-gw-file", disabled: true });
+    expect(resolveProviders({ custom: { url: "ftp://nope" } }, {}).custom).toEqual({ disabled: false });
   });
 });
 
@@ -130,16 +141,50 @@ describe("detecting the providers", () => {
     expect(await detectOpenRouter("sk-or-bad", refused)).toMatchObject({ installed: true, loggedIn: false, auth: "api_key" });
   });
 
+  it("lists a custom endpoint's models, sending its key only as a bearer token, and says when it refuses the key", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = [];
+    const models = { data: [
+      { id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5", type: "model" },
+      { id: "qwen3-coder", object: "model" }, { id: "text-embedding-3-small", object: "model" }, { id: "bad id" },
+    ] };
+    expect(await detectCustom(CUSTOM, "sk-gw-1", fakeFetch({ [`${CUSTOM}/v1/models`]: models }, seen))).toEqual({
+      id: "custom", installed: true, loggedIn: true, auth: "api_key",
+      models: ["claude-sonnet-4-5", "qwen3-coder"],
+      modelLabels: { "claude-sonnet-4-5": "Claude Sonnet 4.5", "qwen3-coder": "qwen3-coder" },
+      modelOptions: { "claude-sonnet-4-5": { efforts: [], speeds: [] }, "qwen3-coder": { efforts: [], speeds: [] } },
+    });
+    expect((seen[0]!.init?.headers as Record<string, string>).authorization).toBe("Bearer sk-gw-1");
+    expect(seen.filter((s) => s.url.includes("sk-gw-1"))).toEqual([]);
+    // No key: no header, and no claim of one.
+    const open: Array<{ url: string; init?: RequestInit }> = [];
+    const keyless = await detectCustom(CUSTOM, undefined, fakeFetch({ [`${CUSTOM}/v1/models`]: models }, open));
+    expect(keyless).toMatchObject({ installed: true, loggedIn: true, models: ["claude-sonnet-4-5", "qwen3-coder"] });
+    expect(keyless).not.toHaveProperty("auth");
+    expect(open[0]!.init?.headers).toBeUndefined();
+    // A refusal is reachable but signed out; anything else that fails is not there.
+    for (const status of [401, 403]) {
+      expect(await detectCustom(CUSTOM, "sk-gw-bad", fakeFetch({ [`${CUSTOM}/v1/models`]: status })))
+        .toMatchObject({ installed: true, loggedIn: false, models: [] });
+    }
+    expect(await detectCustom(CUSTOM, "k", fakeFetch({ [`${CUSTOM}/v1/models`]: 500 }))).toEqual({ id: "custom", installed: false });
+    expect(await detectCustom(CUSTOM, "k", fakeFetch({}))).toEqual({ id: "custom", installed: false });
+  });
+
   it("reports a provider switched off, without a key, or without Claude Code as not installed", async () => {
     const seen: Array<{ url: string }> = [];
     const fetchFn = fakeFetch({ [`${LMSTUDIO}/api/v0/models`]: { data: [{ id: "m", type: "llm" }] } }, seen);
     const providers = resolveProviders({ ollama: { disabled: true } }, {});
     const found = await detectProviders(providers, fetchFn, true);
-    expect(found.map((a) => [a.id, a.installed])).toEqual([["ollama", false], ["lmstudio", true], ["openrouter", false]]);
+    expect(found.map((a) => [a.id, a.installed])).toEqual([["ollama", false], ["lmstudio", true], ["openrouter", false], ["custom", false]]);
     expect(seen.map((s) => s.url)).toEqual([`${LMSTUDIO}/api/v0/models`]);
     expect(await detectProviders(providers, fetchFn, false)).toEqual([
-      { id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false },
+      { id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false }, { id: "custom", installed: false },
     ]);
+    // A custom endpoint with an address is asked; switched off, it isn't.
+    const gateway = fakeFetch({ [`${CUSTOM}/v1/models`]: { data: [{ id: "m" }] } }, seen);
+    const custom = (disabled: boolean) => resolveProviders({ ollama: { disabled: true }, lmstudio: { disabled: true }, custom: { url: CUSTOM, disabled } }, {});
+    expect((await detectProviders(custom(false), gateway, true))[3]).toMatchObject({ id: "custom", installed: true, models: ["m"] });
+    expect((await detectProviders(custom(true), gateway, true))[3]).toEqual({ id: "custom", installed: false });
   });
 
   it("adds the providers after the three CLIs, without the CLI model probe", async () => {
@@ -159,7 +204,7 @@ describe("detecting the providers", () => {
       catalog: async (agent) => { asked.push(agent); return undefined; }, models: { ollama: "qwen3:8b" },
     });
     expect(agents.map((a) => [a.id, a.installed])).toEqual([
-      ["claude", true], ["codex", false], ["gemini", false], ["ollama", true], ["lmstudio", false], ["openrouter", false],
+      ["claude", true], ["codex", false], ["gemini", false], ["ollama", true], ["lmstudio", false], ["openrouter", false], ["custom", false],
     ]);
     expect(asked).toEqual(["claude"]);
     expect(agents[3]).toMatchObject({ model: "qwen3:8b", models: ["qwen3:8b"] });
@@ -167,6 +212,7 @@ describe("detecting the providers", () => {
       "ollama  0.12.3  running  model qwen3:8b  (models: qwen3:8b)",
       "lmstudio not available",
       "openrouter not available",
+      "custom  not available",
     ]);
   });
 });
@@ -180,14 +226,18 @@ describe("claiming provider tasks", () => {
       { id: "ollama", installed: true, loggedIn: true, models: ["qwen3:8b"] },
       { id: "lmstudio", installed: true, loggedIn: true, models: [] },
       { id: "openrouter", installed: true, loggedIn: false, models: ["openai/gpt-5"] },
+      { id: "custom", installed: true, loggedIn: true, models: ["claude-sonnet-4-5"] },
     ]);
-    expect(claimable.map((a) => a.id)).toEqual(["claude", "codex", "ollama"]);
+    expect(claimable.map((a) => a.id)).toEqual(["claude", "codex", "ollama", "custom"]);
+    expect(claimableAgents([{ id: "custom", installed: true, loggedIn: false, models: [] }])).toEqual([]);
   });
 
   it("runs one task at a time on a model on this computer, and the host's limit elsewhere", () => {
     expect(parallelLimits("ollama", 4)).toEqual({ tasks: 1, checks: 1 });
     expect(parallelLimits("lmstudio", 8)).toEqual({ tasks: 1, checks: 1 });
     expect(parallelLimits("openrouter", 4)).toEqual({ tasks: 4, checks: 8 });
+    // A gateway in front of hosted models takes the host's limit, not a GPU's.
+    expect(parallelLimits("custom", 4)).toEqual({ tasks: 4, checks: 8 });
     expect(parallelLimits("claude", 4)).toEqual({ tasks: 4, checks: 8 });
   });
 });
@@ -233,16 +283,28 @@ describe("running through a provider", () => {
     expect("env" in local && local.env).toMatchObject({ ANTHROPIC_BASE_URL: OLLAMA, ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "" });
     const studio = providerRunEnv("lmstudio", "qwen/qwen3-8b", base, providers);
     expect("env" in studio && studio.env).toMatchObject({ ANTHROPIC_BASE_URL: LMSTUDIO, ANTHROPIC_AUTH_TOKEN: "lmstudio" });
+    // A custom endpoint: its key as the token, or a placeholder when it needs none. The key never sits in the
+    // environment under its own name, nor in the settings that go on the command line.
+    const gateway = resolveProviders({ custom: { url: CUSTOM, apiKey: "sk-gw-1" } }, {});
+    const custom = providerRunEnv("custom", "claude-sonnet-4-5", { ...base, SCARLET_CUSTOM_API_KEY: "sk-gw-1" }, gateway);
+    if (!("env" in custom)) throw new Error(custom.error);
+    expect(custom.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, ANTHROPIC_AUTH_TOKEN: "sk-gw-1", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "claude-sonnet-4-5" });
+    expect(custom.env).not.toHaveProperty("SCARLET_CUSTOM_API_KEY");
+    expect(JSON.stringify(custom.settingsEnv)).not.toContain("sk-gw-1");
+    const keyless = providerRunEnv("custom", "qwen3-coder", base, resolveProviders({ custom: { url: CUSTOM } }, {}));
+    expect("env" in keyless && keyless.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, ANTHROPIC_AUTH_TOKEN: "custom" });
   });
 
   it("says what is missing: a model, or OpenRouter's key", () => {
     expect(providerRunEnv("ollama", undefined, {}, providers)).toEqual({ error: "Choose a model for Ollama first." });
     expect(providerRunEnv("lmstudio", undefined, {}, providers)).toEqual({ error: "Choose a model for LM Studio first." });
     expect(providerRunEnv("openrouter", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add an OpenRouter key to use OpenRouter." });
+    expect(providerRunEnv("custom", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add the custom endpoint's address to use it." });
+    expect(providerRunEnv("custom", undefined, {}, resolveProviders({ custom: { url: CUSTOM } }, {}))).toEqual({ error: "Choose a model for Custom endpoint first." });
   });
 
   it("dispatches each provider to its own runner", async () => {
-    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter"]);
+    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]);
     const opts: RunAgentOptions = { agent: "openrouter", model: "anthropic/claude-sonnet-4", systemPrompt: "SYS", instruction: "x", cwd: tmpdir(), mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: {} };
     expect(await runAgent(opts)).toEqual({ ok: false, summary: "", error: "Add an OpenRouter key to use OpenRouter." });
     expect(await runnerFor("ollama")({ ...opts, agent: "ollama", model: undefined })).toEqual({ ok: false, summary: "", error: "Choose a model for Ollama first." });

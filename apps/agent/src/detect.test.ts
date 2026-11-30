@@ -22,7 +22,7 @@ async function tempDir(): Promise<string> {
 describe("detect", () => {
   it("returns one entry per agent using the real PATH", async () => {
     const agents = await detect();
-    expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter"]);
+    expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]);
     const claude = agents[0]!;
     // CI machines may not have Claude Code; check the details only where it is.
     if (claude.installed) {
@@ -223,7 +223,7 @@ describe("detect: model lists", () => {
     expect(asked).toEqual([["claude", "claude", ["GEMINI_API_KEY", "PATH"]], ["gemini", "agy", ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PATH"]]]);
     expect(agents.slice(0, 3).map((a) => [a.id, a.models, a.model])).toEqual([["claude", ["claude-1"], "claude-1"], ["codex", undefined, undefined], ["gemini", ["gemini-1"], "gemini-flash"]]);
     // No provider server here: each is listed, not installed, and never asked for a CLI model list.
-    expect(agents.slice(3)).toEqual([{ id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false }]);
+    expect(agents.slice(3)).toEqual([{ id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false }, { id: "custom", installed: false }]);
   });
 
   it("drops Gemini API keys when Gemini is signed in via Google subscription", async () => {

@@ -157,9 +157,9 @@ describe("a run launched with its harness's own tools", () => {
   });
 });
 
-describe("Ollama, LM Studio and OpenRouter", () => {
+describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
   it("run on Claude Code's harness with tools listed briefly, and send pictures only to a model that reads them", () => {
-    for (const agent of ["ollama", "lmstudio", "openrouter"]) {
+    for (const agent of ["ollama", "lmstudio", "openrouter", "custom"]) {
       const caps = agentCapabilities(agent);
       expect([caps.images, caps.audio, caps.briefTools, caps.toolDescriptionChars, caps.toolPrefix, caps.toolWaitSeconds], agent)
         .toEqual([false, false, true, 4_000, "mcp__scarlet__", 240]);
@@ -173,7 +173,14 @@ describe("Ollama, LM Studio and OpenRouter", () => {
     for (const model of ["deepseek/deepseek-chat", "qwen/qwen3-coder", "openai/gpt-oss-120b", undefined]) {
       expect(agentCapabilities("openrouter", undefined, model).images, String(model)).toBe(false);
     }
-    // Only OpenRouter's names say what a model reads; a local model's never turn pictures on.
+    // Only OpenRouter's and a gateway's names say what a model reads; a local model's never turn pictures on.
     expect(modelSeesImages("ollama", "anthropic/claude")).toBe(false);
+    expect(agentCapabilities("custom").resultChars).toBe(40_000);
+    for (const model of ["claude-sonnet-4-5", "anthropic/claude-opus-4", "gemini-2.5-pro", "gpt-5", "openai/gpt-4o", "o4-mini", "o3"]) {
+      expect(agentCapabilities("custom", undefined, model).images, model).toBe(true);
+    }
+    for (const model of ["qwen3-coder", "gpt-oss-120b", "deepseek-chat", "llama-3.3-70b", "glm-4.6", undefined]) {
+      expect(agentCapabilities("custom", undefined, model).images, String(model)).toBe(false);
+    }
   });
 });

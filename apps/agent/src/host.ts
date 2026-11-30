@@ -860,7 +860,7 @@ function withQuota(agent: AgentAvailability, quota: SubscriptionQuota): AgentAva
 
 /**
  * The runtimes this host claims tasks for: a CLI that is installed and not signed out, and an extra provider that is
- * up and, for OpenRouter, takes its key.
+ * up and, for OpenRouter or a custom endpoint that needs one, takes its key.
  */
 export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[] {
   return agents.filter(a => a.installed && (isExtraProvider(a.id)

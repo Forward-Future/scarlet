@@ -210,6 +210,7 @@ enum EditorAgent {
     Ollama,
     Lmstudio,
     Openrouter,
+    Custom,
 }
 
 impl Paths {
@@ -247,7 +248,7 @@ impl Paths {
         self.config_file.with_file_name("providers.json")
     }
 
-    /// Ollama, LM Studio and OpenRouter as the editor set them in Settings › Models. It holds the OpenRouter key, so
+    /// Ollama, LM Studio, OpenRouter and a custom endpoint as the editor set them in Settings › Models. It holds their keys, so
     /// only its owner can read it, and nothing about it is logged but that it couldn't be read.
     pub fn provider_settings(&self) -> ProviderSettings {
         let path = self.provider_settings_file();
@@ -418,7 +419,7 @@ mod tests {
         let replacement = serde_json::json!({"agent": "claude", "model": "opus"});
         next.save_editor_model(&serde_json::from_value(replacement.clone()).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), replacement);
-        for (agent, model) in [("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5")] {
+        for (agent, model) in [("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5"), ("custom", "claude-sonnet-4-5")] {
             let pick = serde_json::json!({"agent": agent, "model": model});
             next.save_editor_model(&serde_json::from_value(pick.clone()).unwrap()).unwrap();
             assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), pick);
@@ -427,7 +428,7 @@ mod tests {
 
     #[test]
     fn keeps_provider_settings_for_their_owner_alone() {
-        use crate::host::providers::{KeySettings, LocalSettings};
+        use crate::host::providers::{CustomSettings, KeySettings, LocalSettings};
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         // None saved yet.
@@ -436,13 +437,17 @@ mod tests {
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-v1-abc".into()), disabled: false },
+            custom: CustomSettings { url: Some("http://127.0.0.1:10100".into()), api_key: Some("sk-gw-abc".into()), disabled: false },
         };
         paths.save_provider_settings(&saved).unwrap();
         assert_eq!(super::tests::paths(dir.path()).provider_settings(), saved);
         let file = dir.path().join("config").join("providers.json");
         let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         // camelCase, and what is unset is left out.
-        assert_eq!(on_disk, serde_json::json!({ "ollama": { "url": "http://gpu:11434" }, "lmstudio": { "disabled": true }, "openrouter": { "apiKey": "sk-or-v1-abc" } }));
+        assert_eq!(on_disk, serde_json::json!({
+            "ollama": { "url": "http://gpu:11434" }, "lmstudio": { "disabled": true }, "openrouter": { "apiKey": "sk-or-v1-abc" },
+            "custom": { "url": "http://127.0.0.1:10100", "apiKey": "sk-gw-abc" },
+        }));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

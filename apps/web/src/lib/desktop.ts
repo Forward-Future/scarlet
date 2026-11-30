@@ -47,10 +47,12 @@ export interface ProviderSettingsView {
   ollama: { url: string | null; disabled: boolean };
   lmstudio: { url: string | null; disabled: boolean };
   openrouter: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
+  /** Its address (saved, else SCARLET_CUSTOM_URL) and whether it has a key; never the key. */
+  custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
 }
 
 export interface ProviderSettingsChange {
-  provider: "ollama" | "lmstudio" | "openrouter";
+  provider: "ollama" | "lmstudio" | "openrouter" | "custom";
   url?: string | null;
   apiKey?: string | null;
   disabled?: boolean | null;
@@ -187,7 +189,7 @@ export const desktop = {
   hostStatus: () => invoke<HostStatus>("host_status"),
   hostRefreshAgents: () => invoke<HostStatus>("host_refresh_agents"),
   hostRefreshQuota: (force = false) => invoke<HostStatus>("host_refresh_quota", { force }),
-  /** How Ollama, LM Studio and OpenRouter are set up on this computer. The OpenRouter key itself never comes back. */
+  /** How Ollama, LM Studio, OpenRouter and a custom endpoint are set up on this computer. No key itself ever comes back. */
   providerSettings: () => invoke<ProviderSettingsView>("provider_settings"),
   /** Save one provider's address, key or switch (left out: unchanged; null or "": cleared), then look for models again. */
   saveProviderSettings: (change: ProviderSettingsChange) => invoke<HostStatus>("save_provider_settings", { ...change }),

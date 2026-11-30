@@ -31,7 +31,10 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   report = () => {};
-  saved = { ollama: { url: null, disabled: false }, lmstudio: { url: "http://gpu:1234", disabled: false }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false } };
+  saved = {
+    ollama: { url: null, disabled: false }, lmstudio: { url: "http://gpu:1234", disabled: false }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
+  };
   vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { report = cb; return () => { report = () => {}; }; });
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(host([
     claude,
@@ -42,6 +45,11 @@ beforeEach(() => {
   save = vi.fn(async (change: ProviderSettingsChange) => {
     if (change.provider === "openrouter") {
       saved = { ...saved, openrouter: { ...saved.openrouter, ...(change.apiKey !== undefined && { hasKey: !!change.apiKey }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }) } };
+    } else if (change.provider === "custom") {
+      saved = { ...saved, custom: {
+        ...saved.custom, ...(change.url !== undefined && { url: change.url ?? null, urlFromEnv: false }),
+        ...(change.apiKey !== undefined && { hasKey: !!change.apiKey, keyFromEnv: false }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }),
+      } };
     } else {
       saved = { ...saved, [change.provider]: { ...saved[change.provider], ...(change.url !== undefined && { url: change.url }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }) } };
     }
@@ -86,13 +94,15 @@ it("shows nothing outside the desktop app", async () => {
   expect(desktop.providerSettings).not.toHaveBeenCalled();
 });
 
-it("lists Ollama, LM Studio and OpenRouter with where each stands on this computer", async () => {
+it("lists Ollama, LM Studio, OpenRouter and a custom endpoint with where each stands on this computer", async () => {
   await show();
   expect(container.querySelector("#providers-heading")?.textContent).toBe("Other providers");
-  expect([...container.querySelectorAll("[data-provider]")].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter"]);
+  expect([...container.querySelectorAll("[data-provider]")].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "custom"]);
   expect(status("ollama")).toBe("1 model ready");
   expect(status("lmstudio")).toBe("Couldn’t reach LM Studio at http://gpu:1234.");
   expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
+  expect(status("custom")).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
+  expect(button(row("custom"), "Set up")).toBeDefined();
   expect(button(row("ollama"), "Address")).toBeDefined();
   expect(button(row("openrouter"), "Add key")?.getAttribute("aria-expanded")).toBe("false");
   expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter")].map(t => t.getAttribute("aria-checked"))).toEqual(["true", "true", "true"]);
@@ -169,6 +179,47 @@ it("adds an OpenRouter key, then offers to change or remove it", async () => {
   expect(save).toHaveBeenLastCalledWith({ provider: "openrouter", apiKey: null });
   expect(container.querySelector("dialog")).toBeNull();
   expect(button(row("openrouter"), "Add key")).toBeDefined();
+});
+
+it("sets up a custom endpoint with an address and an optional key, keeping a saved key unless one is typed", async () => {
+  await show();
+  await act(async () => button(row("custom"), "Set up")!.click());
+  const address = field("Custom endpoint address");
+  const key = field("Custom endpoint key");
+  expect([address.type, key.type, address.placeholder, key.placeholder]).toEqual(["text", "password", "http://127.0.0.1:4000", "Key (optional)"]);
+  expect(row("custom").textContent).toContain("It needs Anthropic’s /v1/messages and a model list at /v1/models.");
+  expect(button(row("custom"), "Remove key")).toBeUndefined();
+  await typeInto(address, " http://127.0.0.1:10100 ");
+  await typeInto(key, " sk-gw-1 ");
+  await submit(address);
+  expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "http://127.0.0.1:10100", apiKey: "sk-gw-1" });
+  // Opened again: the address, and the key saved but never shown.
+  await act(async () => button(row("custom"), "Change")!.click());
+  expect(field("Custom endpoint address").value).toBe("http://127.0.0.1:10100");
+  expect(field("Custom endpoint key").value).toBe("");
+  expect(field("Custom endpoint key").placeholder).toBe("Key saved · type to replace");
+  // A new address alone leaves the key as it was.
+  await typeInto(field("Custom endpoint address"), "https://gw.example");
+  await submit(field("Custom endpoint address"));
+  expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "https://gw.example" });
+  // Remove key asks first.
+  await act(async () => button(row("custom"), "Change")!.click());
+  await act(async () => button(row("custom"), "Remove key")!.click());
+  const dialog = container.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Remove your custom endpoint’s key?");
+  await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove key")!.click());
+  expect(save).toHaveBeenLastCalledWith({ provider: "custom", apiKey: null });
+});
+
+it("says a custom endpoint's address and key come from the environment, and leaves them there unless changed", async () => {
+  saved = { ...saved, custom: { url: "http://127.0.0.1:10100", urlFromEnv: true, hasKey: true, keyFromEnv: true, disabled: false } };
+  await show();
+  await act(async () => button(row("custom"), "Change")!.click());
+  expect(row("custom").textContent).toContain("Using SCARLET_CUSTOM_URL from your environment until you save an address here.");
+  expect(row("custom").textContent).toContain("Using SCARLET_CUSTOM_API_KEY from your environment until you save a key here.");
+  expect(button(row("custom"), "Remove key")).toBeUndefined();
+  await submit(field("Custom endpoint address"));
+  expect(save).toHaveBeenLastCalledWith({ provider: "custom" });
 });
 
 it("says a key comes from the environment, with no Remove for it", async () => {
