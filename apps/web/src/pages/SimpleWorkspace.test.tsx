@@ -691,7 +691,7 @@ it("lists a thread's edits once, by time, and opens one with its decisions under
   expect(turns().some(t => t.hidden)).toBe(false);
   expect(container.querySelector(".simple-open")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
-    .toEqual([["Revise", "R", "Revise (R)"], ["Keep", "K", "Keep (K)"], ["", "X", "Reject edit (X)"]]);
+    .toEqual([["Revise", "R", "Revise (R)"], ["Keep", "K", "Keep (K)"], ["Reject", "X", "Reject edit (X)"]]);
   expect(panel.querySelector(".edit-card-acts > .review-actions + .edit-card-reject")?.getAttribute("aria-label")).toBe("Reject edit");
   expect(panel.querySelector(".thread-transcript")).toBeNull();
   expect(boxTag()).toBe("Edit at 0:00");
@@ -2489,7 +2489,7 @@ it("rejects one applied edit with the × after Keep, asking Scarlet to put back 
   await click(rowNamedIn(turnFor("chg_approved_2"), "captions"));
   await act(async () => {});
   expect(openTitle()).toBe("captions");
-  expect([rejectIcon().textContent, rejectIcon().title]).toEqual(["", "Reject edit (X)"]);
+  expect([rejectIcon().textContent, rejectIcon().title]).toEqual(["Reject", "Reject edit (X)"]);
   await click(rejectIcon());
   // On its way: the × says so, and another press sends nothing more.
   expect([rejectIcon().disabled, rejectIcon().title]).toEqual([true, "Rejecting…"]);
@@ -2873,7 +2873,7 @@ it("names a graphic's card Graphic, with Revise, Keep and Reject edit and nothin
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length.is-kind")?.textContent).toBe("Graphic");
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
-    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["", "Reject edit", "X", "Reject edit (X)"]]);
+    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"]]);
   // T is no key of the card's.
   await press("t");
   expect(createTask).not.toHaveBeenCalled();
@@ -2961,7 +2961,7 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   // Nothing in the video changed there, so there's no Before to play and nothing to keep.
   expect(panel.querySelector(".review-compare, .edit-card-before")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("title")]))
-    .toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["", "Reject edit (X)"]]);
+    .toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["Reject", "Reject edit (X)"]]);
   // There is no Later or Keep: L and K record nothing.
   await press("l");
   await press("k");
@@ -3464,9 +3464,9 @@ it("sums a dialogue pass up on one card, and makes its calls in the card on the 
   expect(call().querySelector(".simple-key")).toBeNull();
   expect(call().querySelector(".review-close")).toBeNull();
   expect([...call().querySelectorAll(".review-actions button")].map(b => [b.textContent, b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
-    .toEqual([["Revise", "R", "Revise (R)"], ["Keep", "K", "Keep (K)"], ["", "X", "Reject edit (X)"]]);
-  // Skip is a small × after Approve, named on hover.
-  expect(call().querySelector(".review-actions > .edit-card-skip:last-child svg")).not.toBeNull();
+    .toEqual([["Revise", "R", "Revise (R)"], ["Keep", "K", "Keep (K)"], ["Reject", "X", "Reject edit (X)"]]);
+  // Reject is a pill after Keep, named in words so it isn't taken for a close button.
+  expect(call().querySelector(".review-actions > .edit-card-skip:last-child")?.textContent).toBe("Reject");
   expect(passRows()[0]!.getAttribute("aria-current")).toBe("true");
 
   // A approves it and plays the next call. The call is saved on the proposal right away; nothing applies yet.
@@ -15144,7 +15144,7 @@ it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Rev
 
   await click(rows()[0]!);
   await act(async () => {});
-  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["", "Reject edit (X)"]]);
+  expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["Reject", "Reject edit (X)"]]);
   // L no longer parks it: the to-do still waits, and its card stays open.
   await press("l");
   await act(async () => {});
@@ -16609,14 +16609,14 @@ it("keeps a call's timeline and its pictures while a dragged edge's revision com
   expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
 });
 
-it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to the video to return", () => inNewLayout(async () => {
+it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to your edit to return", () => inNewLayout(async () => {
   const file = data.media.find(m => m.kind === "video")!;
   useProjectStore.setState({ current: { ...data, notes: [...data.notes,
     { id: "note_raw", projectId: data.id, version: data.project.head!, mediaId: file.id, time: 4, clipIds: [], text: "Best take", author: { type: "human", name: "Ana" }, state: "open" }] } });
   await show();
   await act(async () => {});
   const picker = () => container.querySelector<HTMLButtonElement>(".stage-topbar-end .preference-select, .notes-mode-head .preference-select");
-  expect(picker()?.textContent).toContain("The video");
+  expect(picker()?.textContent).toContain("Your edit");
   expect(container.querySelector(".notes-mode-head")).toBeNull();
   expect(composer.props!.notes).toBeUndefined();
 

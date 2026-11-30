@@ -317,8 +317,10 @@ export class ScarletClient extends ClientTransport {
   diff(projectId: string, a: string, b: string, clipNames?: "id") {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
-  branches(projectId: string) {
-    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings }[] }>(`/projects/${projectId}/branches`);
+  branches(projectId: string, opts?: { duration?: boolean }) {
+    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings; duration?: number }[] }>(
+      `/projects/${projectId}/branches${opts?.duration ? "?include=duration" : ""}`,
+    );
   }
   switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
     return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });

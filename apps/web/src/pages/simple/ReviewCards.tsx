@@ -57,7 +57,7 @@ function CallStanding({ run, answer }: { run?: Task; answer?(): void }) {
 
 /**
  * A call's decisions and their keys, the same as an applied edit's card: Keep (K) makes the change Scarlet proposed,
- * the × that rejects it (X) leaves it out, and the chosen one stays pressed. A revision that left the cut's footage in
+ * Reject (X) leaves it out, and the chosen one stays pressed. A revision that left the cut's footage in
  * proposes keeping it, so there Keep keeps it and Reject edit cuts as first staged. Revise (R) aims the message box at this call, so feedback on it goes ahead of
  * requests waiting for the pass.
  */
@@ -82,9 +82,9 @@ function CallActions({ choice, proposes = "cut", disabled, decide, revise }: { c
     <button type="button" className="btn-ghost" data-key={reviseLabel || undefined} data-log-control="revise-call" aria-keyshortcuts={ariaKeyShortcut(reviseBinding)} title={reviseLabel ? `Revise (${reviseLabel})` : "Revise"} disabled={disabled} onClick={revise}>Revise</button>
     <button type="button" className="btn-primary" data-key={keepLabel || undefined} data-log-control="approve-call" aria-keyshortcuts={ariaKeyShortcut(keepBinding)} title={keepLabel ? `Keep (${keepLabel})` : "Keep"} aria-pressed={choice === proposes} disabled={disabled}
       onClick={letGo(() => decide(proposes))}>Keep</button>
-    {/* Reject edit is a small × after the decision, named on hover, as on an applied edit's card, so the row's one button is Keep. */}
-    <button type="button" className="edit-card-icon edit-card-skip" data-log-control="skip-call" aria-label="Reject edit" aria-keyshortcuts={ariaKeyShortcut(rejectBinding)} title={rejectLabel ? `Reject edit (${rejectLabel})` : "Reject edit"} aria-pressed={choice === skips}
-      disabled={disabled} onClick={letGo(() => decide(skips))}><Icon name="x" size={12} /></button>
+    {/* Reject (X) is a pill after Keep, named in words so it isn't taken for a close button (Brian, 2026-11-29), as on an applied edit's card. */}
+    <button type="button" className="btn-ghost edit-card-skip" data-key={rejectLabel || undefined} data-log-control="skip-call" aria-label="Reject edit" aria-keyshortcuts={ariaKeyShortcut(rejectBinding)} title={rejectLabel ? `Reject edit (${rejectLabel})` : "Reject edit"} aria-pressed={choice === skips}
+      disabled={disabled} onClick={letGo(() => decide(skips))}>Reject</button>
   </div>;
 }
 
@@ -316,7 +316,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
           beside={!shownMarker && keepsOne && <KeepAll count={batch.count} keep={onKeep} active={workspaceActive} />}
           approve={shownMarker ? onKeep : keepsOne ? batch.onKeepOne : onKeep}
           approveLabel={shownMarker ? "Done" : inBatch && !batch.kept && !keepsOne ? `Keep all ${batch.count}` : "Keep"} approveKey={shownMarker ? "D" : "K"} />
-        {/* Reject edit is a small × after Keep, as on a call's card: it puts back just this edit, also on
+        {/* Reject (X) is a pill after Keep, as on a call's card: it puts back just this edit, also on
             a moment's card, and moves straight to the next edit in line. A to-do marked for the editor has it too:
             its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}
         {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
