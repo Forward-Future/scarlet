@@ -4,7 +4,7 @@ import { AimRow } from "./AimRow";
 import { continuousBrollSections, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
-import { errorMessage } from "../../lib/client";
+import { api, errorMessage } from "../../lib/client";
 import { asksEditor, editGroups, listPlaces, noEdits, pressAdd, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, type ListedEdit } from "./threadEditState";
 import { clock as clockLabel } from "../../lib/format";
 import { editTransitionWord } from "../../lib/editDetail";
@@ -31,6 +31,29 @@ export function rejectInstruction(target: Partial<Pick<AgentContext, "label" | "
 
 /** An edit as the engine needs it to put back what it changed: where it is in the video now and, for a cut, what it took out. */
 export type RejectedEdit = Parameters<ReturnType<typeof useProjectStore.getState>["rejectEdits"]>[2][number];
+
+function toRejectedEdit(e: ThreadEdit): RejectedEdit {
+  return {
+    changeId: e.changeId,
+    spot: e.spot,
+    label: e.label,
+    range: e.range,
+    ...(e.previous.length > 0 && { revised: true }),
+    ...(e.marker && { marker: true }),
+    ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: e.beforeCut.version, removed: e.beforeCut.removed } }),
+  };
+}
+
+/** Serialize direct engine rejections per project so rapid Reject presses wait for the previous head update instead of hitting 409 cut_changed and falling back to AI tasks. */
+const projectRejectTail = new Map<string, Promise<void>>();
+function serializeProjectReject<T>(projectId: string, run: () => Promise<T>): Promise<T> {
+  const prev = projectRejectTail.get(projectId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  const tail = next.then(() => undefined, () => undefined);
+  projectRejectTail.set(projectId, tail);
+  void tail.finally(() => { if (projectRejectTail.get(projectId) === tail) projectRejectTail.delete(projectId); });
+  return next;
+}
 
 /**
  * Reject an applied edit: a Reject (X) pill after Keep on its card, named "Reject edit" on hover, as a call's Reject skips it.
@@ -65,22 +88,54 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     // ⌘Z pressed before the rejection is in waits for it and takes this one back, not the step before it.
     const settled = beginPendingUndo(projectId, { word: "Reject" });
     try {
-      if (edits?.length && editsOn && editsOn === head) {
-        onEngine?.(true);
-        try {
-          const version = await rejectEdits(thread.id, editsOn, edits);
-          recordEditReview(projectId, target, "undo");
-          onSent({ version });
-          return;
-        } catch (e) {
+      if (edits?.length && editsOn) {
+        const engineOutcome = await serializeProjectReject(projectId, async (): Promise<{ version: string; alreadyDone?: boolean } | null> => {
+          onEngine?.(true);
+          let expected = editsOn;
+          let payload = edits;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const currentHead = useProjectStore.getState().current?.project.head ?? head;
+            const needRefresh = attempt > 0 || (currentHead !== undefined && expected !== currentHead);
+            if (needRefresh) {
+              try {
+                const fresh = await api.threadEdits(projectId, thread.id);
+                if (!fresh.version) { onEngine?.(false); return null; }
+                const matched = edits.map(item => fresh.edits.find(e => e.changeId === item.changeId && e.spot === item.spot));
+                if (matched.every(e => e?.rejected)) return { version: fresh.version, alreadyDone: true };
+                if (matched.some(e => !e || e.rejected)) { onEngine?.(false); return null; }
+                expected = fresh.version;
+                payload = matched.map(e => toRejectedEdit(e!));
+              } catch {
+                onEngine?.(false);
+                return null;
+              }
+            }
+            try {
+              const version = await rejectEdits(thread.id, expected, payload);
+              return { version };
+            } catch (e) {
+              if (e instanceof ScarletApiError && e.status === 409) {
+                if (e.code === "cut_changed" && attempt < 2) continue;
+                onEngine?.(false);
+                return null;
+              }
+              onEngine?.(false);
+              throw e;
+            }
+          }
           onEngine?.(false);
-          // The engine says when an edit isn't its to put back, or the video moved on meanwhile: Scarlet is asked then.
-          if (!(e instanceof ScarletApiError) || e.status !== 409) throw e;
+          return null;
+        });
+        if (engineOutcome) {
+          if (!engineOutcome.alreadyDone) recordEditReview(projectId, target, "undo");
+          onSent({ version: engineOutcome.version });
+          return;
         }
       }
       if (!effective) { setError(unavailableReason); return; }
+      const latestHead = useProjectStore.getState().current?.project.head ?? head;
       const task = await createTask(projectId, { kind: "edit", ...effective, instruction: rejectInstruction(target),
-        context: { version: head, ...requestPosition(target), threadId: thread.id, message: REJECT_MESSAGE } });
+        context: { version: latestHead, ...requestPosition(target), threadId: thread.id, message: REJECT_MESSAGE } });
       recordEditReview(projectId, target, "undo");
       onSent({ task });
     } catch (e) {

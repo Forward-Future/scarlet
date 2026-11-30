@@ -102,11 +102,24 @@ describe("render.finished and export.finished", () => {
     expect(recordExport).not.toHaveBeenCalled();
   });
 
-  it("leaves out playback and preview renders", () => {
+  it("leaves out playback and preview renders, and counts default video exports (full + export)", () => {
     const { ctx, record, recordExport } = recorder();
     recordRenderFinished(ctx, render({ kind: "full" }));
+    recordRenderFinished(ctx, render({ kind: "playback", quality: "preview" }));
     expect(record).not.toHaveBeenCalled();
     expect(recordExport).not.toHaveBeenCalled();
+
+    const save = { owner: "own_1", name: "video.mp4", ticket: 1 };
+    recordRenderFinished(ctx, render({ kind: "full", quality: "delivery", export: save, state: "done" }));
+    recordRenderFinished(ctx, render({ kind: "full", quality: "delivery", export: save, state: "failed", error: "ffmpeg exited with code 1" }));
+    recordRenderFinished(ctx, render({ kind: "full", quality: "delivery", state: "cancelled" }), { exported: true });
+    expect(record.mock.calls).toEqual([
+      ["render.finished", { kind: "full", state: "done", quality: "delivery" }],
+      ["render.finished", { kind: "full", state: "failed", quality: "delivery", failureReason: "crashed" }],
+      ["render.finished", { kind: "full", state: "cancelled", quality: "delivery" }],
+    ]);
+    expect(recordExport).toHaveBeenCalledTimes(1);
+    expect(recordExport).toHaveBeenCalledWith("render", false);
   });
 });
 

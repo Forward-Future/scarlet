@@ -130,10 +130,20 @@ fn cleaned_logs(log_dir: &Path, token: Option<&str>) -> Vec<(String, Result<Stri
         .collect()
 }
 
+/// True when a sanitized warning/error line carries no payload beyond a bare component tag
+/// (such as stripped stack-trace continuation lines `[WARN] [engine]` or `[WARN] [desktop]`).
+fn is_empty_problem_line(line: &str) -> bool {
+    let body = line.split_once("[WARN] ")
+        .or_else(|| line.split_once("[ERROR] "))
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("");
+    matches!(body, "" | "[engine]" | "[desktop]" | "[host]")
+}
+
 /// The newest warning and error lines across the logs, oldest first, each cut to a readable length.
 fn recent_problems(logs: &[(String, Result<String, String>)]) -> Vec<String> {
     let mut recent = std::collections::VecDeque::with_capacity(RECENT_PROBLEMS);
-    for line in logs.iter().filter_map(|(_, text)| text.as_ref().ok()).flat_map(|t| t.lines()).filter(|l| is_problem(l)) {
+    for line in logs.iter().filter_map(|(_, text)| text.as_ref().ok()).flat_map(|t| t.lines()).filter(|l| is_problem(l) && !is_empty_problem_line(l)) {
         if recent.len() == RECENT_PROBLEMS {
             recent.pop_front();
         }
@@ -171,7 +181,7 @@ async fn system_report(state: &AppState, exported_at: &str) -> (serde_json::Valu
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "osVersion": os_version(),
-        "engine": { "state": engine.state, "kind": engine.engine_kind, "pid": engine.pid, "restarts": engine.restarts },
+        "engine": { "state": engine.state, "kind": engine.engine_kind, "version": engine.engine_version, "pid": engine.pid, "restarts": engine.restarts },
         "agentHost": { "connected": host.connected, "configured": host.configured, "running": host.running,
             "agents": host.agents.iter().map(|a| serde_json::json!({ "id": a.id, "installed": a.installed, "loggedIn": a.logged_in })).collect::<Vec<_>>() },
         "desktopConfig": config,
@@ -458,12 +468,27 @@ mod tests {
         assert!(report.contains("The error on screen:\n\nExport stopped: ffmpeg exited"), "{report}");
         // Only the newest five errors the window showed.
         assert!(report.contains("alert 3\nalert 4") && report.contains("alert 7") && !report.contains("alert 2"), "{report}");
-        // Only warnings and errors, the newest twelve, oldest first, and never an ordinary request.
+        // Only warnings and errors with diagnostic content, the newest twelve, oldest first, and never an ordinary request.
         let recent = recent_problems(&cleaned_logs(dir.path(), None));
         assert_eq!(recent.len(), RECENT_PROBLEMS);
         assert!(recent.iter().all(|l| l.contains("[WARN]") || l.contains("[ERROR]")));
         assert!(recent[0].starts_with("[2026-11-05][02:03:09][WARN] [render]"), "{recent:?}");
         assert!(recent.last().unwrap().contains("[ui] [error] 02:04:00.123 +2ms uncaught"));
+        // Stripped tag-only stack-trace lines must not crowd real warnings out of recentProblems.
+        let noisy = vec![(
+            "scarlet-desktop.log".to_string(),
+            Ok(concat!(
+                "[2026-11-05][02:03:01][ERROR] [desktop] workspace-prepare-failed code=os_error_5\n",
+                "[2026-11-05][02:03:02][WARN] [engine]\n",
+                "[2026-11-05][02:03:02][WARN] [engine]\n",
+                "[2026-11-05][02:03:03][WARN] [desktop]\n",
+                "[2026-11-05][02:03:04][WARN] [engine] code=ERR_DLOPEN_FAILED\n",
+            ).to_string()),
+        )];
+        assert_eq!(recent_problems(&noisy), vec![
+            "[2026-11-05][02:03:01][ERROR] [desktop] workspace-prepare-failed code=os_error_5",
+            "[2026-11-05][02:03:04][WARN] [engine] code=ERR_DLOPEN_FAILED",
+        ]);
         // Nothing written leaves report.txt out, and an export of logs never has one.
         let blank = build_bundle(dir.path(), &serde_json::json!({}), None, Some(&ReportWords { description: "   ".into(), ..Default::default() })).unwrap();
         assert!(!entry_names(&blank.bytes).contains(&"report.txt".to_string()));

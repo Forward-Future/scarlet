@@ -6,6 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Scarlet on Windows no longer fails to start when folder ownership can’t be changed, stops leftover background helpers before installing an update so the local engine stays in sync, and falls back safely when Codex’s newer Windows sandbox isn’t available on older Windows builds.
+- Local transcription model downloads now resume where they left off after a connection drop instead of starting over from the beginning.
+- Pressing Reject several times in a row now undoes edits directly in order instead of queueing extra requests to Scarlet.
 - A short or highlight version built from a longer edit now opens on the short’s own timeline with its own edits, and switching between versions resets the timeline view, playhead, and open edit cleanly.
 - What you say to Scarlet now turns into words about four times sooner on computers that transcribe without a graphics chip.
 - Hovering an amber marker on the timeline now shows that cut or edit's title instead of "Cut at … needs you".

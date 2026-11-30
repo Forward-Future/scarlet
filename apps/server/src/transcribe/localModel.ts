@@ -1,6 +1,6 @@
 import { hashFile } from "@scarlet/render";
 import type { LocalModelStatus } from "@scarlet/shared";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { accessSync, constants, createWriteStream, readFileSync, statSync, type WriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
@@ -146,8 +146,10 @@ export interface LocalModelOptions {
   renameDelayMs?: number;
 }
 
-const DEFAULT_MAX_ATTEMPTS = 3;
+const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_RETRY_DELAY_MS = 1_500;
+const MAX_RETRY_DELAY_MS = 15_000;
+const MAX_RETRY_AFTER_MS = 30_000;
 const DEFAULT_STALL_TIMEOUT_MS = 60_000;
 const DEFAULT_RENAME_RETRIES = 6;
 const DEFAULT_RENAME_DELAY_MS = 250;
@@ -156,9 +158,28 @@ const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const NON_RETRYABLE_FS_CODES = new Set(["ENOSPC", "EROFS", "EACCES", "EPERM"]);
 
 class DownloadError extends Error {
-  constructor(message: string, readonly retryable: boolean, options?: ErrorOptions) {
+  constructor(message: string, readonly retryable: boolean, options?: ErrorOptions, readonly retryAfterMs?: number) {
     super(message, options);
   }
+}
+
+/** Parse an HTTP `Retry-After` header (seconds or HTTP-date), capped so a bad header never stalls forever. */
+export function parseRetryAfterMs(header: string | null | undefined): number | undefined {
+  const raw = header?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) return Math.min(MAX_RETRY_AFTER_MS, Number(raw) * 1000);
+  const at = Date.parse(raw);
+  if (!Number.isFinite(at)) return undefined;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, at - Date.now()));
+}
+
+function validContentRange(header: string | null, offset: number, expected: number): boolean {
+  const match = header && /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+  if (!match) return false;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === "*" ? expected : Number(match[3]);
+  return start === offset && end >= start && total === expected;
 }
 
 function isRetryableDownloadError(error: unknown, signal: AbortSignal): boolean {
@@ -278,12 +299,16 @@ export class LocalWhisperModel {
     const maxAttempts = Math.max(1, this.options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     const retryDelayMs = Math.max(0, this.options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS);
     const stallTimeoutMs = Math.max(0, this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS);
+    const partial = `${file}.part`;
+    const expected = this.model.size;
     try {
       await mkdir(this.directory, { recursive: true });
       for (let attempt = 1; ; attempt++) {
         signal.throwIfAborted();
-        progress.received = 0;
-        const partial = `${file}.${randomUUID()}.part`;
+        const existingPart = statSync(partial, { throwIfNoEntry: false });
+        let resumeOffset = existingPart?.isFile() && existingPart.size > 0 && existingPart.size < expected ? existingPart.size : 0;
+        if (existingPart && resumeOffset === 0) await rm(partial, { force: true });
+        progress.received = resumeOffset;
         let saving: WriteStream | undefined;
         let stalled = false;
         let stallTimer: NodeJS.Timeout | undefined;
@@ -301,18 +326,47 @@ export class LocalWhisperModel {
         };
         try {
           resetStallTimer();
-          const response = await fetch(this.model.url, { signal: attemptAbort.signal });
+          const response = await fetch(this.model.url, {
+            signal: attemptAbort.signal,
+            ...(resumeOffset > 0 ? { headers: { Range: `bytes=${resumeOffset}-` } } : {}),
+          });
           if (signal.aborted) {
             await response.body?.cancel().catch(() => {});
             signal.throwIfAborted();
           }
+          if (response.status === 416 && resumeOffset > 0) {
+            await response.body?.cancel().catch(() => {});
+            resumeOffset = 0;
+            progress.received = 0;
+            await rm(partial, { force: true });
+            throw new DownloadError("HTTP 416", true);
+          }
           if (!response.ok || !response.body) {
             await response.body?.cancel().catch(() => {});
             const retryable = response.status >= 500 || RETRYABLE_HTTP_STATUSES.has(response.status);
-            throw new DownloadError(`HTTP ${response.status}`, retryable);
+            const retryAfterMs = response.status === 429 || response.status === 503
+              ? parseRetryAfterMs(response.headers?.get?.("retry-after"))
+              : undefined;
+            throw new DownloadError(`HTTP ${response.status}`, retryable, undefined, retryAfterMs);
           }
-          const hash = createHash("sha256");
-          const expected = this.model.size;
+          let resuming = false;
+          if (resumeOffset > 0) {
+            if (response.status === 206) {
+              if (!validContentRange(response.headers?.get?.("content-range") ?? null, resumeOffset, expected)) {
+                await response.body.cancel().catch(() => {});
+                resumeOffset = 0;
+                progress.received = 0;
+                await rm(partial, { force: true });
+                throw new DownloadError("unexpected content-range", true);
+              }
+              resuming = true;
+            } else {
+              // Server ignored Range and returned the whole model from byte 0.
+              resumeOffset = 0;
+              progress.received = 0;
+            }
+          }
+          const hash = resuming ? undefined : createHash("sha256");
           // Wrap the Web stream so pipeline's abort signal cancels a stalled body instead of hanging on reader.read().
           await pipeline(Readable.fromWeb(response.body as WebReadableStream<Uint8Array>), async function* (chunks) {
             for await (const chunk of chunks) {
@@ -320,13 +374,14 @@ export class LocalWhisperModel {
               const bytes = chunk as Uint8Array;
               progress.received += bytes.byteLength;
               if (progress.received > expected) throw new DownloadError("model exceeds expected size", false);
-              hash.update(bytes);
+              hash?.update(bytes);
               yield bytes;
             }
-          }, saving = createWriteStream(partial, { flags: "wx" }), { signal: attemptAbort.signal });
+          }, saving = createWriteStream(partial, { flags: resuming ? "a" : "w" }), { signal: attemptAbort.signal });
           if (stallTimer) clearTimeout(stallTimer);
           if (progress.received < expected) throw new DownloadError("model download ended early", true);
-          if (progress.received !== expected || hash.digest("hex") !== this.model.sha256) throw new DownloadError("model checksum mismatch", false);
+          const actualSha = hash ? hash.digest("hex") : await hashFile(partial, undefined, signal);
+          if (progress.received !== expected || actualSha !== this.model.sha256) throw new DownloadError("model checksum mismatch", false);
           signal.throwIfAborted();
           await renameWithRetry(partial, file, signal, {
             retries: this.options.renameRetries,
@@ -347,9 +402,15 @@ export class LocalWhisperModel {
           // A download that fails on its first bytes ends while its file is still being opened. Removed before the file
           // was there, it stayed behind empty, so wait until the file is closed.
           if (saving && !saving.closed) await new Promise<void>(resolve => saving!.once("close", () => resolve()));
-          await rm(partial, { force: true });
+          // Keep valid partial bytes on transient disconnects/stalls so the next attempt (or a later retry) resumes
+          // with HTTP Range instead of discarding hundreds of megabytes. Always remove on cancel, overflow or corrupt data.
+          const keepPartial = !signal.aborted && isRetryableDownloadError(failure, signal)
+            && progress.received > 0 && progress.received < expected;
+          if (!keepPartial) await rm(partial, { force: true });
           if (attempt < maxAttempts && isRetryableDownloadError(failure, signal)) {
-            const delay = retryDelayMs * 2 ** (attempt - 1);
+            const backoff = Math.min(MAX_RETRY_DELAY_MS, retryDelayMs * 2 ** (attempt - 1));
+            const retryAfter = failure instanceof DownloadError ? failure.retryAfterMs : undefined;
+            const delay = retryDelayMs === 0 ? 0 : Math.max(backoff, retryAfter ?? 0);
             const cause = (failure as Error).cause;
             this.log(`[model] ${this.model.name}: attempt ${attempt}/${maxAttempts} failed (${(failure as Error).message}${cause instanceof Error ? ` (${cause.message})` : ""}); retrying`);
             await waitAbortable(delay, signal);
@@ -360,7 +421,6 @@ export class LocalWhisperModel {
           if (stallTimer) clearTimeout(stallTimer);
           signal.removeEventListener("abort", onParentAbort);
           if (saving && !saving.closed) await new Promise<void>(resolve => saving!.once("close", () => resolve()));
-          await rm(partial, { force: true });
         }
       }
     } catch (error) {

@@ -20,7 +20,7 @@ use super::runner::{cut_short, exit_error, report_usage, write_files, RunOptions
 use super::spawn::spawn_lines;
 use super::usage::AgentUsage;
 use super::types::{tail_summary, PlanStep, RunResult};
-use command::{app_server_args, build_codex_command, codex_executable};
+use command::{app_server_args_with_fallback, build_codex_command, build_codex_command_with_fallback, codex_executable, CodexCommand};
 use events::{app_server_events, parse_codex_line};
 use quota::parse_codex_rate_limits_notification;
 
@@ -150,7 +150,7 @@ fn exec_codex_home(opts: &RunOptions) -> Option<std::path::PathBuf> {
     Some(home)
 }
 
-async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<RunResult> {
+async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fallback: bool) -> std::result::Result<Option<RunResult>, String> {
     let mut spawn = opts.spawn_options(None);
     env_remove_ci(&mut spawn.env, &["CODEX_HOME", "CODEX_SQLITE_HOME"]);
     spawn.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
@@ -165,7 +165,7 @@ async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<Run
     let show_plan = opts.plan;
     let mut sent_usage = None;
     let executable = codex_executable(bin);
-    let outcome = run_app_server(executable.as_deref().unwrap_or(bin), &app_server_args(opts, executable.as_deref()), spawn, thread, turn, Box::new(move |method, params| {
+    let outcome = run_app_server(executable.as_deref().unwrap_or(bin), &app_server_args_with_fallback(opts, executable.as_deref(), mxc_fallback), spawn, thread, turn, Box::new(move |method, params| {
         if method == "account/rateLimits/updated" {
             if let (Some(sink), Some(quota)) = (&on_quota, parse_codex_rate_limits_notification(params, &now_iso())) {
                 sink(quota);
@@ -184,16 +184,23 @@ async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<Run
         Ok(outcome) => outcome,
         // A thread that can't be resumed, here or by the fallback, which keeps none: the host starts a fresh run.
         Err(error) if opts.resume_session.is_some() && !state.turn_requested && !opts.cancel.is_cancelled() => {
+            let message = format!("{error:#}");
+            if !mxc_fallback && is_mxc_unavailable(&message) {
+                return Err(message);
+            }
             log_fallback(opts, super::codex_app_server::fallback_reason(&error));
-            return Some(RunResult { resume_failed: true, error: Some(format!("{error:#}")), ..Default::default() });
+            return Ok(Some(RunResult { resume_failed: true, error: Some(message), ..Default::default() }));
         }
         Err(error) if !state.turn_requested && !opts.cancel.is_cancelled() => {
             let message = format!("{error:#}");
+            if !mxc_fallback && is_mxc_unavailable(&message) {
+                return Err(message);
+            }
             if is_terminal_codex_error(&message) {
-                return Some(RunResult::failed(message));
+                return Ok(Some(RunResult::failed(message)));
             }
             log_fallback(opts, super::codex_app_server::fallback_reason(&error));
-            return None;
+            return Ok(None);
         }
         Err(error) => {
             if state.failed.is_none() { state.failed = Some(format!("{error:#}")); }
@@ -201,12 +208,38 @@ async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<Run
         }
     };
     let last = state.final_message.take().or_else(|| state.last_message.take());
-    Some(codex_result(state, opts.model.as_deref(), &outcome, last, false))
+    Ok(Some(codex_result(state, opts.model.as_deref(), &outcome, last, false)))
 }
 
-/// Errors returned by Codex App Server that indicate an account/model/limit rejection rather than an App Server
-/// startup or protocol incompatibility, so falling back to `codex exec` would only repeat the exact same failure.
-fn is_terminal_codex_error(message: &str) -> bool {
+async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<RunResult> {
+    match try_app_server_once(opts, bin, home, false).await {
+        Ok(result) => result,
+        Err(_mxc_error) => {
+            let task = opts.task.as_deref().unwrap_or("none");
+            log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
+            match try_app_server_once(opts, bin, home, true).await {
+                Ok(result) => result,
+                Err(message) => Some(RunResult::failed(message)),
+            }
+        }
+    }
+}
+
+/// Whether Codex rejected Scarlet's Windows MXC sandbox because this machine or CLI does not support MXC
+/// (for example Windows 10 or Windows 11 22H2/23H2 prior to Build 26100, or an older Codex CLI).
+pub(super) fn is_mxc_unavailable(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("native mxc is unavailable")
+        || lower.contains("failed to prepare mxc sandbox")
+        || (lower.contains("unknown variant") && lower.contains("mxc"))
+}
+
+/// Errors returned by Codex App Server that indicate an account/model/limit or host-sandbox rejection rather than
+/// an App Server startup or protocol incompatibility, so falling back to `codex exec` would only repeat the failure.
+pub(super) fn is_terminal_codex_error(message: &str) -> bool {
+    if is_mxc_unavailable(message) {
+        return true;
+    }
     let lower = message.to_ascii_lowercase();
     lower.contains("not supported when using codex")
         || lower.contains("model_not_found")
@@ -252,6 +285,21 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
             }
         }
     }
+    let result = run_codex_exec(&opts, &bin, &tmp_dir, &built).await;
+    if !result.ok && !opts.cancel.is_cancelled() && result.error.as_deref().is_some_and(is_mxc_unavailable) {
+        let task = opts.task.as_deref().unwrap_or("none");
+        log::warn!("[host] codex-mxc-unavailable task={task} fallback=exec_no_shell_unelevated");
+        let fallback = build_codex_command_with_fallback(
+            opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(),
+            &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(),
+            &opts.mcp, &opts.cwd, &bin, &tmp_dir, true,
+        );
+        return run_codex_exec(&opts, &bin, &tmp_dir, &fallback).await;
+    }
+    result
+}
+
+async fn run_codex_exec(opts: &RunOptions, _bin: &str, _tmp_dir: &Path, built: &CodexCommand) -> RunResult {
     let st = Arc::new(Mutex::new(CodexState::default()));
     let st2 = st.clone();
     let on_event = opts.on_event.clone();
@@ -265,8 +313,8 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
         report_usage(&on_usage, &mut sent_usage, s.usage.clone());
         std::mem::take(&mut s.should_stop)
     });
-    let mut spawn = opts.spawn_options(built.cmd.stdin);
-    if let Some(home) = exec_codex_home(&opts) {
+    let mut spawn = opts.spawn_options(built.cmd.stdin.clone());
+    if let Some(home) = exec_codex_home(opts) {
         env_remove_ci(&mut spawn.env, &["CODEX_HOME", "CODEX_SQLITE_HOME"]);
         spawn.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
     }

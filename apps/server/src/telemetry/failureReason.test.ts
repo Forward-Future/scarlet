@@ -20,6 +20,7 @@ describe("a failed request's reason", () => {
     ["claude exited with code 1: error: unknown option '--tools'", "agent_incompatible"],
     ["codex exited with code 2: error: unexpected argument '--ignore-rules' found", "agent_incompatible"],
     ["codex exited with code 1: Error loading config.toml: unknown variant `mxc`, expected one of `elevated`, `unelevated`", "agent_incompatible"],
+    ["Codex App Server thread/start failed: failed to load AGENTS.md instructions for environment 'local': failed to prepare fs sandbox: failed to prepare MXC sandbox: native MXC is unavailable on this executor (code -32603)", "agent_incompatible"],
     ["Codex App Server initialize failed: error: unrecognized subcommand 'app-server'", "agent_incompatible"],
     ["Invalid API key · Please run /login", "agent_not_signed_in"],
     ["claude exited with code 1: Not logged in · Please run /login", "agent_not_signed_in"],

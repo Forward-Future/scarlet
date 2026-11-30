@@ -44,6 +44,7 @@ export function buildCodexCommand(
   opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "cwd" | "plan" | "workspace">,
   bin: string,
   tmpDir: string,
+  mxcFallback = false,
 ): CodexCommand {
   const executable = codexExecutable(bin);
   const lastMessagePath = join(tmpDir, "last-message.md");
@@ -52,7 +53,7 @@ export function buildCodexCommand(
     args: ["exec", "--json", "--skip-git-repo-check", "--cd", opts.cwd, "--strict-config", "--ignore-user-config", "--ignore-rules", "--ephemeral",
       // The task folder is the project: an AGENTS.md in a git repository around it (a work root inside a checkout)
       // would otherwise load beside Scarlet's, as App Server is already told.
-      ...codexConfig(opts, executable), "-c", "project_root_markers=[]", "--output-last-message", lastMessagePath, ...(opts.model ? ["--model", opts.model] : []), ...codexModelConfig(opts), "-"],
+      ...codexConfig(opts, executable, mxcFallback), "-c", "project_root_markers=[]", "--output-last-message", lastMessagePath, ...(opts.model ? ["--model", opts.model] : []), ...codexModelConfig(opts), "-"],
     stdin: opts.instruction,
     files: { [join(opts.cwd, "AGENTS.md")]: opts.systemPrompt },
     lastMessagePath,
@@ -72,16 +73,32 @@ function codexExecutable(bin: string): string | undefined {
 /** Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made. */
 const CODEX_OFF = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
 
-function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined): string[] {
+function isMxcUnavailable(message: string | undefined): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return lower.includes("native mxc is unavailable")
+    || lower.includes("failed to prepare mxc sandbox")
+    || (lower.includes("unknown variant") && lower.includes("mxc"));
+}
+
+function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined, mxcFallback = false): string[] {
   // Forward slashes keep the TOML readable and work for node on Windows.
   const toToml = (p: string) => p.replace(/\\/g, "/");
   const ws = opts.workspace;
+  const allowShell = !!ws && !mxcFallback;
   // The programs the shell's links point at: readable, never writable. Everything else outside the task folder stays closed.
   const reads = [...(executable ? [executable] : []), ...(ws?.readDirs ?? [])].map((p) => `,${tomlString(toToml(p))}="read"`).join("");
+  const sandbox = mxcFallback
+    ? ["-c", 'windows.sandbox="unelevated"']
+    : process.platform === "win32" ? ["-c", 'windows.sandbox="mxc"'] : [];
+  const filesystem = mxcFallback
+    ? 'permissions.scarlet.filesystem={":workspace_roots"={"."="write"}}'
+    : `permissions.scarlet.filesystem={":root"="deny",":minimal"="read",":workspace_roots"={"."="write"}${reads}}`;
   return [
-    // The legacy Windows sandboxes cannot enforce this profile's denied root reads.
-    ...(process.platform === "win32" ? ["-c", 'windows.sandbox="mxc"'] : []),
-    ...(ws ? CODEX_OFF : ["shell_tool", "view_image", ...CODEX_OFF]).flatMap((feature) => ["--disable", feature]),
+    // On Windows 11 24H2+, MXC enforces denied root reads. When MXC is unavailable, retry once with unelevated
+    // and shell/image tools disabled so Codex can still run Scarlet's MCP tools safely.
+    ...sandbox,
+    ...(allowShell ? CODEX_OFF : ["shell_tool", "view_image", ...CODEX_OFF]).flatMap((feature) => ["--disable", feature]),
     "-c", 'approval_policy="never"',
     // Codex's own usage metrics to OpenAI stay off. Its private home drops the editor's own config.toml, so an opt-out
     // there wouldn't reach it otherwise.
@@ -94,10 +111,10 @@ function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, 
     // Codex's own to-do tool, which it reports as `todo_list` items. A Codex without this key refuses it under --strict-config.
     ...(opts.plan ? ["-c", "tools.update_plan.enabled=true"] : []),
     "-c", 'default_permissions="scarlet"',
-    "-c", `permissions.scarlet.filesystem={":root"="deny",":minimal"="read",":workspace_roots"={"."="write"}${reads}}`,
+    "-c", filesystem,
     // A request's shell reaches the web, for the pages and clips it brings in. Scarlet's token stays out of the shell
     // (`shell_environment_policy` below), so the engine is no nearer than before.
-    "-c", `permissions.scarlet.network.enabled=${ws ? "true" : "false"}`,
+    "-c", `permissions.scarlet.network.enabled=${allowShell ? "true" : "false"}`,
     "-c", 'mcp_servers.scarlet.default_tools_approval_mode="approve"',
     "-c", "mcp_servers.scarlet.required=true",
     "-c", "mcp_servers.scarlet.startup_timeout_sec=60",
@@ -122,8 +139,8 @@ function codexModelConfig(opts: Pick<RunAgentOptions, "effort" | "serviceTier" |
 }
 
 /** The `app-server` command line `runCodexServer` launches. */
-function codexServerArgs(opts: RunAgentOptions, executable: string | undefined): string[] {
-  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace }, executable),
+function codexServerArgs(opts: RunAgentOptions, executable: string | undefined, mxcFallback = false): string[] {
+  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace }, executable, mxcFallback),
     "-c", "project_root_markers=[]", "-c", 'cli_auth_credentials_store="file"',
     "-c", `tools.update_plan.enabled=${!!opts.plan}`, "-c", "tools.experimental_request_user_input.enabled=false", "--disable", "goals",
     ...codexModelConfig({ effort: opts.effort })];
@@ -254,41 +271,50 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
 
   const tmpDir = join(opts.cwd, ".scarlet");
   await mkdir(tmpDir, { recursive: true });
-  const cmd = buildCodexCommand(opts, bin, tmpDir);
-
   const execHome = await execCodexHome(opts.cwd, env, runLog);
   const execEnv = execHome ? { ...stripVars(env, ["CODEX_HOME", "CODEX_SQLITE_HOME"]), CODEX_HOME: execHome } : env;
-  const st = newCodexState();
-  // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
-  let notJson = 0;
-  const handle = spawnLines(cmd.file, cmd.args, {
-    cwd: opts.cwd,
-    env: execEnv,
-    stdin: cmd.stdin,
-    signal: opts.signal,
-    timeoutMs: opts.timeoutMs,
-    stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
-    log: opts.log,
-    task: opts.task,
-    onLine: (line) => {
-      const events = parseCodexLine(line, st);
-      if (events.length === 1 && events[0]!.type === "log" && events[0]!.text === line) notJson++;
-      for (const ev of events) opts.onEvent(ev);
-      if (st.shouldStop) {
-        st.shouldStop = false;
-        setTimeout(() => handle.kill(), 250).unref();
-      }
-    },
-  });
-  const outcome = await handle.done;
-  if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
 
-  let last = st.lastMessage;
-  try {
-    const fromFile = (await readFile(cmd.lastMessagePath, "utf8")).trim();
-    if (fromFile) last = fromFile;
-  } catch {
-    /* not written */
+  const runExec = async (mxcFallback: boolean): Promise<RunAgentResult> => {
+    const cmd = buildCodexCommand(opts, bin, tmpDir, mxcFallback);
+    const st = newCodexState();
+    // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
+    let notJson = 0;
+    const handle = spawnLines(cmd.file, cmd.args, {
+      cwd: opts.cwd,
+      env: execEnv,
+      stdin: cmd.stdin,
+      signal: opts.signal,
+      timeoutMs: opts.timeoutMs,
+      stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
+      log: opts.log,
+      task: opts.task,
+      onLine: (line) => {
+        const events = parseCodexLine(line, st);
+        if (events.length === 1 && events[0]!.type === "log" && events[0]!.text === line) notJson++;
+        for (const ev of events) opts.onEvent(ev);
+        if (st.shouldStop) {
+          st.shouldStop = false;
+          setTimeout(() => handle.kill(), 250).unref();
+        }
+      },
+    });
+    const outcome = await handle.done;
+    if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
+
+    let last = st.lastMessage;
+    try {
+      const fromFile = (await readFile(cmd.lastMessagePath, "utf8")).trim();
+      if (fromFile) last = fromFile;
+    } catch {
+      /* not written */
+    }
+    return codexResult(st, outcome, last, opts.model, outcome.code === 0 || st.turnCompleted);
+  };
+
+  const result = await runExec(false);
+  if (!result.ok && !opts.signal?.aborted && isMxcUnavailable(result.error)) {
+    runLog("native MXC sandbox unavailable; retrying without shell tools");
+    return runExec(true);
   }
-  return codexResult(st, outcome, last, opts.model, outcome.code === 0 || st.turnCompleted);
+  return result;
 }

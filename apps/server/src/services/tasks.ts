@@ -433,9 +433,18 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   recordTaskFinished(ctx, saved);
   dropWaitingLooks(ctx, saved);
   // If the request failed because the assistant/model itself is broken, unavailable or rate-limited,
-  // cancel its sibling learning check instead of letting it fail with the same error.
-  if (saved.state === "failed" && ASSISTANT_FAILURE_CANCEL_LEARNING.has(taskFailureReason(saved))) {
-    for (const check of openChecks(ctx, saved, "learning_check")) cancelTask(ctx, check);
+  // cancel its sibling learning check AND any other queued learning checks waiting on the same failing assistant
+  // so a burst of queued checks doesn't fail one by one with the same error.
+  if (saved.state === "failed") {
+    const reason = taskFailureReason(saved);
+    if (ASSISTANT_FAILURE_CANCEL_LEARNING.has(reason)) {
+      for (const check of openChecks(ctx, saved, "learning_check")) cancelTask(ctx, check);
+      const queuedChecks = ctx.repos.tasks.select("kind = 'learning_check' AND state = 'queued' AND agent = ?", [saved.agent]);
+      for (const check of queuedChecks) {
+        if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
+        cancelTask(ctx, check);
+      }
+    }
   }
   const ran = since(saved.startedAt, Date.parse(saved.finishedAt!));
   ctx.db.afterCommit(() => {

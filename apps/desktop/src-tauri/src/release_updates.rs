@@ -344,6 +344,94 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Helper executables that live under Scarlet's own Windows install folder and can hold a file lock during
+/// silent NSIS updates if an orphaned copy (e.g. an MCP subprocess or audio worker) outlived the main child.
+#[cfg_attr(not(windows), allow(dead_code))]
+const WINDOWS_UPDATE_HELPER_EXES: &[&str] = &[
+    "scarlet-engine.exe",
+    "whisper-cli.exe",
+    "chrome-headless-shell.exe",
+];
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_windows_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Whether `exe_path` is a Scarlet helper executable running from inside `install_dir`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_install_dir_helper(install_dir: &Path, exe_path: &Path) -> bool {
+    let dir = normalize_windows_path(install_dir);
+    let exe = normalize_windows_path(exe_path);
+    let Some(name) = exe.rsplit('\\').next() else { return false };
+    if !WINDOWS_UPDATE_HELPER_EXES.contains(&name) {
+        return false;
+    }
+    if dir.is_empty() || exe.len() <= dir.len() {
+        return false;
+    }
+    exe.starts_with(&dir) && exe.as_bytes().get(dir.len()) == Some(&b'\\')
+}
+
+/// On Windows, terminate any remaining Scarlet helper processes running from this install directory so the
+/// NSIS updater can overwrite `scarlet-engine.exe` and bundled tools cleanly instead of leaving stale versions.
+#[cfg(windows)]
+fn stop_install_dir_helpers() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SYNCHRONIZE,
+    };
+
+    let Ok(current) = std::env::current_exe() else { return };
+    let Some(install_dir) = current.parent() else { return };
+    let self_pid = std::process::id();
+
+    // SAFETY: standard Win32 process snapshot; closed before returning.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return;
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while ok {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && pid != self_pid {
+            let nul = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = OsString::from_wide(&entry.szExeFile[..nul]).to_string_lossy().to_ascii_lowercase();
+            if WINDOWS_UPDATE_HELPER_EXES.contains(&name.as_str()) {
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) };
+                if !handle.is_null() {
+                    let mut buf = vec![0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    let queried = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) } != 0;
+                    if queried {
+                        let exe = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+                        if is_install_dir_helper(install_dir, &exe) {
+                            log::info!("[desktop] release-update-stop-helper name={name} pid={pid}");
+                            unsafe {
+                                if TerminateProcess(handle, 1) != 0 {
+                                    WaitForSingleObject(handle, 2000);
+                                }
+                            }
+                        }
+                    }
+                    unsafe { CloseHandle(handle); }
+                }
+            }
+        }
+        ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot); }
+}
+
 /// Quitting installs a release that is ready, and leaves Scarlet closed unless the editor chose Restart to update.
 /// Called on exit, once the host and engine have stopped.
 pub fn install_on_quit(app: &AppHandle) {
@@ -364,6 +452,8 @@ pub fn install_on_quit(app: &AppHandle) {
         (update, file, relaunch)
     };
     let version = update.version.clone();
+    #[cfg(windows)]
+    stop_install_dir_helpers();
     // On Windows a successful install ends the app here, and the installer reopens it when the editor asked to restart.
     let installed = install(update.restart_after_install(relaunch), &file);
     match installed {
@@ -446,5 +536,17 @@ mod tests {
         } else {
             assert!(install_failure("anything").contains("quit Scarlet to install it"));
         }
+    }
+
+    #[test]
+    fn windows_update_only_matches_helper_processes_inside_its_own_install_folder() {
+        let dir = Path::new(r"C:\Users\ed\AppData\Local\Scarlet");
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-engine.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"\\?\C:\Users\ed\AppData\Local\Scarlet\whisper-gpu\whisper-cli.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\chrome-headless-shell\chrome-headless-shell.exe")));
+        // Never matches the desktop app itself, unrelated binaries, or another copy (such as a review build).
+        assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-desktop.exe")));
+        assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet Review\scarlet-engine.exe")));
+        assert!(!is_install_dir_helper(dir, Path::new(r"C:\Windows\System32\cmd.exe")));
     }
 }

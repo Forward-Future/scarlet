@@ -22,12 +22,60 @@ pub struct ReadyInfo {
     pub user_id: Option<String>,
     #[serde(default)]
     pub data_dir: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Parse the engine's ready line. Returns None for any other output.
 pub fn parse_ready_line(line: &str) -> Option<ReadyInfo> {
     let rest = line.trim_start().strip_prefix(READY_PREFIX)?;
     serde_json::from_str::<ReadyInfo>(rest.trim()).ok()
+}
+
+/// Packaged sidecar launches must match the desktop app's release version.
+/// Older engines left behind by an interrupted Windows update omit `version` or report an earlier one.
+pub(super) fn check_sidecar_version(kind: &str, expected: &str, actual: Option<&str>) -> std::result::Result<(), String> {
+    if kind != "sidecar" {
+        return Ok(());
+    }
+    match actual.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if v == expected => Ok(()),
+        Some(v) => Err(format!(
+            "Scarlet’s local engine is out of date ({v} instead of {expected}) because an update couldn’t replace it while it was running. Quit Scarlet, close any background Scarlet processes, and reinstall or update again."
+        )),
+        None => Err(format!(
+            "Scarlet’s local engine is out of date (expected {expected}) because an update couldn’t replace it while it was running. Quit Scarlet, close any background Scarlet processes, and reinstall or update again."
+        )),
+    }
+}
+
+/// Extract a safe, allowlisted startup error code from an engine stderr line so early crashes on startup
+/// leave a diagnostic code in the log and status without exposing file paths or user text.
+pub(super) fn classify_startup_stderr(line: &str) -> Option<&'static str> {
+    const CODES: &[(&str, &str)] = &[
+        ("ERR_DLOPEN_FAILED", "ERR_DLOPEN_FAILED"),
+        ("SQLITE_CORRUPT", "SQLITE_CORRUPT"),
+        ("SQLITE_CANTOPEN", "SQLITE_CANTOPEN"),
+        ("SQLITE_IOERR", "SQLITE_IOERR"),
+        ("SQLITE_READONLY", "SQLITE_READONLY"),
+        ("SQLITE_BUSY", "SQLITE_BUSY"),
+        ("SQLITE_FULL", "SQLITE_FULL"),
+        ("EADDRINUSE", "EADDRINUSE"),
+        ("EACCES", "EACCES"),
+        ("EPERM", "EPERM"),
+        ("ENOSPC", "ENOSPC"),
+        ("ENOMEM", "ENOMEM"),
+        ("ENOENT", "ENOENT"),
+        ("MODULE_NOT_FOUND", "MODULE_NOT_FOUND"),
+        ("ERR_MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"),
+        ("OUT OF MEMORY", "ENOMEM"),
+        ("ACCESS IS DENIED", "EACCES"),
+        ("SYNTAXERROR", "SyntaxError"),
+        ("REFERENCEERROR", "ReferenceError"),
+        ("TYPEERROR", "TypeError"),
+    ];
+    let upper = line.to_ascii_uppercase();
+    CODES.iter().find_map(|(needle, code)| upper.contains(needle).then_some(*code))
 }
 
 /// The level one line of the engine's output is logged at. The engine writes its log to stdout. What reaches stderr
@@ -280,18 +328,40 @@ mod tests {
 
     #[test]
     fn parses_the_ready_line() {
-        let line = r#"SCARLET_READY {"port":51234,"url":"http://127.0.0.1:51234","token":"sct_abc","userId":"usr_1","dataDir":"C:\\data"}"#;
+        let line = r#"SCARLET_READY {"port":51234,"url":"http://127.0.0.1:51234","token":"sct_abc","userId":"usr_1","dataDir":"C:\\data","version":"0.1.700"}"#;
         let info = parse_ready_line(line).unwrap();
         assert_eq!(info.port, 51234);
         assert_eq!(info.url, "http://127.0.0.1:51234");
         assert_eq!(info.token, "sct_abc");
         assert_eq!(info.user_id.as_deref(), Some("usr_1"));
         assert_eq!(info.data_dir.as_deref(), Some("C:\\data"));
+        assert_eq!(info.version.as_deref(), Some("0.1.700"));
         assert!(parse_ready_line("[skills] seeded 8 skill(s) from the bundled set").is_none());
         assert!(parse_ready_line("SCARLET_READY not json").is_none());
         assert!(parse_ready_line("").is_none());
-        // Minimal payload still parses.
-        assert!(parse_ready_line(r#"SCARLET_READY {"port":1,"url":"http://127.0.0.1:1","token":"t"}"#).is_some());
+        // Minimal payload still parses (older sidecars omit `version`).
+        let legacy = parse_ready_line(r#"SCARLET_READY {"port":1,"url":"http://127.0.0.1:1","token":"t"}"#).unwrap();
+        assert_eq!(legacy.version, None);
+    }
+
+    #[test]
+    fn checks_packaged_sidecar_version_and_allows_dev_or_env_engines() {
+        assert!(check_sidecar_version("sidecar", "0.1.700", Some("0.1.700")).is_ok());
+        assert!(check_sidecar_version("dev", "0.1.700", Some("0.1.4")).is_ok());
+        assert!(check_sidecar_version("env", "0.1.700", None).is_ok());
+        let stale = check_sidecar_version("sidecar", "0.1.700", Some("0.1.576")).unwrap_err();
+        assert!(stale.contains("0.1.576") && stale.contains("0.1.700"), "{stale}");
+        let missing = check_sidecar_version("sidecar", "0.1.700", None).unwrap_err();
+        assert!(missing.contains("0.1.700"), "{missing}");
+    }
+
+    #[test]
+    fn classifies_safe_startup_stderr_codes_without_leaking_paths() {
+        assert_eq!(classify_startup_stderr("Error: listen EADDRINUSE: address already in use 127.0.0.1:4100"), Some("EADDRINUSE"));
+        assert_eq!(classify_startup_stderr("Error: ERR_DLOPEN_FAILED C:\\Users\\Ed\\better_sqlite3.node"), Some("ERR_DLOPEN_FAILED"));
+        assert_eq!(classify_startup_stderr("SqliteError: SQLITE_CORRUPT: database disk image is malformed"), Some("SQLITE_CORRUPT"));
+        assert_eq!(classify_startup_stderr("FATAL ERROR: JavaScript heap out of memory"), Some("ENOMEM"));
+        assert_eq!(classify_startup_stderr("just some random debug output about C:\\Users\\Ed\\secret.mp4"), None);
     }
 
     #[test]

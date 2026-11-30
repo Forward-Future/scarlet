@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Paths;
 use crate::util::{engine_env, env_remove_ci, hide_console, lossy_lines};
-use launch::{bundled_chrome, dev_whisper_cli, engine_line_level, newest_mtime, set_chrome_env, set_dev_whisper_env};
+use launch::{bundled_chrome, check_sidecar_version, classify_startup_stderr, dev_whisper_cli, engine_line_level, newest_mtime, set_chrome_env, set_dev_whisper_env};
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -54,9 +54,17 @@ pub struct EngineStatus {
     pub log_dir: String,
     pub engine: Option<String>,
     pub engine_kind: Option<String>,
+    pub engine_version: Option<String>,
     pub pid: Option<u32>,
     pub restarts: u32,
     pub version: String,
+}
+
+enum RunOutcome {
+    /// The engine ran (or stopped on request) and can be supervised normally.
+    Continue,
+    /// A permanent installation mismatch (such as a stale sidecar after an incomplete update): stop restarting.
+    Fatal,
 }
 
 struct Running {
@@ -146,7 +154,7 @@ async fn ready_before_exit(
     }
 }
 
-fn log_engine_exit(status: Option<ExitStatus>, pid: u32, stage: &str, outcome: &str, level: log::Level) {
+fn log_engine_exit(status: Option<ExitStatus>, pid: u32, stage: &str, outcome: &str, reason: Option<&str>, level: log::Level) {
     let code = status.and_then(|status| status.code()).map(|code| format!(" exitCode={code}")).unwrap_or_default();
     #[cfg(unix)]
     let signal = {
@@ -155,7 +163,22 @@ fn log_engine_exit(status: Option<ExitStatus>, pid: u32, stage: &str, outcome: &
     };
     #[cfg(not(unix))]
     let signal = "";
-    log::log!(level, "[desktop] engine-exit pid={pid} stage={stage} outcome={outcome}{code}{signal}");
+    let reason = reason.map(|r| format!(" reason={r}")).unwrap_or_default();
+    log::log!(level, "[desktop] engine-exit pid={pid} stage={stage} outcome={outcome}{code}{signal}{reason}");
+}
+
+fn error_os_code(error: &anyhow::Error) -> Option<i32> {
+    for cause in error.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if let Some(code) = io.raw_os_error() {
+                return Some(code);
+            }
+        }
+    }
+    let text = format!("{error:#}");
+    let (_, after) = text.split_once("(os error ")?;
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
 }
 
 /// Failed starts in a row after which the window says Scarlet couldn't start, and why. The engine is still started
@@ -275,15 +298,18 @@ impl EngineManager {
             s.error = None;
             s.engine = Some(launch.describe());
             s.engine_kind = Some(launch.kind.clone());
+            s.engine_version = None;
         });
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            // On Windows this applies the workspace ACL with PowerShell. Let the
-            // window paint while it runs, but never start the engine or host on failure.
+            // On Windows this applies the workspace ACL. Let the window paint while it runs,
+            // but never start the engine or host on failure.
             let paths = me.paths.clone();
             let prepared = tauri::async_runtime::spawn_blocking(move || paths.ensure()).await;
             if me.generation.load(Ordering::SeqCst) != generation { return; }
             if let Err(error) = prepared.map_err(anyhow::Error::from).and_then(|result| result) {
+                let code = error_os_code(&error).map(|c| format!(" code={c}")).unwrap_or_default();
+                log::error!("[desktop] workspace-prepare-failed{code}");
                 log::error!("preparing the Scarlet workspace: {error:#}");
                 me.update(|s| {
                     s.state = "error".into();
@@ -341,7 +367,11 @@ impl EngineManager {
             }
             let started = Instant::now();
             match self.run_once(&launch, generation).await {
-                Ok(()) => failed_starts = 0,
+                Ok(RunOutcome::Continue) => failed_starts = 0,
+                Ok(RunOutcome::Fatal) => {
+                    self.stopped.store(true, Ordering::SeqCst);
+                    return;
+                }
                 Err(e) => {
                     failed_starts += 1;
                     log::error!("engine: {e}");
@@ -371,7 +401,7 @@ impl EngineManager {
             }
             attempt += 1;
             let delay = Duration::from_millis((1000u64 * 2u64.pow(attempt.min(5))).min(30_000));
-            log::warn!("engine exited; restarting in {delay:?} (attempt {attempt})");
+            log::warn!("[desktop] engine-restart attempt={attempt} delayMs={} failedStarts={failed_starts}", delay.as_millis());
             self.update(|s| restarting(s, failed_starts));
             backoff(&self.reload, &self.reload_now, delay).await;
         }
@@ -423,7 +453,7 @@ impl EngineManager {
         env
     }
 
-    async fn run_once(&self, launch: &EngineLaunch, generation: u64) -> Result<()> {
+    async fn run_once(&self, launch: &EngineLaunch, generation: u64) -> Result<RunOutcome> {
         let env = self.launch_env(launch);
 
         let mut cmd = tokio::process::Command::new(&launch.program);
@@ -439,16 +469,18 @@ impl EngineManager {
         hide_console(&mut cmd);
         let mut running = self.running.lock().await;
         if self.superseded(generation) {
-            return Ok(());
+            return Ok(RunOutcome::Continue);
         }
+        log::info!("[desktop] engine-spawn kind={} port={port}", launch.kind);
         log::info!("engine: spawning {} serve --solo --data {} --port {port}", launch.describe(), self.paths.data_dir.display());
         let spawned = Instant::now();
         let mut child = cmd.spawn().map_err(|e| anyhow!("spawn engine ({}): {e}", launch.program))?;
         let pid = child.id().ok_or_else(|| anyhow!("engine has no process id"))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("engine stdout not captured"))?;
+        let startup_reason: Arc<std::sync::Mutex<Option<&'static str>>> = Arc::new(std::sync::Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
-            log_stderr(stderr, pid);
+            log_stderr(stderr, pid, startup_reason.clone());
         }
         let tracked = Running::track(child, stdin, pid);
         let exit = tracked.exit.clone();
@@ -465,15 +497,35 @@ impl EngineManager {
             Ok(Some(info)) => {
                 if self.generation.load(Ordering::SeqCst) != generation {
                     // stop() owns the child. A late ready line must not restart the host.
-                    return Ok(());
+                    return Ok(RunOutcome::Continue);
                 }
-                log::info!("[desktop] engine-ready pid={pid} stage=startup kind={} elapsedMs={}", launch.kind, spawned.elapsed().as_millis());
+                if let Err(message) = check_sidecar_version(&launch.kind, env!("CARGO_PKG_VERSION"), info.version.as_deref()) {
+                    log::error!(
+                        "[desktop] engine-version-mismatch pid={pid} expected={} actual={}",
+                        env!("CARGO_PKG_VERSION"),
+                        info.version.as_deref().unwrap_or("unknown"),
+                    );
+                    self.shutdown_child().await;
+                    let _ = reader.await;
+                    self.update(|s| {
+                        s.state = "error".into();
+                        s.error = Some(message);
+                        s.engine_version = info.version.clone();
+                        s.pid = None;
+                        s.url = None;
+                        s.token = None;
+                    });
+                    return Ok(RunOutcome::Fatal);
+                }
+                let reported_version = info.version.as_deref().unwrap_or("unknown");
+                log::info!("[desktop] engine-ready pid={pid} stage=startup kind={} version={reported_version} elapsedMs={}", launch.kind, spawned.elapsed().as_millis());
                 self.port.store(info.port, Ordering::SeqCst);
                 self.update(|s| {
                     s.state = "ready".into();
                     s.url = Some(info.url.clone());
                     s.token = Some(info.token.clone());
                     s.user_id = info.user_id.clone();
+                    s.engine_version = info.version.clone();
                     s.error = None;
                 });
                 // Hand the solo session to the agent host.
@@ -487,18 +539,27 @@ impl EngineManager {
                 self.shutdown_child().await;
                 let _ = reader.await;
                 if self.reload.load(Ordering::SeqCst) {
-                    return Ok(()); // the dev watcher stopped it mid-start
+                    return Ok(RunOutcome::Continue); // the dev watcher stopped it mid-start
                 }
-                log_engine_exit(exit.await, pid, "startup", "early_exit", log::Level::Warn);
+                let status = exit.await;
+                let reason = *startup_reason.lock().unwrap();
+                log_engine_exit(status, pid, "startup", "early_exit", reason, log::Level::Warn);
                 // stdout closed before ready: the process died. Maybe the port
                 // was taken; let the next attempt pick a fresh one.
                 self.port.store(0, Ordering::SeqCst);
-                return Err(anyhow!("engine exited before reporting ready (see log for its output)"));
+                let detail = match (status.and_then(|s| s.code()), reason) {
+                    (Some(code), Some(r)) => format!("exit code {code}, {r}"),
+                    (Some(code), None) => format!("exit code {code}"),
+                    (None, Some(r)) => r.to_string(),
+                    (None, None) => "see log for its output".to_string(),
+                };
+                return Err(anyhow!("engine exited before reporting ready ({detail})"));
             }
             Err(_) => {
                 self.shutdown_child().await;
                 let _ = reader.await;
-                log_engine_exit(exit.await, pid, "startup", "timeout", log::Level::Warn);
+                let reason = *startup_reason.lock().unwrap();
+                log_engine_exit(exit.await, pid, "startup", "timeout", reason, log::Level::Warn);
                 return Err(anyhow!("engine did not report ready within 60 s"));
             }
         }
@@ -515,9 +576,9 @@ impl EngineManager {
         let quitting = self.stopped.load(Ordering::SeqCst);
         let asked = quitting || self.reload.load(Ordering::SeqCst);
         if asked {
-            log_engine_exit(status, pid, "running", if quitting { "quit" } else { "reload" }, log::Level::Info);
+            log_engine_exit(status, pid, "running", if quitting { "quit" } else { "reload" }, None, log::Level::Info);
         } else {
-            log_engine_exit(status, pid, "running", "unexpected", log::Level::Warn);
+            log_engine_exit(status, pid, "running", "unexpected", None, log::Level::Warn);
         }
         self.update(|s| ended(s, quitting, asked, code));
         if !self.stopped.load(Ordering::SeqCst) {
@@ -526,7 +587,7 @@ impl EngineManager {
                 tauri::async_runtime::spawn(async move { if asked { host.stop().await } else { host.stop_for_lost_engine().await } });
             }
         }
-        Ok(())
+        Ok(RunOutcome::Continue)
     }
 
     /// Both the supervisor and shutdown await the same real child.
@@ -564,13 +625,21 @@ fn apply_release_channel(env: &mut HashMap<String, String>, channel: Option<&str
     }
 }
 
-/// Log each line the engine writes to stderr.
-fn log_stderr(stderr: ChildStderr, pid: u32) {
+/// Log each line the engine writes to stderr, capturing the first allowlisted startup error code.
+fn log_stderr(stderr: ChildStderr, pid: u32, startup_reason: Arc<std::sync::Mutex<Option<&'static str>>>) {
     tokio::spawn(async move {
         let mut lines = lossy_lines(stderr);
         loop {
             match lines.next_line().await {
-                Ok(Some(l)) => log::log!(engine_line_level(&l, true), "[engine] {l}"),
+                Ok(Some(l)) => {
+                    if let Some(code) = classify_startup_stderr(&l) {
+                        let mut guard = startup_reason.lock().unwrap();
+                        if guard.is_none() {
+                            *guard = Some(code);
+                        }
+                    }
+                    log::log!(engine_line_level(&l, true), "[engine] {l}");
+                }
                 Ok(None) => break,
                 Err(error) => {
                     log::warn!("[desktop] engine-output-failed pid={pid} stage=stderr code={}", error.raw_os_error().unwrap_or(0));

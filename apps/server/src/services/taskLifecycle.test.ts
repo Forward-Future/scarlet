@@ -536,4 +536,32 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   await api("POST", `/tasks/${second.id}/complete`, { state: "done", summary: "Done.", ifStartedAt: claimed.startedAt });
   const recovered = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Keep jump cuts tight", createdBy: editor });
   expect(checksOf(recovered, "learning_check")).toHaveLength(1);
+  const ok = (await claim(recovered.id))!;
+  await api("POST", `/tasks/${recovered.id}/complete`, { state: "done", summary: "Done.", ifStartedAt: ok.startedAt });
+
+  // Built-in button labels ("Reject edit" and "Add it") carry no editor prose and never spawn a learning_check.
+  const rejected = createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", instruction: "The editor rejected the edit at 0:10.",
+    context: { message: "Reject edit" }, createdBy: editor,
+  });
+  const added = createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", instruction: "The editor asked you to add what this to-do asks for.",
+    context: { message: "Add it" }, createdBy: editor,
+  });
+  expect(checksOf(rejected, "learning_check")).toHaveLength(0);
+  expect(checksOf(added, "learning_check")).toHaveLength(0);
+  await api("POST", `/tasks/${rejected.id}/cancel`);
+  await api("POST", `/tasks/${added.id}/cancel`);
+
+  // A burst of queued requests whose agent then hits a rate limit cancels EVERY queued learning_check for that agent.
+  const burst1 = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Trim breath before intros", createdBy: editor });
+  const burst2 = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Tighten every outro", createdBy: editor });
+  const [check1] = checksOf(burst1, "learning_check");
+  const [check2] = checksOf(burst2, "learning_check");
+  expect(check1?.state).toBe("queued");
+  expect(check2?.state).toBe("queued");
+  const claimedBurst = (await claim(burst1.id))!;
+  await api("POST", `/tasks/${burst1.id}/complete`, { state: "failed", error: "5-hour limit reached", ifStartedAt: claimedBurst.startedAt });
+  expect(get(check1!.id).state).toBe("cancelled");
+  expect(get(check2!.id).state).toBe("cancelled");
 });

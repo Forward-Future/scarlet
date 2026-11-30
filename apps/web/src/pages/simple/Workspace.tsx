@@ -2533,7 +2533,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The engine puts back what it can with no request to Scarlet: the open edit (or every edit of a continuous B-roll section),
   // placed on the video as it runs now. A cut says where its join is and what it took out.
   const rejectedEdits = useMemo(() => {
-    if (!appliedTarget?.version || !threadTimeline.located || !reviewingEdit) return;
+    if (!appliedTarget?.version || !reviewingEdit) return;
     const targets = openContinuousBroll && openContinuousBroll.members.length > 1
       ? openContinuousBroll.members.map(m => m.edit as ThreadEdit)
       : [reviewingEdit];
@@ -2541,7 +2541,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       ...(e.previous.length > 0 && { revised: true }),
       ...(e.marker && { marker: true }),
       ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: e.beforeCut.version, removed: e.beforeCut.removed } }) }));
-  }, [appliedTarget?.version, threadTimeline.located, reviewingEdit, openContinuousBroll]);
+  }, [appliedTarget?.version, reviewingEdit, openContinuousBroll]);
   const editOpen = !!reviewingEdit;
   const openEditKey = reviewingEdit && editKey(reviewingEdit);
   // Opening a Safe/Working/Done edit unfolds its section.

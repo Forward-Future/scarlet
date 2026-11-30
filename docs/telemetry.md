@@ -25,7 +25,7 @@ Some requests aren't usage reports and don't depend on the setting: checking Git
 | `task.requested` | A request is queued | `kind`, `agent`, `fast` |
 | `task.finished` | A request is done, failed or cancelled | `kind`, `agent`, `state`, `changeCount`, `interrupted`, `durationMs` (omitted if a queued transcription ended before starting), `failureReason` (failed only; clean pauses, project deletes and quits are reported as `cancelled` with `interrupted: true`) |
 | `edit.reviewed` | An editor explicitly keeps or rejects an applied edit, or successfully submits a revision request about it | `decision` (keep, revise, undo), `editId` |
-| `render.finished` | An export is done, failed or cancelled | `kind`, `state`, `quality`, `failureReason` (failed only) |
+| `render.finished` | A video export (default or custom) is done, failed or cancelled | `kind`, `state`, `quality`, `failureReason` (failed only) |
 | `export.finished` | An export succeeds: a rendered video, a handoff folder, a timeline, captions or a YouTube upload | `route` (render, handoff, otio, srt, vtt, youtube), `firstExport` |
 | `youtube.upload_finished` | A YouTube upload is done, failed or cancelled | `state`, `visibility` (public, unlisted, private), `reusedRender`, `failureCode` (failed only: the engine's own code, such as `youtube_quota_exceeded`) |
 | `media.added` | A file is added to a project and Scarlet has read its length | `kind` (video, audio, image, graphic), `durationBucket` (video and audio only), `addedBy` (editor, scarlet) |

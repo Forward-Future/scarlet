@@ -659,3 +659,50 @@ it.each([
   expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "failed", error: said, errorDetail: raw });
   expect(lines.filter(line => line.startsWith(`[render] ${render.id} failed:`))).toEqual([`[render] ${render.id} failed: ${raw}`]);
 });
+
+it("records render.finished and export.finished telemetry for default video exports on failure, cancel, done, and cached reuse", async () => {
+  const { ctx } = workspace;
+  const events: Array<[string, Record<string, unknown>]> = [];
+  const exports: Array<[string, boolean]> = [];
+  vi.spyOn(ctx.telemetry, "record").mockImplementation((event, props) => { events.push([event, props as Record<string, unknown>]); });
+  vi.spyOn(ctx.telemetry, "recordExport").mockImplementation((route, before) => { exports.push([route, before]); });
+  const base = { projectId: project.id, version, kind: "full" as const, quality: "delivery" as const, range: null };
+
+  // 1. Default video export that fails records render.finished with failureReason.
+  const renderSpy = vi.spyOn(ctx.render, "renderFullCached")
+    .mockRejectedValueOnce(new Error("No space left on device"))
+    .mockImplementationOnce(async (_p, _t, _c, _out, opts) => {
+      await new Promise<void>((_, reject) => opts.signal!.addEventListener("abort", () => reject(opts.signal!.reason), { once: true }));
+    })
+    .mockImplementation(async (_p, _t, _c, out) => {
+      mkdirSync(join(out, ".."), { recursive: true });
+      writeFileSync(out, "mp4bytes");
+    });
+  const failed = ctx.renders.request(base, "11111111-1111-4111-8111-111111111111", { name: "Cut.mp4", ticket: 1 });
+  await settle();
+  expect(ctx.repos.renders.get(failed.id)?.state).toBe("failed");
+  expect(events).toContainEqual(["render.finished", { kind: "full", state: "failed", quality: "delivery", failureReason: "out_of_disk" }]);
+  expect(exports).toHaveLength(0);
+
+  // 2. Cancelled default video export still records render.finished even though `export` is cleared on cancel.
+  const cancelledOwner = "44444444-4444-4444-8444-444444444444";
+  const cancelled = ctx.renders.request(base, cancelledOwner, { name: "Cut.mp4", ticket: 2 });
+  ctx.renders.release(cancelled.id, cancelledOwner);
+  await settle();
+  expect(ctx.repos.renders.get(cancelled.id)?.state).toBe("cancelled");
+  expect(events).toContainEqual(["render.finished", { kind: "full", state: "cancelled", quality: "delivery" }]);
+  expect(exports).toHaveLength(0);
+
+  // 3. Default video export that succeeds records render.finished + export.finished, and reusing it records again.
+  const done = ctx.renders.request(base, "22222222-2222-4222-8222-222222222222", { name: "Cut.mp4", ticket: 3 });
+  await settle();
+  expect(ctx.repos.renders.get(done.id)?.state).toBe("done");
+  expect(events).toContainEqual(["render.finished", { kind: "full", state: "done", quality: "delivery" }]);
+  expect(exports).toEqual([["render", false]]);
+
+  // Re-exporting the same already-finished render records the reuse too.
+  ctx.renders.request(base, "33333333-3333-4333-8333-333333333333", { name: "Cut 2.mp4", ticket: 4 });
+  expect(events.filter(([e, p]) => e === "render.finished" && p.state === "done")).toHaveLength(2);
+  expect(exports).toHaveLength(2);
+  expect(renderSpy).toHaveBeenCalledTimes(3);
+});
