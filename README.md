@@ -44,8 +44,9 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 
 - **Instant partial rendering:** Scarlet only re-renders the few seconds around a change and stitches the rest from cache, so playback stays responsive even on hour-long recordings.
 - **Voice or text, whole video or exact moment:** Dictate requests with no time limit—your spoken words land in the message box so you can review them before sending. Target the whole video, a paused frame, a timeline range, or highlighted words in the transcript.
-- **Draw directly on the frame:** Sketch, box, or point on any paused video frame so your agent sees exactly which part of the picture you mean. You can also drop reference images or brand-guide PDFs onto the message box, or paste timed `.srt` text directly into chat to import an editable caption track.
-- **Work on several edits at once:** Send multiple cuts or edits back for revision in parallel while whole-video requests queue cleanly behind them.
+- **Draw on frames & attach files:** Sketch, box, or point on any paused video frame so Scarlet sees exactly which part of the picture you mean. You can also drag or paste images (with inline previews), audio, video, LUTs (`.cube`/`.3dl`), or brand-guide PDFs onto the message box, or paste timed `.srt` text directly into chat to import an editable caption track.
+- **Notes mode on raw footage:** Open any raw file in **Notes mode** to watch footage and type or dictate timestamped notes as you go without editing anything—Scarlet reads your notes automatically whenever you ask for an edit.
+- **Work on several edits at once—or steer mid-edit:** Send multiple cuts or edits back for revision in parallel while whole-video requests queue cleanly behind them, or press **Steer** on a queued message to send your latest direction into the active edit right away.
 
 ### Review with confidence
 
@@ -54,11 +55,11 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 </p>
 
 - **Three-column review workspace:** Chat on the left, **Needs review** in the middle, and the player and timeline on the right. Prefer the earlier two-column view? Turn on **Classic workspace layout** anytime in **Settings → General**.
-- **Safe edits out of your way:** Routine cuts and edits are grouped by type with plain-English summaries under **Safe edits**. Keep them all in one click, or expand the group to inspect individual edits.
+- **Safe edits out of your way:** Routine cuts and edits are grouped by type with plain-English summaries under **Safe edits**. Keep a whole group in one click, or open it to step through and keep or reject edits one by one as the timeline glides to each spot.
 - **Judgment calls pinned for you:** Anything Scarlet isn't sure about waits at the top of **Needs review**. Choose which kinds of cut Scarlet asks you about under **Settings → General → Checking with you** (`Less`, `Balanced`, or `More`).
 - **Instant Before / After & cut transcripts:** Flip between the original footage and the new join on any open edit card, and view struck-through removed words in context.
 - **Searchable Transcript panel:** Open **Transcript** alongside the player to read along, search spoken phrases, click any word to jump the playhead, or select words to ask Scarlet to change that exact passage.
-- **Direct timeline fine-tuning:** Hover the left or right edge of any open cut or timed edit (captions, B-roll, graphics, zooms, reframes, music dips, or J/L splits) and drag to adjust timing with a live frame and word readout.
+- **Direct timeline fine-tuning:** Drag up while scrubbing the timeline for frame-by-frame precision with a magnified thumbnail strip and zoomed waveform lens, or drag the left or right edge of any open cut or timed edit (captions, B-roll, graphics, zooms, reframes, music dips, or J/L splits) with a live frame and word readout.
 - **Non-destructive history & full-screen preview:** Every edit saves a new timeline version, so undo works across keeps, rejections, and revisions. Watch distraction-free in full screen, and customize keyboard controls—including classic J/K/L shuttle playback—in **Settings → Shortcuts**.
 
 ### Bring your own AI—and match models to tasks
@@ -71,7 +72,9 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 ### Style guides, captions, motion graphics & formats
 
 - **Reusable Style Guides (`Settings → Style guides`):** Define your visual and audio look once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default guide, or type `@name` in chat or skills.
+- **Automatic camera Log color & reusable LUTs:** Footage shot in camera Log profiles (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, and DJI D-Log) displays and exports in normal color automatically. Ask Scarlet in plain words for a color look (like *"warmer and softer"* or *"faded film"*) to generate and preview a `.cube` LUT on your footage, or drop any `.cube` or `.3dl` file into chat to save it across every project and apply it from `/`.
 - **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
+- **Alpha features (`Settings → Advanced`):** Opt into **Video versions** (spin off alternate edits inside one project—such as a 9:16 Short from a widescreen main video—each with its own shape, resolution, timeline, and chat, with Scarlet able to check your other versions on demand) and **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
 
 ### Local media perception & cut safety
 
@@ -86,10 +89,10 @@ So your agent edits from real measurements instead of guesswork, Scarlet analyze
 ## Editing skills & learnings
 
 <p align="center">
-  <img src="assets/scarlet-skills.png" width="100%" alt="Settings → Tools &amp; skills listing Scarlet's editable Markdown editing workflows by category.">
+  <img src="assets/scarlet-skills.png" width="100%" alt="Settings → Skills listing Scarlet's editable Markdown editing workflows by category.">
 </p>
 
-Type `/` in the message box to run one of Scarlet's built-in skills. Every skill is an editable Markdown file shared across your projects in **Settings → Tools & skills**—customize shipped guides, build your own editing style on top of them, or turn any edit you liked into a reusable skill. [Browse all skills →](skills/README.md)
+Type `/` in the message box to run one of Scarlet's built-in skills—star favorites to pin them to the top, or pick saved LUTs from the same list. Every skill is an editable Markdown file shared across your projects in **Settings → Skills**—customize shipped guides, build your own editing style on top of them, or turn any edit you liked into a reusable skill. [Browse all skills →](skills/README.md)
 
 **Story & pacing**
 
@@ -178,7 +181,7 @@ See the [Development guide](docs/development.md) for testing, packaging installe
 
 ## Privacy & telemetry
 
-- **Local by default:** Projects, media, transcripts, waveforms, renders, and YouTube OAuth tokens stay on your computer. Deleted projects rest in Trash for 30 days so you can restore them if needed.
+- **Local by default:** Projects, media, transcripts, waveforms, renders, and YouTube OAuth tokens stay on your computer. Imported footage uses instant zero-space clones or stays linked in place without duplicating files (**Settings → General → Imported footage**, with **Locate file** in Media if a file moves), and deleted projects rest in Trash for 30 days so you can restore them if needed. [Privacy policy →](docs/privacy.md)
 - **Local transcription:** Bundled **Whisper large-v3-turbo** runs locally on your machine. Switch to **CrisperWhisper 2.0**, a custom local model, or OpenAI Whisper (cloud) in **Settings → General**. [Transcription model guide →](docs/transcription-models.md)
 - **Your AI provider:** Only the AI provider you connect receives your editing requests and the project context the agent inspects (such as transcript excerpts and video frames).
 - **Agent telemetry off:** Whenever Scarlet launches Claude Code, Codex, Gemini, headless Chrome, or Whisper, it disables their built-in telemetry automatically.
@@ -193,7 +196,7 @@ Bug reports and pull requests are welcome! For bugs, include your operating syst
 - [Open an issue](https://github.com/Forward-Future/scarlet/issues) · [Contributing guide](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 - **Building & testing:** [Development guide](docs/development.md) · [Editor performance benchmarks](docs/editor-performance.md)
 - **How agents edit:** [How Scarlet works with AI agents](docs/AI-AGENTS.md) · [Skill & tool ownership](docs/skills-and-tools.md) · [Editing evaluations](evals/README.md)
-- **Models & privacy:** [Transcription models](docs/transcription-models.md) · [Telemetry](docs/telemetry.md)
+- **Models & privacy:** [Transcription models](docs/transcription-models.md) · [Privacy policy](docs/privacy.md) · [Telemetry](docs/telemetry.md)
 
 ## License
 
