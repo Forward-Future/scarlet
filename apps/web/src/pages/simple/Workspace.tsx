@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, requestText, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, requestText, steerTargets, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueTray, useRewordingHold } from "../../components/chat/QueueTray";
 import { QueueInChat, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -3121,6 +3121,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const holdForRewording = useProjectStore(s => s.holdForRewording);
   const rewordTask = useProjectStore(s => s.rewordTask);
   const startBeforeCalls = useProjectStore(s => s.startBeforeCalls);
+  const steerTask = useProjectStore(s => s.steerTask);
   // What the tray couldn't do is said in the banner, as Stop's is: most often, Scarlet began the request first.
   const queueAction = (action: Promise<void>) => { setMenuError(""); return action.catch(e => { setMenuError(errorMessage(e)); throw e; }); };
   // The line is about a request as it stood. Once any request moves on it has nothing left to say, and the tray may
@@ -3429,8 +3430,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       context: { ...(head && { version: head }), mediaId: note.mediaId, time: note.time, end: note.end } }).catch(() => {});
     follow.current = true;
   };
+  // Steer: a request that waits behind the one Scarlet is on can send its words into that run now. Until the run hears
+  // them, its line says so.
+  const steerInto = editingPaused || !queued.length ? undefined : steerTargets(tasks, changes, id => changes.find(change => change.id === id));
+  const steerItems = !steerInto ? queuedItems : queuedItems.map(item => {
+    const task = queued.find(t => t.id === item.id);
+    const run = task && steerInto(task);
+    return run ? { ...item, steer: task.steeringInto === run.id ? "steering" as const : "ready" as const } : item;
+  });
+  const steer = (id: string) => void queueAction(steerTask(id)).catch(() => {});
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
-  const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
+  const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={steerItems} onSteer={steer} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
       onWaits={queueAsked ? () => replyToThread(queueAsked) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
@@ -3480,7 +3490,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}
     // Pause, Resume and Stop are at the right of the band of the request Scarlet has. Only with no such band, editing
     // paused while requests wait their turn, does the tray hold Resume.
-    tray={queuedItems.length > 0 || (editingPaused && !editing) ? <QueueTray items={queuedItems} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id} opened={trayOpen}
+    tray={queuedItems.length > 0 || (editingPaused && !editing) ? <QueueTray items={steerItems} onSteer={steer} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id} opened={trayOpen}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused && !editing ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}

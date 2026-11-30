@@ -317,8 +317,10 @@ export class ScarletClient extends ClientTransport {
   diff(projectId: string, a: string, b: string, clipNames?: "id") {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
-  branches(projectId: string) {
-    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings }[] }>(`/projects/${projectId}/branches`);
+  branches(projectId: string, opts?: { duration?: boolean }) {
+    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings; duration?: number }[] }>(
+      `/projects/${projectId}/branches${opts?.duration ? "?include=duration" : ""}`,
+    );
   }
   switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
     return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
@@ -590,6 +592,17 @@ export class ScarletClient extends ClientTransport {
   /** Start a queued request without waiting for the editor's calls on a dialogue pass. */
   startBeforeCalls(taskId: string) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/start-now`, {});
+  }
+  /**
+   * Steer: send a waiting request's words into the request Scarlet is on that it waits behind. The run hears them on
+   * its next tool call and the request leaves the queue; if the run ends first, the request takes its turn.
+   */
+  steerTask(taskId: string) {
+    return this.post<{ task: Task }>(`/tasks/${apiPathId(taskId)}/steer`, {});
+  }
+  /** For a run: take the words the editor steered into it since it last asked. */
+  takeSteers(projectId: string, taskId: string) {
+    return this.post<{ steers: { text: string; at: string }[] }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/steers`, {});
   }
   /** Change the words of a request that is still waiting its turn. It keeps its place in the queue. */
   rewordTask(taskId: string, text: string, skillIds?: string[], styleGuideIds?: string[]) {

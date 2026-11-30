@@ -160,6 +160,7 @@
 [data-new-layout] .queue-remove,
 [data-new-layout] .queue-reword,
 [data-new-layout] .queue-start { width: 20px; height: 20px; }
+[data-new-layout] .queue-steer { height: 20px; padding: 0 6px; }
 [data-new-layout] .queue-row.is-rewording .queue-bubble { box-shadow: inset 0 0 0 1px var(--color-muted); }
 [data-new-layout] .queue-reword[aria-pressed="true"] { background: var(--color-line); color: var(--color-fg); }
 /* The same request in a row about several spots: one bubble, its tag a press away from each. */

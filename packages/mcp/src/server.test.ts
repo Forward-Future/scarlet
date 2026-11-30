@@ -388,6 +388,49 @@ describe("project_get", () => {
       await editor.close();
     }
   });
+  it("lists other versions of the project on demand, omitting the current version and empty branches", async () => {
+    const prevBranch = mock.state.project.branch;
+    const prevExtra = mock.state.extra;
+    mock.state.project.branch = "Short 2";
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
+        expect(req.query.get("include")).toBe("duration");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          branches: [
+            { name: "main", head: "v_main", settings: { ...mock.state.project.settings, aspect: "16:9", width: 1920, height: 1080 }, duration: 1800 },
+            { name: "Short 1", head: "v_s1", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 74.2 },
+            { name: "Short 2", head: "v_s2", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 1800 },
+            { name: "Empty", head: null },
+          ],
+        }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      const body = JSON.parse(textOf(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(body.branch).toBe("Short 2");
+      expect(body.otherVersions).toEqual([
+        { name: "main", version: "v_main", aspect: "16:9", width: 1920, height: 1080, duration: 1800 },
+        { name: "Short 1", version: "v_s1", aspect: "9:16", width: 1080, height: 1920, duration: 74.2 },
+      ]);
+      // A project with only one version omits otherVersions.
+      mock.state.extra = (req, res) => {
+        if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ branches: [{ name: "Short 2", head: "v_s2" }] }));
+          return true;
+        }
+        return false;
+      };
+      const single = JSON.parse(textOf(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult));
+      expect(single).not.toHaveProperty("otherVersions");
+    } finally {
+      mock.state.project.branch = prevBranch;
+      mock.state.extra = prevExtra;
+    }
+  });
 });
 
 describe("timeline_first_cut", () => {
@@ -1489,6 +1532,26 @@ describe("transcript tools", () => {
       const first = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 0, toWord: 1 } }) as CallToolResult);
       expect(first).toContain("The editor kept this flagged edit");
       expect(first).toContain("“Kept the cube solve animation” (chg_round4, edit 2)");
+    } finally { await editor.close(); mock.state.extra = before; }
+  });
+  it("tells a request's run, on its next tool call, what the editor steered in while it works, as their latest word", async () => {
+    const task = Task.parse({ id: "tsk_whole", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
+      instruction: "Tighten the whole video", context: {}, createdBy: { type: "human", name: "Editor" } });
+    const before = mock.state.extra;
+    let waiting = [{ text: "Actually, keep it under two minutes and leave the jokes in.", at: "2026-11-29T17:00:00Z" }];
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/tasks/tsk_whole/steers")) return before?.(req, res) ?? false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ steers: waiting }));
+      waiting = [];
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    try {
+      const first = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 0, toWord: 1 } }) as CallToolResult);
+      expect(first).toContain("The editor sent this while you work on their request, as their latest word on it:");
+      expect(first).toContain("- “Actually, keep it under two minutes and leave the jokes in.”");
+      expect(first).toContain("Where this differs from what they asked before, this wins.");
+      expect(mock.requests.filter(r => r.path.endsWith("/steers"))).toHaveLength(1);
     } finally { await editor.close(); mock.state.extra = before; }
   });
   it("music_beats returns the engine's reading in source seconds, with the levels only when asked", async () => {

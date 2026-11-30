@@ -695,19 +695,19 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
   font-size: 12px; color: var(--color-dim); }
 .edit-card-controls > .review-actions, .edit-card-controls > .edit-card-status { margin-left: auto; }
 /* The decisions are soft grey pills, as Before/After is, Keep (or Done, or Apply) a shade lighter. Each shows its key. */
-.edit-card .review-actions button[data-key] { min-height: 0; gap: 6px; padding: 4px 6px 4px 10px; border: 0; border-radius: 999px; background: var(--color-raised);
+.edit-card .review-actions button[data-key], .edit-card-acts > .edit-card-reject[data-key] { min-height: 0; gap: 6px; padding: 4px 6px 4px 10px; border: 0; border-radius: 999px; background: var(--color-raised);
   box-shadow: none; color: var(--color-muted); font-size: 12px; font-weight: 500; }
-.edit-card .review-actions button[data-key]:enabled:hover { background: var(--color-line); color: var(--color-fg); }
+.edit-card .review-actions button[data-key]:enabled:hover, .edit-card-acts > .edit-card-reject[data-key]:enabled:hover { background: var(--color-line); color: var(--color-fg); }
 .edit-card .review-actions .btn-primary[data-key] { background: color-mix(in srgb, var(--color-fg) 10%, var(--color-raised)); color: var(--color-fg); }
 .edit-card .review-actions .btn-primary[data-key]:enabled:hover { background: color-mix(in srgb, var(--color-fg) 15%, var(--color-raised)); }
-.edit-card .review-actions button[data-key]:disabled { opacity: .45; }
-.edit-card .review-actions button[data-key]::after { content: attr(data-key); content: attr(data-key) / ""; opacity: 1;
+.edit-card .review-actions button[data-key]:disabled, .edit-card-acts > .edit-card-reject[data-key]:disabled { opacity: .45; }
+.edit-card .review-actions button[data-key]::after, .edit-card-acts > .edit-card-reject[data-key]::after { content: attr(data-key); content: attr(data-key) / ""; opacity: 1;
   font: 600 10px/1 var(--font-mono, ui-monospace, monospace); padding: 2px 4px; border: 1px solid color-mix(in srgb, var(--color-dim) 45%, transparent); border-radius: 4px; color: var(--color-dim); }
 .edit-card-bar .review-actions { margin-left: auto; }
 /* An applied edit's decisions are at the row's end, after any small icon. */
 .edit-card-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .edit-card-acts .review-actions { margin-left: 0; }
-/* Reject edit sits after Keep, on an applied edit's card as on a call's, the same 6px apart. */
+/* Reject (X) is a pill after Keep, on an applied edit's card as on a call's, the same 6px apart. */
 .edit-card-acts > .edit-card-reject { margin-left: 2px; }
 /* The cut's words open under the card's row and scroll inside it, so a long passage never pushes the timeline away. */
 .edit-card > .thread-passage { max-height: 30vh; overflow-y: auto; }
@@ -1258,6 +1258,11 @@ button.queue-head:hover { color: var(--color-fg); }
   .queue-row:not(:hover, :focus-within, .is-rewording) :is(.queue-remove, .queue-reword) { opacity: 0; }
 }
 :is(.queue-remove, .queue-reword, .queue-start):hover { background: var(--color-line); color: var(--color-fg); }
+/* Steer: a quiet word, there whenever the request can go into the run Scarlet is on, since it says that it can. */
+.queue-steer { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 12px;
+  color: var(--color-muted); cursor: pointer; white-space: nowrap; }
+.queue-steer:hover, .queue-steer:focus-visible { background: var(--color-line); color: var(--color-fg); }
+.queue-next.is-steering { width: auto; white-space: nowrap; color: var(--color-muted); }
 /* A queued request's pencil, or a click on its words, puts them in the message box to change. Its row stays lit
    meanwhile, and so does its pencil, which puts them back. */
 .queue-text.is-rewordable { cursor: text; }
