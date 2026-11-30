@@ -16,7 +16,7 @@ import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAud
 
 interface Word extends TimeRange { text: string }
 interface Placement { track: string; clip: MediaClip; source: TimeRange }
-interface Heard extends Word { mediaId: string; source: number; sourceEnd: number; clip: string; track: string; clipStart: number; clipEnd: number;
+export interface Heard extends Word { mediaId: string; source: number; sourceEnd: number; clip: string; track: string; clipStart: number; clipEnd: number;
   /** The word as written, for showing. `text` is its normalized token. */
   said: string }
 const span = (words: Heard[]) => ({ start: round3(words[0]!.start), end: round3(words.at(-1)!.end) });
@@ -171,7 +171,9 @@ function restarts(spoken: Heard[]) {
     const anchor = [...a, ...b].map(w => [w.track, w.mediaId, round3(w.source), w.text]);
     const id = createHash("sha256").update(JSON.stringify(["restart", anchor])).digest("hex").slice(0, 20);
     const between = attempt.slice(r.length).map(w => w.said).join(" ");
-    found.push({ id, phrase: a.map(w => w.said).join(" "), first: span(attempt), second: span(b),
+    const phrase = a.map(w => w.said).join(" "), secondPhrase = b.map(w => w.said).join(" ");
+    const differs = a.length !== b.length || a.some((w, k) => w.text !== b[k]!.text);
+    found.push({ id, phrase, ...(differs && { secondPhrase }), first: span(attempt), second: span(b),
       occurrences: { first: occurrence(attempt, spoken[r.at - 1], b[0]), second: occurrence(b, attempt.at(-1), spoken[r.next + again]) },
       before: before.map(w => w.said).join(" "), after: after.map(w => w.said).join(" "),
       precedingEnd: before.length ? round3(before.at(-1)!.end) : undefined, followingStart: after.length ? round3(after[0]!.start) : undefined,
@@ -181,17 +183,49 @@ function restarts(spoken: Heard[]) {
 }
 
 /** Stretches of the edit that play no word on any dialogue recording. */
-function silencesLeft(spoken: Heard[], from: number): SilenceLeft[] {
+export function silencesLeft(spoken: readonly Heard[], from: number, acoustic?: readonly Heard[]): SilenceLeft[] {
   const found: SilenceLeft[] = [];
-  let last: Heard | undefined, lastEnd = -Infinity;
+  const byClipTrack = new Map<string, Heard[]>();
+  if (acoustic?.length) {
+    for (const a of acoustic) {
+      const key = `${a.track}\0${a.clip}`;
+      let list = byClipTrack.get(key);
+      if (!list) byClipTrack.set(key, list = []);
+      list.push(a);
+    }
+    for (const list of byClipTrack.values()) list.sort((a, b) => a.start - b.start);
+  }
+  const wordEndOf = (w: Heard): { end: number; sourceEnd: number } => {
+    const capped = Math.min(w.end, w.start + LONGEST_WORD);
+    const cappedSource = Math.min(w.sourceEnd, w.source + LONGEST_WORD);
+    if (w.end - w.start <= LONGEST_WORD || !byClipTrack.size) return { end: capped, sourceEnd: cappedSource };
+    // A long multi-syllable token such as "CIRG.org." can legitimately sound past LONGEST_WORD, whereas a Whisper
+    // hallucination stretched over dead air has no continuous acoustic speech inside it. Walk overlapping acoustic
+    // words while gaps stay shorter than `from` so real speech isn't cut in half as a fake silence.
+    const list = byClipTrack.get(`${w.track}\0${w.clip}`);
+    if (!list?.length) return { end: capped, sourceEnd: cappedSource };
+    let cursor = w.start, sourceCursor = w.source;
+    for (const a of list) {
+      if (a.end <= w.start) continue;
+      if (a.start >= w.end) break;
+      if (a.start - cursor >= from - 1e-6) break;
+      const aEnd = Math.min(a.end, w.end);
+      if (aEnd > cursor) {
+        cursor = aEnd;
+        sourceCursor = Math.max(sourceCursor, Math.min(a.sourceEnd, w.sourceEnd));
+      }
+    }
+    return cursor > capped ? { end: cursor, sourceEnd: sourceCursor } : { end: capped, sourceEnd: cappedSource };
+  };
+  let last: Heard | undefined, lastEnd = -Infinity, lastSourceEnd = -Infinity;
   for (const w of spoken) {
     if (last && w.start - lastEnd >= from - 1e-6) {
       const id = createHash("sha256").update(JSON.stringify(["silence", last.mediaId, round3(last.source), w.mediaId, round3(w.source)])).digest("hex").slice(0, 20);
       found.push({ id, start: round3(lastEnd), end: round3(w.start), seconds: round3(w.start - lastEnd), mediaId: last.mediaId,
-        source: round3(Math.min(last.sourceEnd, last.source + LONGEST_WORD)), after: last.said, before: w.said, atJoin: last.clip !== w.clip });
+        source: round3(lastSourceEnd), after: last.said, before: w.said, atJoin: last.clip !== w.clip });
     }
-    const end = Math.min(w.end, w.start + LONGEST_WORD);
-    if (end > lastEnd) { last = w; lastEnd = end; }
+    const { end, sourceEnd } = wordEndOf(w);
+    if (end > lastEnd) { last = w; lastEnd = end; lastSourceEnd = sourceEnd; }
   }
   return found;
 }
@@ -326,6 +360,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     ? ctx.repos.versions.get(project.id, scope.version)?.timeline : undefined;
   const parts = inScope(current, base ? placements(project, base) : current, scope, cutAnchorOn(scope, tl, base));
   const tracks = new Map<string, Heard[]>(), spokenTracks = new Map<string, Heard[]>();
+  const acousticWords: Heard[] = [];
   const unavailable: Array<{ mediaId: string; reason: string }> = [];
   const sides: JoinSide[] = [];
   for (const mediaId of new Set(parts.map(p => p.clip.mediaId))) {
@@ -404,7 +439,10 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
             reader.read(await store.read(f, Math.min(f + 3000, hi)), f);
           }
           const read = reader.finish();
-          for (const word of read) add(part, word);
+          for (const word of read) {
+            add(part, word);
+            add(part, word, acousticWords);
+          }
           // What the part plays: a word is in the part its middle is in.
           for (const word of playedWords) {
             const middle = (word.start + word.end) / 2;
@@ -441,7 +479,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     if (!repeats.some(known => near(known.first.start, r.first.start) && near(known.second.start, r.second.start))) repeats.push(r);
   }
   repeats.sort((a, b) => a.first.start - b.first.start);
-  const silences = silencesLeft(spokenLanes.flat().sort(byTime), silencesFrom);
+  const silences = silencesLeft(spokenLanes.flat().sort(byTime), silencesFrom, acousticWords);
   const shortPieces = piecesLeft(current, new Set(parts.map(p => p.clip.id)), spokenLanes.flat(), piecesUnder);
   // Reused footage can play the same pair in two places. A keep applies only to the placement the editor considered.
   const ids = new Set<string>(), reused = new Set<string>();

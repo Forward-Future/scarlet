@@ -93,6 +93,8 @@ export const DialogueCutsRequest = ProposeChangeRequest.pick({ description: true
     check: z.string().trim().min(1).max(120).optional(),
     /** Why Scarlet held a cut the agent sent to apply: what it measured. Kept apart from the agent's reason. */
     held: z.string().trim().min(1).max(800).optional(),
+    /** Held because an edge fell inside a sounding word, so it cannot be applied or asked as placed. */
+    inWord: z.literal(true).optional(),
     /** Scarlet placed this staged cut on a same-word join, which nothing it measures can settle. A record only: since 2026-11-21 it is staged as any held cut is. */
     unheard: z.literal(true).optional(),
     /** Scarlet held this cut for how its join measured, and it applies as placed only because the agent sent it with unsureJoins cut. */

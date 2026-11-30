@@ -361,7 +361,9 @@ function pcmOutputs(audio: HeardAudio | undefined, outputs: Array<{ filter: stri
 }
 
 export async function audition(file: string, range: TimeRange, signal?: AbortSignal, audio?: HeardAudio) {
-  const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout: 1024 * 1024 });
+  // 16 kHz mono 16-bit PCM is 32,000 bytes/s; allow headroom for up to SOURCE_AUDIO_MOST (60 s = ~1.92 MB).
+  const maxStdout = Math.max(2 * 1024 * 1024, Math.ceil((range.end - range.start + 2) * 32_000));
+  const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout });
   return wavFromPcm(stdout);
 }
 

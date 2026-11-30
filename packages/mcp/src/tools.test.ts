@@ -819,7 +819,7 @@ describe("source_audio", () => {
     } finally { await c.close(); }
   });
   // agy gives Gemini no audio from a tool's result, but its own file viewer plays it a WAV from its folder (2026-11-22).
-  it("writes the passage to the task folder for a model that hears a file it opens there, up to 20 s", async () => {
+  it("writes the passage to the task folder for a model that hears a file it opens there, up to 60 s", async () => {
     const { mkdtemp, readFile, realpath, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -838,11 +838,11 @@ describe("source_audio", () => {
       expect(said.listen).toBe(join(workDir, "listen", "m2-1074.50-1089.75.wav"));
       expect(said.how).toMatch(/file viewer/);
       expect(await readFile(said.listen, "utf8")).toBe("RIFF-wav");
-      const long = await call(c, "source_audio", { mediaId: "m2", from: 0, to: 25 });
-      expect(textOf(long)).toBe("Choose a passage of up to 20 s: m2 0–25 is 25.00 s.");
+      const long = await call(c, "source_audio", { mediaId: "m2", from: 0, to: 65 });
+      expect(textOf(long)).toBe("Choose a passage of up to 60 s: m2 0–65 is 65.00 s. Split a longer passage into consecutive windows of up to 60 s.");
       expect(sent("/projects/prj_test/source-audio")).toHaveLength(1);
       const { tools } = await c.listTools();
-      expect(tools.find(t => t.name === "source_audio")?.description).toMatch(/^Listen to up to 20 seconds .*open it with your own file viewer/s);
+      expect(tools.find(t => t.name === "source_audio")?.description).toMatch(/^Listen to up to 60 seconds .*open it with your own file viewer/s);
       // The sound picture of a passage comes with its file too.
       const pic = await ok(c, "sound_picture", { mediaId: "m1", from: 0.4, to: 12.4 });
       expect(pic.content.map(c => c.type)).toEqual(["text", "image", "text"]);
@@ -920,8 +920,8 @@ describe("listen", () => {
       answer = { state: "listening", by: { agent: "gemini" } };
       expect(textOf(await ok(c, "listen", { mediaId: "m2", from: 1074.5, to: 1089.75, question: "Where does the abandoned first try end?" })))
         .toBe("Gemini is still listening to m2 1074.5–1089.75 s. Call listen again with the same passage and question for its answer.");
-      const long = await call(c, "listen", { mediaId: "m2", from: 0, to: 25, question: "What is said?" });
-      expect(textOf(long)).toBe("Choose a passage of up to 20 s: m2 0–25 is 25.00 s.");
+      const long = await call(c, "listen", { mediaId: "m2", from: 0, to: 65, question: "What is said?" });
+      expect(textOf(long)).toBe("Choose a passage of up to 60 s: m2 0–65 is 65.00 s. Split a longer passage into consecutive windows of up to 60 s.");
       expect(sent("/projects/prj_test/listen")).toHaveLength(2);
     } finally { await c.close(); }
   });

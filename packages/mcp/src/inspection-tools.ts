@@ -291,13 +291,20 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       how: "Open this WAV file with your own file viewer to hear the passage. Its start is the recording's second `from`." }) }];
   }
 
+  const watches = watching(caps, !!writeArtifact);
+  const canWatchTool = watches ? "watch_video"
+    : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
+  const overAudioLimit = (limit: number, mediaId: string, from: number, to: number) =>
+    `Choose a passage of up to ${limit} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
+    `Split a longer passage into consecutive windows of up to ${limit} s${canWatchTool ? `, or use ${canWatchTool} for a longer stretch` : ""}.`;
+
   // Offered only to a model that can hear (see agentCapabilities).
   tool("source_audio",
     `Listen to up to ${listen?.most ?? SOURCE_AUDIO_IN_RESULT} seconds of an original microphone or video, in source seconds: hear where a restart's abandoned attempt starts and ends, compare takes, or hear an edge before deciding a cut.` +
       (listen?.by === "file" ? " Scarlet writes the passage as a WAV file to your task folder and says where: open it with your own file viewer to hear it." : ""),
     SourceAudioOptions, async ({ mediaId, from, to, voice }) => {
       const most = listen?.most ?? SOURCE_AUDIO_IN_RESULT;
-      if (to - from > most + 1e-6) return text(`Choose a passage of up to ${most} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s.`);
+      if (to - from > most + 1e-6) return text(overAudioLimit(most, mediaId, from, to));
       return { content: await heard(mediaId, from, to, voice) };
     });
 
@@ -315,7 +322,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds of an original microphone or video for you, in source seconds, and answer your question about it in words. You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum or a click. Ask what you need to decide, such as where a restart's abandoned attempt ends and the kept line begins, or whether a word sounds whole; for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine. It answers from the sound, with times in source seconds, and says what it is unsure of. A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given.`,
     { ...SourceAudioOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words") },
     async ({ mediaId, from, to, voice, question }) => {
-      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(`Choose a passage of up to ${SOURCE_AUDIO_MOST} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s.`);
+      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(overAudioLimit(SOURCE_AUDIO_MOST, mediaId, from, to));
       const heard = await client.listen(projectId, { taskId, mediaId, from, to, ...(voice && { voice }), question }, waitLeft(10));
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
@@ -325,7 +332,6 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return text(`No model that can hear is available now: ${heard.reason}`);
     });
 
-  const watches = watching(caps, !!writeArtifact);
   /** Where a stretch is: a recording's own seconds, or the edit's, as the tools take them. */
   const watchTarget = (mediaId: string | undefined, version: string | undefined, from: number, to: number) =>
     `${mediaId ? `${mediaId} ${from}–${to} s` : `the edit${version ? ` (version ${version})` : ""} ${from}–${to} s`}`;

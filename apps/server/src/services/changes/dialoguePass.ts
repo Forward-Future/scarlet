@@ -397,10 +397,14 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     // swaps one join Scarlet couldn't place for another and changes what the line says, with no one hearing either:
     // held at "thing. ‖ And so in this video", a closing save cut "And so" as well and applied it (2026-11-18). The
     // staged cut stays, and the model is told.
+    // Exception: a staged cut held because an edge fell inside a sounding word (`inWord`) CANNOT be cut as placed with
+    // unsureJoins cut and CANNOT be saved as cut or ask in dialogue_review_save. Blocking a non-inWord replacement
+    // (appliedAsPlaced is never set on an inWord cut) traps obvious retakes into verdict: "keep".
+    const heldInWord = (r: { held?: string; inWord?: true }) => !!r.inWord || !!r.held?.includes("A boundary falls inside ");
     const heldCutsStay: NonNullable<DialogueCutsAdjustments["heldCutsStay"]> = [];
     const replacesHeld = candidates.filter(c => {
       if (c.review || !c.appliedAsPlaced || overruled.includes(c) || held.includes(c)) return false;
-      const staged = earlier.flatMap(change => change.cutReasons!.filter(r => r.held && !editorChoice(change, r) &&
+      const staged = earlier.flatMap(change => change.cutReasons!.filter(r => r.held && !heldInWord(r) && !editorChoice(change, r) &&
         overlaps(outer(c), outer(r)) && (Math.abs(outer(c).start - outer(r).start) >= LEFT_OF_STAGED_CUT || Math.abs(outer(c).end - outer(r).end) >= LEFT_OF_STAGED_CUT)));
       for (const r of staged) heldCutsStay.push({ asked: c.asked, staged: { start: r.start, end: r.end },
         why: `This cut takes the place of the staged cut at ${r.start.toFixed(2)}–${r.end.toFixed(2)} s with other edges, and Scarlet couldn't place its join either, so it applied only as unsureJoins cut. Moving a held cut onto other words changes what the line says. The staged cut stays as you first placed it: cut it there with unsureJoins cut, record keep, or ask the editor.` });
@@ -442,7 +446,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         continue;
       }
       if (settled) settledCount++;
-      carried.push({ start: r.start, end: r.end, review: !settled, ...(settled ? settledWords(r, assessment) : { reason: r.reason, summary: r.summary }), ...(r.held && { held: r.held }), ...(r.unheard && { unheard: true as const }), crossfade: r.crossfade ?? change.joinFades?.duration, ...(r.originalRange && !settled && { originalRange: r.originalRange }), ...(settled && { settled: true as const }),
+      carried.push({ start: r.start, end: r.end, review: !settled, ...(settled ? settledWords(r, assessment) : { reason: r.reason, summary: r.summary }), ...(r.held && { held: r.held }), ...(r.inWord && !settled && { inWord: true as const }), ...(r.unheard && { unheard: true as const }), crossfade: r.crossfade ?? change.joinFades?.duration, ...(r.originalRange && !settled && { originalRange: r.originalRange }), ...(settled && { settled: true as const }),
         ...(r.kind && { kind: r.kind }), ...(r.legacySuggest && { legacySuggest: true }), ...((current || protectedSlot) && { preserveEdges: true }), protectedSlot, ...(recoveredCuts.has(r) && { recovered: true }),
         ...(assessment && { assessment }), ...(choice && !lapsed ? { choice } : { asked: { start: r.start, end: r.end }, ...(lapsed && { lapsed }) }) });
     }
@@ -518,7 +522,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     // Staged cuts the editor hasn't called that now sit against footage they chose to keep. Their call covers them.
     const joined: TimeRange[] = [];
     if (optional.length) {
-      const reasons = optional.map(({ start, end, reason, summary, originalRange, kind, crossfade, legacySuggest, held, unheard }) => ({ start, end, reason, summary, originalRange, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(legacySuggest && { legacySuggest }), ...(held && { held }), ...(unheard && { unheard }) }));
+      const reasons = optional.map(({ start, end, reason, summary, originalRange, kind, crossfade, legacySuggest, held, inWord, unheard }) => ({ start, end, reason, summary, originalRange, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(legacySuggest && { legacySuggest }), ...(held && { held }), ...(inWord && { inWord }), ...(unheard && { unheard }) }));
       const { change } = persistProposal(ctx, user, projectId, { fromVersion: version, intent: "suggestion", autoApprove: false,
         ops: ops(optional), description: whole && own ? own : `Review ${optional.length} optional dialogue ${optional.length === 1 ? "cut" : "cuts"}`,
         taskId, author, noteIds }, ids[1], reasons, { fold });

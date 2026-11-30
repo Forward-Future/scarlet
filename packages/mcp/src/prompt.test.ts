@@ -184,12 +184,17 @@ describe("an editing prompt", () => {
     expect(balanced).not.toContain("saying the same thing");
     // A doubt about how a cut sounds is the run's to settle by ear before it is the editor's.
     expect(pass()).toContain("A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear it (source_audio or listen) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it.");
+    // The pass watches back its finished opening with an open question when it can watch.
+    expect(pass()).toContain("watch back the finished opening (the first 20–30 s of the edit) with an open question");
     // No run is a closing check the engine sent back (2026-11-21): one stored with that mark is asked as any pass is.
     expect(buildSystemPrompt({ ...base, task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude",
       context: { dialogueOperation: "first-cut" as const }, repeatAudit: { version: "v2", returns: 1 } } })).toContain("Before the pass is done");
     // A request about one cut or edit of the pass, a pause tightening and any other edit are not asked.
-    for (const context of [{ dialogueOperation: "first-cut", cutIndex: 0, changeId: "chg_1" }, { dialogueOperation: "first-cut", editIndex: 2 }, { dialogueOperation: "local-pauses" }, {}])
-      expect(buildSystemPrompt({ ...base, checkIn: "more", task: task(context) })).not.toContain("Before the pass is done");
+    for (const context of [{ dialogueOperation: "first-cut", cutIndex: 0, changeId: "chg_1" }, { dialogueOperation: "first-cut", editIndex: 2 }, { dialogueOperation: "local-pauses" }, {}]) {
+      const other = buildSystemPrompt({ ...base, checkIn: "more", task: task(context) });
+      expect(other).not.toContain("Before the pass is done");
+      expect(other).not.toContain("watch back the finished opening");
+    }
   });
 
   it("has a dialogue pass stage the repeats it would keep that are likeliest restarts, as many as the editor's setting asks", () => {

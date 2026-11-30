@@ -13,6 +13,7 @@ import {
   pageAt as scanPageAt,
   pageReaches,
   pauseCutRange,
+  snapLimit,
   splitLeave,
   wordCutRange,
   type Breath,
@@ -435,12 +436,26 @@ export async function secondsPauseHolds(tl: Timeline, range: TimeRange, sources:
       .filter(r => middle(r.source) > from && middle(r.source) < to);
     if (unwritten.length) found.push(`The scan read ${unwritten.map(r => `“${r.text}” at ${where(r.source.start, r.source.end)}`).join(" and ")} there, words the transcript doesn't have.`);
     if (said.length || unwritten.length) continue;
-    // Sound clear of the words the range reaches into at its edges.
-    const start = Math.max(from, ...words.filter(w => w.start < from && w.end > from).map(w => w.end));
-    const end = Math.min(to, ...words.filter(w => w.start < to && w.end > to).map(w => w.start));
-    const held = end - start > .1 ? await sources.sound?.(clip.mediaId, { start, end }).catch(readWithout(sources, `failed to read the sound of ${clip.mediaId} beside a cut`, undefined)) : undefined;
-    if (held?.runs.length) found.push(`It holds ${held.seconds.toFixed(2)} s of sound at speaking level that no word explains, at ${
-      held.runs.map(r => where(r.start, r.end)).join(", ")}.`);
+    // Read sound across the whole pause range. Only ignore a brief tail/onset touch of a straddling word that
+    // dialogueJoinChecker can snap off at an edge; speech further inside a long straddling token (such as "org" after
+    // an internal dip in "CIRG.org.") must refuse the pause cut instead of being skipped silently.
+    const startWords = words.filter(w => w.start < from && w.end > from);
+    const endWords = words.filter(w => w.start < to && w.end > to);
+    const held = to - from > .1
+      ? await sources.sound?.(clip.mediaId, { start: from, end: to }).catch(readWithout(sources, `failed to read the sound of ${clip.mediaId} beside a cut`, undefined))
+      : undefined;
+    const edgeTouch = (r: TimeRange) =>
+      startWords.some(w => !endWords.includes(w) && r.start <= from + .04 && r.end <= Math.min(w.end, from + snapLimit) + .04) ||
+      endWords.some(w => !startWords.includes(w) && r.end >= to - .04 && r.start >= Math.max(w.start, to - snapLimit) - .04);
+    const unexpected = held?.runs.filter(r => !edgeTouch(r)) ?? [];
+    if (unexpected.length) {
+      const seconds = unexpected.reduce((n, r) => n + (r.end - r.start), 0);
+      const insideWord = [...new Set(unexpected.flatMap(r =>
+        [...startWords, ...endWords].filter(w => r.start < w.end && w.start < r.end).map(w => w.text.trim()).filter(Boolean)))];
+      found.push(insideWord.length
+        ? `It holds ${seconds.toFixed(2)} s of sound at speaking level inside ${insideWord.map(t => `“${t}”`).join(" / ")}, at ${unexpected.map(r => where(r.start, r.end)).join(", ")}.`
+        : `It holds ${seconds.toFixed(2)} s of sound at speaking level that no word explains, at ${unexpected.map(r => where(r.start, r.end)).join(", ")}.`);
+    }
   }
   return found;
 }

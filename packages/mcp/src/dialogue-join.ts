@@ -84,6 +84,7 @@ export {
   quietFrameNote,
   readResumeQuote,
   sameWordJoin,
+  snapLimit,
   soundBesideEdge,
   splitLeave,
   wordCutRange,
