@@ -205,6 +205,14 @@ interface CutRemoval {
   range?: TimeRange;
 }
 
+/**
+ * A cut's word and what follows it read as one, with no dot between them ("Cut 5:13 – 6:17 · 1:04", "Cut 10 s"); dots
+ * stay before the later parts. The editor asked for it on 2026-11-28 (#833).
+ */
+export function cutParts(word: string, rest: readonly string[]): string[] {
+  return rest.length ? [`${word} ${rest[0]}`, ...rest.slice(1)] : [word];
+}
+
 /** Format a cut's timestamp range as "5:13 – 6:17" (tenths, or ms if within the same tenth, inside one second). */
 function cutRangeLabel(range: TimeRange): string {
   const text = clockRange(range.start, range.end);
@@ -513,18 +521,13 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
   const parts: string[] = [];
 
   if (isCut) {
-    // Show the cut timestamp range being removed beside its length: "Cut · 5:13 – 6:17 · 1:04".
+    // Show the cut timestamp range being removed beside its length: "Cut 5:13 – 6:17 · 1:04".
     const cutWord = edit.rejected ? "Rejected cut" : "Cut";
     const removed = cutRemovedInfo(edit, ctx.change);
     if (removed) {
-      parts.push(cutWord);
-      if (removed.range) parts.push(cutRangeLabel(removed.range));
-      parts.push(lengthLabel(removed.seconds));
+      parts.push(...cutParts(cutWord, [...(removed.range ? [cutRangeLabel(removed.range)] : []), lengthLabel(removed.seconds)]));
     } else {
-      parts.push(cutWord);
-      if (edit.rejected && hasSpan) {
-        parts.push(cutRangeLabel(edit.range), lengthLabel(span));
-      }
+      parts.push(...cutParts(cutWord, edit.rejected && hasSpan ? [cutRangeLabel(edit.range), lengthLabel(span)] : []));
     }
   } else if (edit.marker) {
     parts.push("To do");
@@ -602,10 +605,10 @@ export function callRowTooltip(call: {
   const duration = call.length && call.length > 0 ? call.length : hasRange ? call.range!.end - call.range!.start : undefined;
   const parts: string[] = [];
   if (isCutProposal) {
-    parts.push("Cut");
-    if (hasRange) parts.push(cutRangeLabel(call.range!));
-    if (duration !== undefined) parts.push(lengthLabel(duration));
-    else if (call.tag.startsWith("−")) parts.push(call.tag.slice(1));
+    parts.push(...cutParts("Cut", [
+      ...(hasRange ? [cutRangeLabel(call.range!)] : []),
+      ...(duration !== undefined ? [lengthLabel(duration)] : call.tag.startsWith("−") ? [call.tag.slice(1)] : []),
+    ]));
   } else {
     parts.push("Keep");
     if (duration !== undefined) parts.push(lengthLabel(duration));
@@ -628,15 +631,16 @@ export function callRowTooltip(call: {
 
 /** Build plain, easy-to-scan hover tooltip content for a pass call decided before the pass applied. */
 export function decidedCallRowTooltip(call: { label: string; note?: string; at?: number; range?: TimeRange; length?: number; approved: boolean }): RowTooltipInfo {
-  const parts = [call.approved ? "Kept cut" : "Rejected cut"];
   const range = call.range && call.range.end > call.range.start
     ? call.range
     : call.at !== undefined && call.length && call.length > 0
       ? { start: call.at, end: call.at + call.length }
       : undefined;
   const duration = call.length && call.length > 0 ? call.length : range ? range.end - range.start : undefined;
-  if (range) parts.push(cutRangeLabel(range));
-  if (duration !== undefined) parts.push(lengthLabel(duration));
+  const parts = cutParts(call.approved ? "Kept cut" : "Rejected cut", [
+    ...(range ? [cutRangeLabel(range)] : []),
+    ...(duration !== undefined ? [lengthLabel(duration)] : []),
+  ]);
   return {
     tip: call.label,
     meta: parts.join(" · "),

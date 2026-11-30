@@ -246,7 +246,7 @@ describe("RailStore", () => {
     expect(pauseRow!.tipText).toBe("3 pause cuts");
     expect(row!.label).toBe("4 dialogue cuts · 5.0 s");
     expect(row!.tipText).toBe("4 dialogue cuts");
-    expect(row!.tipMeta).toBe("Cut · 5.0 s");
+    expect(row!.tipMeta).toBe("Cut 5.0 s");
     expect(row!.tipDetail).toBe("Cut “I can only compare this…”\nCut “um, wait”\nand 2 more");
   });
 
@@ -276,7 +276,7 @@ describe("RailStore", () => {
     const [bareRow, descRow, namedRow] = store.view().sections.low;
     expect(namedRow!.label).toBe("2 cuts: false start, tangent");
     expect(namedRow!.tipText).toBe("2 cuts");
-    expect(namedRow!.tipMeta).toBe("Cut · 3.5 s");
+    expect(namedRow!.tipMeta).toBe("Cut 3.5 s");
     expect(namedRow!.tipDetail).toBe("Cut false start\nCut tangent");
 
     expect(descRow!.label).toBe("2 cuts: the false start and the tangent at 14 s");
@@ -285,7 +285,7 @@ describe("RailStore", () => {
 
     expect(bareRow!.label).toBe("2 cuts · 3.5 s");
     expect(bareRow!.tipText).toBe("2 cuts");
-    expect(bareRow!.tipMeta).toBe("Cut · 3.5 s");
+    expect(bareRow!.tipMeta).toBe("Cut 3.5 s");
     expect(bareRow!.tipDetail).toBeUndefined();
   });
 
