@@ -7,6 +7,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## November 30, 2026
 
 - Clicking, double-clicking or dragging around Scarlet no longer highlights buttons, labels, the player or the timeline in blue. Only the messages in the chat, what you type, and error details can still be selected and copied, and a stray highlight goes away as soon as you click elsewhere.
+- You can now drag the edges of a cut that sits inside a screen section on a plain backdrop to make it longer or shorter, and reject it without asking Scarlet: the backdrop stretches or shrinks with the footage instead of locking the cut.
+- Queued messages now keep their reword (pencil) and remove (×) buttons visible beside the play button instead of hiding them until hover.
+- On a project with nothing asked yet, a faint glow now drifts slowly round the message box instead of pulsing in place.
 - New `/clips` skill takes a finished video, finds its most clippable 15 to 90 second moments, and turns each one into its own version with burned-in captions while leaving your main edit untouched.
 - Versions is at the top right of the player as soon as a video has loaded in a project, before any edit: the video you brought in is the first version, and you can make a vertical Short or any other version from it right away.
 - Sending a revision while the video is paused now keeps the video paused when the card moves on to the next edit.

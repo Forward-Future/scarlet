@@ -1,5 +1,6 @@
 import { conflict, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
+import { reviewOnLatest } from "../services/reviewOnLatest.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
@@ -108,7 +109,8 @@ export function projectRoutes(ctx: Ctx) {
     for (const [i, thread] of threads.entries()) {
       if (i) await new Promise(resolve => setImmediate(resolve));
       try {
-        lists.push([thread.id, head ? nameCutRowsByWords(ctx, projectId, threadTimeline(thread, head, links, read, project.settings.fps, media, projectChanges), read) : []]);
+        lists.push([thread.id, head ? reviewOnLatest(ctx, projectId, head, project.settings.fps,
+          nameCutRowsByWords(ctx, projectId, threadTimeline(thread, head, links, read, project.settings.fps, media, projectChanges), read), read) : []]);
       } catch (error) {
         failed.push([thread.id, error instanceof Error ? error : new Error(String(error))]);
       }
