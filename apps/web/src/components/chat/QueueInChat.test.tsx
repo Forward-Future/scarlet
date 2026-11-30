@@ -339,3 +339,33 @@ it("says a run is up next when it comes first", async () => {
   expect(container.querySelectorAll(".queue-bubble").length).toBe(1);
   expect(markers()).toEqual(["Up next"]);
 });
+
+it("keeps the pencil and remove buttons visible at rest alongside the play mark", async () => {
+  const { readFileSync } = await import("node:fs");
+  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
+  const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
+  const css = `${simpleCss}\n${betaCss}`.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // No stylesheet rule should hide .queue-reword or .queue-remove at rest (including inside @media (hover: hover)).
+  for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/\bopacity\s*:\s*0\b/.test(body!)) continue;
+    expect(selectors).not.toMatch(/\.queue-(reword|remove)\b/);
+  }
+
+  const sheet = document.createElement("style");
+  sheet.textContent = `${simpleCss}\n${betaCss}`;
+  document.head.append(sheet);
+  container.setAttribute("data-new-layout", "");
+  try {
+    await show({ waits: "Waits for your calls", onStart: () => {}, onReword: () => {} });
+    const row = container.querySelector<HTMLElement>(".queue-row")!;
+    for (const selector of [".queue-start", ".queue-reword", ".queue-remove"]) {
+      const btn = row.querySelector<HTMLButtonElement>(selector)!;
+      expect(btn).not.toBeNull();
+      expect(getComputedStyle(btn).opacity).not.toBe("0");
+    }
+  } finally {
+    container.removeAttribute("data-new-layout");
+    sheet.remove();
+  }
+});

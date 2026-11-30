@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Queued messages now keep their reword (pencil) and remove (×) buttons visible beside the play button instead of hiding them until hover.
 - On a project with nothing asked yet, a faint glow now drifts slowly round the message box instead of pulsing in place.
 - New `/clips` skill takes a finished video, finds its most clippable 15 to 90 second moments, and turns each one into its own version with burned-in captions while leaving your main edit untouched.
 - Versions is at the top right of the player as soon as a video has loaded in a project, before any edit: the video you brought in is the first version, and you can make a vertical Short or any other version from it right away.
