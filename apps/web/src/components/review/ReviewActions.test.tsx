@@ -137,3 +137,18 @@ it("shows the R, K and A shortcuts inside review action buttons via workspace.cs
   container.querySelector(".review-actions")!.append(approveBtn);
   expect(approveBtn.matches(selector)).toBe(true);
 });
+
+it("keeps only one primary pill when a leading action is present", async () => {
+  await show({ approveLabel: "Done", approveKey: "D" });
+  expect(named("Done").classList.contains("btn-primary")).toBe(true);
+  expect(named("Revise").classList.contains("btn-ghost")).toBe(true);
+
+  await show({
+    lead: <button type="button" className="btn-primary" data-key="A">Add</button>,
+    approveLabel: "Done",
+    approveKey: "D",
+  });
+  expect(buttons().filter(b => b.classList.contains("btn-primary")).map(b => b.textContent)).toEqual(["Add"]);
+  expect(named("Done").classList.contains("btn-ghost")).toBe(true);
+  expect(named("Revise").classList.contains("btn-ghost")).toBe(true);
+});
