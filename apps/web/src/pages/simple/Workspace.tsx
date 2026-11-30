@@ -530,6 +530,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const chosenSource = previewable.find(m => m.id === sourceChoice.id);
   const source = draftVersion ? undefined : chosenSource
     ?? (hasCut ? undefined : previewable.find(m => m.kind === "video" && m.status !== "failed") ?? previewable[0]);
+  // A project's first version is the video that loaded in it, so Versions is there from then on, before any edit, and
+  // over the footage shown before there is a cut. A clip chosen in Media isn't a version.
+  const videoLoaded = media.some(m => m.kind === "video" && (m.status ?? "ready") === "ready");
+  const versionsShown = (!source || source !== chosenSource) && (!!current.project.head || videoLoaded);
   const [transcript, setTranscript] = useState(false);
   const [menuError, setMenuError] = useState("");
   const menuSays = toLearn > 0 ? `${plural(toLearn, "rule")} to review in Learnings` : "";
@@ -3577,7 +3581,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                 ? { key: callPlaybackKey(listening.index, callTimeline.version), start: audition.start, side: listening.side,
                   beforeWindow: preparedCall?.before.window, afterWindow: preparedCall?.after.window,
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
-            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange, ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
+            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange, ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}
             draftFailed={openingJoin ? !!single.error || (!!single.preview && !listenJoined) : pinnedCallVersion ? !!savedBefore.error : !appliedCut && draftFailed}

@@ -90,7 +90,8 @@ interface ProjectState {
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
-  switchBranch(name: string, opts?: { from?: string; settings?: Partial<Project["settings"]> }): Promise<Project>;
+  /** `from: null` starts a new version from the one open now, even before the project has a saved edit. */
+  switchBranch(name: string, opts?: { from?: string | null; settings?: Partial<Project["settings"]> }): Promise<Project>;
   renameBranch(currentName: string, nextName: string): Promise<Project>;
   deleteBranch(name: string): Promise<Project>;
   applyEvent(ev: WsEvent): void;
@@ -724,10 +725,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async switchBranch(name, opts) {
       const cur = get().current;
-      if (!cur?.project.head) throw new Error("No video edit to start a version from yet.");
+      if (!cur) throw new Error("No project is open.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
-      const { project } = await api.switchBranch(cur.id, name, cur.project.head, cur.project.branch ?? "main", opts?.from, opts?.settings);
+      const { project } = await api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings);
       showRewritten(cur.id, project);
       const list = get().list, was = list.find(p => p.id === cur.id);
       if (was) {

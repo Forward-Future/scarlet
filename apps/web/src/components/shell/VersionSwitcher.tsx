@@ -153,7 +153,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
     }
   }, [renaming?.current]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!project?.head || !settings) return null;
+  // The video that loaded in the project is its first version: there's no need to wait for an edit.
+  if (!project || !settings) return null;
 
   const activeLabel = versionDisplayName(activeName);
   const aspectTag = settings.aspect === "custom" ? `${settings.width}×${settings.height}` : settings.aspect;
@@ -438,12 +439,13 @@ export function NewVersionModal({ open, onClose, onCreated }: { open: boolean; o
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || !project.head || busy) return;
+    if (!trimmed || busy) return;
     setBusy(true);
     setErr(null);
     player.pause();
     try {
-      await switchBranch(trimmed, { from: project.head, settings: { aspect } });
+      // Before the first edit there's no saved version to name, so it starts from the one open now: the footage.
+      await switchBranch(trimmed, { from: project.head ?? null, settings: { aspect } });
       onCreated();
     } catch (e2) {
       setErr(errorMessage(e2));

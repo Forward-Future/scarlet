@@ -86,6 +86,30 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
 });
 
+it("makes a version before the project's first edit, from the footage that loaded in it", async () => {
+  expect(workspace.ctx.repos.projects.get(project.id)!.head).toBeFalsy();
+  const made = await api("POST", path("/branches"), { name: "Short", from: null, expectedHead: null, expectedBranch: "main",
+    settings: { aspect: "9:16" } });
+  expect(made.status).toBe(200);
+  // Main now has its first version, the empty timeline the footage goes on, and the new version starts from it.
+  const initial = workspace.ctx.repos.projects.get(project.id)!.head!;
+  expect(initial).toBeTruthy();
+  expect(made.json.project).toMatchObject({ branch: "Short", head: initial, settings: { aspect: "9:16", width: 1080, height: 1920 } });
+  const { branches } = (await api("GET", path("/branches"))).json;
+  expect(branches).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "main", head: initial, settings: project.settings }),
+    expect.objectContaining({ name: "Short", head: initial }),
+  ]));
+
+  // Once a project has a saved edit, a request that thinks it has none is out of date.
+  const { cut } = twoVersions();
+  expect(await api("POST", path("/branches"), { name: "Another", from: null, expectedHead: null, expectedBranch: "Short" }))
+    .toMatchObject({ status: 409, code: "cut_changed" });
+  // And `from: null` starts from the version open now.
+  const fromOpen = await api("POST", path("/branches"), { name: "Another", from: null, expectedHead: cut.version, expectedBranch: "Short" });
+  expect(fromOpen.json.project).toMatchObject({ branch: "Another", head: cut.version });
+});
+
 it("hints at other versions in the prompt and returns their durations on demand", async () => {
   const { first, cut } = twoVersions();
   const promptOf = async () => {

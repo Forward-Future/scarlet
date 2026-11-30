@@ -145,6 +145,11 @@ interface PreviewProps {
     quiet?: { current: boolean };
     /** Called after switching, creating, or deleting a video version. */
     onVersionSwitched?(): void;
+    /**
+     * The Versions menu is offered over the picture: from the moment a video has loaded in the project, which is its
+     * first version, whether the edit or that footage is on screen. Not while a clip chosen in Media plays.
+     */
+    versions?: boolean;
     /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
     notice?: ReactNode };
   /**
@@ -691,7 +696,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
-  const showVersionSwitcher = !expanded && !source && !!current.project.head;
+  const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
   const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
   const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;

@@ -479,16 +479,19 @@ export class MockClient implements ScarletApi {
   async switchBranch(
     projectId: string,
     name: string,
-    expectedHead: string,
+    expectedHead: string | null,
     expectedBranch: string,
-    from?: string,
+    fromVersion?: string | null,
     settings?: Partial<Project["settings"]>,
   ): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Version name is required.");
-    if (project.head !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Try again.");
+    if ((project.head ?? null) !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Try again.");
+    // `null` makes the new version from the one open now, even before the project's first edit.
+    const creating = fromVersion !== undefined;
+    const from = fromVersion === null ? project.head : fromVersion;
     const list = this.projectBranches(project);
     const resolveSettings = (base: Project["settings"], patch?: Partial<Project["settings"]>) => {
       if (!patch) return { ...base };
@@ -500,13 +503,13 @@ export class MockClient implements ScarletApi {
       currentEntry.head = project.head;
       currentEntry.settings = { ...project.settings };
     }
-    if (from) {
+    if (creating) {
       if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A version with this name already exists.");
-      list.push({ name: trimmed, head: from, settings: resolveSettings(project.settings, settings) });
+      list.push({ name: trimmed, head: from ?? null, settings: resolveSettings(project.settings, settings) });
     }
     const target = list.find(b => b.name === trimmed);
     if (!target) throw notFound("Version");
-    if (!from && settings) target.settings = resolveSettings(target.settings, settings);
+    if (!creating && settings) target.settings = resolveSettings(target.settings, settings);
     project.branch = target.name;
     project.head = target.head;
     project.settings = { ...target.settings };
