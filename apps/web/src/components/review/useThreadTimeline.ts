@@ -125,14 +125,13 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     retry: () => { setResult(undefined); setAttempt(n => n + 1); },
     /**
      * Open an edit. A moment's main edit opens the whole moment, as its row does; any other edit of a moment, or one
-     * picked with `single: true` from under the moment's row, is that edit alone. `"moment"` opens the edit without
-     * forcing `single` even before a new timeline's moment list arrives (e.g. after rejecting a moment's lead edit).
+     * picked with `single` from under the moment's row, is that edit alone.
      */
-    choose: (edit: ThreadEdit, origin: "timeline" | "chat" = "timeline", single: boolean | "moment" = false) => {
+    choose: (edit: ThreadEdit, origin: "timeline" | "chat" = "timeline", single = false) => {
       const ui = useUiStore.getState();
       const found = momentOf(edit);
-      const moment = single === true ? undefined : found && found.edits.length > 1 && found.main === edit ? found : undefined;
-      const alone = single === "moment" ? false : !moment && !!found && found.edits.length > 1;
+      const moment = !single && found && found.edits.length > 1 && found.main === edit ? found : undefined;
+      const alone = !moment && !!found && found.edits.length > 1;
       // Timeline selections explicitly target the reply. Chat previews preserve a draft already in progress.
       // A stretch marked on the ruler stays with the box either way: the workspace aims it at the edit that opens.
       if (origin === "timeline" || !ui.agentDraft.trim()) ui.setAgentContext(withMarkedRange(ui.agentDraft.trim() ? replyTarget(edit, moment) : null, markedRangeOf(ui.agentContext)));
@@ -140,7 +139,8 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     },
     /**
      * Hold the open edit steady while an engine put-back is in flight so an arriving timeline doesn't blink or close
-     * the card before the workspace advances to the next edit. `stay` releases the hold if the engine didn't reject it.
+     * the card before the workspace finishes the rejection and shows the timeline without it. `stay` releases the hold
+     * if the engine didn't reject it.
      */
     leave: () => setPicked(prev => prev && { ...prev, leaving: true }),
     stay: () => setPicked(prev => prev?.leaving ? { ...prev, leaving: false } : prev),

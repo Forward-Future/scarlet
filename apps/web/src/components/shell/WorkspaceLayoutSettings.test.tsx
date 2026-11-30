@@ -10,6 +10,7 @@ import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
+import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../../pages/SimpleWorkspace";
 import { WORKING_HIGHLIGHT_MS } from "../../pages/simple/Workspace";
@@ -1145,7 +1146,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
   });
 
-  it("advances straight to the next edit in line when clicking Reject in the beta layout, including inside grouped batches, and closes on the last", async () => {
+  it("closes the card and shows the timeline without the rejected edit in the beta layout, including inside grouped batches", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -1230,35 +1231,59 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const rejectBtn = () => container.querySelector<HTMLButtonElement>(".edit-card-reject")!;
     const rejectedCardEl = () => container.querySelector('.edit-card[aria-label="Rejected edit"]');
 
-    // Open the first flagged edit and reject it -> moves straight to the second flagged edit.
+    // Open the first flagged edit (5–8 s), move playhead past its tail, and reject it ->
+    // closes the card, shows the timeline without it, and puts the playhead at its spot (5 s).
     const firstNeed = container.querySelector<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')!;
     await act(async () => firstNeed.click());
     await act(async () => {});
     expect(aimText()).toContain("Flagged Opus title");
+    usePlayerStore.setState({ time: 10 });
 
     await act(async () => rejectBtn().click());
     await act(async () => {});
-    expect([aimText().includes("Flagged Fable title"), rejectedCardEl()]).toEqual([true, null]);
+    expect([
+      container.querySelector(".edit-card"),
+      rejectedCardEl(),
+      aimText(),
+      container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
+      usePlayerStore.getState().time,
+    ]).toEqual([null, null, "", null, 5]);
+    // Neither row is opened; the rejected row lingers showing Rejected while only the remaining flagged edit keeps its timeline dot.
+    const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
+    expect(needRows.every(r => r.getAttribute("aria-current") === null)).toBe(true);
+    expect(needRows.find(r => r.textContent?.includes("Flagged Opus title"))?.textContent).toContain("Rejected");
+    expect(container.querySelectorAll('.simple-timeline-mark[data-state="check"]')).toHaveLength(1);
 
-    // Reject the second flagged edit -> flows straight into the safe-edit batch (1 of 3: Haiku 5.5 title).
+    // Open the grouped safe-edit batch (1 of 3: Haiku 5.5 title, 25–28 s), keep playhead inside it (26.5 s), and reject ->
+    // closes the card instead of stepping to edit 2, and leaves the playhead on that exact frame (26.5 s).
+    const safeToggle = container.querySelector<HTMLButtonElement>(".review-tier-sep button.review-low-toggle");
+    if (safeToggle?.getAttribute("aria-expanded") === "false") {
+      await act(async () => safeToggle.click());
+      await act(async () => {});
+    }
+    const batchRow = container.querySelector<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')!;
+    await act(async () => batchRow.click());
+    await act(async () => {});
+    expect([aimText().includes("Haiku 5.5 title"), container.querySelector(".edit-card-step-count")?.textContent]).toEqual([true, "1 of 3"]);
+    usePlayerStore.setState({ time: 26.5 });
+
     await act(async () => rejectBtn().click());
     await act(async () => {});
-    expect([aimText().includes("Haiku 5.5 title"), container.querySelector(".edit-card-step-count")?.textContent, rejectedCardEl()]).toEqual([true, "1 of 3", null]);
-
-    // Reject edit 1 of 3 in the batch -> advances to edit 2 ("Sonnet 5.5 title", now 1 of 2).
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([aimText().includes("Sonnet 5.5 title"), container.querySelector(".edit-card-step-count")?.textContent, rejectedCardEl()]).toEqual([true, "1 of 2", null]);
-
-    // Reject edit 1 of 2 -> advances to the remaining individual safe edit ("Hydrogen title").
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([aimText().includes("Hydrogen title"), container.querySelector(".edit-card-step-count"), rejectedCardEl()]).toEqual([true, null, null]);
-
-    // Reject the last remaining edit -> card closes cleanly.
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([container.querySelector(".edit-card"), rejectedCardEl()]).toEqual([null, null]);
+    expect([
+      container.querySelector(".edit-card"),
+      rejectedCardEl(),
+      aimText(),
+      container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
+      usePlayerStore.getState().time,
+    ]).toEqual([null, null, "", null, 26.5]);
+    // The rejected edit lingers showing Rejected while the remaining 2 stay grouped in Safe edits, with no row open.
+    const safeButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
+    expect(safeButtons.every(r => r.getAttribute("aria-current") === null)).toBe(true);
+    expect(safeButtons.map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual([
+      "Haiku 5.5 title",
+      expect.stringContaining("2 graphics"),
+    ]);
+    expect(safeButtons[0]?.textContent).toContain("Rejected");
   });
 
   it("upgrades grouped edit rows live with AI-generated batch summaries from HTTP responses and WebSocket events", async () => {
