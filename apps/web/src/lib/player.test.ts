@@ -64,6 +64,21 @@ it("plays straight on from where the footage resumes, without pausing, on the re
   expect(usePlayerStore.getState().time).toBe(80.5);
 });
 
+it("plays through a rendered join that sits a fraction of a frame off the cut, without seeking", () => {
+  // The cut reads 10–70 s, and the rendered version's join was rounded to 10.0006–70 s.
+  player.setJoins(video, joinClock([{ start: 10.0006, end: 70 }], 120));
+  release = player.audition(AFTER, FPS);
+  expect(video.currentTime).toBe(8);
+  reach(9.96);
+  reach(9.99);
+  // The media has no cut footage: the join plays on without a seek that would say the next word twice.
+  expect(video.currentTime).toBe(9.99);
+  reach(10.02);
+  expect(video.currentTime).toBe(10.02);
+  expect(video.paused).toBe(false);
+  expect(usePlayerStore.getState().time).toBeCloseTo(70.02, 2);
+});
+
 it("stops at the listen's end only once: stepped back and played again, it runs through the end", () => {
   release = player.audition(AFTER, FPS);
   reach(72);

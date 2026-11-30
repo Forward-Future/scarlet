@@ -210,7 +210,10 @@ function auditionStep(t: number) {
   const crossed = (at: number) => prev !== undefined && prev < at && reach >= at;
   // Playback just after a join can read a hair before the resume point. That is the join, not removed footage.
   // Under a join clock the removed footage isn't in the media at all, so playback runs through the join untouched.
-  const skip = stepped(a).find(s => s.removed ? !clock?.removed.some(r => r.start <= s.start + 1e-6 && r.end >= s.end - 1e-6)
+  // The cut and the rendered join can be rounded to frames apart by a fraction of one: that is still the same cut.
+  // Seeking the playing element there would flush its sound and say the start of the next word again.
+  const sameCut = 0.5 / a.fps;
+  const skip = stepped(a).find(s => s.removed ? !clock?.removed.some(r => r.start <= s.start + sameCut && r.end >= s.end - sameCut)
     && reach >= s.start && t < s.end - 0.5 / a.fps : !through && crossed(s.start));
   const last = through ? usePlayerStore.getState().duration || Infinity : a.end;
   if (skip && skip.end < last) {
