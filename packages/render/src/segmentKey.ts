@@ -214,8 +214,14 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
   const masterAudioEffects = !o.pictureOnly && timeline.audioEffects?.length
     ? timeline.audioEffects.filter(e => e.enabled !== false && effectKind(e.type) === "audio")
     : [];
+  // On an even-rounded canvas whose pixel aspect differs slightly from the project's (such as 406x720 or 304x540
+  // for 9:16), clips now fit the project's aspect mapped onto the canvas instead of leaving a 2px edge sliver.
+  // Tagging only those rounded-canvas renders expires their stale cache entries while keeping exact-aspect caches warm.
+  const canvasSize = outputSize(project.settings, o.quality, o.height, o.height);
+  const roundedCanvas = canvasSize.width * project.settings.height !== canvasSize.height * project.settings.width;
   return createHash("sha256").update(stableStringify({
     v: RENDER_REVISION,
+    ...(roundedCanvas ? { projectAspectFit: 1 } : {}),
     captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
     transitions: !legacyTransitions && tracks.some(track => track.clips.some(clip => clip.motion)) ? TRANSITION_RENDER_REVISION : undefined,
     proxyClock: o.allowProxy && o.quality === "preview" && !o.pictureOnly && usesRevisedProxyClock(project, timeline, range, o.height, media) ? PROXY_CLOCK_REVISION : undefined,

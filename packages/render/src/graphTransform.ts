@@ -776,6 +776,96 @@ function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, next
   ].join(";");
 }
 
+export interface FrameAspect {
+  width: number;
+  height: number;
+}
+
+/**
+ * When a scaled preview or export canvas `(W, H)` had to be rounded to even dimensions
+ * (such as `406x720` or `304x540` for a 9:16 project, or `854x480` for 16:9), return
+ * the project's logical aspect ratio so clips matching the project fill `(W, H)` edge
+ * to edge instead of losing 2 pixels on the right or bottom edge. Returns `undefined`
+ * when `(W, H)` already matches the project aspect or when an explicit override changed
+ * the canvas to a different aspect ratio.
+ */
+export function roundedCanvasAspect(
+  W: number,
+  H: number,
+  project: FrameAspect,
+): FrameAspect | undefined {
+  if (!(project.width > 0 && project.height > 0 && W > 0 && H > 0)) return undefined;
+  if (W * project.height === H * project.width) return undefined;
+  const expectedW = (project.width * H) / project.height;
+  const expectedH = (project.height * W) / project.width;
+  if (Math.abs(W - expectedW) <= 2.5 || Math.abs(H - expectedH) <= 2.5) {
+    return project;
+  }
+  return undefined;
+}
+
+/**
+ * Build the FFmpeg `scale` filter that contain-fits a clip into `(W, H)` at `scaleMul`.
+ * When `frameAspect` differs from `(W, H)` (an even-rounded preview/export canvas),
+ * contain-fit is evaluated in `frameAspect` and mapped onto `(W, H)` so footage with
+ * the project's aspect fills the whole canvas with no edge sliver.
+ */
+function containScaleFilter(
+  W: number,
+  H: number,
+  scaleMul: string,
+  evalOpt: string,
+  frameAspect?: FrameAspect,
+): string {
+  if (frameAspect && W * frameAspect.height !== H * frameAspect.width) {
+    const g = Number.isInteger(frameAspect.width) && Number.isInteger(frameAspect.height)
+      ? gcd(frameAspect.width, frameAspect.height)
+      : 1;
+    const aw = frameAspect.width / g;
+    const ah = frameAspect.height / g;
+    return `scale=w='max(2,trunc(${W}*min(1,iw*sar*${ah}/(ih*${aw}))${scaleMul}/2+1e-9)*2)':h='max(2,trunc(${H}*min(1,ih*${aw}/(iw*sar*${ah}))${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=bicubic`;
+  }
+  const fit = `min(${W}/(iw*sar),${H}/ih)`;
+  return `scale=w='max(2,trunc(iw*sar*${fit}${scaleMul}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=bicubic`;
+}
+
+/**
+ * The contain-fit layer size and canvas coverage fractions `containScaleFilter` produces,
+ * evaluated in the same order as ffmpeg.
+ */
+export function fittedLayerSize(
+  iw: number,
+  ih: number,
+  W: number,
+  H: number,
+  scale: number,
+  frameAspect?: FrameAspect,
+): { w: number; h: number; fracW: number; fracH: number } {
+  const s = Number(fnum(scale));
+  if (frameAspect && W * frameAspect.height !== H * frameAspect.width) {
+    const g = Number.isInteger(frameAspect.width) && Number.isInteger(frameAspect.height)
+      ? gcd(frameAspect.width, frameAspect.height)
+      : 1;
+    const aw = frameAspect.width / g;
+    const ah = frameAspect.height / g;
+    const fracW = Math.min(1, (iw * ah) / (ih * aw));
+    const fracH = Math.min(1, (ih * aw) / (iw * ah));
+    return {
+      w: Math.max(2, Math.trunc((W * fracW * s) / 2 + 1e-9) * 2),
+      h: Math.max(2, Math.trunc((H * fracH * s) / 2 + 1e-9) * 2),
+      fracW,
+      fracH,
+    };
+  }
+  const fit = Math.min(W / iw, H / ih);
+  return {
+    w: Math.max(2, Math.trunc((iw * fit * s) / 2 + 1e-9) * 2),
+    h: Math.max(2, Math.trunc((ih * fit * s) / 2 + 1e-9) * 2),
+    fracW: (iw * fit) / W,
+    fracH: (ih * fit) / H,
+  };
+}
+
 let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
   fps: number;
@@ -783,6 +873,8 @@ export interface SmoothTransformContext {
   startTime: number;
   /** Stored size, alpha and sample aspect ratio (`sampleAspectRatio`; 1 when absent). */
   source?: { width?: number; height?: number; hasAlpha?: boolean; sar?: number };
+  /** Logical project aspect ratio when `(W, H)` was rounded to even dimensions. */
+  frameAspect?: FrameAspect;
   /** Allocator for unique internal filter labels (for rounded border / shadow). */
   nextName?: () => string;
 }
@@ -827,9 +919,8 @@ export function smoothTransformStages(
     }
     if (base.flipX) prepare.push("hflip");
     if (base.flipY) prepare.push("vflip");
-    const fit = `min(${W}/(iw*sar),${H}/ih)`;
     prepare.push(
-      `scale=w='max(2,trunc(iw*sar*${fit}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}/2+1e-9)*2)':flags=bicubic`,
+      containScaleFilter(W, H, "", "", ctx.frameAspect),
       "format=yuva420p",
     );
     const animate: string[] = [];
@@ -892,12 +983,15 @@ export function smoothTransformStages(
     sRel === 1 &&
     croppedSource
   ) {
-    const fitP = Math.min(Wp / croppedSource.width, Hp / croppedSource.height);
-    const fittedW = Math.max(2, Math.trunc(croppedSource.width * fitP / 2 + 1e-9) * 2);
-    const fittedH = Math.max(2, Math.trunc(croppedSource.height * fitP / 2 + 1e-9) * 2);
+    const { w: fittedW, h: fittedH, fracW: fwFrac, fracH: fhFrac } = fittedLayerSize(
+      croppedSource.width,
+      croppedSource.height,
+      Wp,
+      Hp,
+      1,
+      ctx.frameAspect,
+    );
     if (fittedW === Wp && fittedH === Hp) {
-      const fwFrac = (croppedSource.width * fitP) / Wp;
-      const fhFrac = (croppedSource.height * fitP) / Hp;
       opaqueFullCanvas = tf.poses.every(
         (pose) =>
           !pose.rotation &&
@@ -908,11 +1002,8 @@ export function smoothTransformStages(
   }
 
   // Contain-fit uses the displayed width (iw*sar) so non-square pixels keep their true shape.
-  const fit = `min(${Wp}/(iw*sar),${Hp}/ih)`;
   const sRelStr = sRel === 1 ? "" : `*${fnum(sRel)}`;
-  prepare.push(
-    `scale=w='max(2,trunc(iw*sar*${fit}${sRelStr}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}${sRelStr}/2+1e-9)*2)':flags=bicubic`,
-  );
+  prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect));
 
   const B = opaqueFullCanvas ? 0 : 2;
   const PW = Wp + 2 * B;
@@ -1007,7 +1098,13 @@ export function smoothTransformStages(
  * crop → flip → scale (contain-fit × scale) → round corners & border → rotate → drop shadow (→ mask when fallback lacks perspective), as filter strings.
  * With `round`, a layer known to be opaque at its corners' step, of one size throughout, works out its corners once.
  */
-export function transformChain(tf: AnimatedTransform, W: number, H: number, round?: { opaque: boolean; name: () => string }): string[] {
+export function transformChain(
+  tf: AnimatedTransform,
+  W: number,
+  H: number,
+  round?: { opaque: boolean; name: () => string },
+  frameAspect?: FrameAspect,
+): string[] {
   const { base } = tf;
   const animCrop = hasAnimatedCrop(tf);
   const chain: string[] = [];
@@ -1021,13 +1118,10 @@ export function transformChain(tf: AnimatedTransform, W: number, H: number, roun
   if (base.flipX) chain.push("hflip");
   if (base.flipY) chain.push("vflip");
   // Contain-fit uses the displayed width (iw*sar) so non-square pixels keep their true shape.
-  const fit = `min(${W}/(iw*sar),${H}/ih)`;
   // In scale expressions `t` is the input frame's timestamp (clip-local after setpts).
   const s = tf.scale ? `(${tf.scale.replaceAll(T, "t")})` : fnum(base.scale);
   const eval_ = tf.scale ? ":eval=frame" : "";
-  chain.push(
-    `scale=w='max(2,trunc(iw*sar*${fit}*${s}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}*${s}/2+1e-9)*2)'${eval_}:flags=bicubic`,
-  );
+  chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect));
   chain.push("format=yuva420p");
   const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {
