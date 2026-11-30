@@ -14,7 +14,9 @@ Work on the version that is open. A short is usually a version of its own, such 
 
 ## Choosing the moment
 
-Read the whole edit before choosing. A good short is:
+Read the whole edit before choosing. Shorts made from the same long video should each have their own moment: before you choose, look through the earlier requests in this chat for shorts already made, and leave their moments out, unless the editor asks for the same moment again, for example in another style. When an earlier reply named other moments that would make a good short, start from those.
+
+A good short is:
 
 - **One idea.** One claim, story, result or lesson, start to finish. A second topic makes it two shorts.
 - **Standalone.** A stranger follows it with no setup. It never leans on "as I said", "this one", "that model" or a name never introduced; start earlier, or say the name where it first comes up, or choose another moment.
@@ -63,6 +65,6 @@ Add no title card, logo, progress bar or effect unless asked.
 
 Watch the first three seconds as a stranger would: if they don't say why to stay, change the opening. Then check every join with `timeline_join_audit`, and the framing, B-roll and captions on the picture with `frame_contact_sheet`, at the hook, at each change of shot and at the end. Look for any stretch of more than about three seconds where nothing changes, and any line where the energy drops, and fix it.
 
-In your reply, say what the short is about in a sentence, its length, its opening line, and any B-roll To dos left for the editor. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
+In your reply, say what the short is about in a sentence, its length, its opening line, where in the long video its lines came from (roughly when, and the words they start and end on), and any B-roll To dos left for the editor. The next short reads this to choose a different moment. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
 
 `timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `web_capture`, `web_video`, `asset_add`, `captions_generate`, `timeline_propose`, `timeline_join_audit` and `frame_contact_sheet` cover what this needs.
