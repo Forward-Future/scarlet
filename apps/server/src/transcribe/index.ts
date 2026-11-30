@@ -7,7 +7,7 @@ import { FfmpegError } from "../render/ffmpeg.js";
 import { bundledWhisperModel } from "./localModel.js";
 import { OpenAIProvider } from "./openai.js";
 import { hasCrisperWhisper, localRuntimeIssue, resolveLocalRuntime, type LocalRuntime } from "./localRuntime.js";
-import { WhisperCppProvider } from "./whispercpp.js";
+import { bundledWhisperOnGpu, WhisperCppProvider } from "./whispercpp.js";
 
 export interface TranscribeInput {
   signal?: AbortSignal;
@@ -21,6 +21,8 @@ export interface TranscribeInput {
   dialogueWindow?: { prompt?: string };
   duration?: number;
   language?: string;
+  /** Words the editor said to Scarlet and waits on: a few seconds, read for what they say, not when. */
+  dictation?: boolean;
   /** Scratch directory for wav chunks. */
   tmpDir: string;
   /** Optional caller-owned destination for the full 16 kHz mono decode produced by local Whisper. */
@@ -70,6 +72,28 @@ export function effectiveProviderName(provider: ProviderName, override?: string)
   return provider === "none" ? "none" : (override as ProviderName | undefined) ?? provider;
 }
 
+/**
+ * The dictation model's file once it is on this computer. Until then a dictation is read with the model the footage
+ * is, as before, and the smaller one is fetched meanwhile for the next: nobody waits on a download to be heard. With
+ * neither here yet, the dictation waits for the smaller one, a third of the size.
+ */
+async function dictationModelOnDisk(ctx: Ctx, signal: AbortSignal, background: AbortSignal): Promise<string | undefined> {
+  const ready = async (model: Ctx["whisperModel"]) => (await model.status()).state === "ready";
+  try {
+    if (await ready(ctx.dictationModel) || !await ready(ctx.whisperModel)) return await ctx.dictationModel.get(signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    ctx.log(`[transcribe] dictation: the smaller model isn't here, so the larger one reads it: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  // Fetched for the next dictation, stopping if transcription settings change or Scarlet closes.
+  ctx.dictationModel.get(background).catch(error => {
+    if (!background.aborted) {
+      ctx.log(`[transcribe] dictation: couldn't fetch the smaller model for next time: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+}
+
 /** Null when transcription is not configured. */
 export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot = ctx.repos.settings.transcriptionPolicy(), local?: LocalRuntime): TranscriptionProvider | null {
   const { settings: s, signal: policy } = snapshot;
@@ -97,10 +121,14 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
         loggedLocalRuntime = choice;
         ctx.log(choice);
       }
+      const background = AbortSignal.any([policy, ctx.shutdown]);
       const model = runtime.model || (runtime.adapterOwnsModel ? undefined
-        : (signal?: AbortSignal) => ctx.whisperModel.get(signal ?? AbortSignal.any([policy, ctx.shutdown])));
+        : (signal?: AbortSignal) => ctx.whisperModel.get(signal ?? background));
+      // Scarlet's own weights, read on the CPU: the editor's words go to the smaller model (dictationWhisperModel).
+      const quick = !runtime.model && !runtime.adapterOwnsModel && !runtime.script && !bundledWhisperOnGpu();
       provider = new WhisperCppProvider({
         binary: runtime.binary, model, crisperScript: runtime.script,
+        dictationModel: quick ? signal => dictationModelOnDisk(ctx, signal ?? background, background) : undefined,
         beforeRun: runtime.script ? () => {
           // The audio lane or decoding may have taken minutes since this run captured its model identity.
           if (!hasCrisperWhisper(ctx.paths.root)) throw new Error("The CrisperWhisper installation changed while this recording waited. Retry transcription after setup finishes.");

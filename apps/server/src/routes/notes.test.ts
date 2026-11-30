@@ -97,6 +97,8 @@ it("refuses a voice request it has no words for, and still keeps a voice note th
   expect(heard.status).toBe(201);
   expect(heard.body.task).toMatchObject({ kind: "note", agent: "claude", instruction: "Trim the intro" });
   expect(saved()).toEqual({ notes: 3, tasks: 1 });
+  // What the editor said is read as a dictation, which a CPU-only computer reads with the smaller model.
+  expect(transcribe).toHaveBeenLastCalledWith(expect.objectContaining({ dictation: true }));
 });
 
 it("keeps recorded source notes on their file and preserves the editor’s words with cleanup enabled", async () => {

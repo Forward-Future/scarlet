@@ -181,6 +181,45 @@ it("transcribes with the GPU build first, and on the CPU build once it has finis
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("reads the editor's own words with the smaller model on the CPU build, and with the larger one on a GPU build or until the smaller is here", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-"));
+  try {
+    const runs: string[] = [];
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (bin, args) => {
+      if (bin === "gpu9/whisper-cli.exe" && runs.length === 5) throw new Error("ggml_vulkan: device lost");
+      runs.push(`${bin} ${args[args.indexOf("-m") + 1]}`);
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", JSON.stringify({ result: { language: "en" }, transcription: [] }));
+      return Buffer.alloc(0);
+    });
+    const said = (whisper: WhisperCppProvider, dictation = true) => whisper.transcribeWav("a.wav", dir, undefined, undefined, undefined, undefined, dictation);
+    let here: string | undefined;
+    const large = vi.fn(async () => "large.bin");
+    const cpu = new WhisperCppProvider({ binary: "whisper-cli", model: large, dictationModel: async () => here });
+    // Not on this computer yet: read as before.
+    await said(cpu);
+    here = "small.bin";
+    await said(cpu);
+    // The larger model isn't fetched for a dictation the smaller one reads.
+    expect(large).toHaveBeenCalledTimes(1);
+    // Footage is never read with it.
+    await said(cpu, false);
+    expect(runs).toEqual(["whisper-cli large.bin", "whisper-cli small.bin", "whisper-cli large.bin"]);
+
+    // A GPU build reads the larger model fast enough. Once it has failed, the CPU build reads dictation with the smaller.
+    const gpu = new WhisperCppProvider({ binary: "whisper-cli", gpuBinary: "gpu9/whisper-cli.exe", model: "large.bin", dictationModel: async () => here });
+    await said(gpu);
+    await said(gpu);
+    await said(gpu);
+    await said(gpu);
+    expect(runs.slice(3)).toEqual(["gpu9/whisper-cli.exe large.bin", "gpu9/whisper-cli.exe large.bin", "whisper-cli large.bin", "whisper-cli small.bin"]);
+    // Timing still records that the CPU build read the dictation after the GPU fallback.
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_from, to) => { await writeFile(to, Buffer.alloc(4000)); });
+    const timed = await gpu.transcribe({ path: "a.wav", tmpDir: dir, dictation: true });
+    expect(timed.timing?.build).toBe("CPU");
+    expect(runs.at(-1)).toBe("whisper-cli small.bin");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("fetches the model before either build runs, so a failed download starts neither and leaves the GPU build in use", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-"));
   try {

@@ -109,16 +109,19 @@ it("reads a dictation as the one thing the editor waits on, and logs how long ea
   const lines: string[] = [];
   const ctx = { paths: { tmp: dir }, log: (line: string) => lines.push(line) };
   let waitedOn = false;
+  let sawDictation = false;
   const whisper = (timing?: { decodeMs: number; recognizeMs: number; build?: "GPU" | "CPU" }, text = "Trim the intro."): TranscriptionProvider => ({
     name: "whispercpp",
-    async transcribe() {
+    async transcribe(input) {
       // Background work yields for as long as the words are read.
       waitedOn = editorFirst.waiting();
+      sawDictation = input.dictation === true;
       return { segments: text ? [seg(text, 0.2, 1.2)] : [], timing };
     },
   });
   expect(await readDictation(ctx, whisper({ decodeMs: 310.4, recognizeMs: 1870.2, build: "GPU" }), { audioPath: spoken, wavPath: spoken })).toBe("Trim the intro.");
   expect(waitedOn).toBe(true);
+  expect(sawDictation).toBe(true);
   expect(editorFirst.waiting()).toBe(false);
   expect(lines).toEqual([expect.stringMatching(
     /^\[transcribe\] dictation outcome=read provider=whispercpp seconds=1\.5 chars=15 ms=\d+ decode_ms=310 whisper_ms=1870 whisper_build=GPU check_ms=\d+ (cpu_busy=\d+ )?free_gb=\d+\.\d background=\d+$/)]);

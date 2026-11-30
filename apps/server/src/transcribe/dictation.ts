@@ -211,7 +211,7 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
   let read: number | undefined;
   let outcome = "failed", chars = 0;
   try {
-    const result = await provider.transcribe({ path: recording.audioPath, tmpDir: ctx.paths.tmp, keepWavAt: recording.wavPath });
+    const result = await provider.transcribe({ path: recording.audioPath, tmpDir: ctx.paths.tmp, keepWavAt: recording.wavPath, signal: recording.signal, dictation: true });
     timing = result.timing;
     read = performance.now();
     const text = await filterDictationText({ audioPath: recording.audioPath, segments: result.segments, tmpDir: ctx.paths.tmp, signal: recording.signal,

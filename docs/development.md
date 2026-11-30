@@ -56,6 +56,7 @@ Scarlet’s bundled whisper.cpp runtime supports GGML models. In a source checko
 | First use | Models downloaded and cached |
 | --- | --- |
 | Bundled Whisper transcription, including a voice note | Multilingual Whisper large-v3-turbo (5-bit), 574 MB |
+| Words said to Scarlet, where bundled Whisper runs on the CPU (not Apple silicon, no working GPU build) | Multilingual Whisper small (5-bit), 190 MB, fetched in the background: until it arrives the large model reads them |
 | Analysis of a recording | English word timing, 378 MB for English speech, plus two speaker models totaling 46 MB |
 | Filler-word detection in a dialogue pass | Filler-word model, 94 MB |
 
