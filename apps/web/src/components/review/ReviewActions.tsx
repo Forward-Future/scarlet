@@ -5,8 +5,9 @@ import { ariaKeyShortcut, matchesBinding, shortKeyLabel, useShortcutsStore } fro
 
 /**
  * The same decisions and shortcuts for every edit: Revise (R), and Apply (A), Keep (K), or Done (D).
- * `lead` is a pill of the card's own before them, such as a to-do's Add (A); `beside` sits just before the main
- * decision, such as a group's Keep all N.
+ * `lead` is a primary pill of the card's own before them, such as a to-do's Add (A); when it is present, the approval
+ * pill stays `btn-ghost` so only one button in the row is brighter. `beside` sits just before the main decision, such
+ * as a group's Keep all N.
  */
 export function ReviewActions({ lead, beside, approve, revise, disabled, approvalDisabled, approveLabel = "Apply", approveKey = "A", reviseLabel = "Revise", reviseKey = "R" }: {
   lead?: ReactNode; beside?: ReactNode; approve?: () => void; revise?: () => void; disabled?: boolean; approvalDisabled?: boolean;
@@ -33,7 +34,7 @@ export function ReviewActions({ lead, beside, approve, revise, disabled, approva
       revise();
     }}>{reviseLabel}</button>}
     {beside}
-    {approve && <button type="button" className="btn-primary" data-key={shownApprove || undefined} data-log-control={isKeep ? "keep-edit" : approveLabel === "Done" ? "mark-done" : "apply-edit"} aria-keyshortcuts={ariaKeyShortcut(effectiveApprove)} title={shownApprove ? `${approveLabel} (${shownApprove})` : approveLabel}
+    {approve && <button type="button" className={lead ? "btn-ghost" : "btn-primary"} data-key={shownApprove || undefined} data-log-control={isKeep ? "keep-edit" : approveLabel === "Done" ? "mark-done" : "apply-edit"} aria-keyshortcuts={ariaKeyShortcut(effectiveApprove)} title={shownApprove ? `${approveLabel} (${shownApprove})` : approveLabel}
       disabled={disabled || approvalDisabled} onClick={e => {
         // The button stays for the next edit. Clicked, it lets go of the focus (WebView2 leaves it there), or Space
         // would press it again while the video is paused. Pressed by keyboard, it keeps it.

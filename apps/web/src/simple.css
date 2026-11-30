@@ -698,7 +698,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 .edit-card-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--color-raised);
   font-size: 12px; color: var(--color-dim); }
 .edit-card-controls > .review-actions, .edit-card-controls > .edit-card-status { margin-left: auto; }
-/* The decisions are soft grey pills, as Before/After is, Keep (or Done, or Apply) a shade lighter. Each shows its key. */
+/* The decisions are soft grey pills, as Before/After is, the primary one (Keep, Apply, or a to-do's Add) a shade lighter. Each shows its key. */
 .edit-card .review-actions button[data-key], .edit-card-acts > .edit-card-reject[data-key] { min-height: 0; gap: 6px; padding: 4px 6px 4px 10px; border: 0; border-radius: 999px; background: var(--color-raised);
   box-shadow: none; color: var(--color-muted); font-size: 12px; font-weight: 500; }
 .edit-card .review-actions button[data-key]:enabled:hover, .edit-card-acts > .edit-card-reject[data-key]:enabled:hover { background: var(--color-line); color: var(--color-fg); }

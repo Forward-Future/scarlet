@@ -15161,6 +15161,8 @@ it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Rev
   await click(rows()[0]!);
   await act(async () => {});
   expect(actions()).toEqual([["Add", "Have Scarlet add it (A)"], ["Revise", "Revise (R)"], ["Done", "Done (D)"], ["Reject", "Reject edit (X)"]]);
+  // Only Add is highlighted as primary; Revise, Done, and Reject stay secondary pills.
+  expect([...editPanel()!.querySelectorAll(".edit-card-acts button.btn-primary")].map(b => b.textContent)).toEqual(["Add"]);
   // L no longer parks it: the to-do still waits, and its card stays open.
   await press("l");
   await act(async () => {});
