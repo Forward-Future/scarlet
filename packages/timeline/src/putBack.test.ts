@@ -416,3 +416,46 @@ it("doesn't connect a cut to footage that runs to the video's start, or across a
     makeMediaClip("take", 12, 30, 12, { id: "r", volume: 0 })];
   expect(cutAdjustBounds(other, 12, 2, FPS)!.connectStart).toBeUndefined();
 });
+
+/** The take cut at 10–12 s and at 30–31 s, sitting on a black backdrop laid across the join at 10 s from 4 s to 20 s. */
+function cutOnBackdrop() {
+  const { faded } = cutTwice();
+  const backdrop = makeTrack("video", "Screen background", "v_screen");
+  backdrop.clips = [{ id: "bg", kind: "color", timelineIn: 4, timelineOut: 20, color: "#000000", opacity: 1, enabled: true }];
+  return { ...faded, tracks: [...faded.tracks, backdrop] };
+}
+const backdropOf = (timeline: Timeline) => spans(timeline, "v_screen")[0];
+
+it("moves a cut's edges under a colour laid across its join, which runs on and ends as much later or earlier", () => {
+  const tl = cutOnBackdrop();
+  // The backdrop doesn't hold the edges: they reach as far as they would without it, keeping the join inside it.
+  const bounds = cutAdjustBounds(tl, 10, 2, FPS)!;
+  expect(bounds).toBeDefined();
+  expect(bounds.maxStartDelta).toBeCloseTo(2);
+  expect(bounds.minEndDelta).toBeCloseTo(-2);
+  expect(bounds.minStartDelta).toBeCloseTo(-6 + 2 / FPS);
+  // The cut's start 1 s earlier takes out a second more; the backdrop ends a second earlier.
+  const more = adjustCut(tl, 10, 2, -1, 0, FPS)!;
+  expect(timelineDuration(more)).toBeCloseTo(timelineDuration(tl) - 1);
+  expect(backdropOf(more)).toEqual(["bg", 4, 19]);
+  // Its end 0.5 s earlier puts half a second back; the backdrop ends half a second later.
+  const back = adjustCut(tl, 10, 2, 0, -0.5, FPS)!;
+  expect(backdropOf(back)).toEqual(["bg", 4, 20.5]);
+  expect(spans(back, "v1").map(s => s.slice(1))).toEqual([[0, 10], [10, 28.5], [28.5, 57.5]]);
+  // Put back whole, the backdrop runs on over all of it.
+  expect(backdropOf(putBackCut(tl, 10, 2, FPS)!)).toEqual(["bg", 4, 22]);
+});
+
+it("keeps a cut's join inside a colour laid across it, and still holds it for any other clip laid across", () => {
+  const tl = cutOnBackdrop();
+  tl.tracks.at(-1)!.clips[0] = { ...tl.tracks.at(-1)!.clips[0]!, timelineIn: 9.5 } as (typeof tl.tracks)[number]["clips"][number];
+  const bounds = cutAdjustBounds(tl, 10, 2, FPS)!;
+  expect(bounds.minStartDelta).toBeCloseTo(-0.5 + 2 / FPS);
+  expect(adjustCut(tl, 10, 2, -1, 0, FPS)).toBeUndefined();
+  // A caption across the join still holds it.
+  const captions = makeTrack("caption", "Captions", "c1");
+  captions.clips = [{ id: "c", kind: "caption", timelineIn: 9, timelineOut: 11, text: "words", enabled: true }];
+  const captioned = { ...tl, tracks: [...tl.tracks, captions] };
+  expect(cutAdjustBounds(captioned, 10, 2, FPS)).toBeUndefined();
+  expect(putBackCut(captioned, 10, 2, FPS)).toBeUndefined();
+});

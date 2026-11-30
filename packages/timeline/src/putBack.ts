@@ -18,7 +18,8 @@ const look = (clip: MediaClip) => JSON.stringify({ ...clip, id: "", timelineIn: 
  * back takes the look of the clip before it.
  *
  * It answers nothing where the join isn't that simple (a clip laid across it since, another recording after it, a
- * transition on it), so the caller can ask Scarlet instead.
+ * transition on it), so the caller can ask Scarlet instead. A plain colour laid across it (`isFill`) runs on over the
+ * footage put back.
  */
 export function putBackCut(head: Timeline, at: number, length: number, fps: number): Timeline | undefined {
   const tl = structuredClone(head);
@@ -28,12 +29,15 @@ export function putBackCut(head: Timeline, at: number, length: number, fps: numb
     // A crossfade (or cleaned asymmetric audio fade overlap) on the join goes back to the straight cut at `at`.
     straightenCrossfades(track, at, at);
     straightenAsymmetricJoinAudio(track, at, near);
-    const ends: Clip[] = [], starts: Clip[] = [];
+    const ends: Clip[] = [], starts: Clip[] = [], fills = new Set<Clip>();
     for (const clip of track.clips) {
       const end = clipEnd(clip);
       if (Math.abs(clip.timelineIn - at) <= near) starts.push(clip);
       else if (Math.abs(end - at) <= near) ends.push(clip);
-      else if (clip.timelineIn < at && end > at) return;
+      else if (clip.timelineIn < at && end > at) {
+        if (!isFill(clip)) return;
+        fills.add(clip);
+      }
     }
     if (ends.length > 1 || starts.length > 1) return;
     const left = ends[0], right = starts[0];
@@ -52,6 +56,7 @@ export function putBackCut(head: Timeline, at: number, length: number, fps: numb
     track.clips = track.clips.flatMap(clip => {
       if (clip === dropped) return [];
       if (clip === left && joined) return [joined];
+      if (fills.has(clip) && clip.kind === "color") return [{ ...clip, timelineOut: clip.timelineOut + length }];
       if (clip.timelineIn < at - near) return [clip];
       const moved = shiftClip(clip, length);
       // The clip after the join starts where the footage put back ends, with no fade in: the picture and sound run on.
@@ -92,6 +97,13 @@ export interface CutAdjustBounds {
  * is what cuts before this one took out there, `trail` what cuts after it did. This cut's edge on that side stays put.
  */
 export interface CutNeighbours { lead?: number; trail?: number }
+
+/**
+ * A plain colour laid across a join, such as the backdrop a screen section sits on: it plays no footage, so it runs on
+ * across the join and only its length follows the footage a cut puts back or takes out. Any other clip laid across a
+ * join holds the join as it is.
+ */
+const isFill = (clip: Clip) => clip.kind === "color";
 
 const FADE_MEET = 1e-3;
 /** A piece of a clip shorter than this is never wanted (as in `ops.ts`): a clip this near a cut's edge ends on it. */
@@ -226,6 +238,8 @@ interface JoinTrackInfo {
   fade?: number;
   asymFade?: AsymmetricJoinFade;
   tailFade?: ClosingTailFade;
+  /** A plain colour laid across the join on this track (`isFill`): it runs on, and its end moves with the footage after the join. */
+  fill?: Clip;
 }
 
 /**
@@ -263,14 +277,23 @@ function inspectCutJoin(tl: Timeline, at: number, length: number, fps: number, m
       }
     }
     const ends: Clip[] = [], starts: Clip[] = [];
+    let fill: Clip | undefined;
     for (const clip of track.clips) {
       const end = clipEnd(clip);
       if (Math.abs(clip.timelineIn - at) <= near) starts.push(clip);
       else if (Math.abs(end - at) <= near) ends.push(clip);
-      else if (clip.timelineIn < at && end > at) return;
+      else if (clip.timelineIn < at && end > at) {
+        if (!isFill(clip) || fill) return;
+        fill = clip;
+      }
     }
     if (ends.length > 1 || starts.length > 1) return;
     const left = ends[0], right = starts[0];
+    if (fill && (left || right)) return;
+    if (fill) {
+      infos.push({ track, fill });
+      continue;
+    }
     if (left && right) {
       if (left.kind !== "media" || right.kind !== "media" || left.mediaId !== right.mediaId || left.speed !== right.speed || right.transitionIn) return;
       if (Math.abs((right.sourceIn - left.sourceOut) / left.speed - missing) > 1 / fps) return;
@@ -361,8 +384,14 @@ export function cutAdjustBounds(head: Timeline, at: number, length: number, fps:
   let minStartDelta = -Infinity, maxStartDelta = Infinity;
   let minEndDelta = -Infinity, maxEndDelta = Infinity;
   let hasLeft = false, hasRight = false;
+  // A colour laid across the join keeps two frames either side of it, so the join stays inside it and never reads as its end.
+  let fillStart = -Infinity, fillEnd = Infinity;
 
-  for (const { left, right } of infos) {
+  for (const { left, right, fill } of infos) {
+    if (fill) {
+      fillStart = Math.max(fillStart, fill.timelineIn + 2 / fps - at);
+      fillEnd = Math.min(fillEnd, clipEnd(fill) - 2 / fps - at);
+    }
     if (left) {
       hasLeft = true;
       const dur = clipDuration(left);
@@ -393,11 +422,14 @@ export function cutAdjustBounds(head: Timeline, at: number, length: number, fps:
   // An edge another cut meets is that cut's too: moving it would take out or put back footage of the other's.
   if (!hasLeft || led) { minStartDelta = 0; maxStartDelta = 0; }
   if (!hasRight || trailed) { minEndDelta = 0; maxEndDelta = 0; }
+  minStartDelta = Math.max(minStartDelta, Math.min(0, fillStart));
+  maxEndDelta = Math.min(maxEndDelta, Math.max(0, fillEnd));
   if (minStartDelta > maxStartDelta + 1e-6 || minEndDelta > maxEndDelta + 1e-6) return;
   const before = hasLeft && !led ? neighbourJoin(head, at, length, fps, "start", missing) : undefined;
   const after = hasRight && !trailed ? neighbourJoin(head, at, length, fps, "end", missing) : undefined;
-  const connectStart = before !== undefined && before - at < minStartDelta ? { delta: before - at, short: Math.min(0, minStartDelta) } : undefined;
-  const connectEnd = after !== undefined && after - at > maxEndDelta ? { delta: after - at, short: Math.max(0, maxEndDelta) } : undefined;
+  // Meeting the next cut along can't take the join out of a colour laid across it.
+  const connectStart = before !== undefined && before - at < minStartDelta && before - at >= fillStart ? { delta: before - at, short: Math.min(0, minStartDelta) } : undefined;
+  const connectEnd = after !== undefined && after - at > maxEndDelta && after - at <= fillEnd ? { delta: after - at, short: Math.max(0, maxEndDelta) } : undefined;
   return {
     minStartDelta: connectStart?.delta ?? Math.min(0, minStartDelta),
     maxStartDelta: Math.max(0, maxStartDelta),
@@ -456,7 +488,7 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
   const cutEnd = at + deltaEnd;
   const fadesToReplay: JoinFade[] = [];
 
-  for (const { track, left, right, fade, asymFade, tailFade } of infos) {
+  for (const { track, left, right, fade, asymFade, tailFade, fill } of infos) {
     let nextLeft: MediaClip | undefined;
     let nextRight: MediaClip | undefined;
     // A piece the move takes out whole goes, and the clip of the cut it met is the one beside the join.
@@ -527,9 +559,11 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
       };
     }
     // An edge dragged to cut more takes what plays over the newly cut footage with it, as a ripple delete does: any
-    // other clip is cut where it runs into that stretch and goes where it lies wholly inside it. No clip runs across
-    // the join itself (`inspectCutJoin`), so each is before it or after it.
+    // other clip is cut where it runs into that stretch and goes where it lies wholly inside it. Only a colour runs across
+    // the join itself (`inspectCutJoin`): it runs on, ending as much later or earlier as the footage after the join does.
+    // Every other clip is before the join or after it.
     track.clips = track.clips.flatMap(clip => {
+      if (clip === fill && clip.kind === "color") return [{ ...clip, timelineOut: clip.timelineOut + shift }];
       if ((clip === left && connectsStart) || (clip === right && connectsEnd)) return [];
       if (clip === left && nextLeft) return [nextLeft];
       if (clip === right && nextRight) return [nextRight];
