@@ -1923,6 +1923,50 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
   });
 
+  it("puts a whole-video request's Stop on its working line in the beta chat, as a revision bubble's is", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const cancelTask = vi.fn().mockResolvedValue(undefined);
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const unit = container.querySelector<HTMLElement>('.simple-chat .unit[data-run="task_running"]')!;
+    expect(unit.querySelector(".unit-msg > .rev-target")).toBeNull();
+    // No square under the bubble: the word Stop ends the line of what Scarlet is on, and the time keeps counting there.
+    expect(unit.querySelector(".unit-msg .unit-stop-edit")).toBeNull();
+    expect(unit.querySelector(".unit-msg .unit-tokens:not(.is-quiet) .run-work-time")).not.toBeNull();
+    const stop = unit.querySelector<HTMLButtonElement>(".req-now .req-right .run-stop")!;
+    expect(stop.textContent).toBe("Stop");
+    await act(async () => stop.click());
+    expect(cancelTask).toHaveBeenCalledWith("task_running");
+  });
+
   it("auto-clears the Working row highlight after a few seconds when an edit is sent there, unless clicked or being typed", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

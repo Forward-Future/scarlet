@@ -648,7 +648,9 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       : pause ? <div className="unit-actions">{pause}</div> : undefined;
     // In the new layout a revision bubble at work keeps its Stop on the "Working on your edit" line under it, beside
     // what it stops, with each request's own Stop when several run at once. There it is the word Stop (2026-11-29).
-    const stopOnRow = !!beta && !!revTarget && !!editActions && isWorking(task.state);
+    // Every request at work in the new layout has it there, a whole-video one too, not only a revision bubble: the
+    // square under the bubble is gone (2026-11-30). One under a row keeps Stop at its words' right.
+    const stopOnRow = !!beta && !inside && !!editActions && isWorking(task.state);
     const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
     // stopped, waiting on the editor or its turn) and one under a row show them when the pointer rests on the heading (on
