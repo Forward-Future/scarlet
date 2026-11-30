@@ -51,22 +51,32 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
   if (!asset.fps) return;
   try {
     const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
-    if (source.hasAlpha || source.videoStreamCount !== 1 || !source.previewClock ||
+    if (source.hasAlpha || source.videoStreamCount !== 1 ||
         source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
-    if (chunkStart !== undefined && (source.previewClock.startPts !== 0 || source.videoStart !== 0)) return;
     const expectedStart = chunkStart === undefined ? source.videoStart : 0;
-    if (!proxy.previewClock || proxy.videoStart === undefined || Math.abs(source.fps - proxy.fps) > 1e-6 ||
-        Math.abs(proxy.videoStart - expectedStart) > 1 / source.fps + 1e-6) return;
-    if (legacyFull) {
+    if (proxy.videoStart === undefined || Math.abs(proxy.videoStart - expectedStart) > 1 / source.fps + 1e-6) return;
+    if (proxy.height < minimumHeight || source.width !== asset.width || source.height !== asset.height ||
+        Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) return;
+    const steady = !!source.previewClock && !!proxy.previewClock && Math.abs(source.fps - proxy.fps) <= 1e-6;
+    if (chunkStart !== undefined) {
+      if (!steady || source.previewClock!.startPts !== 0 || source.videoStart !== 0) return;
+    } else if (legacyFull) {
+      if (!steady) return;
       // Padding can replace the last picture and leave the count unchanged. A one-to-one
       // encode keeps the source origin or rounds it to the nearest encoder frame tick.
       const roundedStart = Math.round(expectedStart * source.fps) / source.fps;
       const originError = Math.min(Math.abs(proxy.videoStart - expectedStart), Math.abs(proxy.videoStart - roundedStart));
       // The MP4 movie edit list can quantize that origin to milliseconds.
       if (!source.videoFrameCount || source.videoFrameCount !== proxy.videoFrameCount || originError > 0.001001) return;
+    } else if (!steady) {
+      // A complete current-format preview copy (`proxy-clock-v2` / `v3`) preserves each frame's own timestamp
+      // (`-fps_mode:v passthrough`), even when a recording's frame rate drifts slightly (OBS, phones, screen
+      // captures) so `previewClock` isn't set or `avg_frame_rate` differs by a few microseconds. Confirm it spans
+      // the whole recording before reusing it for previews and frames.
+      const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
+      if (Math.abs(length(proxy) - length(source)) > 2 / source.fps + 1e-6) return;
+      if (source.videoFrameCount && proxy.videoFrameCount && Math.abs(source.videoFrameCount - proxy.videoFrameCount) > 2) return;
     }
-    if (proxy.height < minimumHeight || source.width !== asset.width || source.height !== asset.height ||
-        Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) return;
     return { file, start: (chunkStart ?? source.videoStart) - proxy.videoStart };
   } catch { signal?.throwIfAborted(); return; }
 }
@@ -87,10 +97,8 @@ export async function legacyFullPicture(mediaRoot: string, asset: MediaAsset, ke
  * A recording's whole preview copy, for a reading that takes pictures by their time: what is on screen a few times a
  * second, not which frame it is. The copy keeps each picture's own timestamp (`-fps_mode passthrough`), so the picture
  * at a second of it is the one at that second of the original, whether or not the recording's frame rate is steady.
- * `previewPictures` asks for a steady rate, which a frame-exact picture needs and a screen recorder's file often lacks:
- * OBS recordings at 29.97005 and 60.00006 frames a second had every reading of theirs decode the 4K original, a minute
- * of it in 93 s on a busy machine against 5 s from the copy (2026-11-22). The copy is this file's (its name is bound to
- * the file), starts within a frame of it and is as long to within two, so it is whole.
+ * Unlike `previewPictures`, this skips sub-range chunks and asset dimension checks, and only checks that the copy is
+ * this file's (its name is bound to the file), starts within a frame of it and is as long to within two.
  */
 export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, minimumHeight: number, signal?: AbortSignal) {
   if (asset.hasAlpha !== false || !asset.fps || !asset.height) return;
@@ -136,7 +144,8 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
         // Older imports only recorded stream PTS. Their container can start
         // before the video even when its first absolute PTS was zero.
         if (!frame && asset.previewClock?.videoStart === 0) return { file, start: 0 };
-        return clockedPicture(mediaRoot, asset, file, undefined, minimumHeight, frame?.signal);
+        const picture = await clockedPicture(mediaRoot, asset, file, undefined, minimumHeight, frame?.signal);
+        if (picture) return picture;
       }
     }
     const legacy = await legacyFullPicture(mediaRoot, asset, legacyKeys, minimumHeight, frame?.signal);

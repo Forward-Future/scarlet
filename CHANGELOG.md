@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Previews, scrubbing and thumbnails now use your footage’s small preview copies even when a recording’s frame rate drifts slightly (as phone, OBS and screen recordings often do), instead of decoding the full-size original every time.
 - Scarlet on Windows no longer fails to start when folder ownership can’t be changed, stops leftover background helpers before installing an update so the local engine stays in sync, and falls back safely when Codex’s newer Windows sandbox isn’t available on older Windows builds.
 - Local transcription model downloads now resume where they left off after a connection drop instead of starting over from the beginning.
 - Pressing Reject several times in a row now undoes edits directly in order instead of queueing extra requests to Scarlet.
