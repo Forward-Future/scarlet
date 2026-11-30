@@ -113,11 +113,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), every media asset (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, provenance of generated assets, for a graphic Scarlet drew the page it was drawn from, relative to the project's folder, and color when the file declares HDR, which Scarlet already tone-maps to SDR, a camera Log curve (and gamut), which Scarlet already converts to normal colour when it knows the curve, or other colour tags), the head version, the edit's duration, and a per-track summary. For an assigned task, editContext contains the editor’s recorded selection, change or cut index, and note IDs when supplied. Media ids are what transcript, waveform and clip tools take as mediaId. For clip-level detail use timeline_get.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several (name, shape, duration, version id for timeline_transcript/timeline_get), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();
-      const detail = await client.workspace(projectId);
+      const [detail, branchList] = await Promise.all([
+        client.workspace(projectId),
+        client.branches(projectId, { duration: true }).catch(() => null),
+      ]);
       const media = detail.project.media.map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId), ...(m.provenance && { provenance: m.provenance }), ...(m.graphic && { graphic: m.graphic }),
@@ -126,12 +129,24 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       }));
       const tl = detail.timeline;
       moveBase(tl, asked);
+      const currentBranch = detail.project.branch ?? "main";
+      const otherVersions = (branchList?.branches ?? [])
+        .filter((b): b is typeof b & { head: string } => b.name !== currentBranch && Boolean(b.head))
+        .map(b => ({
+          name: b.name,
+          version: b.head,
+          aspect: b.settings?.aspect ?? detail.project.settings.aspect,
+          width: b.settings?.width ?? detail.project.settings.width,
+          height: b.settings?.height ?? detail.project.settings.height,
+          ...(b.duration !== undefined && { duration: b.duration }),
+        }));
       return json({
         id: detail.project.id,
         name: detail.project.name,
-        branch: detail.project.branch ?? "main",
+        branch: currentBranch,
         settings: detail.project.settings,
         head: detail.project.head,
+        ...(otherVersions.length > 0 && { otherVersions }),
         editContext: task && { ...task.context, dialogueRange: session.localRange },
         duration: tl ? timelineDuration(tl) : 0,
         media,

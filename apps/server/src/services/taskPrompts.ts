@@ -150,6 +150,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     // A resumed session already holds the earlier questions and answers.
     qa: resumeSession ? undefined : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
+    otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
     skills: activeSkills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,
@@ -277,6 +278,14 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
     out.unshift(request);
   }
   return out;
+}
+
+/** How many other versions exist in this project besides the one being edited. */
+export function otherVersionsSummary(ctx: Ctx, project: Project): { current: string; count: number } | undefined {
+  const current = project.branch ?? "main";
+  const row = ctx.db.prepare("SELECT count(*) AS count FROM cut_branches WHERE project_id = ? AND name != ? AND head IS NOT NULL")
+    .get(project.id, current) as { count: number } | undefined;
+  return row && row.count > 0 ? { current, count: row.count } : undefined;
 }
 
 /**

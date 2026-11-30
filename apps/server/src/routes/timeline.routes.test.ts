@@ -86,6 +86,35 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
 });
 
+it("hints at other versions in the prompt and returns their durations on demand", async () => {
+  const { first, cut } = twoVersions();
+  const promptOf = async () => {
+    const task = createTask(workspace.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Make a short, not about the same topic as the others",
+      context: {}, createdBy: { type: "human", name: "Editor" } });
+    return (await api("GET", `/tasks/${task.id}/prompt`)).json.systemPrompt as string;
+  };
+  // One version: nothing added to the prompt.
+  expect(await promptOf()).not.toContain("other version");
+
+  expect((await api("POST", path("/branches"), { name: "Short 1", from: first.version, expectedHead: cut.version, expectedBranch: "main",
+    settings: { ...project.settings, aspect: "9:16", width: 1080, height: 1920 } })).status).toBe(200);
+  expect((await api("POST", path("/branches"), { name: "Short 2", from: cut.version, expectedHead: first.version, expectedBranch: "Short 1" })).status).toBe(200);
+
+  // Prompt gets only a compact count hint; full version details are fetched on demand.
+  const prompt = await promptOf();
+  expect(prompt).toContain('Version "Short 2" (2 other versions in this project; `project_get` lists them).');
+  expect(prompt).not.toContain(`version ${first.version}`);
+
+  // On demand, GET /branches?include=duration returns each version's duration; plain GET /branches stays unchanged.
+  const withDur = await api("GET", path("/branches?include=duration"));
+  expect(withDur.status).toBe(200);
+  expect(withDur.json.branches).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "Short 1", head: first.version, duration: 60 }),
+    expect.objectContaining({ name: "main", head: cut.version, duration: 58 }),
+  ]));
+  expect((await api("GET", path("/branches"))).json.branches[0]).not.toHaveProperty("duration");
+});
+
 it("stores independent aspect ratios and resolutions per version, and renames and deletes versions safely", async () => {
   const { cut } = twoVersions();
   const uhd = await api("PATCH", path(), { settings: { aspect: "16:9", width: 3840, height: 2160 } });

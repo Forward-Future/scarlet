@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Scarlet can now look up your project's other versions when you mention them (such as "don't make it about the same topic as the other shorts"), and read what each one plays on demand.
+- New `/short` skill turns a long video into one 60 to 120 second short: it picks one standalone moment, opens on its strongest line, ends on the payoff, cuts it tight and fast, and mixes vertical layouts (full-screen, split-screen, floating cards, picture-in-picture, letterbox) with movement, B-roll and captions.
 - The × on an edit's card is now a Reject button, so it no longer looks like it just closes the card. X still rejects.
 - The player’s picker now calls your edited video “Your edit” instead of “The video”, and Notes mode’s way back reads “Back to your edit”.
 - Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
