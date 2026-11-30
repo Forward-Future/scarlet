@@ -1253,12 +1253,6 @@ button.queue-head:hover { color: var(--color-fg); }
 .queue-remove, .queue-reword, .queue-start { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none;
   color: var(--color-dim); cursor: pointer; }
 .queue-row:hover :is(.queue-remove, .queue-reword, .queue-start), :is(.queue-remove, .queue-reword, .queue-start):focus-visible { color: var(--color-muted); }
-/* The pencil and the × show on the row the pointer or the keyboard is on, and while its words are being changed, as
-   the × on the message box's tag does: always where there is no pointer to rest. The mark that starts a held request
-   stays, since it says the request is held. */
-@media (hover: hover) {
-  .queue-row:not(:hover, :focus-within, .is-rewording) :is(.queue-remove, .queue-reword) { opacity: 0; }
-}
 :is(.queue-remove, .queue-reword, .queue-start):hover { background: var(--color-line); color: var(--color-fg); }
 /* Steer: a quiet word, there whenever the request can go into the run Scarlet is on, since it says that it can. */
 .queue-steer { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 12px;
