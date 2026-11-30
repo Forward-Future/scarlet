@@ -209,7 +209,7 @@ const normLabel = (text?: string) => text?.trim().toLowerCase().replace(/\s+/g, 
 function kindFamily(kind?: EditKind): string | undefined {
   if (!kind || kind === "other") return undefined;
   if (kind === "audio" || kind === "dip" || kind === "voice") return "sound";
-  if (kind === "graphic" || kind === "broll" || kind === "overlay" || kind === "zoom" || kind === "reframe") return "picture";
+  if (kind === "zoom" || kind === "reframe") return "framing";
   return kind;
 }
 
@@ -235,6 +235,14 @@ const isActiveRow = (row: RailRow) => row.needs || row.asks || row.pending || ro
 function isContinuousBrollRow(row: RailRow): boolean {
   return !!row.combinable && !row.rejected && !row.skipped && !row.isCall && !row.isMarker
     && row.editKind === "broll" && row.brollSectionId !== null;
+}
+
+function isPureBrollGroup(rows: readonly RailRow[]): boolean {
+  return rows.length > 0 && rows.every(r => r.continuousBroll || isContinuousBrollRow(r));
+}
+
+function isContinuousBrollGroup(rows: readonly RailRow[]): boolean {
+  return isPureBrollGroup(rows) && (rows.some(r => r.continuousBroll) || rows.length >= 2);
 }
 
 /** Whether two B-roll rows belong to the same continuous B-roll section (no gap back to the main picture). */
@@ -332,8 +340,11 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     : undefined;
   const distinctBrollSpans = stretches.length > 1 && stretches.some(s => !sameStretch(s, stretches[0]!));
   const distinctOverlayClips = new Set(group.flatMap(r => r.overlayClipIds ?? [])).size > 1;
-  const continuousBroll = group.some(r => r.continuousBroll)
-    || (group.filter(isContinuousBrollRow).length >= 2 && (distinctBrollSpans || distinctOverlayClips || group.some(r => !!r.brollSectionId)));
+  // Only pure B-roll groups form a continuous B-roll section; a non-B-roll edit (e.g. a camera-inset reframe) must never
+  // inherit a "B-roll" badge from earlier B-roll rows.
+  const continuousBroll = isPureBrollGroup(group)
+    && (group.some(r => r.continuousBroll)
+      || (group.length >= 2 && (distinctBrollSpans || distinctOverlayClips || group.some(r => !!r.brollSectionId))));
   const lead = continuousBroll
     ? pickContinuousBrollLead(group)
     : group.find(r => r.asks)
@@ -471,7 +482,7 @@ function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRai
     if (isContinuousBrollRow(row)) {
       const brollMatches: { rows: (RailRow & { sourceOrder: number })[] }[] = [];
       for (const candidate of groups) {
-        if (!candidate.rows[0]!.combinable) continue;
+        if (!candidate.rows[0]!.combinable || !isPureBrollGroup(candidate.rows)) continue;
         if (candidate.rows.some(prev => sameContinuousBroll(prev, row))) brollMatches.push(candidate);
       }
       if (brollMatches.length) {
@@ -491,6 +502,7 @@ function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRai
     for (let i = groups.length - 1; i >= 0; i--) {
       const candidate = groups[i]!;
       if (!candidate.rows[0]!.combinable) continue;
+      if (!isContinuousBrollRow(row) && isContinuousBrollGroup(candidate.rows)) continue;
       if (candidate.rows.some(r => r.threadId === row.threadId)) continue;
       if (candidate.rows.some(isActiveRow) && isActiveRow(row)) continue;
       if (candidate.rows.some(prev => rowsMatch(prev, row))) {

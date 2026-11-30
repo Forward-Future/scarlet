@@ -537,6 +537,102 @@ describe("RailStore", () => {
       expect(view.sections.low[0]!.stretch).toEqual({ start: 10, end: 19 });
       expect(view.sections.low[0]!.members).toHaveLength(3);
     });
+
+    it("does not fold a non-B-roll edit (such as a camera-inset reframe or generic edit) into a continuous B-roll section or label it B-roll", () => {
+      const store = new RailStore();
+      // Earlier request placed two contiguous B-roll / screen+inset edits sharing camera-inset overlay clip IDs.
+      store.report("t_pass", {
+        you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
+        rows: [
+          makeRow({
+            key: "c1/0", threadId: "t_pass", threadOrder: 0, at: 565.7, label: "Hoskinson’s name and portrait",
+            place: "optional", editKind: "broll", value: "B-roll",
+            stretch: { start: 565.7, end: 576.49 },
+            clipIds: ["screen_profile_0", "inset_profile_0"], overlayClipIds: ["screen_profile_0", "inset_profile_0"],
+            brollSectionId: "broll:565698:587596",
+          }),
+          makeRow({
+            key: "c2/1", threadId: "t_pass", threadOrder: 0, at: 574.25, label: "Direct switch from Hoskinson to his post",
+            place: "optional", editKind: "broll", value: "B-roll",
+            stretch: { start: 574.25, end: 576.49 },
+            clipIds: ["screen_profile_3"], overlayClipIds: ["screen_profile_3"],
+            brollSectionId: "broll:565698:587596",
+          }),
+        ],
+      });
+      // Newer request resized the camera inset on the shared inset clip, plus a generic non-B-roll follow-up.
+      store.report("t_inset", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+        rows: [
+          makeRow({
+            key: "c3/6", threadId: "t_inset", threadOrder: 1, at: 565.7, label: "Made your camera inset 25% bigger",
+            rawLabel: "Profile and posts camera inset", place: "optional", editKind: "reframe", value: "Reframe",
+            stretch: { start: 565.7, end: 587.6 },
+            clipIds: ["inset_profile_0", "inset_matt_20"], overlayClipIds: ["inset_profile_0", "inset_matt_20"],
+          }),
+        ],
+      });
+      store.report("t_other", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 2,
+        rows: [
+          makeRow({
+            key: "c4/0", threadId: "t_other", threadOrder: 2, at: 565.7, label: "Adjusted clip timing",
+            place: "optional", editKind: "other", value: "Edit",
+            stretch: { start: 565.7, end: 576.49 },
+            clipIds: ["screen_profile_0"], overlayClipIds: ["screen_profile_0"],
+          }),
+        ],
+      });
+
+      const view = store.view();
+      expect(view.optional).toBe(3);
+      expect(view.sections.low.map(r => [r.label, r.editKind, r.value, !!r.continuousBroll])).toEqual([
+        ["Adjusted clip timing", "other", "Edit", false],
+        ["Made your camera inset 25% bigger", "reframe", "Reframe", false],
+        ["Hoskinson’s name and portrait", "broll", "B-roll", true],
+      ]);
+    });
+
+    it("combines follow-up framing edits on the same camera inset while keeping them separate from earlier overlay/B-roll rows", () => {
+      const store = new RailStore();
+      store.report("t0", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 0,
+        rows: [
+          makeRow({
+            key: "c0/0", threadId: "t0", threadOrder: 0, at: 10, label: "Screen layout",
+            place: "optional", editKind: "overlay", value: "Overlay",
+            stretch: { start: 10, end: 20 }, clipIds: ["screen_0", "inset_0"], overlayClipIds: ["screen_0", "inset_0"],
+          }),
+        ],
+      });
+      store.report("t1", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+        rows: [
+          makeRow({
+            key: "c1/0", threadId: "t1", threadOrder: 1, at: 10, label: "Made your camera inset 25% bigger",
+            place: "optional", editKind: "reframe", value: "Reframe",
+            stretch: { start: 10, end: 20 }, clipIds: ["inset_0"], overlayClipIds: ["inset_0"],
+          }),
+        ],
+      });
+      store.report("t2", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 2,
+        rows: [
+          makeRow({
+            key: "c2/0", threadId: "t2", threadOrder: 2, at: 10, label: "Zoomed camera inset closer",
+            place: "optional", editKind: "zoom", value: "Zoom",
+            stretch: { start: 10, end: 20 }, clipIds: ["inset_0"], overlayClipIds: ["inset_0"],
+          }),
+        ],
+      });
+
+      const view = store.view();
+      expect(view.optional).toBe(2);
+      expect(view.sections.low.map(r => [r.label, r.editKind, r.value, r.members.length])).toEqual([
+        ["Zoomed camera inset closer", "zoom", "Zoom", 2],
+        ["Screen layout", "overlay", "Overlay", 1],
+      ]);
+    });
   });
 });
 
