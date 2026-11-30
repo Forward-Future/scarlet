@@ -1338,9 +1338,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // starting on the passage and stopping a moment later is a flash of the wrong picture and a clipped sound. If it
   // fails, the editor can retry from the monitor or the transcript.
   const cutWaits = !!beforeCut && !beforeTimeline;
-  // On After the pass's other cuts are out of the media: they grey out, and a click plays one in Before from that point.
-  // The grey and its name already say After skips it, so the hover note only says how much it took and Scarlet's words for it.
-  // On Before they play, so they're only outlined; clicking one opens its edit instead of scrubbing.
+  // On After the pass's other cuts are out of the media: they grey out. The grey and its name already say After skips it,
+  // so the hover note only says how much it took and Scarlet's words for it. On Before they play, so they're only
+  // outlined. Either way a click opens that cut's edit instead of scrubbing (the editor asked for it on 2026-11-30); one
+  // with no edit known plays in Before from that point.
   const gaps: TimelineGap[] = otherEdits.map(({ at, label, removed, edit }) => ({ start: removed.start, end: removed.end,
     title: `Cut at ${at} · ${lengthLabel(removed.end - removed.start)}`, summary: label, label: `Cut at ${at}`, shortLabel: at,
     skipped: appliedSide === "after",

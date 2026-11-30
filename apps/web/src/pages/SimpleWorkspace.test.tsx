@@ -4540,7 +4540,7 @@ const appliedPart = (baseFails = false) => {
 /** Ranges to the hundredth of a second: where a version's footage sits is worked out from its clips. */
 const rounded = (ranges: readonly { start: number; end: number }[]) => ranges.map(r => [r.start, r.end].map(t => Math.round(t * 100) / 100));
 
-it("shows the cuts already in the video around an open call as grey gaps, After stepping over them, and plays one from a click in it", async () => {
+it("shows the cuts already in the video around an open call as grey gaps, After stepping over them, and opens one's edit from a click in it", async () => {
   appliedPart();
   const listen = vi.spyOn(player, "audition"), seek = vi.spyOn(player, "seek");
   await show();
@@ -4559,35 +4559,15 @@ it("shows the cuts already in the video around an open call as grey gaps, After 
   // After plays as the video runs now: over the call's footage, then over the cut's.
   expect(rounded(listen.mock.lastCall![0].skips)).toEqual([[6, 7], [7.04, 8.04]]);
 
-  // Without layout a click lands on the gap's first frame. That footage plays in Before from there, and the icon lights.
-  await act(async () => { gaps()[0]!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, bubbles: true })); });
-  const visit = listen.mock.lastCall![0];
-  expect(visit.from).toBeCloseTo(7.04, 6);
-  expect([visit.through, visit.skips]).toEqual([true, []]);
+  // A click on it opens the cut that took that footage out, in place of the call (the editor asked for it on 2026-11-30).
+  await act(async () => {
+    gaps()[0]!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+    gaps()[0]!.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+  });
+  await act(async () => {});
   expect(usePlayerStore.getState().scrubGesture).toBeUndefined();
-  expect(beforeIcon(call())).toEqual(["BeforeAfter\\", "Before", "true", "Back to After (\\)"]);
-  expect(call().querySelector(".edit-card-before.is-flash")).not.toBeNull();
-  expect([...call().querySelector(".edit-card-switched")!.children].map(part => part.textContent)).toEqual(["Before", "This part was cut at 0:07."]);
-  expect(onVideo()).toBe("Showing cut at 0:07 · Before");
-  // It plays now, so it's only outlined. The call's card is otherwise as it was.
-  expect(gaps()[0]!.classList.contains("is-skipped")).toBe(false);
-  expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:06");
-  expect(buttonIn(call(), "Keep")).toBeTruthy();
-
-  // The lit icon goes back to After, which picks up where that footage ends.
-  await click(call().querySelector(".edit-card-before")!);
-  const back = listen.mock.lastCall![0];
-  expect(back.from).toBeCloseTo(8.04, 2);
-  expect(rounded(back.skips)).toEqual([[6, 7], [7.04, 8.04]]);
-  expect(call().querySelector(".edit-card-switched")).toBeNull();
-  expect(gaps()[0]!.classList.contains("is-skipped")).toBe(true);
-
-  // Closed, the timeline is the working cut again, at the same footage, and draws no gaps.
-  usePlayerStore.setState({ time: 9.04 });
-  await press("Escape");
-  expect(call()).toBeNull();
-  expect(gaps()).toEqual([]);
-  expect(seek.mock.lastCall?.[0]).toBeCloseTo(8.04, 2);
+  expect(container.querySelector(".edit-card")?.textContent).toContain("Beautiful. The detail, the, the");
+  expect(container.querySelector(".edit-card .edit-card-count")?.textContent).not.toBe("Cut 0:06");
 });
 
 it("keeps an open call card open when Esc cancels a timeline edge drag, and closes it on the next Esc", async () => {
@@ -8965,7 +8945,7 @@ it("starts an applied cut's After once, on the player it stays on, and plays not
   expect(passage).not.toHaveBeenCalled();
 });
 
-it("greys out the pass's other cuts on After, and a click into one plays it in Before from there", async () => {
+it("greys out the pass's other cuts on After, and a click into one opens its edit", async () => {
   // Two cuts from one pass on v_before: this one at 10–12.4 s, and the cut at 0:06, at 6–7 s, which After doesn't have either.
   const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
   const before = { ...data.timeline!, version: "v_before" };
@@ -8994,27 +8974,18 @@ it("greys out the pass's other cuts on After, and a click into one plays it in B
   expect(container.querySelector(".simple-timeline-tip, .simple-timeline-need")).toBeNull();
   expect(container.querySelector(".edit-card-switched")).toBeNull();
 
-  // Without layout the click lands on the gap's first frame. It plays Before from there instead of seeking past the gap.
-  await act(async () => { gap().dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, bubbles: true })); });
-  expect(audition).toHaveBeenLastCalledWith({ start: 8, end: 14.4, skips: [], from: 6, through: true }, expect.any(Number));
+  // A click on it opens that cut's edit instead of seeking past the gap (the editor asked for it on 2026-11-30): the
+  // press picks the cut, as a press on its row does.
+  await act(async () => {
+    gap().dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+    gap().dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+  });
+  await act(async () => {});
   expect(usePlayerStore.getState().scrubGesture).toBeUndefined();
-  // The card says whose footage is playing, and only that: the lit icon under it is the way back and names its key,
-  // so the line has no button and no key box of its own.
-  const notice = container.querySelector(".edit-card-switched")!;
-  expect([...notice.children].map(part => part.textContent)).toEqual(["Before", "This part was cut at 0:06."]);
-  expect(notice.querySelector("button, kbd")).toBeNull();
-  expect(beforeIcon(editPanel()!)).toEqual(["BeforeAfter\\", "Before", "true", "Back to After (\\)"]);
-  expect(container.querySelector(".edit-card-before.is-flash[aria-pressed='true']")).not.toBeNull();
-  expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing cut at 0:06 · Before");
-  // On Before the footage plays, so it's only outlined.
-  expect(gap().classList.contains("is-skipped")).toBe(false);
-  expect(gap().textContent).toBe("Cut at 0:06");
-
-  // The lit icon goes back to After, which picks up where that cut's footage ends, as the edit plays it.
-  await click(container.querySelector(".edit-card-before")!);
-  // The other cut sits before this listen: an editor who plays on from an earlier point steps over it too.
-  expect(audition).toHaveBeenLastCalledWith({ start: 8, end: 15.4, skips: [{ start: 10, end: 12.4, removed: true }], from: 7, beyond: [{ start: 6, end: 7 }] }, expect.any(Number));
   expect(container.querySelector(".edit-card-switched")).toBeNull();
+  expect(container.querySelector(".edit-card")?.textContent).toContain("Drop the false start");
+  // The cut it came from is the other one now: its footage greys out where After skips it.
+  expect(gap().textContent).toBe("Cut at 0:10");
   expect(gap().classList.contains("is-skipped")).toBe(true);
 });
 

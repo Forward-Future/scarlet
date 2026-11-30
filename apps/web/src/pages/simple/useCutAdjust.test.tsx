@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import type { Call } from "../../lib/passCalls";
-import { useCutAdjust } from "./useCutAdjust";
+import { meetingCuts, useCutAdjust } from "./useCutAdjust";
 import { cutsOnVersion } from "./useCallListen";
 
 vi.mock("../../components/transcript/useTranscriptWindow", () => ({ useTranscriptWindow: () => ({ transcripts: [] }) }));
@@ -94,5 +94,41 @@ describe("a waiting call's edges", () => {
     const afterCut: Timeline = { ...applyOps(working, [{ op: "rippleDelete", start: 109, end: 111 }]), version: "v3" };
     const placed = cutsOnVersion([{ start: 105, end: 107 }, { start: 109, end: 111 }], working, afterCut, FPS);
     expect(placed).toEqual([{ start: 105, end: 107 }, { start: 109, end: 109 }]);
+  });
+});
+
+describe("an applied cut's edges", () => {
+  /** One 60 s take; a pass took out 10–12 s and 13–20 s in one batch, leaving a second between its joins at 0:10 and 0:11. */
+  const take: Timeline = (() => {
+    const base = emptyTimeline("prj_test");
+    return { ...base, version: "v1", tracks: base.tracks.map(t => t.kind === "video" ? { ...t, clips: [makeMediaClip("med_a", 0, 60, 0, { id: "clip_a" })] } : t) };
+  })();
+  const head: Timeline = { ...applyOps(take, [{ op: "rippleDelete", start: 13, end: 20 }, { op: "rippleDelete", start: 10, end: 12 }]), version: "v2" };
+  function Applied({ removed, at, otherCuts }: { removed: TimeRange; at: number; otherCuts: TimeRange[] }) {
+    adjust = useCutAdjust({
+      projectId: "prj_test", head: "v2", timeline: head, media: [], fps: FPS, otherCuts, stagedAround: [], setCutSide: () => {}, onAppliedRejected: () => {},
+      focusThread: { id: "thr" } as never, cutKey: "cut", appliedCut: removed, beforeTimeline: take,
+      reviewingEdit: { changeId: "chg_pass", spot: 1, label: "Cut tangent", range: { start: at, end: at }, at, beforeCut: { version: "v1", removed }, previous: [] } as never,
+      setListening: () => {}, onDecideCall: () => {},
+    });
+    return null;
+  }
+
+  it("reach the cut beside them, where the footage between them goes", async () => {
+    await act(async () => root.render(<Applied removed={{ start: 13, end: 20 }} at={11} otherCuts={[{ start: 10, end: 12 }]} />));
+    expect(adjust?.bounds.minStart).toBeCloseTo(12, 6);
+    expect(adjust?.meets?.start?.at).toBeCloseTo(12, 6);
+    // A frame is the least that can be left between the two; less than two is a sliver, where the start meets the cut
+    // before unless Shift is held.
+    expect(adjust?.meets?.start?.short).toBeCloseTo(12 + 1 / FPS, 6);
+    expect(adjust?.meets?.start?.sliver).toBeCloseTo(12 + 2 / FPS, 6);
+    expect(adjust?.meets?.end).toBeUndefined();
+    expect(adjust?.describeEdge?.("start", 13, adjust.meets!.start!.at, { start: adjust.meets!.start!.at, end: 20 })?.text).toBe("Joins the cut before");
+    expect(adjust?.describeEdge?.("start", 13, 12.5, { start: 12.5, end: 20 })?.text).toBe("Cut");
+  });
+
+  it("keep the edge they share with a cut they met, and move the other", async () => {
+    expect(meetingCuts({ start: 12, end: 20 }, [{ start: 10, end: 12 }, { start: 30, end: 31 }], FPS)).toEqual({ lead: 2, trail: 0 });
+    expect(meetingCuts({ start: 10, end: 12 }, [{ start: 12, end: 20 }], FPS)).toEqual({ lead: 0, trail: 8 });
   });
 });

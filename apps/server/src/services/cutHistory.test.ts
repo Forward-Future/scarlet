@@ -416,3 +416,50 @@ it("keeps unmoved non-frame-aligned cut edges intact, handles sub-ms video overl
   expect(al!.kind === "media" && al.sourceOut).toBe(srcOutL);
   expect(ar!.kind === "media" && [ar.timelineIn, ar.sourceIn]).toEqual([joinAt - half, srcInR]);
 });
+
+it("connects a cut to the one beside it when its edge is dragged onto it, and keeps both cuts' edges that are free", async () => {
+  const { threadTimeline } = await import("@scarlet/shared");
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
+  const first = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+  // One pass took out 10–12 s and 13–20 s, leaving a second of footage between its joins at 0:10 and 0:11.
+  const cut = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 12, end: 13 }, { start: 20, end: 60 }]), { parent: first.version, changeId: "chg_pass" });
+  const passChange = {
+    id: "chg_pass", projectId: project.id, description: "Trimmed pauses", author: { type: "agent" as const, id: "claude", name: "Claude" },
+    state: "approved" as const, threadId: "thread", fromVersion: first.version, toVersion: cut.version, appliedOnto: first.version, appliedVersion: cut.version,
+    timelineEdits: [{ label: "Cut pause", range: { start: 10, end: 10 } }, { label: "Cut tangent", range: { start: 11, end: 11 } }],
+    leftOut: { version: first.version, joins: [{ at: 10, removed: { start: 10, end: 12 } }, { at: 11, removed: { start: 13, end: 20 } }] },
+    noteIds: [], renders: [], ranges: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  ctx.repos.changes.put(passChange);
+  ctx.repos.projects.update(project.id, { head: cut.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const clipsOf = (version: string) => ctx.repos.versions.get(project.id, version)!.timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut]);
+
+  // The tangent's start, dragged onto the pause's end, meets it: the second between them goes too.
+  const tangent = { changeId: "chg_pass", spot: 1, label: "Cut tangent", range: { start: 11, end: 11 }, at: 11, before: { version: first.version, removed: { start: 13, end: 20 } } };
+  const { project: met, change } = adjustAppliedCut(ctx, user, project.id, "thread", tangent, { start: 12, end: 20 }, cut.version, branch);
+  expect(clipsOf(met.head!)).toEqual([[0, 0, 10], [10, 20, 60]]);
+  expect(change.leftOut).toEqual({ version: first.version, joins: [{ at: 10, removed: { start: 12, end: 20 } }] });
+  const headTl = ctx.repos.versions.get(project.id, met.head!)!.timeline;
+  const read = (v: string) => ctx.repos.versions.get(project.id, v)?.timeline;
+  const projected = threadTimeline({ id: "thread", title: "Tighten", changes: [passChange, change], tasks: [], notes: [] } as never, headTl, ctx.repos.versions.links(project.id), read, 30);
+  // The two are one cut now, as any cuts at one join are: the earlier one, with all the footage that went.
+  expect(projected.map(e => [e.label, e.at, e.beforeCut?.removed])).toEqual([["Cut pause", 10, { start: 10, end: 20 }]]);
+  // Its edges move as any cut's do: a second of the end goes back.
+  const merged = { changeId: "chg_pass", spot: 0, label: "Cut pause", range: { start: 10, end: 10 }, at: 10, before: { version: first.version, removed: { start: 10, end: 20 } } };
+  expect(clipsOf(adjustAppliedCut(ctx, user, project.id, "thread", merged, { start: 10, end: 19 }, met.head!, branch).project.head!)).toEqual([[0, 0, 10], [10, 19, 60]]);
+  ctx.repos.projects.update(project.id, { head: met.head! });
+
+  // Asked about by the tangent's own footage, its end still moves too. Its start is the pause's end, which stays.
+  const joined = { ...tangent, changeId: change.id, spot: 0, at: 10, range: { start: 10, end: 10 }, before: { version: first.version, removed: { start: 12, end: 20 } } };
+  expect(() => adjustAppliedCut(ctx, user, project.id, "thread", joined, { start: 12.5, end: 20 }, met.head!, branch)).toThrow(/adjusted directly/);
+  const { project: shorter } = adjustAppliedCut(ctx, user, project.id, "thread", joined, { start: 12, end: 19 }, met.head!, branch);
+  expect(clipsOf(shorter.head!)).toEqual([[0, 0, 10], [10, 19, 60]]);
+  // Pulled to nothing, the tangent goes and the pause is left as it was.
+  const { project: alone, change: gone } = adjustAppliedCut(ctx, user, project.id, "thread",
+    { ...joined, before: { version: first.version, removed: { start: 12, end: 19 } } }, { start: 12, end: 12 }, shorter.head!, branch);
+  expect(gone.rejects).toBe(true);
+  expect(clipsOf(alone.head!)).toEqual([[0, 0, 10], [10, 12, 60]]);
+});
