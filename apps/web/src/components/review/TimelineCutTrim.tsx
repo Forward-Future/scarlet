@@ -9,6 +9,8 @@ import { HOLD_MS, LOUPE_PX_PER_FRAME, RangeLoupe, lastFrameBefore, type LoupeShe
 /** How far the pointer must move off an edge handle before a press becomes a drag (matches TimelineRange). */
 const HOLD_SLOP_PX = 4;
 const STILL_SLOP_PX = 2;
+/** How near a dragged edge comes to the cut beside it before it meets it. */
+const MEET_PX = 8;
 
 export interface CutEdgeReadout {
   /** Plain-language summary of what this move changes (e.g. “Put back “really””, “Take out “felt””, “Put back whole cut”). */
@@ -22,6 +24,11 @@ export interface CutEdgeReadout {
 export interface CutAdjustOptions {
   /** Legal bounds for the open edit's start and end edges, in the timeline's displayed clock. */
   bounds: { minStart: number; maxStart: number; minEnd: number; maxEnd: number };
+  /**
+   * The cut beside this one, where an edge can meet it (`at`, the bound on that side): an edge dragged near it, or past
+   * `short`, which would leave less footage between the two than is worth keeping, lands on it.
+   */
+  meets?: { start?: { at: number; short: number }; end?: { at: number; short: number } };
   /** Visual tone matching the open band: coral for an applied cut, amber for a waiting call, light for a timed edit. */
   tone?: "cut" | "call" | "edit";
   /** Prefix for the live band duration pill while dragging ("Took out", "Takes out", or the edit kind like "Text" / "Zoom"). */
@@ -130,16 +137,20 @@ export function useCutTrim({
     }
   });
 
-  const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, bounds: CutAdjustOptions["bounds"], rate: number, lo: number, hi: number) => {
+  /** `from` is where the edge was: one leaving the cut it meets steps out to the first place worth keeping. `magnet` is in seconds. */
+  const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, adj: CutAdjustOptions, rate: number, lo: number, hi: number, from: number, magnet = 0) => {
+    const { bounds } = adj;
     const snapped = toFrame(raw, rate);
-    if (edge === "start") {
-      const min = Math.max(lo, bounds.minStart);
-      const max = Math.min(hi, bounds.maxStart, orig.end);
-      return clampTime(snapped, min, Math.max(min, max));
-    }
-    const min = Math.max(lo, bounds.minEnd, orig.start);
-    const max = Math.min(hi, bounds.maxEnd);
-    return clampTime(snapped, Math.min(min, max), max);
+    const clamped = edge === "start"
+      ? clampTime(snapped, Math.max(lo, bounds.minStart), Math.max(Math.max(lo, bounds.minStart), Math.min(hi, bounds.maxStart, orig.end)))
+      : clampTime(snapped, Math.min(Math.max(lo, bounds.minEnd, orig.start), Math.min(hi, bounds.maxEnd)), Math.min(hi, bounds.maxEnd));
+    const meet = edge === "start" ? adj.meets?.start : adj.meets?.end;
+    if (!meet) return clamped;
+    const toward = edge === "start" ? -1 : 1;
+    const past = (t: number) => (t - meet.short) * toward > 0;
+    if (Math.abs(clamped - meet.at) <= Math.max(magnet, 1e-6)) return meet.at;
+    if (!past(clamped)) return clamped;
+    return Math.abs(from - meet.at) <= 0.5 / rate ? meet.short : meet.at;
   };
 
   const place = (g: Gesture) => {
@@ -152,7 +163,7 @@ export function useCutTrim({
     const raw = g.precise
       ? g.precise.time + (g.x - g.precise.x) / LOUPE_PX_PER_FRAME / rate
       : g.from + (g.x - g.left) * perPixel;
-    const at = clampEdge(g.edge, raw, g.orig, adj.bounds, rate, lo, hi);
+    const at = clampEdge(g.edge, raw, g.orig, adj, rate, lo, hi, g.edge === "start" ? g.orig.start : g.orig.end, g.precise ? 0 : MEET_PX * perPixel);
     g.at = at;
     const next: TimeRange = g.edge === "start" ? { start: at, end: g.orig.end } : { start: g.orig.start, end: at };
     g.last = next;
@@ -274,7 +285,7 @@ export function useCutTrim({
     if (cutAdjust.busy?.()) return;
     const step = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1) / fps;
     const base = edge === "start" ? band.start : band.end;
-    const at = clampEdge(edge, base + step, band, cutAdjust.bounds, fps, start, end);
+    const at = clampEdge(edge, base + step, band, cutAdjust, fps, start, end, base);
     if (Math.abs(at - base) < 0.5 / fps) return;
     const next: TimeRange = edge === "start" ? { start: at, end: band.end } : { start: band.start, end: at };
     onSeek(at);
@@ -298,11 +309,14 @@ export function useCutTrim({
       const time = edge === "start" ? shown.start : shown.end;
       if (time < from - visEps || time > from + span + visEps) return null;
       const held = live?.edge === edge;
+      const meet = edge === "start" ? cutAdjust.meets?.start : cutAdjust.meets?.end;
+      // On the cut beside it, its grip says so with a ring, as a marked stretch's end does on an edit's edge.
+      const meeting = held && !!meet && Math.abs(live.at - meet.at) <= 1e-6;
       return (
         <button
           key={edge}
           type="button"
-          className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}`}
+          className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
           aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${playbackClock(time)}`}
           title={`Drag edge to adjust ${subject} · hold for frame steps · ← → one frame`}

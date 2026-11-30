@@ -81,6 +81,19 @@ function clipIdsOf(change: Change | undefined): string[] | undefined {
 }
 
 /**
+ * What the cuts that meet this one at its join took out, before it and after it, on the clock of the version it was cut
+ * from: each cut beside it whose footage ends where the next one's begins.
+ */
+export function meetingCuts(own: TimeRange, others: readonly TimeRange[], fps: number) {
+  const near = 1.5 / fps;
+  let lead = 0, trail = 0;
+  // Each step goes a cut further out, so the walk ends.
+  for (let edge = own.start, next; (next = others.find(r => Math.abs(r.end - edge) <= near && r.end - r.start > near)); edge = next.start) lead += next.end - next.start;
+  for (let edge = own.end, next; (next = others.find(r => Math.abs(r.start - edge) <= near && r.end - r.start > near)); edge = next.end) trail += next.end - next.start;
+  return { lead, trail };
+}
+
+/**
  * Provides quiet hover-only timeline edge-drag adjustment for any open edit that can be updated directly by the engine
  * without asking the AI model again:
  * - An applied cut (`adjustCut`, zero model round-trip, ⌘Z undo)
@@ -146,32 +159,6 @@ export function useCutAdjust({
     }));
   }, [displayedTimeline, transcripts]);
 
-  const describeCutEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
-    if (nextRange.end - nextRange.start <= 0.5 / fps) {
-      return { text: "Put back whole cut", tone: "put-back" };
-    }
-    const delta = newTime - oldTime;
-    if (Math.abs(delta) < 0.5 / fps) return { text: edge === "start" ? "Cut start" : "Cut end", tone: "neutral" };
-    const restoring = (edge === "start" && delta > 0) || (edge === "end" && delta < 0);
-    const lo = Math.min(oldTime, newTime), hi = Math.max(oldTime, newTime);
-    const crossed = words.filter(w => w.mid >= lo && w.mid <= hi);
-    const signed = `${restoring ? "+" : "−"}${Math.abs(delta).toFixed(2)} s`;
-    if (crossed.length) {
-      const shown = crossed.slice(0, MAX_READOUT_WORDS).map(w => w.text).join(" ");
-      const more = crossed.length > MAX_READOUT_WORDS ? " …" : "";
-      return {
-        text: `${restoring ? "Put back" : "Cut"} “${shown}${more}”`,
-        tone: restoring ? "put-back" : "take-out",
-        delta: signed,
-      };
-    }
-    return {
-      text: restoring ? "Put back" : "Cut",
-      tone: restoring ? "put-back" : "take-out",
-      delta: signed,
-    };
-  }, [words, fps]);
-
   const describeEditEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
     const isSplit = reviewingEdit?.kind === "split";
     if (nextRange.end - nextRange.start <= 0.5 / fps) {
@@ -200,21 +187,62 @@ export function useCutAdjust({
     if (ownLen <= 0.5 / fps) return;
     // A rearranged interior cut that mapped onto 0:00 isn't an opening cut: its `before` footage doesn't start at 0:00.
     if (reviewingEdit.at <= 0.5 / fps && ownRemoved.start > 1 / fps) return;
-    const raw = cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media);
+    // A join that doesn't match this cut alone holds the cuts that meet it there too (as the engine reads it). The edge
+    // they share is theirs as well, and stays.
+    const raw = cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media)
+      ?? cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media, meetingCuts(appliedCut, otherCuts, fps));
     if (!raw) return;
     const beforeDur = timelineDuration(beforeTimeline);
     const neighbors = [...otherCuts, ...stagedAround.map(s => s.removed)];
     const prevEnd = neighbors.reduce((max, r) => r.end <= appliedCut.start + 0.5 / fps ? Math.max(max, r.end) : max, 0);
     const nextStart = neighbors.reduce((min, r) => r.start >= appliedCut.end - 0.5 / fps ? Math.min(min, r.start) : min, beforeDur);
     const pad = 1 / fps;
-    const minStart = Math.min(appliedCut.start, Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + raw.minStartDelta));
+    // Dragged onto the cut beside it, an edge meets it: the footage between them goes. A call still waiting between them
+    // keeps the edge off.
+    const meetStart = raw.connectStart && appliedCut.start + raw.connectStart.delta;
+    const meetEnd = raw.connectEnd && appliedCut.end + raw.connectEnd.delta;
+    const meets = {
+      ...(meetStart !== undefined && prevEnd <= meetStart + 1.5 / fps && { start: { at: meetStart, short: appliedCut.start + raw.connectStart!.short } }),
+      ...(meetEnd !== undefined && nextStart >= meetEnd - 1.5 / fps && { end: { at: meetEnd, short: appliedCut.end + raw.connectEnd!.short } }),
+    };
+    const reachStart = raw.connectStart?.short ?? raw.minStartDelta, reachEnd = raw.connectEnd?.short ?? raw.maxEndDelta;
+    const minStart = Math.min(appliedCut.start, meets.start?.at ?? Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + reachStart));
     const maxStart = Math.min(appliedCut.end, appliedCut.start + raw.maxStartDelta);
     const minEnd = Math.max(appliedCut.start, appliedCut.end + raw.minEndDelta);
-    const maxEnd = Math.max(appliedCut.end, Math.min(nextStart < beforeDur ? nextStart - pad : beforeDur, appliedCut.end + raw.maxEndDelta));
+    const maxEnd = Math.max(appliedCut.end, meets.end?.at ?? Math.min(nextStart < beforeDur ? nextStart - pad : beforeDur, appliedCut.end + reachEnd));
     if (minStart >= appliedCut.start - 0.5 / fps && maxStart <= appliedCut.start + 0.5 / fps &&
         minEnd >= appliedCut.end - 0.5 / fps && maxEnd <= appliedCut.end + 0.5 / fps) return;
-    return { minStart, maxStart, minEnd, maxEnd };
+    return { bounds: { minStart, maxStart, minEnd, maxEnd }, meets };
   }, [activeMode, timeline, reviewingEdit, appliedCut, beforeTimeline, otherCuts, stagedAround, fps, media]);
+
+  const describeCutEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
+    if (nextRange.end - nextRange.start <= 0.5 / fps) {
+      return { text: "Put back whole cut", tone: "put-back" };
+    }
+    const delta = newTime - oldTime;
+    if (Math.abs(delta) < 0.5 / fps) return { text: edge === "start" ? "Cut start" : "Cut end", tone: "neutral" };
+    const restoring = (edge === "start" && delta > 0) || (edge === "end" && delta < 0);
+    const lo = Math.min(oldTime, newTime), hi = Math.max(oldTime, newTime);
+    const crossed = words.filter(w => w.mid >= lo && w.mid <= hi);
+    const signed = `${restoring ? "+" : "−"}${Math.abs(delta).toFixed(2)} s`;
+    const meet = edge === "start" ? appliedBounds?.meets.start : appliedBounds?.meets.end;
+    // On the cut beside it, the move joins the two: what's left between them goes with it.
+    if (meet && Math.abs(newTime - meet.at) <= 1e-6) return { text: `Joins the cut ${edge === "start" ? "before" : "after"}`, tone: "take-out", delta: signed };
+    if (crossed.length) {
+      const shown = crossed.slice(0, MAX_READOUT_WORDS).map(w => w.text).join(" ");
+      const more = crossed.length > MAX_READOUT_WORDS ? " …" : "";
+      return {
+        text: `${restoring ? "Put back" : "Cut"} “${shown}${more}”`,
+        tone: restoring ? "put-back" : "take-out",
+        delta: signed,
+      };
+    }
+    return {
+      text: restoring ? "Put back" : "Cut",
+      tone: restoring ? "put-back" : "take-out",
+      delta: signed,
+    };
+  }, [words, fps, appliedBounds]);
 
   // 2. Non-cut applied edit bounds (captions, B-roll, graphics, overlays, added audio, split zooms/reframes/voice, music dips, J/L split edits).
   const editBounds = useMemo(() => {
@@ -437,7 +465,8 @@ export function useCutAdjust({
   return useMemo<CutAdjustOptions | undefined>(() => {
     if (activeMode === "applied" && appliedBounds) {
       return {
-        bounds: appliedBounds,
+        bounds: appliedBounds.bounds,
+        meets: appliedBounds.meets,
         tone: "cut",
         bandPrefix: "Cut",
         removeLabel: "Put back",

@@ -301,22 +301,25 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", off); };
   }, [!!onAddTime]); // eslint-disable-line react-hooks/exhaustive-deps
   const addNote = shiftHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
-  // Skipped footage can be heard: a press hands it to the caller. On Before, clicking a dotted cut opens its edit.
+  // A click on another cut's footage opens its edit, whichever side plays (the editor asked for it on 2026-11-30: a press
+  // on a cut should pick it). Skipped footage no edit is known for can be heard: a press hands it to the caller.
   const [hotGap, setHotGap] = useState<string>();
   const pressedGap = useRef<TimelineGap | undefined>(undefined);
-  const interactiveGaps = useMemo(() => gaps?.filter(g => (g.skipped && !!onGap) || (!g.skipped && !!(g.open || onGap))) ?? [], [gaps, onGap]);
+  const interactiveGaps = useMemo(() => gaps?.filter(g => !!g.open || !!onGap) ?? [], [gaps, onGap]);
   const gapNodes = useMemo(() => <>{gaps?.map(gap => {
     const left = Math.max(0, percent(gap.start)), right = Math.min(100, percent(gap.end));
     if (right <= 0 || left >= 100) return null;
     const skipped = gap.skipped && !!onGap;
-    const clickable = !skipped && !!(gap.open || onGap);
+    // A waiting call's gap opens the call as soon as it's pressed: the caller does that.
+    const hears = skipped && (!gap.open || !!gap.call);
+    const clickable = !hears && !!(gap.open || onGap);
     const key = `${gap.start}/${gap.end}`;
     // Pointer only, like the band: the keyboard reaches Before with \.
     const label = gapLabel(gap, (right - left) * width / 100);
     return <span key={key} aria-hidden="true"
-      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable ? " is-clickable" : ""}${hotGap === key ? " is-hot" : ""}`}
+      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable && !skipped ? " is-clickable" : ""}${hotGap === key ? " is-hot" : ""}`}
       style={{ left: `${left}%`, width: `${right - left}%` }}
-      onPointerDown={skipped ? e => {
+      onPointerDown={hears ? e => {
         if (e.button !== 0 || !e.isPrimary || drag.current) return;
         // This side would land past the gap, so a click goes to the caller instead of starting a scrub.
         e.stopPropagation();
@@ -508,7 +511,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         if (onRange && (onRuler || (e.shiftKey && !!onAddTime)) && marking.begin(e)) return;
         const hitGap = !onRuler && interactiveGaps.length
           ? (box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined) ?? directGap : undefined;
-        if (hitGap?.skipped && onGap) {
+        if (hitGap?.skipped && onGap && (!hitGap.open || hitGap.call)) {
           onGap(hitGap, pressedTimeIn(e.clientX, hitGap));
           return;
         }
