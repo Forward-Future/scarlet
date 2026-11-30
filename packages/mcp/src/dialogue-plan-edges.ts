@@ -156,6 +156,7 @@ export async function adjustDecisionEdges(
     const plays = joinText(heard, range), kept = keptText(heard, range);
     d.held = [found.reason, plays && `As placed the join plays “${plays}”.`, kept && `Kept, it plays “${kept}”.`]
       .filter(Boolean).join(" ").slice(0, 800);
+    if (found.inWord) d.inWord = true;
   }));
   // A cut the model decided that Scarlet held only for how its join measured applies as placed when the model said
   // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does an

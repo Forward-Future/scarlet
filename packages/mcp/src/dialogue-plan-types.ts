@@ -36,6 +36,8 @@ export interface PlannedDecision extends TimeRange {
   check?: string;
   /** Why Scarlet held a cut the agent sent to apply: what it measured at the edges. The agent's reason stays its own. */
   held?: string;
+  /** Held because an edge fell inside a word sounding there, so it cannot be cut or asked as placed. */
+  inWord?: true;
   /** Staged where Scarlet placed a same-word join, which nothing it measures can settle. A record only: the engine treats it as any staged cut. */
   unheard?: true;
   /** Held for how its join measured, applied as placed only because the agent sent unsureJoins cut. */

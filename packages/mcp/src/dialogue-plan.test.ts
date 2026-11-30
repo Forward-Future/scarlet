@@ -108,6 +108,31 @@ describe("dialogue plan", () => {
     expect(inWords).toMatchObject({ outcome: "ready", decisions: [{ start: 1.3, end: 1.7, review: true }] });
   });
 
+  it("refuses a seconds-based pause cut that starts on an internal dip inside a long word and cuts through its remaining syllable", async () => {
+    // "CIRG.org." spans 1.0–3.27 s with a brief dip around 2.55–2.70 s between "dot" and "org" (loud at 2.75–3.15 s),
+    // followed by "It" at 3.96 s. A pause cut starting at 2.58 s falls in the quiet dip, past the word's midpoint,
+    // and would chop "org" unless secondsPauseHolds inspects sound inside the straddling word.
+    const { tl, sources } = fixture();
+    const said = [{ start: 1.0, end: 3.27, text: "CIRG.org." }, { start: 3.96, end: 4.15, text: "It" }];
+    const talk = [{ start: 1.0, end: 2.50 }, { start: 2.75, end: 3.15 }, { start: 3.96, end: 4.15 }];
+    const rms = Array.from({ length: 250 }, (_, i) => talk.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+    sources.pages = () => [{ ...page, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }) }];
+    sources.words = async () => said;
+    sources.sound = async (_mediaId, range) => {
+      const runs = talk
+        .map(v => ({ start: Math.max(v.start, range.start), end: Math.min(v.end, range.end) }))
+        .filter(r => r.end - r.start > .01);
+      return { seconds: runs.reduce((n, r) => n + (r.end - r.start), 0), runs };
+    };
+    const plan = (start: number, end: number) => planDialogueCuts({ tl, localPauses: false, cuts: [cut({ kind: "pause", start, end, reason: "Trim pause." })] }, sources);
+    const chopped = await plan(2.58, 3.88);
+    expect(chopped.outcome).toBe("needsRevision");
+    expect(chopped.outcome === "needsRevision" && chopped.disputedEdges[0]!.reason).toContain("It holds 0.40 s of sound at speaking level inside “CIRG.org.”, at 2.75–3.15 s on version");
+    // A pause starting after "org" (touching only the tiny onset of "It" within snapLimit) still snaps cleanly.
+    const clean = await plan(3.30, 4.02);
+    expect(clean).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
+  });
+
   it("starts a word cut before the breath after the kept word unless breath keep asks, and names the breath in the gate either way", async () => {
     // “simulation.” sounds to 1.4 s, the room for 80 ms, a breath at -50 dBFS to 1.6 s, the room again, “I thought”
     // from 1.82 s, with the speech detector on throughout (dialogue-join.test.ts).
@@ -551,8 +576,8 @@ describe("dialogue plan", () => {
     // 2 s and 3.2 s fall between the scan's words; 1.6 s is inside “set”.
     const plan = (start: number) => planDialogueCuts({ tl, localPauses: false, unsureJoins: "cut", cuts: [cut({ start, end: 3.2 })] }, sources);
     expect(await plan(1.95)).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
-    // An edge inside “set” stays held for the agent to settle, with what Scarlet measured.
-    expect(await plan(1.6)).toMatchObject({ outcome: "ready", decisions: [{ review: true, held: expect.stringContaining("inside “set”") }] });
+    // An edge inside “set” stays held for the agent to settle, with what Scarlet measured, marked inWord so a clean replacement isn't blocked.
+    expect(await plan(1.6)).toMatchObject({ outcome: "ready", decisions: [{ review: true, inWord: true, held: expect.stringContaining("inside “set”") }] });
   });
 
   it("checks an automatically staged cut with unrelated words without decoding new audio", async () => {

@@ -311,7 +311,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const check = dialogueJoinChecker(tl, project, joinPages());
         const joins = toCheck.map(a => ({ a, join: check({ start: a.start, end: a.end }) }));
         const clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [`Cut ${a.index} (${a.verdict}): ${join.reason}`] : []);
-        if (clipped.length) throw new Error(`${clipped.join(" ")} Nothing was saved. A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; or record keep, which leaves its words playing without the editor hearing this passage.`);
+        if (clipped.length) throw new Error(`${clipped.join(" ")} Nothing was saved. A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.`);
         sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: join.reason ?? "" }] : []);
       }
       const recorded = assessments.map(a => ({ ...a,

@@ -104,6 +104,8 @@ export const Change = z.object({
     check: z.string().trim().min(1).max(120).optional(),
     /** Why Scarlet held this cut for a closer look: what it measured at the edges. For the agent; the editor reads `reason`. */
     held: z.string().optional(),
+    /** Held because an edge fell inside a word sounding there: can't be applied or asked as placed, so a clean replacement may take its place. */
+    inWord: z.literal(true).optional(),
     /** Scarlet placed this staged cut on a same-word join, which nothing it measures can settle. Kept for stored passes; since 2026-11-21 it changes nothing about the review. */
     unheard: z.literal(true).optional() })).optional(),
   /** Second-pass recommendations on the immutable chronological cut-review plan. */

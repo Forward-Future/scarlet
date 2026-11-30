@@ -42,6 +42,36 @@ describe("restarts", () => {
     expect(said("a an apple a and", {}, cutOff).found).toEqual([]);
   });
 
+  it("finds a single-word prefix stumble right before its longer word when cutOffWords is enabled", () => {
+    const cutOff = { cutOffWords: true };
+    // Whisper transcribed "Crypta—" as "cryptic" before "cryptography", and "crypt" before "cryptographic".
+    expect(said("posted four words cryptic cryptography incident review group", { 4: 0.52 }, cutOff).found)
+      .toEqual([{ at: 3, length: 1, next: 4 }]);
+    expect(said("is cirg crypt cryptographic incident response group", { 3: 0.26 }, cutOff).found)
+      .toEqual([{ at: 2, length: 1, next: 3 }]);
+    expect(said("screwed or some something to immediately", {}, cutOff).found)
+      .toEqual([{ at: 2, length: 1, next: 3 }]);
+    expect(said("using an algo algorithm for this", {}, cutOff).found)
+      .toEqual([{ at: 2, length: 1, next: 3 }]);
+    // Disabled without cutOffWords, and ignored past a 3 s pause.
+    expect(said("posted four words cryptic cryptography incident review group", { 4: 0.52 }).found).toEqual([]);
+    expect(said("posted four words cryptic cryptography incident review group", { 4: 4.0 }, cutOff).found).toEqual([]);
+    // Ordinary adjacent morphological pairs and doubled words stay untouched.
+    for (const sentence of [
+      "we create creative tools",
+      "they build building blocks",
+      "give direct direction here",
+      "for human humanity today",
+      "the secure security model",
+      "our market marketing team",
+      "the engine engineer arrived",
+      "the actual actually works",
+      "it is very very fast",
+    ]) {
+      expect(said(sentence, {}, cutOff).found, sentence).toEqual([]);
+    }
+  });
+
   it("compares a contraction as the word it starts with", () => {
     expect(phrases(said("give me a detailed prompt and have and then I will basically and then I'll copy paste the prompt")))
       .toEqual([["and then i", "will basically"]]);

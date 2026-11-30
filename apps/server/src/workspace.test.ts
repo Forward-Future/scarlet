@@ -4879,6 +4879,21 @@ it("keeps a cut held for its join where the model placed it when a later cut wou
   expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
 });
 
+it("lets a clean replacement cut take the place of a staged cut held inside a word so retakes aren't trapped into keep", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit } = dialoguePassInParts();
+  // Staged cut held because its start fell inside a word: unsureJoins cut and dialogue_review_save(cut/ask) both refuse it as placed.
+  await submit(base, [{ ...staged(8, 10), held: "A boundary falls inside “do”. The start is in sound at -34 dBFS.", inWord: true }]);
+  // Moving the cut cleanly off the word (appliedAsPlaced is never set on an inWord cut) replaces the broken staged cut instead of deadlocking.
+  const replaced = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Moved off word",
+    cuts: [{ start: 8.2, end: 10.2, review: false, reason: "Retake.", appliedAsPlaced: true }] });
+  expect(replaced.status).toBe(201);
+  const body = await replaced.json() as { heldCutsStay?: unknown; changes: Change[] };
+  expect(body).not.toHaveProperty("heldCutsStay");
+  expect(body.changes.some(c => c.intent === "suggestion")).toBe(false);
+  expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
+});
+
 it("lets a cut sent with unsureJoins cut take the place of a staged cut that wasn't held for its join", async () => {
   const { ctx } = workspace;
   const { task, base, staged, submit } = dialoguePassInParts();

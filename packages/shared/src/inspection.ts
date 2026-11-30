@@ -27,6 +27,8 @@ export interface RepeatEvidence {
    * (`between`), up to where the phrase starts again; `second` is the phrase as said again.
    */
   restart?: true;
+  /** The second saying when its words differ from `phrase` (for example a cut-off stumble like "cryptic" -> "cryptography"). */
+  secondPhrase?: string;
   between?: string;
 }
 /** A stretch the edit plays with no word in it, on any dialogue recording. Timeline seconds. */
@@ -205,10 +207,10 @@ export const DialogueWindowRequest = DialogueRangeRequest
   .refine(v => !v.keptSide || v.to <= v.from + JOIN_WORD_SECONDS + WINDOW_SLACK, `A kept-side reading covers up to ${JOIN_WORD_SECONDS} seconds`)
   .refine(v => v.to <= v.from + 60, "Choose up to sixty source seconds");
 /**
- * The most audio one request reads, in seconds: a restart and the sentence round it. Audio in a tool's result keeps to
- * `SOURCE_AUDIO_IN_RESULT`; a file in the task folder can be as long as this.
+ * The most audio one request reads, in seconds: up to a minute of an opening or a restart and the sentences round it.
+ * Audio in a tool's result keeps to `SOURCE_AUDIO_IN_RESULT`; a file in the task folder or a `listen` call can be as long as this.
  */
-export const SOURCE_AUDIO_MOST = 20;
+export const SOURCE_AUDIO_MOST = 60;
 /** The most audio a tool's result carries itself, in seconds. */
 export const SOURCE_AUDIO_IN_RESULT = 8;
 export const SourceAudioRequest = z.object(SourceAudioOptions)

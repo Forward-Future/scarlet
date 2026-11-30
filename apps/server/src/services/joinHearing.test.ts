@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hearJoin, joinSides, type JoinSide } from "./dialogueRepeatAudit.js";
+import { hearJoin, joinSides, silencesLeft, type Heard, type JoinSide } from "./dialogueRepeatAudit.js";
 
 const side = (over: Partial<JoinSide>): JoinSide => ({ mediaId: "mic", clipId: "a", trackId: "A1", timelineStart: 0, timelineEnd: 10,
   source: { start: 0, end: 10 }, heard: [], said: [], ...over });
@@ -46,5 +46,51 @@ describe("hearing a join", () => {
     const b = side({ clipId: "b", timelineStart: 5, timelineEnd: 8, source: { start: 7, end: 10 } });
     const split = side({ clipId: "c", timelineStart: 8, timelineEnd: 9, source: { start: 10, end: 11 } });
     expect(joinSides([split, b, a]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["a", "b"]]);
+  });
+});
+
+describe("silences left in the edit", () => {
+  const word = (said: string, start: number, end: number, offset = 100): Heard => ({
+    text: said.toLowerCase().replace(/[^a-z0-9]/g, ""),
+    said,
+    start,
+    end,
+    source: start + offset,
+    sourceEnd: end + offset,
+    mediaId: "mic",
+    clip: "c1",
+    track: "A1",
+    clipStart: 0,
+    clipEnd: 60,
+  });
+
+  it("does not fabricate a silence inside a long multi-syllable word confirmed by acoustic speech", () => {
+    // "CIRG.org." spans 2.27 s (6 syllables) and is followed 0.65 s later by "It".
+    const spoken = [word("CIRG.org.", 10.0, 12.27), word("It", 12.92, 13.1)];
+    const acoustic = [
+      word("c", 10.04, 10.2), word("i", 10.26, 10.4), word("r", 10.44, 10.62),
+      word("g", 10.68, 10.9), word("dot", 11.05, 11.48), word("org", 11.72, 12.18),
+      word("it", 12.92, 13.1),
+    ];
+    expect(silencesLeft(spoken, 1.0, acoustic)).toEqual([]);
+    // If a real pause follows "CIRG.org.", the reported silence starts after "org", not at start + 1.5 s.
+    const withRealPause = [word("CIRG.org.", 10.0, 12.27), word("It", 13.5, 13.7)];
+    expect(silencesLeft(withRealPause, 1.0, acoustic)).toMatchObject([
+      { start: 12.18, end: 13.5, seconds: 1.32, source: 112.18, after: "CIRG.org.", before: "It" },
+    ]);
+  });
+
+  it("still catches a real silence hidden inside a stretched word timing with no acoustic speech past 1.5 s", () => {
+    // Whisper stretched "you." over 5 s of dead air while speech ended at 10.4 s.
+    const spoken = [word("you.", 10.0, 15.0), word("Next", 15.2, 15.5)];
+    const acoustic = [word("you", 10.0, 10.4), word("next", 15.2, 15.5)];
+    expect(silencesLeft(spoken, 1.0, acoustic)).toMatchObject([
+      { start: 11.5, end: 15.2, seconds: 3.7, source: 111.5, after: "you.", before: "Next" },
+    ]);
+    // A stray acoustic word after a silence >= from inside the stretched token does not erase that silence.
+    const withLateStray = [word("you", 10.0, 10.4), word("uh", 14.5, 14.7), word("next", 15.2, 15.5)];
+    expect(silencesLeft(spoken, 1.0, withLateStray)).toMatchObject([
+      { start: 11.5, end: 15.2, seconds: 3.7, source: 111.5, after: "you.", before: "Next" },
+    ]);
   });
 });

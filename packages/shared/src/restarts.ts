@@ -6,6 +6,22 @@ export interface Restart { at: number; length: number; next: number; again?: num
 
 /** How long after the first saying ends the second may begin, in seconds and in words said between them. */
 export const RESTART_WITHIN_SECONDS = 12, RESTART_WITHIN_WORDS = 12;
+/** How long after a cut-off single-word stumble the finished word may begin, in seconds. */
+const STUMBLE_WITHIN_SECONDS = 3;
+
+/**
+ * A single-word prefix stumble: an abandoned or mis-transcribed start right before a longer word sharing its opening
+ * ("cryptic cryptography", "crypt cryptographic", "algo algorithm", "some something"). Excludes ordinary morphological
+ * pairs ("create creative", "build building", "human humanity", "direct direction", "actual actually").
+ */
+function isPrefixStumble(a: string, b: string): boolean {
+  if (!a || !b || a === b || b.length - a.length < 3) return false;
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+  const tailA = a.length - prefix, tailB = b.length - prefix;
+  return (tailA === 0 && prefix >= 4 && tailB >= 4) || (tailA <= 2 && prefix >= 5 && tailB >= 4);
+}
 
 /** A contraction compares as the word it starts with: “and then I will … and then I'll copy” is one restart. */
 const CONTRACTED: Record<string, string> = {
@@ -62,6 +78,11 @@ export function findRestarts(tokens: readonly string[], starts: readonly number[
           if (!best || j - i > best.length) best = { at: i, length: j - i, next: j, again: b - j };
           break;
         }
+      }
+      if (!best && options.cutOffWords && !paired.has(i + 1) && key[i + 1] &&
+        starts[i + 1]! >= ends[i]! - .05 && starts[i + 1]! - ends[i]! <= STUMBLE_WITHIN_SECONDS &&
+        isPrefixStumble(key[i]!, key[i + 1]!)) {
+        best = { at: i, length: 1, next: i + 1 };
       }
     }
     if (best) { found.push(best); paired.add(best.next); i = best.at + best.length; }
