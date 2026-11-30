@@ -719,6 +719,11 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
           e.preventDefault();
           attach(project.id, files);
         }}>
+        {/* The welcome glow: a small light that travels round the box's edge until the editor starts here. */}
+        {firstEditHint && <svg className="composer-hint-orbit" aria-hidden="true" focusable="false">
+          <rect className="composer-hint-tail" x="0.5" y="0.5" width="100%" height="100%" rx="9.5" pathLength={100} />
+          <rect className="composer-hint-head" x="0.5" y="0.5" width="100%" height="100%" rx="9.5" pathLength={100} />
+        </svg>}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
         <div className="composer-row">
           {wordTag && <span className="composer-tag" title={tagAct}>
