@@ -3653,6 +3653,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} notesMode={beta} openId={notesMode ? chosenSource!.id : undefined}
+      hasCut={hasCut} cutDuration={cutDuration ?? 0} onBackToEdit={() => { backToVideo(); setPanel(null); }}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} onClose={() => setPanel(null)} />}
   </>;

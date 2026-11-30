@@ -204,9 +204,9 @@ it("shows a video's cache and its transcription the same way, at the right of it
       { text: "Waiting to cache", said: "second.mov: Waiting to cache", bar: null },
       { text: "Waiting to transcribeCancel", said: "second.mov: Waiting to transcribe", bar: null },
     ]);
-    // The file is at the left: its name, and under it its length. Nothing sits alone at the row's far right, and no time left is given.
-    expect([...first!.children].map(part => part.className)).toEqual(["media-thumb-button", "media-file", "media-jobs"]);
-    expect([...first!.querySelector(".media-file")!.children].map(part => part.textContent)).toEqual(["first.mov", "0:20"]);
+    // The file leads with its name and length; active jobs sit right below with bars and percents, and no time left is given.
+    expect(first!.querySelector(".media-name")?.textContent).toBe("first.mov");
+    expect(first!.querySelector(".media-meta")?.textContent).toBe("0:20");
     expect(first!.textContent).not.toMatch(/left|about/);
     expect(container.querySelector(".animate-spin")).toBeNull();
 
@@ -217,9 +217,10 @@ it("shows a video's cache and its transcription the same way, at the right of it
     await aligning("running");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual(
       { text: "Transcribing | 40% | Cancel", said: "first.mov: Transcribing · 40%", bar: ["activity-progress", "Transcribing first.mov", 0.4] });
-    // Once alignment finishes, the row offers to replace its saved transcript.
+    // Once alignment finishes, the finished word stays tucked away quietly while Re-transcribe stays available on hover/focus.
     await aligning("done");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual({ text: "Transcribed", said: "first.mov: Transcribed", bar: null });
+    expect(container.querySelector(".media-row .media-status:last-child")?.className).toContain("is-quiet-done");
   } finally {
     await act(() => root.unmount());
     useProjectStore.setState(previous, true);
@@ -585,7 +586,7 @@ it("shows a file being read as the first job at its row's right, a step, a bar a
     const rows = () => [...container.querySelectorAll(".media-row")];
     const [cam, mic] = rows();
     // Under its name a file has its length, read as a time on the player: 1:02:07, not 1h 2m.
-    expect(rows().map(row => [...row.querySelector(".media-file")!.children].map(part => part.textContent))).toEqual([["cam.mov", "1:02:07"], ["mic.mov", "0:59"]]);
+    expect(rows().map(row => [row.querySelector(".media-name")?.textContent, row.querySelector(".media-meta")?.textContent])).toEqual([["cam.mov", "1:02:07"], ["mic.mov", "0:59"]]);
     // Reading is a job like the cache and the transcript: its step, then its bar, then its percent, in the same element.
     const line = (row: Element) => { const first = row.querySelector(".media-jobs .media-status")!; const bar = first.querySelector("progress");
       return [first.className, [...first.children].map(part => part.textContent), bar && [bar.className, bar.getAttribute("aria-label"), bar.value]]; };
@@ -649,10 +650,11 @@ it("asks before taking a file Scarlet couldn't read out of the project, from a s
     const pageLine = () => [...container.querySelectorAll('[role="alert"]')].filter(line => !dialog()?.contains(line)).map(line => line.textContent);
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".media-jobs button")].find(b => b.textContent === "Cache now")!.click());
     expect(pageLine()).toEqual(["The disk is full."]);
-    // Only the file that couldn't be read has it, after its jobs at the row's end. It has no text: hovering names it.
-    expect(rows().map(row => row.lastElementChild!.className)).toEqual(["media-jobs", "edit-card-icon media-remove"]);
+    // Only the file that couldn't be read has the remove × at the row's end. It has no text: hovering names it.
+    expect(rows().map(row => Boolean(row.querySelector(".media-remove")))).toEqual([false, true]);
+    expect(rows()[1]!.lastElementChild!.className).toBe("edit-card-icon media-remove");
     expect(rows()[1]!.querySelector(".media-meta")?.textContent).toBe("Couldn’t read this file: Moov atom not found.");
-    expect([x().textContent, x().getAttribute("aria-label"), x().title, x().previousElementSibling?.className]).toEqual(["", "Remove broken.mov", "Remove", "media-jobs"]);
+    expect([x().textContent, x().getAttribute("aria-label"), x().title]).toEqual(["", "Remove broken.mov", "Remove"]);
 
     // The project's copy is deleted with it, so the press asks first, as Move to Trash does. Cancel leaves everything.
     await act(async () => x().click());
@@ -837,4 +839,68 @@ it("says why a file couldn't be located, not an earlier error still on the line"
     await press("Locate file…");
     expect(alert()).toBe("That file isn’t the same recording.");
   });
+});
+
+it("groups Raw files and Images, lets the whole row open Notes mode without stealing inner buttons, and switches back via Your edit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const video = fixtureVideo({ id: "v1", name: "interview.mp4", transcriptId: "tr_1" });
+  const audio = { ...db.media[PRJ]!.find(m => m.kind === "audio")!, id: "a1", name: "music.wav", transcriptId: undefined };
+  const image = { ...db.media[PRJ]!.find(m => m.kind === "image")!, id: "i1", name: "logo.png" };
+  useProjectStore.setState({ current: {
+    id: PRJ, project, timeline: null, media: [video, audio, image], changes: [],
+    notes: [{ id: "n1", projectId: PRJ, version: "v1", mediaId: "v1", time: 3, clipIds: [], text: "Hook", author: { type: "human", name: "Ana" }, state: "open" }],
+    renders: [], tasks: [], taskEvents: {}, versions: [],
+  } });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: "v1", state: "ready" }] });
+  const transcribe = vi.spyOn(api, "transcribe").mockResolvedValue({ task: db.tasks[0]! });
+  const onPlay = vi.fn(), onBackToEdit = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter>
+      <MediaDrawer openId="v1" notesMode hasCut cutDuration={16} onBackToEdit={onBackToEdit} onPlay={onPlay} onClose={vi.fn()}
+        uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} />
+    </MemoryRouter>));
+    await act(async () => { await vi.dynamicImportSettled(); });
+
+    // Add files sits in the Media drawer header alongside Close.
+    expect(container.querySelector(".drawer-head")?.textContent).toContain("Add files");
+    // Sections separate Raw files from Images.
+    expect([...container.querySelectorAll(".media-section-head")].map(h => h.textContent)).toEqual(["Raw files2", "Images1"]);
+    // Your edit sits at the top and clicking it switches back from Notes mode.
+    const editRow = container.querySelector<HTMLButtonElement>(".media-edit-row")!;
+    expect(editRow.textContent).toContain("Your edit");
+    expect(editRow.textContent).toContain("Back to your edit");
+    await act(async () => editRow.click());
+    expect(onBackToEdit).toHaveBeenCalledTimes(1);
+
+    // The open file is marked Watching, keeps its note count visible, and tucks finished Cached/Transcribed words away.
+    const clipRows = [...container.querySelectorAll(".media-section:first-of-type .media-row")];
+    expect(clipRows[0]!.className).toContain("is-watching");
+    expect(clipRows[0]!.textContent).toContain("1 note");
+    expect(clipRows[0]!.querySelector(".media-pill-watching")?.textContent).toBe("Watching");
+    expect([...clipRows[0]!.querySelectorAll(".media-status")].every(s => s.classList.contains("is-quiet-done"))).toBe(true);
+    // Clicking the already-open row does not re-trigger onPlay.
+    await act(async () => (clipRows[0] as HTMLElement).click());
+    expect(onPlay).not.toHaveBeenCalled();
+
+    // Clicking Transcribe inside the second row starts transcription without opening Notes mode.
+    const transcribeBtn = [...clipRows[1]!.querySelectorAll("button")].find(b => b.textContent === "Transcribe")!;
+    await act(async () => transcribeBtn.click());
+    expect(transcribe).toHaveBeenCalledExactlyOnceWith("a1");
+    expect(onPlay).not.toHaveBeenCalled();
+
+    // Clicking anywhere else on the row opens it in Notes mode.
+    await act(async () => clipRows[1]!.querySelector<HTMLElement>(".media-name")!.click());
+    expect(onPlay).toHaveBeenCalledExactlyOnceWith("a1");
+  } finally {
+    await act(() => root.unmount());
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

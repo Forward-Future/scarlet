@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage, IS_DESKTOP } from "../lib/client";
@@ -24,7 +25,7 @@ function Thumb({ m }: { m: MediaAsset }) {
   useEffect(() => { setFailed(false); }, [m.path, m.missing]);
   if (m.missing || m.kind === "audio" || failed) {
     return (
-      <div className={`media-thumb media-glyph ${m.kind}${m.missing ? " opacity-50" : ""}`}><Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={22} /></div>
+      <div className={`media-thumb media-glyph ${m.kind}${m.missing ? " opacity-50" : ""}`}><Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={20} /></div>
     );
   }
   return <img src={api.frameUrl(m.id, thumbTime(m), 320)} alt="" className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
@@ -46,11 +47,11 @@ function Reading({ m, paused }: { m: MediaAsset; paused: boolean }) {
     bar={{ label: `Preparation progress for ${m.name}`, fraction: m.preparation?.fraction, percent }} />;
 }
 
-/** A video's cache: under way or still to make, with a way to start or retry it, and Cached once it's done. */
+/** A video's cache: under way or still to make, with a way to start or retry it. Once ready, it stays tucked away. */
 function SourceCache({ cache, name, paused, onCache }: { cache?: SourceCacheStatus; name: string; paused: boolean; onCache(): void }) {
   const label = cacheLabel(cache, paused);
   if (!cache || !label) return null;
-  if (cache.state === "ready") return <MediaStatusLine name={name} status={{ text: label.text, tone: "done" }} />;
+  if (cache.state === "ready") return <MediaStatusLine name={name} status={{ text: label.text, tone: "done" }} quiet />;
   const startable = !paused && (cache.state === "failed" || (cache.state === "uncached" && !cache.queued));
   const percent = cachePercent(cache);
   const caching = !paused && cache.state === "caching";
@@ -96,7 +97,7 @@ function AudioTrackPicker({ media, onError }: { media: MediaAsset; onError(messa
     }
   };
   return (
-    <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-dim">
+    <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-dim" onClick={e => e.stopPropagation()}>
       <span>Audio</span>
       <PreferenceSelect
         compact
@@ -112,12 +113,22 @@ function AudioTrackPicker({ media, onError }: { media: MediaAsset; onError(messa
 
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
 
-export function MediaPage({ uploads, notesMode = false, openId, onPlay }: {
+function isInteractiveTarget(target: EventTarget | null) {
+  return target instanceof Element && Boolean(target.closest("button, a, input, select, [role='listbox'], [role='option']"));
+}
+
+export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, cutDuration = 0, onBackToEdit, headerSlot, inDrawer = false, onPlay }: {
   uploads: ReturnType<typeof useUploader>;
-  /** A video or sound file's row has a Take notes button that opens it on the player in Notes mode. */
+  /** In the three-column layout, clicking a raw file opens it in Notes mode and Your edit sits at the top. */
   notesMode?: boolean;
-  /** The file open in Notes mode now: its row says Watching instead. */
+  /** The file open in Notes mode now: its row highlights and says Watching. */
   openId?: string;
+  hasCut?: boolean;
+  cutDuration?: number;
+  onBackToEdit?(): void;
+  /** Drawer header slot where Add files and Pause/Resume sit beside Close. */
+  headerSlot?: HTMLElement | null;
+  inDrawer?: boolean;
   onPlay(id: string): void;
 }) {
   const current = useProjectStore((s) => s.current);
@@ -179,22 +190,107 @@ export function MediaPage({ uploads, notesMode = false, openId, onPlay }: {
   const notes = notesMode ? notesByFile(current.notes) : undefined;
   // Video and sound files are the ones to watch and leave notes on, once they can play.
   const notable = (m: MediaAsset) => notesMode && (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
+  const clips = media.filter(m => m.kind === "video" || m.kind === "audio");
+  const stills = media.filter(m => m.kind !== "video" && m.kind !== "audio");
+  const watchingEdit = !openId;
+  const editSummary = hasCut ? clock(cutDuration) : "Nothing edited yet";
+
+  const headerControls = (processing.available || media.length > 0) ? (
+    <>
+      {processing.available && <button type="button" className="btn-quiet aria-disabled:opacity-60" aria-disabled={processing.busy}
+        title={processing.description} onClick={() => void processing.toggle()}>
+        <Icon name={processing.icon} size={12} />{processing.label}
+      </button>}
+      {media.length > 0 && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+        <Icon name="upload" size={12} /> Add files
+      </button>}
+    </>
+  ) : null;
+
+  const renderRow = (m: MediaAsset) => {
+    const isOpen = m.id === openId;
+    const noteCount = notes?.get(m.id)?.length ?? 0;
+    const canOpen = canPreviewMedia(m);
+    const canTakeNotes = notable(m);
+    const rowClickable = canOpen && !isOpen;
+    return (
+      <li key={m.id} className={`media-row${rowClickable ? " is-clickable" : ""}${isOpen ? " is-watching" : ""}`}
+        onClick={e => { if (rowClickable && !isInteractiveTarget(e.target)) onPlay(m.id); }}>
+        {canOpen ? (
+          <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`}
+            title={canTakeNotes ? "Watch and take notes" : "Preview source"} onClick={() => { if (!isOpen) onPlay(m.id); }}>
+            <Thumb m={m} />
+            {!isOpen && <span className="media-thumb-play"><Icon name="play" size={13} /></span>}
+          </button>
+        ) : <Thumb m={m} />}
+        <div className="media-file">
+          <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
+          <div className="media-subrow">
+            <div className="media-meta">
+              {m.missing ? (
+                <span className="text-warn" title={m.path}>File missing</span>
+              ) : m.status === "failed" ? (
+                <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}</span>
+                <ReportLink className="simple-link ml-2" about={`${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`} /></>
+              ) : (
+                // A length reads as the player and History write it: 0:20, 1:02:07.
+                <>
+                  <span className="media-time">{m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}</span>
+                  {m.storage === "linked" && <><span className="media-dot-sep">·</span><span className="text-dim" title={m.path}>Linked</span></>}
+                  {noteCount > 0 && <><span className="media-dot-sep">·</span><span className="media-note-count">{plural(noteCount, "note")}</span></>}
+                </>
+              )}
+            </div>
+            {!m.missing && (
+              <div className="media-jobs" onClick={e => e.stopPropagation()}>
+                {isPreparingMedia(m) && <Reading m={m} paused={paused} />}
+                <SourceCache cache={caches.caches.get(m.id)} name={m.name} paused={paused}
+                  onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
+                {/* A file with no audio track has nothing to transcribe. */}
+                {(m.kind === "video" || m.kind === "audio") && m.hasAudio !== false && (
+                  <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} quietDone />
+                )}
+              </div>
+            )}
+          </div>
+          {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
+        </div>
+        {m.missing ? (
+          IS_DESKTOP ? (
+            <button type="button" className="btn-ghost media-row-end" disabled={relinkingId === m.id}
+              onClick={e => { e.stopPropagation(); void locateFile(m); }}>
+              {relinkingId === m.id ? "Locating…" : "Locate file…"}
+            </button>
+          ) : null
+        ) : m.status === "failed" ? (
+          /* A file Scarlet couldn't read ends in a small ×, named on hover, that asks before taking it out of the project. */
+          <button type="button" className="edit-card-icon media-remove" aria-label={`Remove ${m.name}`} title="Remove"
+            onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
+        ) : canTakeNotes ? (
+          <div className="media-row-end">
+            {isOpen ? (
+              <span className="media-pill-watching" aria-current="true"><Icon name="note" size={12} />Watching</span>
+            ) : (
+              <button type="button" className="media-open" aria-label={`Take notes on ${m.name}`} title="Watch this file and take notes for Scarlet"
+                onClick={() => onPlay(m.id)}><Icon name="note" size={12} />Take notes</button>
+            )}
+          </div>
+        ) : canOpen ? (
+          <div className="media-row-end"><span className="media-quiet-hint" aria-hidden="true">Preview</span></div>
+        ) : null}
+      </li>
+    );
+  };
 
   return (
-    <>
-      <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
-        {processing.available && <button type="button" className="btn-quiet mr-auto aria-disabled:opacity-60" aria-disabled={processing.busy}
-          title={processing.description} onClick={() => void processing.toggle()}>
-          <Icon name={processing.icon} size={12} />{processing.label}
-        </button>}
-        {media.length > 0 && <button className="btn-ghost" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
-          <Icon name="upload" size={12} /> Add files
-        </button>}
-        <input ref={fileInput} type="file" multiple accept={ACCEPTED_MEDIA} hidden onChange={(e) => {
-          if (e.target.files?.length) start(e.target.files);
-          e.target.value = "";
-        }} />
-      </div>
+    <div className="media-view">
+      {inDrawer ? (headerSlot && headerControls ? createPortal(headerControls, headerSlot) : null) : (
+        headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
+      )}
+      <input ref={fileInput} type="file" multiple accept={ACCEPTED_MEDIA} hidden onChange={(e) => {
+        if (e.target.files?.length) start(e.target.files);
+        e.target.value = "";
+      }} />
       <p id="media-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
       {notice && <ImportTranscriptionNotice policy={importTranscription} />}
       {localImport && (
@@ -211,60 +307,36 @@ export function MediaPage({ uploads, notesMode = false, openId, onPlay }: {
           </button>
         } />
       ) : (
-        <ul className="card divide-y divide-line/60">
-          {media.map((m) => (
-            <li key={m.id} className="media-row">
-              {canPreviewMedia(m) ? (
-                <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`} title={notable(m) ? "Watch and take notes" : "Preview source"} onClick={() => onPlay(m.id)}>
-                  <Thumb m={m} /><span className="media-thumb-play"><Icon name="play" size={14} /></span>
-                </button>
-              ) : <Thumb m={m} />}
+        <div className="media-sections">
+          {notesMode && onBackToEdit && (
+            <button type="button" className={`media-row media-edit-row${watchingEdit ? " is-active-edit" : " is-clickable"}`}
+              aria-current={watchingEdit ? "true" : undefined}
+              onClick={() => { if (!watchingEdit) onBackToEdit(); }}>
+              <div className="media-thumb media-glyph"><Icon name="film" size={18} /></div>
               <div className="media-file">
-                <div className="font-medium truncate" title={m.name}>{m.name}</div>
-                <div className="media-meta">
-                  {m.missing ? (
-                    <span className="text-warn" title={m.path}>File missing</span>
-                  ) : m.status === "failed" ? (
-                    <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}</span>
-                    <ReportLink className="simple-link ml-2" about={`${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`} /></>
-                  ) : (
-                    // A length reads as the player and History write it: 0:20, 1:02:07.
-                    <>
-                      {m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}
-                      {m.storage === "linked" && <span className="text-dim" title={m.path}> · Linked</span>}
-                      {notes?.get(m.id)?.length ? <span> · {plural(notes.get(m.id)!.length, "note")}</span> : null}
-                    </>
-                  )}
-                </div>
-                {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
-                {notable(m) && (m.id === openId
-                  ? <span className="media-open is-open" aria-current="true"><Icon name="note" size={13} />Watching</span>
-                  : <button type="button" className="media-open" aria-label={`Take notes on ${m.name}`} title="Watch this file and take notes for Scarlet"
-                    onClick={() => onPlay(m.id)}><Icon name="note" size={13} />Take notes</button>)}
+                <div className="media-name font-medium">Your edit</div>
+                <div className="media-meta"><span className="media-time">{editSummary}</span></div>
               </div>
-              <div className="media-jobs">
-                {m.missing ? (
-                  IS_DESKTOP ? (
-                    <button type="button" className="btn-ghost justify-self-start" disabled={relinkingId === m.id} onClick={() => void locateFile(m)}>
-                      {relinkingId === m.id ? "Locating…" : "Locate file…"}
-                    </button>
-                  ) : null
-                ) : (
-                  <>
-                    {isPreparingMedia(m) && <Reading m={m} paused={paused} />}
-                    <SourceCache cache={caches.caches.get(m.id)} name={m.name} paused={paused}
-                      onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
-                    {/* A file with no audio track has nothing to transcribe. */}
-                    {(m.kind === "video" || m.kind === "audio") && m.hasAudio !== false && <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} />}
-                  </>
-                )}
+              <div className="media-row-end">
+                {watchingEdit
+                  ? <span className="media-watching-chip">Watching</span>
+                  : <span className="media-return-action"><span className="rotate-180 inline-flex"><Icon name="chevron" size={11} /></span>Back to your edit</span>}
               </div>
-              {/* A file Scarlet couldn't read ends in a small ×, named on hover, that asks before taking it out of the project. */}
-              {m.status === "failed" && <button type="button" className="edit-card-icon media-remove" aria-label={`Remove ${m.name}`} title="Remove"
-                onClick={() => setRemoval(m)}><Icon name="x" size={12} /></button>}
-            </li>
-          ))}
-        </ul>
+            </button>
+          )}
+          {clips.length > 0 && (
+            <section className="media-section">
+              <header className="media-section-head"><span>Raw files</span><span className="media-section-count">{clips.length}</span></header>
+              <ul className="media-list">{clips.map(renderRow)}</ul>
+            </section>
+          )}
+          {stills.length > 0 && (
+            <section className="media-section">
+              <header className="media-section-head"><span>Images</span><span className="media-section-count">{stills.length}</span></header>
+              <ul className="media-list">{stills.map(renderRow)}</ul>
+            </section>
+          )}
+        </div>
       )}
       {/* The project's copy is deleted with it, so it asks first, as every press that deletes does. The dialog says why the engine wouldn't. */}
       {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"
@@ -272,6 +344,6 @@ export function MediaPage({ uploads, notesMode = false, openId, onPlay }: {
           ? "Scarlet removes this file from the project. Your original file on disk will not be deleted."
           : "Scarlet deletes the project's copy of this file. This cannot be undone."}
         onConfirm={() => useProjectStore.getState().removeMedia(removal.id)} />}
-    </>
+    </div>
   );
 }
