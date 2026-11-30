@@ -37,4 +37,6 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 
 One graphic at a time, and only where it helps the viewer: who is speaking, where we are, a figure worth seeing. When in doubt, leave it out and say so to the editor.
 
-`graphic_render`, `graphic_get` and `timeline_propose` cover what this needs.
+Once a graphic is in the edit, look at it there (`timeline_frame` at the moment it is fully in) and watch it play with the words (`watch_video`, or `watch` when you can’t watch yourself): the check frames `graphic_render` draws come before it meets the cuts, captions and other pictures round it.
+
+`graphic_render`, `graphic_get`, `timeline_propose`, `timeline_frame` and `watch_video` or `watch` cover what this needs.

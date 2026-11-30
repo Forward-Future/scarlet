@@ -216,6 +216,19 @@ export const SOURCE_AUDIO_IN_RESULT = 8;
 export const SourceAudioRequest = z.object(SourceAudioOptions)
   .refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a source audio window up to ${SOURCE_AUDIO_MOST} seconds`);
 /**
+ * A stretch of the edit to hear as the viewer will, in timeline seconds (`version`, default head): every cut, crossfade,
+ * level, effect and music bed the edit plays there, mixed. A recording's own audio is `SourceAudioRequest`.
+ */
+export const EditAudioRequest = z.object({
+  version: z.string().min(1).optional(),
+  from: z.number().finite().nonnegative(),
+  to: z.number().finite().positive(),
+}).refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a stretch of the edit up to ${SOURCE_AUDIO_MOST} seconds`);
+/** The edit's audio over a stretch, or the preview render it is drawn from, still being made. */
+export type EditAudioResult =
+  | { state: "ready"; wav: string; version: string; from: number; to: number }
+  | { state: "preparing"; renderIds: string[]; version: string };
+/**
  * The most seconds one clip for a model to watch plays for: half an hour (`watchClip` in @scarlet/render). Gemini 4 Neon
  * took a 30-minute MP4 whole through agy's file viewer on 2026-11-29, as 1,800 pictures and its sound in about 200,000
  * tokens, and named every word shown and sentence said in it; the viewer refuses a file past 100 MB.

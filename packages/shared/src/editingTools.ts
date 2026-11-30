@@ -17,7 +17,7 @@ export const EDITING_TOOL_GROUPS = [
   { title: "Motion graphics", description: "Draw graphics from web pages, capture pages and take clips of videos from the web, and read the files and style guide the editor gave.",
     tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "attachment_read"] },
   { title: "Frame inspection", description: "Examine a source frame or several moments from an edit together.",
-    tools: ["media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
+    tools: ["media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
   { title: "Edit comparison", description: "Listen to source audio and watch video, or have a model that hears or watches do it for one that can't, and compare both sides of a suggested edit.",
     tools: ["change_review_cut", "source_audio", "listen", "watch_video", "watch"] },
   { title: "Caption generation", description: "Build captions from the transcript or import timed SubRip text.",

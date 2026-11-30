@@ -134,7 +134,9 @@ describe("native retake boundaries", () => {
       { ...page.edges!, words: [] }]) {
       expect(checkDialogueJoin(tl,p,range,[{...page,edges}])).toMatchObject({...range,status:"review"});
     }
-    expect(checkDialogueJoin(tl,p,{start:1.15,end:1.3},[page]).status).toBe("review");
+    // Typed inside “finish”: keeping the word leaves nothing to trim, and as given both edges are in it, so the check
+    // says so and the cut is never applied as given (unsureJoins cut).
+    expect(checkDialogueJoin(tl,p,{start:1.15,end:1.3},[page])).toMatchObject({ status: "review", start: 1.15, end: 1.3, inWord: ["start", "end"] });
     expect(checkDialogueJoin(tl,p,{start:0,end:5},[]).status).toBe("unchanged");
   });
   it("places an edge under a second recording that is silent there and has no words, and not under one that sounds", () => {

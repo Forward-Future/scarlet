@@ -29,6 +29,6 @@ The same kind of moment gets the same transition, at the same length, all throug
 
 A transition shows a little footage from either side of the join that the straight cut left out. Look at the frames in the middle of each one, so it doesn't bring back a blink, a false start, a look off camera or a word that was cut. When a join comes back shorter than asked, or as a straight cut, choose a nearby join or leave it.
 
-All the transitions of one request are one edit.
+All the transitions of one request go in one save, under one `batchTitle`, with an edit for each stretch where one plays: an edit names one stretch of the video. Then look at each mid-transition in the edit (`timeline_frame`, or `watch_video`/`watch` slowed down) for picture the handles bring back, such as a mouth moving or footage that was cut out.
 
 `timeline_transition` places them and says what each join got. `style_guide_get`, `frame_contact_sheet`, `media_frame`, `timeline_transcript` and `timeline_crossfade_audio` cover the rest.

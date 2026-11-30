@@ -26,8 +26,8 @@ A viewer should never reach for the volume. Every speaker and every recording si
 
 ## Check it
 
-Listen at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness and peak, and say in your reply what it measured and what it was aiming for.
+Listen to the edit itself (`source_audio` or `listen` without a `mediaId`) at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness and peak, and say in your reply what it measured and what it was aiming for.
 
-Evening out the voices is one edit; bringing the mix to its target is another.
+Evening out the voices is one save and bringing the mix to its target another, each under its own `batchTitle`, with an edit for each stretch of the video it changes.
 
 `media_profile` measures each recording's speech level and loudness, and `render_status` with `inspectFile` measures a render of the finished mix. `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.

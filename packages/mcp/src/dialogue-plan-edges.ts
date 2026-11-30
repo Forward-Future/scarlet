@@ -135,8 +135,13 @@ export async function adjustDecisionEdges(
     const i = sorted.indexOf(c);
     if (join.status === "snapped" && (!i || sorted[i-1]!.end <= join.start) && (i === sorted.length - 1 || join.end <= sorted[i+1]!.start))
       return adjust({ ...base, start: join.start, end: join.end }, join.reason ?? "");
-    if (join.status === "snapped") return adjust({ ...base, review: true, held: "The nearest silence at an edge overlaps the neighboring range." },
-      "The nearest silence at an edge overlaps the neighboring range.");
+    if (join.status === "snapped") {
+      // Held where it was given, which the snap had moved out of a word: as given it cuts into that word, so it is never
+      // applied as placed (unsureJoins cut), and a clean replacement may take its place.
+      const held = "The nearest silence at an edge overlaps the neighboring range.";
+      if (/to preserve |trimming the remaining sound of /.test(join.reason ?? "")) inSound.set(c.input, { inWord: true, reason: `${held} As given, an edge is inside a word: ${join.reason}` });
+      return adjust({ ...base, review: true, held }, held);
+    }
     // A production aside keeps its verified quote range. Without measured silence at its edges it waits for audition.
     if (c.kind === "coaching") return adjust({ ...base, review: true, held: join.reason ?? "No measured silence at an edge of this production aside." }, join.reason ?? "");
     // The editor can restore the whole proposal. An edge may also move outward into a pause, so the range covers both.

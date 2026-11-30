@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, modelDisplayName, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, modelDisplayName, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -97,7 +97,7 @@ export interface PromptContext {
   /** What an area_check task looks at. Such a task edits no video, so its prompt is about one frame. */
   areaCheck?: { mediaId: string; at: number };
   /** What a listen_check task hears for a request whose model can't. Such a task edits no video, so its prompt is about one passage. */
-  listenCheck?: { mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
+  listenCheck?: { mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
   /** A grouped batch of edits to summarize into one short title for the edits rail. */
   batchSummary?: { key: string; prompt: string };
   /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
@@ -473,19 +473,28 @@ Rules:
 - Never quote a single speech fragment or copy only the first edit's name as the title for a whole batch.
 - Reply with the title only: no quotes around it, no trailing period, no preamble, no tools.`;
 
-function buildListenCheckPrompt(check: { mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string }, caps: AgentCapabilities): string {
+function buildListenCheckPrompt(check: NonNullable<PromptContext["listenCheck"]>, caps: AgentCapabilities): string {
   const prefix = caps.toolPrefix ?? "";
-  const call = `\`${prefix}source_audio\` with \`mediaId\` ${check.mediaId}, \`from\` ${check.from} and \`to\` ${check.to}${check.voice ? `, and \`voice\` "${check.voice}"` : ""}`;
+  const where = check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will hear it`;
+  const clock = check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
+  const target = check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`;
+  const voice = check.voice ? `, and \`voice\` "${check.voice}"` : "";
+  // A model that hears audio in a tool's result takes a few seconds at a time: the passage comes in consecutive parts.
+  const most = caps.audio ? SOURCE_AUDIO_IN_RESULT : SOURCE_AUDIO_MOST;
+  const parts: Array<[number, number]> = [];
+  for (let at = check.from; at < check.to - 1e-6; at += most) parts.push([+at.toFixed(3), +Math.min(check.to, at + most).toFixed(3)]);
+  const calls = parts.map(([from, to]) => `\`${prefix}source_audio\` with ${target}, \`from\` ${from} and \`to\` ${to}${voice}`);
+  const call = calls.length === 1 ? `Call ${calls[0]}` : `Call, in turn, ${calls.join("; then ")}`;
   const hear = caps.audio
-    ? `Call ${call}: the passage comes back as audio in its result.`
-    : `Call ${call}: Scarlet writes the passage as a WAV file to your folder and says where. Open that file with your own file viewer to hear it.`;
+    ? `${call}: each part comes back as audio in its result.`
+    : `${call}: Scarlet writes the passage as a WAV file to your folder and says where. Open that file with your own file viewer to hear it.`;
   return [
-    "# You are listening to one passage of a recording for Scarlet, a video editor",
-    "Another model is editing this video and can't hear. It reads the recording as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum, a breath, a click.",
-    `It asked you to listen to recording \`${check.mediaId}\` from ${check.from} s to ${check.to} s and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
-    `${hear} Listen to all of it, more than once if you need to.`,
-    "Answer from what you hear, not from what a transcript would say. Quote what is said word for word where it matters, with hesitations, false starts, repeated and cut-off words as they sound, and give each thing you name its time in source seconds (the passage starts at " + check.from + " s). Say plainly what you are unsure of. If you couldn't hear the passage, say so and don't guess.",
-    "Your reply is your answer, and it is all the editing model gets: a few plain sentences, then stop. Edit nothing and call no other tool.",
+    `# You are listening to one passage of ${check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
+    `Another model is editing this video and can't hear. It reads ${check.mediaId ? "the recording" : "the edit"} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`,
+    `It asked you to listen to ${where} from ${check.from} s to ${check.to} s and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
+    `${hear} Use only that tool, and edit nothing.`,
+    `First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question. Give each thing you name its time in ${clock} (the passage starts at ${check.from} s). If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way. Say plainly what you are unsure of.`,
+    "If the file wouldn't open or you heard no sound, make the first line of your reply NOT HEARD and say what happened: don't guess from the question. Your reply is your answer, and it is all the editing model gets.",
   ].join("\n\n");
 }
 
@@ -498,9 +507,9 @@ function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, 
     "# You are watching one stretch of video for Scarlet, a video editor",
     "Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.",
     `It asked you to watch ${where} from ${check.from} s to ${check.to} s${slowed ? `, played ${check.slow} times slower for a closer look,` : ""} and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
-    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. If Scarlet says the clip is still being prepared, make the same call again.`,
-    `Answer from what you watched${slowed ? "" : " and heard"}, not from what a transcript would say. Quote speech and on-screen text word for word where it matters, and give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. Say plainly what you are unsure of. If you couldn't watch the clip, say so and don't guess.`,
-    "Your reply is your answer, and it is all the editing model gets: a few plain sentences, then stop. Edit nothing and call no other tool.",
+    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. If Scarlet says the clip is still being prepared, make the same call again. Use only that tool, and edit nothing.`,
+    `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
+    "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the editing model gets.",
   ].join("\n\n");
 }
 
@@ -655,8 +664,8 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       // Every run of a pass is asked. Until 2026-11-21 the closing check the engine sent a finished pass back for wasn't:
       // in a fresh session with no memory of the order, asked again, it flagged a second share of the same cuts, 27-60%
       // of the word cuts on three passes at "about one in four" (2026-11-20). No pass is sent back now.
-      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear it (source_audio or listen) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. A cut you already flagged or staged for them needs no second flag.`);
-      ctxLines.push("- Before finishing, when you can watch the edit (watch or watch_video), watch back the finished opening (the first 20–30 s of the edit) with an open question — and fix anything that plays wrong — since transcripts can hide stumbles, clipped syllables, and false starts at the start of a video.");
+      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there (source_audio or listen without a mediaId, at the join's timeline seconds) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. A cut you already flagged or staged for them needs no second flag.`);
+      ctxLines.push("- Before finishing, watch back the finished opening (the first 20–30 s of the edit) with an open question, or hear it when you can't watch (source_audio or listen without a mediaId), and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears.");
       // A repeat kept with dialogue_check_repeats plays on and is never shown to the editor. Across his ten edits of
       // 2026-11-20, 9 of 10 passes kept 7-30 listed repeats each, plain restarts among them ("Gemini four and | Gemini
       // four just came out", kept as "the first use names the model family"), while 1 of 166 phrases playing twice was

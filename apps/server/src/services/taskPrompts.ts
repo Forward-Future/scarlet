@@ -184,7 +184,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
   // for is the model's call), and what it says when it refuses a tool.
   // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
-  const launch = { ...(plans && { plan: true }), ...((!aside || listens) && { workspace: true }), refusedTool: aside ? REFUSED_TOOL : REFUSED_OUTSIDE };
+  const launch = { ...(plans && { plan: true }), ...((!aside || listens) && { workspace: true }), refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE };
   if (resumeSession) {
     return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"\nContinue the task with that answer.`
       : `${task.resumesAfterProjectStop ? PAUSED : INTERRUPTED}\n\n${instruction.trim()}`), resumeSession, ...launch };

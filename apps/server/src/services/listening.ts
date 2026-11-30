@@ -8,13 +8,27 @@ import { FINISHED_TASK, createTask } from "./tasks.js";
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
 
-/** The passage a request wants heard, and what it wants to know of it. */
+/** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
 export interface ListenAsk {
-  mediaId: string;
+  mediaId?: string;
+  version?: string;
   from: number;
   to: number;
   voice?: "me" | "other voices";
   question: string;
+}
+
+/**
+ * Whether a helper's reply is an answer. A run that finished with nothing to say is closed by its host as "Done.", and a
+ * helper that couldn't open the file says so on its first line: neither is something it heard or saw, so neither is
+ * handed back as one, nor kept for the next ask of the same passage.
+ */
+export function heardAnswer(summary: string | null | undefined): { answer: string } | { error: string } {
+  const answer = summary?.trim() ?? "";
+  if (!answer || /^done\.?$/i.test(answer)) return { error: "The helper finished without an answer." };
+  const first = answer.split("\n", 1)[0]!.trim();
+  if (/^(?:NOT HEARD|NOT SEEN)\b/i.test(first)) return { error: answer.replace(/^(?:NOT HEARD|NOT SEEN)[:.\s-]*/i, "").trim() || "The helper couldn't open the clip." };
+  return { answer };
 }
 
 /** Online agents on hosts seen recently. */
@@ -44,8 +58,10 @@ export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   return named(agents, chooseListener(agents, ctx.settings().listening));
 }
 
-const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
+const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
   && a.voice === b.voice && a.question.trim() === b.question.trim();
+/** A finished check whose reply was no answer is asked again, as a failed one is. */
+const answered = (task: Task) => task.state !== "done" || "answer" in heardAnswer(task.summary);
 
 /**
  * Have a model that hears listen to a passage for a request whose own model can't, and wait up to `waitMs` for what it
@@ -53,27 +69,39 @@ const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && Math.
  * that plays the passage and answers the question in words. Asked again for the same passage and question, the request
  * gets the answer already given, or waits on the run already listening.
  */
-export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number): Promise<ListenResult> {
+export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false): Promise<ListenResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can ask for a passage to be heard.");
-  const media = ctx.repos.projects.getMedia(ask.mediaId);
-  if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
-  if (media.hasAudio === false) throw badRequest("no_audio", `Media ${ask.mediaId} has no sound.`);
+  if (!!ask.mediaId === !!ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
+  let what: string;
+  if (ask.mediaId) {
+    const media = ctx.repos.projects.getMedia(ask.mediaId);
+    if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
+    if (media.hasAudio === false) throw badRequest("no_audio", `Media ${ask.mediaId} has no sound.`);
+    what = media.name ?? media.id;
+  } else {
+    // The edit as it stands now, pinned, so the run hears what the request asked about though the edit moves on.
+    const project = ctx.repos.projects.get(asker.projectId);
+    if (!project) throw badRequest("invalid_task", "The project is gone.");
+    ask = { ...ask, version: resolveTimeline(ctx, project, ask.version === "head" ? undefined : ask.version).version };
+    what = "the edit";
+  }
   const listener = listenerFor(ctx, asker);
   if (!listener) return { state: "unavailable", reason: ctx.settings().listening === "off" ? "The editor turned listening off."
     : "No model that can hear is signed in on this computer." };
   const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
-    .filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck, ask) && task.state !== "cancelled");
-  // A listen that failed is asked again; one heard or under way serves this call.
-  let check = earlier.find(task => task.state !== "failed");
+    .filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
+  // A listen that failed, or finished with no answer, is asked again; one heard or under way serves this call, unless
+  // the request asks `again` because what came back doesn't hold up.
+  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
   if (!check) {
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
-      instruction: `Hear ${media.name ?? media.id} from ${ask.from} s to ${ask.to} s`,
-      context: { checksTaskId: asker.id, listenCheck: { mediaId: ask.mediaId, from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
+      instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
+      context: { checksTaskId: asker.id, listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
-    ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId} ${ask.from}–${ask.to} s as ${check.id}`);
+    ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
   const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
@@ -82,8 +110,8 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     if (!now || now.state === "cancelled") return { state: "failed", error: "The listening was stopped.", by };
     if (now.state === "failed") return { state: "failed", error: now.error ?? "The model that listens couldn't finish.", by };
     if (now.state === "done") {
-      const answer = now.summary?.trim();
-      return answer ? { state: "heard", answer, by } : { state: "failed", error: "The model that listens said nothing.", by };
+      const heard = heardAnswer(now.summary);
+      return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
     }
     if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "listening", by };
     // Woken as the listen's state changes in this engine; read again every half second for one another engine runs.
@@ -124,7 +152,7 @@ const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.ver
  * clip of the stretch (`watch_video`) and answers the question in words. Asked again for the same stretch and question,
  * the request gets the answer already given, or waits on the run already watching.
  */
-export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number): Promise<WatchResult> {
+export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number, again = false): Promise<WatchResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can ask for a stretch to be watched.");
   if (ask.mediaId && ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
@@ -149,8 +177,9 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     : "No model that watches video is signed in on this computer." };
   const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
     .filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
-  // A watch that failed is asked again; one seen or under way serves this call.
-  let check = earlier.find(task => task.state !== "failed");
+  // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
+  // request asks `again`.
+  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
   if (!check) {
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
@@ -167,8 +196,8 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     if (!now || now.state === "cancelled") return { state: "failed", error: "The watching was stopped.", by };
     if (now.state === "failed") return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
     if (now.state === "done") {
-      const answer = now.summary?.trim();
-      return answer ? { state: "seen", answer, by } : { state: "failed", error: "The model that watches said nothing.", by };
+      const seen = heardAnswer(now.summary);
+      return "answer" in seen ? { state: "seen", answer: seen.answer, by } : { state: "failed", error: seen.error, by };
     }
     if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "watching", by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);

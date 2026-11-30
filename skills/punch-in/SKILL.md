@@ -25,4 +25,4 @@ On a single-camera talking head, move between the wide framing and a tighter one
 
 A camera shown as an inset over a screen recording stays as it is. Framing the screen is a separate job.
 
-`faces`, `timeline_transcript`, `timeline_at`, `frame_contact_sheet` and `timeline_propose` cover what this needs.
+`faces`, `timeline_transcript`, `timeline_at`, `frame_contact_sheet`, `timeline_frame` and `timeline_propose` cover what this needs.

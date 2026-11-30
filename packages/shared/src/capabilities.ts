@@ -127,11 +127,11 @@ const KNOWN: Record<string, AgentCapabilities> = {
  * Models that read images where their provider's others may not. OpenRouter's Claude, Gemini and GPT models all take
  * pictures; a model that takes none fails the whole request when a frame reaches it, so the rest stay text-only. A
  * custom endpoint's gateway names its models as their makers do (`claude-sonnet-4-5`, `anthropic/claude-sonnet-4-5`,
- * `gemini-2.5-pro`, `gpt-5`), so the same families read pictures there.
+ * `gemini-2.5-pro`, `gpt-5`, `gpt-6.2-sol`), so the same families read pictures there.
  */
 const IMAGE_MODELS: Record<string, RegExp> = {
-  openrouter: /^(anthropic\/|google\/gemini|openai\/(gpt-(4o|4\.1|5)|o\d))/i,
-  custom: /(?:^|\/)(?:claude-|gemini-|gpt-(?:4o|4\.1|5)|o\d(?:$|-))/i,
+  openrouter: /^(anthropic\/|google\/gemini|openai\/(gpt-(4o|4\.1|5|6)|o\d))/i,
+  custom: /(?:^|\/)(?:claude-|gemini-|gpt-(?:4o|4\.1|5|6)|o\d(?:$|-))/i,
 };
 
 /** Whether this model reads images, though its provider's other models may not. */
@@ -179,7 +179,10 @@ const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)gemini\b/i 
  * supported by the current model"); Gemini 3.8 Flash and Gemini 4 Hydrogen got the frames without the sound and read
  * the spoken sentence as text on screen, which it never was, so they aren't counted.
  */
-const VIDEO_FILE_MODELS: Record<string, RegExp> = { gemini: /^gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)$/i };
+const VIDEO_FILE_MODELS: Record<string, RegExp> = {
+  // The same models at another thinking effort (`gemini-4-neon-medium`, as `pnpm hear` runs it) watch the same way.
+  gemini: /^(?:models\/)?gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
+};
 
 /** Whether this model hears audio in a tool's result, though its harness's others don't. */
 export function modelHearsAudio(agent: string | undefined, model: string | undefined): boolean {

@@ -34,3 +34,20 @@ it("keeps only the latest few results", async () => {
   expect(await work.get("a", make("a"), 1_000)).toBe("a");
   expect(runs).toEqual(["a", "b", "c", "a"]);
 });
+
+// Watches run side by side: a fourth asked while three were still being made pushed the first out, and the ask that
+// came back for it started it again from the beginning (2026-11-30).
+it("never lets go of a run still going, however many are asked at once", async () => {
+  const work = new RecentWork<string>(60_000, 3);
+  const finish: Array<(v: string) => void> = [];
+  let started = 0;
+  const make = () => { started++; return new Promise<string>(done => finish.push(done)); };
+  for (const key of ["a", "b", "c", "d"]) expect(await work.get(key, make, 0)).toBeUndefined();
+  expect(started).toBe(4);
+  // Asked again, the first is still the run under way, not a new one.
+  expect(await work.get("a", make, 0)).toBeUndefined();
+  expect(started).toBe(4);
+  finish.forEach((done, i) => done(`clip ${i}`));
+  expect(await work.get("a", make, 10)).toBe("clip 0");
+  expect(started).toBe(4);
+});

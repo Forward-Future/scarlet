@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
+import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -336,6 +336,27 @@ export function inspectionRoutes(ctx: Ctx) {
     return c.json({ wav: await ctx.track(audition(file, { start: from, end: to }, ctx.projectSignal(projectId), audio), projectId) });
   });
 
+  // The edit's own sound over a stretch of the timeline, as the viewer will hear it: every cut, crossfade, level, effect
+  // and music bed mixed, read from the preview render of that stretch. A recording's own sound is `source-audio`; what a
+  // model checks a join or an audio effect by is this.
+  r.post("/projects/:id/edit-audio", async c => {
+    const body = await jsonBody(c, EditAudioRequest);
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const timeline = resolveTimeline(ctx, project, body.version === "head" ? undefined : body.version);
+    const duration = timelineDuration(timeline);
+    if (body.from >= duration - 0.01) throw badRequest("outside_timeline", `The edit is ${+duration.toFixed(2)} s long: choose a stretch that starts before it ends.`);
+    const asked = { start: body.from, end: Math.min(body.to, duration) };
+    const range = snapRange(asked, project.settings.fps);
+    const render = await ctx.renders.withSources(project.id, timeline.version, () =>
+      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview" }));
+    if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id], version: timeline.version } satisfies EditAudioResult);
+    const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
+    if (!file) throw notFound("preview file");
+    const origin = render.range?.start ?? range.start;
+    const wav = await ctx.track(audition(file, { start: asked.start - origin, end: asked.end - origin }, ctx.projectSignal(project.id)), project.id);
+    return c.json({ state: "ready", wav, version: timeline.version, from: asked.start, to: asked.end } satisfies EditAudioResult);
+  });
+
   // A small MP4 of a stretch of a recording, or of the edit as the viewer will see and hear it, for a model that
   // watches video. Half an hour of footage takes minutes to make, and the edit's stretch is drawn from its preview: the
   // call waits up to `wait` seconds (default 20), then says the clip is being prepared, and asked again finds it.
@@ -368,7 +389,7 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
       const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
-        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, picture, tempDir, signal });
+        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, log: logConversionOf(media.color), picture, tempDir, signal });
       return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.

@@ -113,11 +113,11 @@ export function showAreaRefusal(found: ShowAreaFindings): string | undefined {
   const parts: string[] = ["Not saved."];
   if (found.outside.length) {
     const rows = found.outside.slice(0, 20).map(o => `${o.from}-${o.to} s (${o.clips} clip${o.clips === 1 ? "" : "s"} from ${o.clipId}, ${o.mediaId} at source ${o.source} s): shows [${o.shows.join(", ")}], area [${o.area.join(", ")}], past it ${Object.entries(o.beyond).map(([side, n]) => `${side} ${n}%`).join(", ")}`);
-    parts.push(`This edit frames footage so it shows past the area of the recording viewers may see (screen_area), in percent of the source as [left, top, right, bottom]:\n${rows.join("\n")}${found.outside.length > 20 ? `\n…and ${found.outside.length - 20} more stretches.` : ""}\nFrame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, give the right one with screen_area and save again.`);
+    parts.push(`This edit frames footage so it shows past the area of the recording viewers may see (screen_area), in percent of the source as [left, top, right, bottom]:\n${rows.join("\n")}${found.outside.length > 20 ? `\n…and ${found.outside.length - 20} more stretches.` : ""}\nFrame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, have its frame looked at again with screen_area \`ask\` at the source second above (or give it with \`set\` where screen_area takes one), then save again.`);
   }
   if (found.noArea.length) {
     const rows = found.noArea.slice(0, 20).map(n => `${n.mediaId} source ${n.from}-${n.to} s (plays from ${n.at} s; look at source ${n.look} s)`);
-    parts.push(`This edit frames footage on part of its picture where no area says what viewers may see:\n${rows.join("\n")}${found.noArea.length > 20 ? `\n…and ${found.noArea.length - 20} more stretches.` : ""}\nLook at a frame of each stretch and give its area with screen_area (the whole picture, [0, 0, 100, 100], when all of it may show), then save again. One area holds for as long as that window stays where it is.`);
+    parts.push(`This edit frames footage on part of its picture where no area says what viewers may see:\n${rows.join("\n")}${found.noArea.length > 20 ? `\n…and ${found.noArea.length - 20} more stretches.` : ""}\nHave a frame of each stretch looked at with screen_area \`ask\` at its look second (or give its area with \`set\` where screen_area takes one: the whole picture, [0, 0, 100, 100], when all of it may show), then save again. One area holds for as long as that window stays where it is.`);
   }
   return parts.join("\n\n");
 }

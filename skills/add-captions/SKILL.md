@@ -23,6 +23,6 @@ Keep captions clear of faces, on-screen text and anything the viewer needs to se
 
 Native caption tracks render with full typography and emoji support, attached `.woff2`/`.ttf`/`.otf` brand fonts, rounded and frosted-glass pills (`borderRadius`, `backdropBlur`), per-word spoken highlighting (`highlightColor`, `highlightStyle`: `color`, `pill`, or `pop`), and subtle entrance/exit transitions (`animation`: `fade` or `pop`) while keeping `.srt`/`.vtt` export intact.
 
-`captions_generate` builds the track from the kept words, `timeline_propose` edits single cues, and `frame_contact_sheet` shows them on the picture.
+`captions_generate` builds the track from the kept words, `transcript_fix` corrects a misheard word at its source, `timeline_propose` edits single cues, `frame_contact_sheet` shows them across a stretch, and `timeline_frame` shows a cue sharp enough to read its spelling, wrapping and what it sits over.
 
 When the editor supplies plain SubRip text timed to this cut, pass the original contents to `captions_import_srt`. It adds a separate editable track and keeps the supplied wording, line breaks, and times.

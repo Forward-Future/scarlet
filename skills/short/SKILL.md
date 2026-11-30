@@ -77,4 +77,4 @@ Watch the first three seconds as a stranger would: if they don't say why to stay
 
 In your reply, say what the short is about in a sentence, its length, its opening line, and any B-roll To dos left for the editor. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
 
-`timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `web_capture`, `web_video`, `graphic_render`, `asset_add`, `captions_generate`, `timeline_propose`, `timeline_join_audit` and `frame_contact_sheet` cover what this needs.
+`timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `web_capture`, `web_video`, `graphic_render`, `asset_add`, `captions_generate`, `timeline_propose`, `timeline_join_audit`, `frame_contact_sheet`, `timeline_frame` and `watch_video` (or `watch`) cover what this needs.

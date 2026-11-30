@@ -306,10 +306,21 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       // the measurement goes back with the save.
       let sameWordJoins: Array<{ index: number; reason: string }> = [];
       if (toCheck.length) {
-        const [tl, { project }] = await Promise.all([peekTimeline(fromVersion), getProject()]);
-        await measureTimeline(tl, toCheck.flatMap(a => [a.start, a.end])).catch(withoutOnce("failed to measure the joins of the reviewed cuts", undefined));
-        const check = dialogueJoinChecker(tl, project, joinPages());
-        const joins = toCheck.map(a => ({ a, join: check({ start: a.start, end: a.end }) }));
+        // A cut moved on a newer version (cutEdits) is judged where it is now, on that version: judged at its old place,
+        // the edge the move took out of a word refused the save again (2026-11-30).
+        const { project } = await getProject();
+        const placed = toCheck.map(a => {
+          const edit = change.cutEdits?.find(e => e.index === a.index);
+          return { a, version: edit?.version ?? fromVersion, range: edit ? edit.range : { start: a.start, end: a.end } };
+        });
+        const joins: Array<{ a: typeof toCheck[number]; join: ReturnType<ReturnType<typeof dialogueJoinChecker>> }> = [];
+        for (const version of new Set(placed.map(p => p.version))) {
+          const here = placed.filter(p => p.version === version);
+          const tl = await peekTimeline(version);
+          await measureTimeline(tl, here.flatMap(p => [p.range.start, p.range.end])).catch(withoutOnce("failed to measure the joins of the reviewed cuts", undefined));
+          const check = dialogueJoinChecker(tl, project, joinPages());
+          for (const p of here) joins.push({ a: p.a, join: check(p.range) });
+        }
         const clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [`Cut ${a.index} (${a.verdict}): ${join.reason}`] : []);
         if (clipped.length) throw new Error(`${clipped.join(" ")} Nothing was saved. A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.`);
         sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: join.reason ?? "" }] : []);
