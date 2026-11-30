@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { ScarletApiError, type TrashedProject } from "@scarlet/shared";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../../lib/client";
@@ -147,13 +147,21 @@ export function ProjectLayout() {
   const needsHistory = query.has("note");
   const failed = trashedProject?.id === id || (status === "error" && !opened);
   const waiting = failed ? null : !opened ? "Opening project…" : needsHistory && reviewStatus === "loading" ? "Loading edit history…" : null;
+  // Fallback screens (opening a project, Trash, errors) still need the macOS top drag strip so the window moves and
+  // back links stay clear of the traffic lights.
+  const withDragStrip = (content: ReactNode) => (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
+      <div className="flex-1 min-h-0 overflow-y-auto">{content}</div>
+    </div>
+  );
   // Scarlet reopening its last project is still starting, so the startup screen stays up until the project can show
   // or says why it can't. A project opened after that waits under a line of its own.
-  if (waiting) return startup.done ? <Loading label={waiting} /> : <BootSplash />;
+  if (waiting) return startup.done ? withDragStrip(<Loading label={waiting} />) : <BootSplash />;
   startup.done = true;
-  if (trashedProject?.id === id) return <TrashedProjectView key={id} project={trashedProject} />;
-  if (!opened) return <div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined} onRetry={() => void load(id)} /></div>;
-  if (needsHistory && reviewStatus) return <ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />;
+  if (trashedProject?.id === id) return withDragStrip(<TrashedProjectView key={id} project={trashedProject} />);
+  if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined} onRetry={() => void load(id)} /></div>);
+  if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">

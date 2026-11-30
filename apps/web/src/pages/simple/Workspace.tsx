@@ -3652,7 +3652,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ seekFromMessage, typedTimes,
+          <CutPreview simple={{ seekFromMessage, typedTimes, hasTopHeader: notesMode,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onDone={() => setNoteSaved(undefined)} /> : undefined,
             marks: source ? noteDots : beforeCut ? batchCutDots : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),

@@ -13,6 +13,7 @@
 }
 /* While the update shows at the window's top right, the player starts lower, so the two never touch. */
 :root:has(.update-corner) .workspace-stage { padding-top: 18px; }
+:root:has(.update-corner) .simple-stage:not(:has(> .notes-mode-head)) { padding-top: 0; }
 .cut-preview {
   display: flex;
   flex: 1;
@@ -697,9 +698,22 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .picture-mark-point { width: 12px; height: 12px; margin: -6px 0 0 -6px; }
 .picture-mark-point:not(:empty) { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
 .picture-mark-number { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
-/* Above the picture, in a row of its own: nothing of it covers the video. */
+/* Above the picture, in a row of its own: nothing of it covers the video. Outside Notes mode this top row moves the
+   window as the columns beside it do: flush with the top edge (54px) while keeping its controls in the same spot. */
 .stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-bottom: 8px; }
 .stage-topbar .picture-mark-anchor { margin-bottom: 0; }
+.simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]):has(> .stage-topbar) { padding-top: 0; }
+.simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]) > .stage-topbar {
+  width: auto;
+  min-height: 54px;
+  margin: 0 calc(-1 * clamp(16px, 2vw, 28px)) 4px;
+  padding: 16px clamp(16px, 2vw, 28px) 4px;
+}
+:root:has(.update-corner) .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]) > .stage-topbar {
+  padding-top: 34px;
+}
+/* When a blank or importing project has no controls above the picture yet, the top 54px over the player still moves the window. */
+.stage-drag-strip { position: absolute; inset: 0 0 auto; z-index: 6; height: 54px; }
 .picture-mark-anchor { position: relative; z-index: 6; align-self: flex-start; flex: none; margin-bottom: 8px; }
 .picture-mark-tools { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
   background: rgb(11 11 11 / 80%); border: 1px solid rgb(255 255 255 / 12%); color: var(--color-muted); backdrop-filter: blur(8px); cursor: default; }

@@ -264,55 +264,59 @@ export function ProjectsPage() {
   </button>;
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <Dropzone onFiles={sources => begin(Array.from(sources))} onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="min-h-full">
-        <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
-          <header className="library-heading" data-tauri-drag-region="deep">
-            <h1>{signIn ? "Scarlet" : "Projects"}</h1>
-            <span ref={setSelectionSlot} className="contents" />
-            <div className="flex-1" />
-            {(archived || list.some(p => p.archived)) && <div className="view-switch library-filter" role="group" aria-label="Project status">
-              <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
-              <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
-            </div>}
-            <TrashButton />
-            <span ref={setSelectAllSlot} className="contents" />
-            {list.length > 0 && <div className="view-switch" role="group" aria-label="Project layout">
-              <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
-              <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
-            </div>}
-            {!signIn && !empty && newProject}
-            <WindowActions />
-          </header>
-          <FfmpegSetupBanner />
-          <InlineError>{dropError}</InlineError>
-          {signIn ? (
-            <FirstSignIn adding={adding} later={firstLook ? () => void openSampleProject(true) : lookAround} laterBusy={creatingSample}
-              laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
-          ) : ((status === "loading" || status === "idle") && !list.length) || (empty && needsSignIn && !hostsKnown && !signInLater) ? (
-            // Wait for the library, and for whether a model is ready, before offering a first project.
-            <Loading />
-          ) : status === "error" && !list.length ? (
-            <ErrorState body={error ?? undefined} onRetry={() => void loadList(true)} />
-          ) : archived && !projects.length ? (
-            <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setArchived(false)}>View active projects</button>} />
-          ) : list.length > 0 && !projects.length ? (
-            <EmptyState title="No active projects" action={<button className="btn-ghost" onClick={() => setArchived(true)}>View archived projects</button>} />
-          ) : empty ? (
-            <section className="library-first-edit" aria-labelledby="first-edit-title">
-              <h2 id="first-edit-title">Make your first edit</h2>
-              <p>Drop your footage here, or start a new project.</p>
-              {signedIn.some(id => SIGN_IN_ORDER.includes(id)) ? <p className="first-signed-in">✓ Signed in with {providerList(signedIn)}
-                {canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>
-                : needsSignIn && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
-              <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}</div>
-              {sampleError && <InlineError>{sampleError}</InlineError>}
-            </section>
-          ) : (
-            <ProjectCollection key={String(archived)} projects={projects} view={view} archived={archived} notice={notice}
-              selectionSlot={selectionSlot} selectAllSlot={selectAllSlot} />
-          )}
-        </main>
+    <div className="flex-1 min-h-0 flex flex-col">
+      <Dropzone onFiles={sources => begin(Array.from(sources))} onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="flex-1 min-h-0 flex flex-col">
+        {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
+        <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
+            <header className="library-heading" data-tauri-drag-region="deep">
+              <h1>{signIn ? "Scarlet" : "Projects"}</h1>
+              <span ref={setSelectionSlot} className="contents" />
+              <div className="flex-1" />
+              {(archived || list.some(p => p.archived)) && <div className="view-switch library-filter" role="group" aria-label="Project status">
+                <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
+                <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
+              </div>}
+              <TrashButton />
+              <span ref={setSelectAllSlot} className="contents" />
+              {list.length > 0 && <div className="view-switch" role="group" aria-label="Project layout">
+                <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
+                <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
+              </div>}
+              {!signIn && !empty && newProject}
+              <WindowActions />
+            </header>
+            <FfmpegSetupBanner />
+            <InlineError>{dropError}</InlineError>
+            {signIn ? (
+              <FirstSignIn adding={adding} later={firstLook ? () => void openSampleProject(true) : lookAround} laterBusy={creatingSample}
+                laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
+            ) : ((status === "loading" || status === "idle") && !list.length) || (empty && needsSignIn && !hostsKnown && !signInLater) ? (
+              // Wait for the library, and for whether a model is ready, before offering a first project.
+              <Loading />
+            ) : status === "error" && !list.length ? (
+              <ErrorState body={error ?? undefined} onRetry={() => void loadList(true)} />
+            ) : archived && !projects.length ? (
+              <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setArchived(false)}>View active projects</button>} />
+            ) : list.length > 0 && !projects.length ? (
+              <EmptyState title="No active projects" action={<button className="btn-ghost" onClick={() => setArchived(true)}>View archived projects</button>} />
+            ) : empty ? (
+              <section className="library-first-edit" aria-labelledby="first-edit-title">
+                <h2 id="first-edit-title">Make your first edit</h2>
+                <p>Drop your footage here, or start a new project.</p>
+                {signedIn.some(id => SIGN_IN_ORDER.includes(id)) ? <p className="first-signed-in">✓ Signed in with {providerList(signedIn)}
+                  {canAddPlan && <> · <button type="button" className="first-edit-link" onClick={() => askSignIn("add")}>Add another</button></>}</p>
+                  : needsSignIn && <p className="first-signed-in"><button type="button" className="first-edit-link" onClick={() => askSignIn("first")}>Sign in</button> to edit with Claude, ChatGPT or Google</p>}
+                <div className="first-edit-actions">{newProject}{!ffmpegMissing && sampleProject}</div>
+                {sampleError && <InlineError>{sampleError}</InlineError>}
+              </section>
+            ) : (
+              <ProjectCollection key={String(archived)} projects={projects} view={view} archived={archived} notice={notice}
+                selectionSlot={selectionSlot} selectAllSlot={selectAllSlot} />
+            )}
+          </main>
+        </div>
       </Dropzone>
 
       {createDialog && (

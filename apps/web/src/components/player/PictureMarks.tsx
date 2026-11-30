@@ -333,7 +333,7 @@ export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: s
   });
 
   return <div className="picture-mark-anchor">
-    <div className="picture-mark-tools" role="toolbar" aria-label="Mark the picture">
+    <div className="picture-mark-tools" role="toolbar" aria-label="Mark the picture" data-tauri-drag-region="false">
       {TOOLS.map(t => {
         const item: MarkToolTip = { id: t.tool, label: t.label, key: t.key, description: t.description };
         return <span key={t.tool} {...wrap(item)}>

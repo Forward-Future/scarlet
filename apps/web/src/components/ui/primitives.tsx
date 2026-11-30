@@ -212,7 +212,7 @@ export function Drawer({ open, onClose, title, headerAction, children, width = 3
   if (!open) return null;
   const contents = <>
     {/* Headed as the workspace's columns are: 54px tall over the faint seam, its title in their 13px semibold (studio.css). */}
-    <div className="drawer-head flex items-center justify-between gap-2 px-5 py-2.5 min-h-[54px]">
+    <div className="drawer-head flex items-center justify-between gap-2 px-5 py-2.5 min-h-[54px]" data-tauri-drag-region="deep">
       <h2>{title}</h2>
       <div className="flex items-center gap-2">
         {headerAction}
