@@ -209,6 +209,7 @@ it("shows a video's cache and its transcription the same way, at the right of it
     // The file leads with its name and length; active jobs sit right below with bars and percents, and no time left is given.
     expect(first!.querySelector(".media-name")?.textContent).toBe("first.mov");
     expect(first!.querySelector(".media-meta")?.textContent).toBe("0:20");
+    expect(first!.querySelector(".media-card-transcribed")).toBeNull();
     expect(first!.textContent).not.toMatch(/left|about/);
     expect(container.querySelector(".animate-spin")).toBeNull();
 
@@ -223,6 +224,11 @@ it("shows a video's cache and its transcription the same way, at the right of it
     await aligning("done");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual({ text: "Transcribed", said: "first.mov: Transcribed", bar: null });
     expect(container.querySelector(".media-row .media-status:last-child")?.className).toContain("is-quiet-done");
+    // The card's poster wears a small captions mark beside its length, named Transcribed on hover; the other file has none.
+    const marks = [...container.querySelectorAll(".media-row")].map(row => row.querySelector(".media-card-dur .media-card-transcribed"));
+    expect(marks[0]?.getAttribute("title")).toBe("Transcribed");
+    expect(marks[0]?.getAttribute("aria-label")).toBe("Transcribed");
+    expect(marks[1]).toBeNull();
   } finally {
     await act(() => root.unmount());
     useProjectStore.setState(previous, true);

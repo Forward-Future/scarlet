@@ -290,6 +290,10 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
           )}
           {!m.missing && m.status !== "failed" && (
             <div className="media-meta media-card-dur">
+              {/* A file with saved words wears a small captions mark beside its length, named Transcribed on hover. */}
+              {m.transcriptId && (
+                <span className="media-card-transcribed" role="img" aria-label="Transcribed" title="Transcribed"><Icon name="captions" size={11} /></span>
+              )}
               <span className="media-time">{durationText}</span>
             </div>
           )}
