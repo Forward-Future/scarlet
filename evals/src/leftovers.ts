@@ -16,7 +16,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { closesSentence, joinFragment, type SaidWord } from "../../packages/shared/src/joinFragments.ts";
+import { closesSentence, joinFragment, movedJoinFragment, type SaidWord } from "../../packages/shared/src/joinFragments.ts";
 import { findRestarts } from "../../packages/shared/src/restarts.ts";
 import { normalizeTranscriptToken } from "../../packages/shared/src/transcriptSearch.ts";
 import { appSupportDir } from "./paths.ts";
@@ -28,7 +28,7 @@ export const FAMILIES = {
   lateCut: `a join that plays more than ${0.3} s after the last word before it (the cut starts too late)`,
   lateVoice: `a join that plays more than ${0.3} s before the first word after it (the voice comes in late)`,
   edgeInWord: `a join whose edge lands more than ${0.03} s inside a word, by the transcript's timing`,
-  brokenSentence: "a join that took words out of a sentence and leaves part of it playing (joinFragment)",
+  brokenSentence: "a join that took words out of a sentence and leaves part of it playing (joinFragment), or moved footage that begins or ends one mid-way (movedJoinFragment)",
   doubledAtJoin: "the same word either side of a join (“who ‖ who”)",
   shortNumber: `a number timed under ${0.1} s, too short to say: the transcript's timing, which cuts are placed by`,
 } as const;
@@ -116,7 +116,14 @@ export function flagsOf(tracks: { kind?: string; clips: Clip[] }[], words: Map<s
   for (let p = 1; p < clips.length; p++) {
     const a = clips[p - 1]!, b = clips[p]!;
     const aEnd = a.timelineIn + (a.sourceOut - a.sourceIn) / (a.speed ?? 1);
-    if (a.mediaId !== b.mediaId || Math.abs(b.timelineIn - aEnd) > 0.2 || b.sourceIn - a.sourceOut < 1e-3) continue;
+    if (Math.abs(b.timelineIn - aEnd) > 0.2 || (a.mediaId === b.mediaId && Math.abs(b.sourceIn - a.sourceOut) < 1e-3)) continue;
+    if (a.mediaId !== b.mediaId || b.sourceIn < a.sourceOut) {
+      // Moved footage: the piece after the join is earlier in the recording, or from another one, as the closing check reads it.
+      const moved = movedJoinFragment(words.get(a.mediaId!)! as SaidWord[], a.sourceOut, words.get(b.mediaId!)! as SaidWord[], b.sourceIn, a.sourceIn, b.sourceOut);
+      if (moved) flag("brokenSentence", { start: aEnd, source: a.sourceOut, mediaId: a.mediaId! },
+        `moved: “${moved.before.split(" ").slice(-5).join(" ")} ‖ ${moved.after.split(" ").slice(0, 5).join(" ")}”${moved.sentenceStart ? ` (began “${moved.sentenceStart}”)` : ""}${moved.sentenceEnd ? ` (goes on “${moved.sentenceEnd}”)` : ""}`);
+      continue;
+    }
     const all = words.get(a.mediaId!)!;
     const last = said.findLast(w => w.piece === p - 1), firstIndex = said.findIndex(w => w.piece === p), first = said[firstIndex];
     if (!last || !first) continue;
