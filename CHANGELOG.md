@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Reframing a camera inset or adjusting a clip over an earlier cutaway now keeps its own label (such as Reframe) instead of being labeled B-roll, and screen layouts paired with a camera inset read as Overlay rather than B-roll.
 - Clicking, double-clicking or dragging around Scarlet no longer highlights buttons, labels, the player or the timeline in blue. Only the messages in the chat, what you type, and error details can still be selected and copied, and a stray highlight goes away as soon as you click elsewhere.
 - You can now drag the edges of a cut that sits inside a screen section on a plain backdrop to make it longer or shorter, and reject it without asking Scarlet: the backdrop stretches or shrinks with the footage instead of locking the cut.
 - Queued messages now keep their reword (pencil) and remove (×) buttons visible beside the play button instead of hiding them until hover.
