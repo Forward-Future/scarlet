@@ -1030,7 +1030,17 @@ describe("watch_video and watch", () => {
       expect(textOf(await ok(c, "watch", { from: 0, to: 8, question: "Does the cut at 4 s feel abrupt?" })))
         .toBe(`gemini-4-neon is still watching the edit (version ${mock.state.project.head}) 0–8 s. Call watch again with the same stretch and question for its answer.`);
       expect(sent("/projects/prj_test/watch")[1]!.body).toMatchObject({ version: mock.state.project.head });
+      // Progress announces the Vision helper once for the run rather than repeating for every passage.
+      const progress = mock.state.events.filter(e => e.type === "log" && e.data?.kind === "editor_progress");
+      expect(progress.map(e => e.text)).toEqual(["Vision · gemini-4-neon"]);
     } finally { await c.close(); }
+    // A text-only main editor (no images) still gets watch and is told to use it whenever it needs to see what's on screen.
+    const textOnly = await connect({ taskId: edit.id, task: edit, capabilities: { ...agentCapabilities("claude"), images: false }, watcher: { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon" } });
+    try {
+      const watchTool = (await textOnly.listTools()).tools.find(t => t.name === "watch");
+      expect(watchTool?.description).toContain("Gemini 4 Neon");
+      expect(watchTool?.description).toContain("You can't see pictures or watch video");
+    } finally { await textOnly.close(); }
     // No watcher signed in: no tool.
     const none = await connect({ taskId: edit.id, task: edit });
     try { expect((await none.listTools()).tools.map(t => t.name)).not.toContain("watch"); } finally { await none.close(); }

@@ -5,7 +5,7 @@
  */
 import { useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { modelAbilities, type AgentId, type ModelAbilities } from "@scarlet/shared";
+import { chooseListener, chooseWatcher, modelAbilities, type AgentId, type Listener, type ModelAbilities } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
@@ -158,6 +158,43 @@ export function abilitiesSentence(abilities: ModelAbilities): string {
   const cannot = ABILITIES.filter(a => !abilities[a.key]).map(a => a.cannot);
   if (!can.length) return `Reads text only: can’t ${listed(cannot, "or")}.`;
   return `${capital(listed(can, "and"))}.${cannot.length ? ` Can’t ${listed(cannot, "or")}.` : ""}`;
+}
+
+/**
+ * One quiet line for the bottom of the chat's model selector, saying which helper models cover what the selected
+ * main editor model can't do on its own (Hearing and/or Vision). Nothing when the selected model already does both.
+ */
+export function helperModelsLine(
+  selected: { agent: string; model?: string } | null | undefined,
+  agents: readonly Pick<OnlineAgent, "id" | "models" | "defaultModel" | "modelLabels">[],
+  settings: { listening?: string; watching?: string } = {},
+): string | undefined {
+  if (!selected) return undefined;
+  const own = modelAbilities(selected.agent, selected.model);
+  const needsHearing = !own.audio;
+  const needsVision = !own.video;
+  if (!needsHearing && !needsVision) return undefined;
+  const listening = settings.listening ?? "auto";
+  const watching = settings.watching ?? "auto";
+  const signedIn = agents.map(a => ({ id: a.id, installed: true, loggedIn: true, model: a.defaultModel, models: a.models }));
+  const nameOf = (l: Listener) => l.agent === "gemini" && !l.model ? "Gemini"
+    : agents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""]?.name ?? l.model ?? AGENT_LABEL[l.agent as AgentId] ?? l.agent;
+  const hearer = needsHearing ? chooseListener(signedIn, listening) : undefined;
+  const watcher = needsVision ? chooseWatcher(signedIn, watching) : undefined;
+  const hearerName = hearer && nameOf(hearer);
+  const watcherName = watcher && nameOf(watcher);
+  if (needsHearing && needsVision) {
+    if (hearerName && watcherName) {
+      return hearerName === watcherName
+        ? `Hearing & vision · ${hearerName}`
+        : `Hearing · ${hearerName} · Vision · ${watcherName}`;
+    }
+    if (hearerName) return `Hearing · ${hearerName} · ${watching === "off" ? "Vision off" : "No vision model"}`;
+    if (watcherName) return `${listening === "off" ? "Hearing off" : "No hearing model"} · Vision · ${watcherName}`;
+    return listening === "off" && watching === "off" ? "Hearing & vision off" : "No hearing or vision model";
+  }
+  if (needsVision) return watcherName ? `Vision · ${watcherName}` : watching === "off" ? "Vision off" : "No vision model";
+  return hearerName ? `Hearing · ${hearerName}` : listening === "off" ? "Hearing off" : "No hearing model";
 }
 
 /**

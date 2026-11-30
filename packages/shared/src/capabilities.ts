@@ -213,11 +213,13 @@ export function modelAbilities(agent: string | undefined, model: string | undefi
   return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files };
 }
 
-/** A model that listens for a request whose own model can't hear, on a host that has it. */
+/** A model that hears or watches for a request whose own model can't, on a host that has it. */
 export interface Listener {
   agent: string;
   /** The model passed to its CLI; none for the CLI's own default. */
   model?: string;
+  /** Human-readable name from the host's catalog ("Gemini 4 Neon"), when known. */
+  label?: string;
 }
 
 /** What a request heard through the model that listens for it (`POST /projects/:id/listen`). */
@@ -310,23 +312,35 @@ export type WatchResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
+/** Every model signed in on these agents that watches video, Gemini's first, for the editor to pick from. */
+export function watchingModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
+  const seen = new Set<string>();
+  const out: Listener[] = [];
+  for (const a of [...usable.filter(a => a.id === "gemini"), ...usable.filter(a => a.id !== "gemini")]) {
+    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
+    for (const model of listed.filter(m => modelWatchesVideoFiles(a.id, m))) {
+      if (seen.has(`${a.id}:${model}`)) continue;
+      seen.add(`${a.id}:${model}`);
+      out.push({ agent: a.id, model });
+    }
+    if (!listed.length && modelWatchesVideoFiles(a.id, undefined) && !seen.has(`${a.id}:`)) {
+      seen.add(`${a.id}:`);
+      out.push({ agent: a.id });
+    }
+  }
+  return out;
+}
+
 /**
- * The model that watches video for a request whose own model can't, among the agents signed in. It follows the
- * listening setting: none when listening is off; the model picked there when it watches too; otherwise a Gemini model
- * that watches, the CLI's own default first.
+ * The model that watches video under the editor's Vision setting (`watching`). A model they picked that isn't signed
+ * in now watches for nobody: Scarlet doesn't swap in another behind their back, and Settings says so.
  */
 export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
   if (setting === "off") return undefined;
-  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
-  const picked = setting === "auto" ? undefined : hearingModels(usable).find(l => listenerKey(l) === setting);
-  if (picked && modelWatchesVideoFiles(picked.agent, picked.model)) return picked;
-  for (const a of usable) {
-    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
-    const model = listed.find(m => modelWatchesVideoFiles(a.id, m));
-    if (model) return { agent: a.id, model };
-    if (!listed.length && modelWatchesVideoFiles(a.id, undefined)) return { agent: a.id };
-  }
-  return undefined;
+  const models = watchingModels(agents);
+  if (setting === "auto") return models[0];
+  return models.find(l => listenerKey(l) === setting);
 }
 
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string): AgentCapabilities {

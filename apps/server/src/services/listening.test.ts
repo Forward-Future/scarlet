@@ -144,19 +144,32 @@ describe("watching", () => {
     return task;
   }
 
-  it("picks a Gemini model that watches video for a request whose model can't, and none for one that watches itself", () => {
+  it("picks a Gemini model that watches video independently of Hearing, and none for one that watches itself", async () => {
     const claude = videoRequest("claude");
     expect(watcherFor(ctx, claude)).toBeUndefined();
     // The CLI's default model doesn't watch: another of its models that does is used.
-    hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, model: "gemini-3.8-flash", models: ["gemini-3.8-flash", "gemini-4-neon"] }]);
+    hostWith([
+      { id: "claude", installed: true },
+      { id: "codex", installed: true, models: ["gpt-6-astra-audio"] },
+      { id: "gemini", installed: true, model: "gemini-3.8-flash", models: ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon"] },
+    ]);
     expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
     expect(watcherFor(ctx, videoRequest("gemini", "claude-opus-5-5"))).toEqual({ agent: "gemini", model: "gemini-4-neon" });
     expect(watcherFor(ctx, videoRequest("gemini", "gemini-4-neon"))).toBeUndefined();
-    // It follows the listening setting: off is off, and a picked model that watches is the one.
-    ctx.repos.settings.update({ listening: "gemini:gemini-4-neon" });
+    // Hearing and Vision are separate: Codex can hear while Gemini watches, and turning Hearing off leaves Vision on.
+    ctx.repos.settings.update({ listening: "codex:gpt-6-astra-audio", watching: "gemini:gemini-4-carbon" });
+    expect(listenerFor(ctx, claude)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+    expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-carbon" });
+    ctx.repos.settings.update({ listening: "off", watching: "auto" });
+    expect(listenerFor(ctx, claude)).toBeUndefined();
     expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
-    ctx.repos.settings.update({ listening: "off" });
+    // Turning Vision off leaves Hearing on, and picking an unavailable Vision model never swaps in another.
+    ctx.repos.settings.update({ listening: "auto", watching: "gemini:gemini-4-argon" });
     expect(watcherFor(ctx, claude)).toBeUndefined();
+    ctx.repos.settings.update({ watching: "off" });
+    expect(listenerFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-3.8-flash" });
+    expect(watcherFor(ctx, claude)).toBeUndefined();
+    expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "unavailable", reason: "The editor turned vision off." });
   });
 
   it("has the watcher watch the stretch beside the request, pinned to the edit it asked about, and gives back its words", async () => {

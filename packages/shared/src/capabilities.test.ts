@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentCapabilities, canHear, modelAbilities, modelSeesImages, chooseListener, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, workspaceCapabilities } from "./capabilities.js";
+import { agentCapabilities, canHear, modelAbilities, modelSeesImages, chooseListener, chooseWatcher, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -109,6 +109,25 @@ describe("listening model selection", () => {
     ];
     expect(hearingModels(noGeminiModels)).toEqual([{ agent: "codex", model: "gpt-6-astra-audio" }]);
     expect(listenerAmong(noGeminiModels)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+  });
+
+  it("picks vision models independently of hearing, lists only models that watch video, and never swaps in another when one picked is signed out", () => {
+    const agents = [
+      { id: "claude", installed: true, models: ["opus"] },
+      { id: "codex", installed: true, models: ["gpt-6.2-sol", "gpt-6-astra-audio"] },
+      { id: "gemini", installed: true, model: "gemini-3.8-flash", models: ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"] },
+    ];
+    expect(watchingModels(agents)).toEqual([
+      { agent: "gemini", model: "gemini-4-neon" },
+      { agent: "gemini", model: "gemini-4-carbon" },
+    ]);
+    expect(chooseWatcher(agents, "auto")).toEqual({ agent: "gemini", model: "gemini-4-neon" });
+    expect(chooseWatcher(agents, "gemini:gemini-4-carbon")).toEqual({ agent: "gemini", model: "gemini-4-carbon" });
+    expect(chooseWatcher(agents, "gemini:gemini-3.8-flash")).toBeUndefined();
+    expect(chooseWatcher(agents, "codex:gpt-6-astra-audio")).toBeUndefined();
+    expect(chooseWatcher(agents, "gemini:gemini-4-argon")).toBeUndefined();
+    expect(chooseWatcher(agents, "off")).toBeUndefined();
+    expect(chooseWatcher([{ id: "gemini", installed: true }], "auto")).toEqual({ agent: "gemini" });
   });
 });
 

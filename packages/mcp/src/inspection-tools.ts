@@ -301,6 +301,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return { content: await heard(mediaId, from, to, voice) };
     });
 
+  const toldHelpers = new Set<string>();
+  const noteHelper = async (role: "Hearing" | "Vision", by: string) => {
+    const line = `${role} · ${by}`;
+    if (toldHelpers.has(line)) return;
+    toldHelpers.add(line);
+    await postEvent?.({ type: "log", text: line, data: { kind: "editor_progress", activity: line } }).catch(() => {});
+  };
+
   // A request whose model can't hear has another model listen for it, when one that can is signed in.
   const listenerName = listener && modelDisplayName(listener);
   if (!listen && listener && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("listen",
@@ -310,6 +318,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(`Choose a passage of up to ${SOURCE_AUDIO_MOST} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s.`);
       const heard = await client.listen(projectId, { taskId, mediaId, from, to, ...(voice && { voice }), question }, waitLeft(10));
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
+      if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
       if (heard.state === "heard") return json({ mediaId, from, to, heardBy: by, heard: heard.answer });
       if (heard.state === "listening") return text(`${by} is still listening to ${mediaId} ${from}–${to} s. Call listen again with the same passage and question for its answer.`);
       if (heard.state === "failed") return text(`${by} couldn't listen to ${mediaId} ${from}–${to} s: ${heard.error}`);
@@ -368,12 +377,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     });
 
   // A request whose model can't watch has another model watch for it, when one that can is signed in.
-  const watcherName = watcher && (watcher.agent === "gemini" && !watcher.model ? "Gemini" : watcher.model ?? watcher.agent);
+  const watcherName = watcher && modelDisplayName(watcher);
   if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
     `Have ${watcherName}, a model that watches video, watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
       "Ask about a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest. Have the whole edit watched only when the editor asks for all of it. " +
-      "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. " +
-      "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound. For one exact frame, or small text, use media_frame or frame_contact_sheet. " +
+      (caps.images
+        ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. "
+        : "You can't see pictures or watch video, so ask it whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. ") +
+      "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound." +
+      (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
       "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given.",
     { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words") },
     async ({ mediaId, version, from, to, slow, question }) => {
@@ -381,7 +393,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (refusal) return text(refusal);
       const pinned = mediaId ? undefined : version ?? (await getHeader()).project.head ?? undefined;
       const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question }, waitLeft(10));
-      const by = seen.state === "unavailable" ? undefined : seen.by.agent === "gemini" && !seen.by.model ? "Gemini" : seen.by.model ?? seen.by.agent;
+      const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
+      if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
       if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
       if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);

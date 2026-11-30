@@ -17,8 +17,22 @@ export interface ListenAsk {
   question: string;
 }
 
+/** Online agents on hosts seen recently. */
+function onlineAgents(ctx: Ctx) {
+  return ctx.repos.hosts.select()
+    .filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS)
+    .flatMap(h => h.agents);
+}
+
+/** Attach the host's friendly catalog label ("Gemini 4 Neon") when known, so logs and prompts read cleanly. */
+function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined): Listener | undefined {
+  if (!by) return undefined;
+  const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
+  return label ? { ...by, label } : by;
+}
+
 /**
- * The model that listens for this request, when the request's own model can't hear and a host the editor has online
+ * The model that hears for this request, when the request's own model can't hear and a host the editor has online
  * has one signed in that can. None for a request whose model hears itself: it plays the recording with its own tools.
  * Work handed to another model goes by the same rule, on the model it was handed to.
  */
@@ -26,8 +40,8 @@ export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   if (canHear(workspaceCapabilities(agentCapabilities(task.agent, env, task.model)))) return undefined;
-  const online = ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
-  return chooseListener(online.flatMap(h => h.agents), ctx.settings().listening);
+  const agents = onlineAgents(ctx);
+  return named(agents, chooseListener(agents, ctx.settings().listening));
 }
 
 const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
@@ -61,7 +75,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     });
     ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId} ${ask.from}–${ask.to} s as ${check.id}`);
   }
-  const by: Listener = { agent: check.agent, ...(check.model && { model: check.model }) };
+  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
@@ -90,15 +104,15 @@ export interface WatchAsk {
 
 /**
  * The model that watches video for this request, when the request's own model can't and a host the editor has online
- * has one signed in that can. It follows the listening setting (`chooseWatcher`).
+ * has one signed in that can. Follows the editor's Vision setting (`watching`, `chooseWatcher`).
  */
 export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
   if (caps.videoFiles && caps.files) return undefined;
-  const online = ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
-  return chooseWatcher(online.flatMap(h => h.agents), ctx.settings().listening);
+  const agents = onlineAgents(ctx);
+  return named(agents, chooseWatcher(agents, ctx.settings().watching));
 }
 
 const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005
@@ -131,7 +145,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     what = "the edit";
   }
   const watcher = watcherFor(ctx, asker);
-  if (!watcher) return { state: "unavailable", reason: ctx.settings().listening === "off" ? "The editor turned listening off, and watching with it."
+  if (!watcher) return { state: "unavailable", reason: ctx.settings().watching === "off" ? "The editor turned vision off."
     : "No model that watches video is signed in on this computer." };
   const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
     .filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
@@ -146,7 +160,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     });
     ctx.log(`[watch] ${asker.id}: ${watcher.agent}${watcher.model ? `/${watcher.model}` : ""} watches ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
-  const by: Listener = { agent: check.agent, ...(check.model && { model: check.model }) };
+  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
