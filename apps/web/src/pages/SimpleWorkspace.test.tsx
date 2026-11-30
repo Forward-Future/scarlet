@@ -9774,7 +9774,7 @@ it("keeps the waiting pass's flagged edit on the timeline, after its calls, with
   const strip = () => { const el = container.querySelector<HTMLElement>(".simple-timeline-hover")!; el.getBoundingClientRect = () => ({ left: 0, width: 1000 }) as DOMRect; return el; };
   const dot = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")].at(-1)!;
   await act(async () => { strip().dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: parseFloat(dot.style.left) * 10 })); });
-  expect(container.querySelector(".simple-timeline-need")?.textContent).toBe("Edit at 0:13 needs you");
+  expect(container.querySelector(".simple-timeline-need")?.textContent).toBe("wrap");
   await act(async () => { strip().dispatchEvent(new PointerEvent("pointerleave", { bubbles: true, pointerId: 1 })); });
   // With a call open and the whole video in view, the flagged edit still has its dot: "4 need you" still counts it.
   await openCall("Breath before the price.");
@@ -9813,20 +9813,41 @@ it("keeps the names of a call and a flagged edit, their times, when another call
   // The list goes by time, so the new call sits in its place before the edit.
   expect([needYou(), rows()]).toEqual(["4 need you", ["A clean retake.", "Breath before the price.", "Repeated aside.", "wrap"]]);
   expect(marks()).toEqual(["check", "check", "check", "check"]);
-  // Hovered, each says it needs the editor by its time.
+  // Hovered, each shows the cut or edit's title instead of "Cut at … needs you".
   const strip = () => { const el = container.querySelector<HTMLElement>(".simple-timeline-hover")!; el.getBoundingClientRect = () => ({ left: 0, width: 1000 }) as DOMRect; return el; };
   const tip = async (n: number) => {
     const dot = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")][n]!;
     await act(async () => { strip().dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: parseFloat(dot.style.left) * 10 })); });
     return container.querySelector(".simple-timeline-need")?.textContent;
   };
-  expect([await tip(1), await tip(2), await tip(3)]).toEqual(["Cut at 0:06 needs you", "Cut at 0:11 needs you", "Edit at 0:13 needs you"]);
+  expect([await tip(1), await tip(2), await tip(3)]).toEqual(["Breath before the price.", "Repeated aside.", "wrap"]);
   // Opened again, the project shows the same dots.
   await act(async () => root.unmount());
   root = createRoot(container);
   await show();
   await act(async () => {});
   expect(marks()).toEqual(["check", "check", "check", "check"]);
+});
+
+it("prefers a waiting cut's short summary over its longer reason in the timeline hover preview", async () => {
+  runningPass();
+  data = {
+    ...data,
+    changes: data.changes.map(c => c.id === "chg_ready" ? {
+      ...c,
+      cutAssessments: askAll(STAGED).map((a, i) => i === 1
+        ? { ...a, summary: "Removed “I’m going to try one more intro”", reason: "Longer explanation of why this cut needs a look." }
+        : a),
+    } : c),
+  };
+  useProjectStore.setState({ current: data });
+  await show();
+  await act(async () => {});
+  const strip = container.querySelector<HTMLElement>(".simple-timeline-hover")!;
+  strip.getBoundingClientRect = () => ({ left: 0, width: 1000 }) as DOMRect;
+  const dot = [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")][1]!;
+  await act(async () => { strip.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: parseFloat(dot.style.left) * 10 })); });
+  expect(container.querySelector(".simple-timeline-need")?.textContent).toBe("Removed “I’m going to try one more intro”");
 });
 
 it("names a revised call by its new time on its card and on the note about it that waits its turn", async () => {

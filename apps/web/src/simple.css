@@ -251,9 +251,11 @@
 /* Over a marker that opens its edit, the pointer says a press opens it instead of scrubbing. */
 .simple-timeline-hover.is-aimed { cursor: pointer; }
 /* Hovering a marker shows only the frame and its time, as anywhere on the timeline. A marker that holds a cut or an
-   edit waiting on the editor adds one amber line under the time naming it: "Cut at 2:47 needs you". */
+   edit waiting on the editor adds an amber title under the time (up to two lines). */
 .simple-timeline-need { display: block; padding: 6px 10px 7px; border-top: 1px solid var(--color-line); text-align: left;
   font-size: 12px; line-height: 1.35; color: var(--color-warn); }
+.simple-timeline-need-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere; }
 
 /* What a request's rows share: the row that carries Stop when there is no heading, a quiet figure, and the steps so far. */
 .run-stop { margin-left: auto; }
