@@ -1,7 +1,8 @@
 import { aspectSize, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
-import { buildThreads, countReviewDecisions, type ProjectSummary, type Task, type Thread } from "@scarlet/shared";
+import { buildThreads, countReviewDecisions, mayHaveFlaggedEdits, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
 import type { JsonStore } from "./store.js";
+import type { VersionsRepo } from "./versions.js";
 
 type MediaStatus = "ingesting" | "ready" | "failed";
 
@@ -34,9 +35,9 @@ interface MediaRow {
 }
 
 export class ProjectsRepo {
-  private readonly reviewCounts = new Map<string, { revision: number; count: number }>();
+  private readonly reviewCounts = new Map<string, { revision: number; branch: string; head: string | null; count: number }>();
   private readonly builtThreads = new Map<string, { revision: number; threads: readonly Thread[] }>();
-  constructor(private readonly db: Db, private readonly review: { changes: JsonStore<Change>; tasks: JsonStore<Task>; notes: JsonStore<Note> }) {}
+  constructor(private readonly db: Db, private readonly review: { changes: JsonStore<Change>; tasks: JsonStore<Task>; notes: JsonStore<Note>; versions?: VersionsRepo }) {}
 
   /**
    * The project's requests as its chat groups them. One thread is found only by linking every edit, request and note
@@ -69,15 +70,36 @@ export class ProjectsRepo {
     return this.db.inTransaction ? read() : this.db.transaction(read)();
   }
 
-  private reviewCount(projectId: string, revision: number, completed: string): number {
+  private reviewCount(
+    projectId: string,
+    revision: number,
+    completed: string,
+    branch: string,
+    head: string | null,
+    fps: number,
+  ): number {
     const cached = this.reviewCounts.get(projectId);
-    if (cached?.revision === revision) return cached.count;
-    const count = countReviewDecisions({
-      changes: this.review.changes.select("project_id = ?", [projectId], "created_at DESC"),
-      tasks: this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId], "created_at DESC"),
-      notes: this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]),
-    }, JSON.parse(completed));
-    this.db.afterCommit(() => this.reviewCounts.set(projectId, { revision, count }));
+    if (cached && cached.revision === revision && cached.branch === branch && cached.head === head) return cached.count;
+    const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC");
+    const tasks = this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId], "created_at DESC");
+    const notes = this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]);
+    let options: ReviewDecisionOptions = { branch };
+    if (head && this.review.versions && mayHaveFlaggedEdits(changes)) {
+      const headTimeline = this.review.versions.get(projectId, head)?.timeline;
+      if (headTimeline) {
+        const versions = this.review.versions;
+        options = {
+          branch,
+          head: headTimeline,
+          links: versions.links(projectId),
+          readVersion: version => versions.get(projectId, version)?.timeline,
+          fps,
+          media: this.listMedia(projectId),
+        };
+      }
+    }
+    const count = countReviewDecisions({ changes, tasks, notes }, JSON.parse(completed), options);
+    this.db.afterCommit(() => this.reviewCounts.set(projectId, { revision, branch, head, count }));
     return count;
   }
 
@@ -215,7 +237,7 @@ export class ProjectsRepo {
     const rows = this.db.indexed(`SELECT p.*, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
-        (EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state = 'ready') OR EXISTS(SELECT 1 FROM tasks
+        (EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) OR EXISTS(SELECT 1 FROM tasks
           WHERE project_id = p.id AND kind != 'transcribe' AND state IN ('claimed','running','waiting_for_user','queued'))) AS may_wait,
         (SELECT count(*) FROM notes WHERE project_id = p.id AND state IN ('open','in_progress')) AS open_notes
       FROM projects p
@@ -225,14 +247,20 @@ export class ProjectsRepo {
       s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
         poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null; may_wait: number; open_notes: number; review_revision: number;
       }>;
-    // Nothing waits on the editor without a proposal that is ready, a question, or a request still to run: a pass with
-    // one cut sent back for revision keeps its other calls open while that revision is. Only then is the project read.
+    // Nothing waits on the editor without a ready or approved change (for open calls, suggestions, flagged edits, or
+    // to-do markers), a question, or a request still to run (a pass with one cut sent back keeps its other calls open
+    // while that revision is). Only then is the project read.
     // The task states are listed as the tasks_thread_pending index lists them, so that lookup uses it.
-    return rows.map(row => ({
-      ...projectHeader(row, false), mediaCount: row.media_count, pendingChanges: row.may_wait ? this.reviewCount(row.id, row.review_revision, row.completed_threads) : 0, openNotes: row.open_notes,
-      poster: row.poster_id ? { mediaId: row.poster_id, time: Math.min(2, (row.poster_duration ?? 4) / 2) } : null,
-      duration: row.head_duration ?? (row.head ? this.headDuration(row.id, row.head) : undefined),
-    }));
+    return rows.map(row => {
+      const header = projectHeader(row, false);
+      return {
+        ...header, mediaCount: row.media_count,
+        pendingChanges: row.may_wait ? this.reviewCount(row.id, row.review_revision, row.completed_threads, header.branch ?? "main", header.head, header.settings.fps) : 0,
+        openNotes: row.open_notes,
+        poster: row.poster_id ? { mediaId: row.poster_id, time: Math.min(2, (row.poster_duration ?? 4) / 2) } : null,
+        duration: row.head_duration ?? (row.head ? this.headDuration(row.id, row.head) : undefined),
+      };
+    });
   }
 
   // -- media -----------------------------------------------------------------

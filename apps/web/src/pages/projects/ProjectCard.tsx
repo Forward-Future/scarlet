@@ -161,7 +161,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect }: {
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
       <ProjectActivityLine p={p} />
     </div>
-    {/* The count and the words of the project's chat: the calls, questions and suggestions that wait on the editor. */}
+    {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor. */}
     <div className="project-review" id={`project-review-${p.id}`}>
       {p.pendingChanges > 0
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} {p.pendingChanges === 1 ? "needs" : "need"} you</span>

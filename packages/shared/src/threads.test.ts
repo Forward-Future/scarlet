@@ -256,6 +256,71 @@ describe("buildThreads", () => {
     expect(countReviewDecisions({ notes: [], changes: [], tasks: [question] })).toBe(1);
     expect(count(run(), {}, [question])).toBe(6);
   });
+
+  it("counts unkept flagged applied edits, flags, and to-do markers beside open pass calls, and drops them once kept, revised, or superseded", () => {
+    const run = task("run", { state: "done", context: { threadId: "request", branch: "main" }, createdAt: at(0) });
+    const flagAt = at(2);
+    const flaggedEdit = change("c_edit", {
+      state: "approved", threadId: "request", taskId: "run", createdAt: at(1),
+      timelineEdits: [
+        { label: "Opening take", range: { start: 0, end: 5 }, check: "Check which opening you want." },
+        { label: "Safe zoom", range: { start: 10, end: 12 } },
+      ],
+    });
+    const flaggedCut = change("c_cut", {
+      state: "approved", threadId: "request", taskId: "run", createdAt: at(1),
+      timelineEdits: [{ label: "Trimmed restart", range: { start: 20, end: 21 } }],
+      flags: [{ spot: 0, check: "Listen for the splice.", taskId: "run", at: flagAt }],
+    });
+    const todoMarkers = change("c_todo", {
+      state: "approved", threadId: "request", taskId: "run", createdAt: at(1),
+      timelineEdits: [
+        { label: "Sponsor segment", range: { start: 40, end: 40 } },
+        { label: "Closing video", range: { start: 50, end: 50 } },
+      ],
+      ops: [
+        { op: "addMarker", marker: { id: "m_sponsor", time: 40, kind: "todo", text: "Add sponsor segment.", resolved: false } },
+        { op: "addMarker", marker: { id: "m_outro", time: 50, kind: "todo", text: "Add closing video.", resolved: false } },
+      ],
+    });
+    const openCall = pass({
+      taskId: "run", createdAt: at(2),
+      cutReasons: [{ start: 30, end: 31, reason: "Retake" }],
+      cutAssessments: [{ index: 0, start: 30, end: 31, verdict: "ask", reason: "Check retake", askOrder: 1 }],
+    });
+
+    // 1 flagged edit + 1 flagged cut + 2 to-do markers + 1 open call = 5 (safe zoom excluded).
+    expect(countReviewDecisions({ notes: [], tasks: [run], changes: [flaggedEdit, flaggedCut, todoMarkers, openCall] })).toBe(5);
+
+    // Keeping one edit, the flagged cut (matching its recheck timestamp), and one to-do marker leaves 2.
+    const keptEdit = { ...flaggedEdit, kept: [{ spot: 0, threadId: "request", at: at(3) }] };
+    const keptCut = { ...flaggedCut, kept: [{ spot: 0, threadId: "request", at: at(3), recheck: flagAt }] };
+    const keptTodo = { ...todoMarkers, kept: [{ spot: 0, threadId: "request", at: at(3) }] };
+    expect(countReviewDecisions({ notes: [], tasks: [run], changes: [keptEdit, keptCut, keptTodo, openCall] })).toBe(2);
+
+    // Sending a flagged edit back for revision moves it to Working (0), and when that revision asks a question it counts once (not twice).
+    const revisingEdit = task("rev_edit", { kind: "revise", state: "running", context: { threadId: "request", branch: "main", changeId: "c_edit", editIndex: 0 }, createdAt: at(3) });
+    expect(countReviewDecisions({ notes: [], tasks: [run, revisingEdit], changes: [flaggedEdit] })).toBe(0);
+    const askingEdit = { ...revisingEdit, state: "waiting_for_user" as const, question: "Which opening?" };
+    expect(countReviewDecisions({ notes: [], tasks: [run, askingEdit], changes: [flaggedEdit] })).toBe(1);
+
+    // A later change that removes a to-do marker supersedes it so it no longer counts.
+    const resolvedMarker = change("c_resolve", {
+      state: "approved", threadId: "request", taskId: "run", createdAt: at(4),
+      ops: [{ op: "removeMarker", markerId: "m_sponsor" }],
+    });
+    expect(countReviewDecisions({ notes: [], tasks: [run], changes: [todoMarkers, resolvedMarker] })).toBe(1);
+
+    // Branch scoping keeps edits/calls on "main" out of "short 1" when viewing "short 1".
+    const shortRun = task("short_run", { state: "done", context: { threadId: "short_thr", branch: "short 1" }, createdAt: at(5) });
+    const shortSafe = change("c_short", {
+      state: "approved", threadId: "short_thr", taskId: "short_run", createdAt: at(6),
+      timelineEdits: [{ label: "Tight cut", range: { start: 0, end: 1 } }],
+    });
+    const bothBranches = { notes: [], tasks: [run, shortRun], changes: [flaggedEdit, flaggedCut, todoMarkers, openCall, shortSafe] };
+    expect(countReviewDecisions(bothBranches, undefined, { branch: "main" })).toBe(5);
+    expect(countReviewDecisions(bothBranches, undefined, { branch: "short 1" })).toBe(0);
+  });
 });
 
 describe("callNumbers", () => {
