@@ -126,8 +126,9 @@ it("shows one provider's models, or the favorites, and says when there are none 
   expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Gemini · Gemini 3 Pro", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
   await act(async () => byLabel("Gemini").click());
   expect(pressed()).toEqual(["Gemini"]);
-  // Within one provider the rows don't repeat its mark.
-  expect(container.querySelectorAll('[aria-label="Models"] [role="radio"] svg').length).toBe(1);
+  // Within one provider the rows don't repeat its mark (ability icons still appear beside capable models).
+  const nonAbilitySvgs = [...container.querySelectorAll('[aria-label="Models"] [role="radio"] svg')].filter(s => !s.closest("[data-model-abilities]"));
+  expect(nonAbilitySvgs.length).toBe(1);
   await act(async () => byLabel("Favorites").click());
   expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Gemini · Gemini 3 Pro"]);
   await act(async () => byLabel("Favorite Gemini · Gemini 3 Pro").click());
