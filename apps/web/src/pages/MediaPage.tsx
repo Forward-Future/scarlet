@@ -10,7 +10,7 @@ import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
 import { useProjectStore } from "../stores/project";
-import { ImportTranscriptionNotice, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
+import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
@@ -289,8 +289,19 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
             <span className="media-card-linked" title={m.path}>Linked</span>
           )}
           {!m.missing && m.status !== "failed" && (
-            <div className="media-meta media-card-dur">
-              <span className="media-time">{durationText}</span>
+            <div className="media-card-corner">
+              {/* ↻ Re-transcribe sits just before the Transcribed mark, fading in as the card is pointed at or focused. */}
+              {/* Its confirmation is drawn inside the card, so a press there mustn't open the file as the card's own does. */}
+              <span className="contents" onClick={e => e.stopPropagation()}>
+                <RetranscribeCorner asset={m} available={transcriptionAvailable} cloud={local === false} />
+              </span>
+              <div className="media-meta media-card-dur">
+                {/* A file with saved words wears a small captions mark beside its length, named Transcribed on hover. */}
+                {m.transcriptId && (
+                  <span className="media-card-transcribed" role="img" aria-label="Transcribed" title="Transcribed"><Icon name="captions" size={11} /></span>
+                )}
+                <span className="media-time">{durationText}</span>
+              </div>
             </div>
           )}
         </div>
