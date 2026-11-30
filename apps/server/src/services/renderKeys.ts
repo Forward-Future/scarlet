@@ -53,6 +53,8 @@ export interface RenderInput {
   speculative?: boolean;
   changeId?: string;
   exportOptions?: Render["exportOptions"];
+  /** Explicit format settings (e.g. from a non-active project version); defaults to the active branch's settings. */
+  projectSettings?: Project["settings"];
 }
 
 export interface RenderVersion {

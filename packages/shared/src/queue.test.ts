@@ -32,6 +32,12 @@ it("explains the engine's one-request-at-a-time order", () => {
   expect(queueWait(reply, [done, zoom, reply], [review])).toBeUndefined();
   // A pass on another branch doesn't hold this one.
   expect(queueWait(task("other", "queued", 4, { branch: "alt" }), [done], [review])).toBeUndefined();
+  // Requests on different versions of the same project run independently without blocking each other.
+  const clip1 = task("clip1", "running", 1, { branch: "Clip 1" });
+  const clip2 = task("clip2", "queued", 2, { branch: "Clip 2" });
+  const clip1Follow = task("clip1b", "queued", 3, { branch: "Clip 1" });
+  expect(queueWait(clip2, [pass, clip1, clip2], [])).toBeUndefined();
+  expect(queueWait(clip1Follow, [pass, clip1, clip1Follow], [])).toEqual({ kind: "run", task: clip1 });
   expect(queueWait(task("asked", "queued", 5), [{ ...pass, state: "waiting_for_user" as const }], [])?.kind).toBe("question");
 });
 

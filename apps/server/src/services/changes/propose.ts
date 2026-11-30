@@ -30,7 +30,8 @@ import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
 import { editsDialogue, FINISHED_TASK } from "../tasks.js";
-import { ensureProjectHead, resolveTimeline, storeValidatedVersion } from "../timeline.js";
+import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
+import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
 import { anchorOriginal, authorFor, editorAskedSince, putAway, saveChange, threadOf } from "./common.js";
 import { fadeJoins, proposalJoins } from "./joinCrossfades.js";
 import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecycle.js";
@@ -119,7 +120,7 @@ function withdrawable(ctx: Ctx, projectId: string, body: ProposeChangeRequest): 
 function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeRequest): ProposeChangeRequest {
   const task = body.taskId ? ctx.repos.tasks.get(body.taskId) : undefined;
   if (!task && !body.range) return body;
-  const project = ctx.repos.projects.header(projectId);
+  const project = task?.context.branch ? resolveBranchHeader(ctx, projectId, task.context.branch) : ctx.repos.projects.header(projectId);
   const version = body.fromVersion ?? project?.head;
   if (!project || !version) return body;
   if (body.range || (selectedRange(task?.context) && body.ops?.every(op => op.op === "rippleDelete" && !op.trackIds))) {
@@ -195,7 +196,8 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   for (const id of body.noteIds ?? []) {
     if (ctx.repos.notes.get(id)?.projectId !== projectId) throw badRequest("invalid_note", "notes must belong to this project");
   }
-  const project = ensureProjectHead(ctx, projectId);
+  const activeBranch = ctx.repos.projects.header(projectId)?.branch;
+  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch);
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
   let next: Timeline;
@@ -304,8 +306,9 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     }
     replacements.add(key);
   }
+  const branchMatches = sourceTask?.context.branch === activeBranch || Boolean(sourceTask?.context.spawnedFromTaskId);
   const requested = body.intent === "requested" && sourceTask?.createdBy.type === "human"
-    && editsDialogue(sourceTask.kind) && sourceTask.context.branch === project.branch;
+    && editsDialogue(sourceTask.kind) && branchMatches;
   const autoApply = (requested && !sourceTask.context.reviewAllCuts && body.autoApprove !== false) || (!sourceTask && body.autoApprove === true
     && author.type === "human" && !["suggestion", "alternative"].includes(body.intent ?? ""));
 
@@ -364,9 +367,9 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   // onto the video as it is now. One that does isn't applied, and its agent is told what met and where.
   let notApplied: ProposeResult["notApplied"];
   if (autoApply) {
-    const applied = approveChange(ctx, user, change, { automatic: requested });
+    const applied = approveChange(ctx, user, change, { automatic: requested, branch: project.branch });
     change = applied.change;
-    const current = ctx.repos.projects.header(projectId)?.head;
+    const current = branchHead(ctx, projectId, project.branch);
     if (applied.outcome === "conflict" && applied.reason && current) {
       const editorAsked = editorAskedSince(ctx, projectId, fromVersion, current);
       notApplied = { reason: applied.reason, currentVersion: current, ...(editorAsked.length && { editorAsked }) };

@@ -171,16 +171,19 @@ export class RenderQueue {
     return spanningSections(renderVersionSections(this.version({ id: project.id, head: null }, version), project), range) ?? range;
   }
 
-  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "version"> & { projectSettings?: Project["settings"] }) {
-    if ((input.kind !== "playback" && input.kind !== "segment") || !input.range) return this.ctx.repos.projects.get(input.projectId);
+  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "version" | "projectSettings">) {
+    const withSettings = (project: Project | null): Project | null =>
+      project && input.projectSettings ? { ...project, settings: input.projectSettings } : project;
+    if ((input.kind !== "playback" && input.kind !== "segment") || !input.range) return withSettings(this.ctx.repos.projects.get(input.projectId));
     const header = this.ctx.repos.projects.header(input.projectId);
     if (!header) return null;
-    const entry = this.version(header, input.version);
-    if (entry.hasTransitions) return this.ctx.repos.projects.get(input.projectId);
+    const effective = input.projectSettings ? { ...header, settings: input.projectSettings } : header;
+    const entry = this.version(effective, input.version);
+    if (entry.hasTransitions) return withSettings(this.ctx.repos.projects.get(input.projectId));
     // A section's sound mixed from the whole timeline reads all of the timeline's sources (`hearsWholeTimeline`).
     const { sourceIds } = hearsWholeTimeline(entry) ? entry
-      : windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
-    return { ...header, media: this.ctx.repos.projects.assets(header.id, sourceIds) };
+      : windowRenderVersion(entry, playbackCoverage(input.range, effective.settings.fps));
+    return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
   private renderContentKey(project: Project, input: RenderInput, output?: Pick<Render, "height" | "hwaccel">, mode?: "local" | "export", legacyTransitions = false): string | undefined {
@@ -233,7 +236,7 @@ export class RenderQueue {
     return candidates.find(render => {
       if (!this.available(render)) return false;
       inputs ??= this.ctx.repos.projects.get(project.id);
-      return !!inputs && this.isCurrent(render, inputs);
+      return !!inputs && this.isCurrent(render, { ...inputs, settings: project.settings });
     });
   }
 

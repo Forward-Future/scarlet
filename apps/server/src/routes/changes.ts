@@ -11,6 +11,7 @@ import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } fr
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
 import { requestOf, saveAsRequest } from "../services/taskModels.js";
+import { branchForTask, branchHead } from "../services/branches.js";
 
 export function changeRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -110,7 +111,7 @@ export function changeRoutes(ctx: Ctx) {
       // Staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save.
       ...(settledApplied && { settledApplied }),
       // The version to build on next: where the confident cuts left the edit.
-      head: ctx.repos.projects.header(c.req.param("id"))?.head }, 201);
+      head: branchHead(ctx, projectId, branchForTask(ctx, projectId, saver)) }, 201);
   });
 
   r.get("/projects/:id/changes", (c) => {

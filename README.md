@@ -103,6 +103,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/fit-length` | Trims the edit down to a target runtime, cutting the least essential passages first. |
 | `/hook` | Suggests the strongest later moment as a cold open at the start for you to keep or swap. |
 | `/short` | Turns a long video into one 60–120 second short with a hook up front, a payoff at the end, tight high-energy cuts, dynamic vertical layouts (split-screen, floating cards, full-screen), movement, B-roll and captions. |
+| `/clips` | Finds the most clippable 15–90 second moments in a finished video and turns each one into its own version with burned-in captions, leaving your main edit untouched. |
 | `/multi-cam` | Syncs multiple cameras and mics, matches speakers to angles, and switches shots naturally. |
 | `/split-edits` | Adds J and L cuts so the next voice leads into its shot or a line carries over the listener. |
 | `/speed-through-waits` | Speeds through installs, builds, and loading screens while keeping tracks synced and speech at normal speed. |

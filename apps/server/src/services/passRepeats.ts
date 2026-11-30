@@ -6,6 +6,7 @@ import { badRequest, conflict, notFound } from "../errors.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
 import { openFlagsOf, prepareCutReview } from "./changes.js";
 import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
+import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 
@@ -15,7 +16,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
   // A check that keeps nothing reads the edit as it is now. A pass named a version a save or a review had moved on from
   // 27 times in eight runs, and each refusal cost a round trip to learn the version (2026-11-15). Kept repeats are
   // decisions about what the pass heard on the version it names, so they still need that version.
-  const head = ctx.repos.projects.header(projectId)?.head;
+  const head = resolveBranchHeader(ctx, projectId, task.context.branch).head;
   const named = request.version;
   if (!request.keep.length && head && head !== named) request = { ...request, version: head };
   function current() {
@@ -23,14 +24,14 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     if (!owner || owner.startedAt !== task.startedAt || (request.startedAt && owner.startedAt !== request.startedAt) ||
         !(editsDialogue(owner.kind) || isHandOff(owner)) || !["claimed", "running"].includes(owner.state))
       throw conflict("edit_inactive", "This edit is no longer running.");
-    const project = ctx.repos.projects.header(projectId);
-    if (!project || project.head !== request.version || (owner.context.branch && owner.context.branch !== project.branch))
+    const active = ctx.repos.projects.header(projectId);
+    const project = resolveBranchHeader(ctx, projectId, owner.context.branch);
+    if (!active || project.head !== request.version || (owner.context.branch && !owner.context.spawnedFromTaskId && owner.context.branch !== active.branch))
       throw conflict("cut_changed", "Read the current edit and check its audio again.");
     return owner;
   }
   current();
-  const project = ctx.repos.projects.get(projectId);
-  if (!project) throw notFound("project");
+  const project = resolveBranchProject(ctx, projectId, task.context.branch);
   const tl = resolveTimeline(ctx, project, request.version);
   // What the picture does is read by Scarlet's MCP server on the version it names. Read on another, it would count
   // findings this playback doesn't have.

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- New `/clips` skill takes a finished video, finds its most clippable 15 to 90 second moments, and turns each one into its own version with burned-in captions while leaving your main edit untouched.
 - Versions is at the top right of the player as soon as a video has loaded in a project, before any edit: the video you brought in is the first version, and you can make a vertical Short or any other version from it right away.
 - Sending a revision while the video is paused now keeps the video paused when the card moves on to the next edit.
 - Safe edits and Done list every edit on its own row, each at its own time, so the count on Safe edits is the number of rows. Edits are no longer grouped into rows like "91 dialogue cuts".

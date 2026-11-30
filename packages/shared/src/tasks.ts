@@ -176,6 +176,8 @@ export const Task = z.object({
       pictureMarks: PictureMarks.optional(),
       /** What such a request asked of the agent, without the thread's history. Its name alone doesn't say which edit, so the thread's later requests are told this. */
       asked: z.string().optional(),
+      /** The parent request that created this version and started this run on it. Prevents recursive version spawning. */
+      spawnedFromTaskId: Id.optional(),
     })
     .default({}),
   state: TaskState,

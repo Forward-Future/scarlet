@@ -285,3 +285,57 @@ it("is there from the start, before any edit, and makes a version from the foota
   expect(switchBranch).toHaveBeenCalledWith(baseProject.id, "Shorts", null, "main", null, { aspect: "9:16" });
   expect(useProjectStore.getState().current?.project).toMatchObject({ branch: "Shorts", settings: { aspect: "9:16" } });
 });
+
+it("updates the version list live on branches.updated without switching away from Main", async () => {
+  const db = buildDb();
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const clipSettings: typeof baseProject.settings = { ...mainSettings, aspect: "16:9", width: 1920, height: 1080 };
+  const initialBranches = [{ name: "main", head: baseProject.head, settings: mainSettings }];
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: initialBranches });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [],
+      taskEvents: {},
+      versions: db.versions[baseProject.id]!,
+      branches: initialBranches,
+    },
+  });
+
+  await act(async () => { root.render(<VersionSwitcher />); });
+  await click(el.querySelector(".version-pill")!);
+  expect(el.querySelectorAll(".version-row")).toHaveLength(1);
+
+  const template = db.tasks.find(t => t.kind !== "transcribe")!;
+  await act(async () => {
+    useProjectStore.getState().applyEvent({
+      type: "branches.updated",
+      projectId: baseProject.id,
+      branches: [
+        { name: "main", head: baseProject.head, settings: mainSettings },
+        { name: "Clip 1 - Hot take", head: baseProject.head, settings: clipSettings },
+        { name: "Clip 2 - Big reveal", head: baseProject.head, settings: clipSettings },
+      ],
+    });
+    useProjectStore.getState().applyEvent({
+      type: "task.updated",
+      projectId: baseProject.id,
+      task: { ...template, id: "t_clip1", kind: "edit", state: "running", context: { ...template.context, branch: "Clip 1 - Hot take" } },
+    });
+  });
+
+  expect(el.querySelector(".version-pill")?.textContent).toContain("Main");
+  const rows = [...el.querySelectorAll(".version-row")];
+  expect(rows).toHaveLength(3);
+  const clip1 = rows.find(r => r.textContent?.includes("Clip 1 - Hot take"))!;
+  expect(clip1.textContent).toContain("16:9");
+  expect(clip1.querySelector(".version-row-editing")?.textContent).toBe("Editing");
+});

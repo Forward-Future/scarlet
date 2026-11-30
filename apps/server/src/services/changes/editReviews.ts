@@ -4,6 +4,7 @@ import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
 import { logActivity, quote } from "../activity.js";
+import { resolveBranchProject } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
 import { saveChange } from "./common.js";
 
@@ -94,8 +95,8 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
 export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
   if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
   const check = body.check!;
-  const project = ctx.repos.projects.get(projectId);
-  if (!project?.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
+  const project = resolveBranchProject(ctx, projectId, task.context.branch);
+  if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
   const head = read(project.head);
   if (!head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");

@@ -5964,3 +5964,80 @@ describe("change_list", () => {
     }
   });
 });
+
+describe("version_create", () => {
+  it("creates a non-switching version with an optional edit task and hides itself on spawned/hand-off runs", async () => {
+    const prevExtra = mock.state.extra;
+    let receivedBody: Record<string, unknown> | undefined;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path === "/projects/prj_test/branches") {
+        receivedBody = req.body as Record<string, unknown>;
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          branch: { name: "Clip 1 - Hot take", head: "v1", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 } },
+          task: { id: "tsk_clip1", state: "queued" },
+        }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      const r = await client.callTool({
+        name: "version_create",
+        arguments: {
+          name: "Clip 1 - Hot take",
+          aspect: "9:16",
+          instruction: "Trim to 10–40 s and burn in captions.",
+          message: "Clip 1: Hot take",
+          skills: ["add-captions"],
+        },
+      }) as CallToolResult;
+      expect(r.isError, textOf(r)).toBeFalsy();
+      expect(receivedBody).toEqual({
+        name: "Clip 1 - Hot take",
+        settings: { aspect: "9:16" },
+        switch: false,
+        task: {
+          instruction: "Trim to 10–40 s and burn in captions.",
+          message: "Clip 1: Hot take",
+          skills: ["add-captions"],
+        },
+      });
+      expect(JSON.parse(textOf(r))).toEqual({
+        version: "Clip 1 - Hot take",
+        head: "v1",
+        settings: expect.objectContaining({ aspect: "9:16", width: 1080, height: 1920 }),
+        taskId: "tsk_clip1",
+        taskState: "queued",
+      });
+    } finally {
+      mock.state.extra = prevExtra;
+    }
+
+    const spawned = Task.parse({
+      id: "tsk_child", projectId: "prj_test", kind: "edit", agent: "claude", state: "running",
+      instruction: "Build clip", context: { branch: "Clip 1 - Hot take", spawnedFromTaskId: "tsk_parent" },
+      createdBy: { type: "human", name: "Editor" },
+    });
+    const childClient = await connect(spawned.id, undefined, spawned);
+    try {
+      const { tools } = await childClient.listTools();
+      expect(tools.map(t => t.name)).not.toContain("version_create");
+    } finally {
+      await childClient.close();
+    }
+
+    const localTask = Task.parse({
+      id: "tsk_local", projectId: "prj_test", kind: "edit", agent: "claude", state: "running",
+      instruction: "/tighten-pauses-here", context: { dialogueOperation: "local-pauses" },
+      createdBy: { type: "human", name: "Editor" },
+    });
+    const localClient = await connect(localTask.id, undefined, localTask);
+    try {
+      const refused = await localClient.callTool({ name: "version_create", arguments: { name: "Clip 2" } }) as CallToolResult;
+      expect(refused.isError).toBe(true);
+    } finally {
+      await localClient.close();
+    }
+  });
+});

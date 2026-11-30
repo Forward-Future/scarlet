@@ -21,6 +21,7 @@ import { errorMessage, round3 } from "../../util.js";
 import { runAttemptIds } from "../runAttempts.js";
 import { currentCutRanges } from "../stagedCutRecovery.js";
 import { editsDialogue, FINISHED_TASK, saveTask } from "../tasks.js";
+import { resolveBranchHeader } from "../branches.js";
 import { resolveTimeline } from "../timeline.js";
 import { CARRIED, EDITOR_ASKED_MEANWHILE, editorAskedSince, LEFT_OF_STAGED_CUT, putAway, saveChange } from "./common.js";
 import { prepareCutReview } from "./cutReview.js";
@@ -75,7 +76,7 @@ function whyConfidentCutsWait(sourceTask: Task | null | undefined, branch: strin
   if (sourceTask.context.reviewAllCuts) return "The editor asked to review every cut.";
   if (sourceTask.createdBy.type !== "human") return "Scarlet started this request, not the editor, so its cuts wait for them.";
   if (!editsDialogue(sourceTask.kind)) return `A ${sourceTask.kind} request stages its cuts for the editor.`;
-  if (sourceTask.context.branch !== branch) return "The editor moved to another version of the edit while this request ran.";
+  if (sourceTask.context.branch !== branch && !sourceTask.context.spawnedFromTaskId) return "The editor moved to another version of the edit while this request ran.";
   return undefined;
 }
 
@@ -208,8 +209,9 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       const savedFrames = old && old.joinFades ? Math.round(old.joinFades.duration * (ctx.repos.projects.header(projectId)?.settings.fps ?? 0)) : frames;
       return { changes: saved, joinCrossfades: joinCrossfadeReport(savedFrames, saved) };
     }
-    const project = ctx.repos.projects.header(projectId);
-    if (!project) throw notFound("project");
+    const activeHeader = ctx.repos.projects.header(projectId);
+    if (!activeHeader) throw notFound("project");
+    const project = resolveBranchHeader(ctx, projectId, sourceTask?.context.branch);
     if (!project.head) throw conflict("cut_changed", "Reread the current timeline and map the candidates again.");
     const head = project.head;
     const fps = project.settings.fps;
@@ -385,7 +387,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       }
     }
     const heldRanges = [...protectedCuts.keys()];
-    const stagedWhy = whyConfidentCutsWait(sourceTask, project.branch);
+    const stagedWhy = whyConfidentCutsWait(sourceTask, activeHeader.branch);
     const requested = !stagedWhy;
     const candidates = body.cuts.map(c => ({ ...c, crossfade: frames / fps, ...(current && { ...moveToHead(c), ...(c.originalRange && { originalRange: moveToHead(c.originalRange) }) }),
       asked: { start: c.start, end: c.end } }));
@@ -595,8 +597,10 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
 export function applySettledCuts(ctx: Ctx, change: Change): Change | undefined {
   if (!change.id.endsWith("_review") || !change.taskId || !hasSettledCut(change)) return;
   const task = ctx.repos.tasks.get(change.taskId);
-  const project = ctx.repos.projects.header(change.projectId);
-  if (!task || !project?.head || (task.context.branch && task.context.branch !== project.branch)) return;
+  const active = ctx.repos.projects.header(change.projectId);
+  if (!task || !active || (task.context.branch && !task.context.spawnedFromTaskId && task.context.branch !== active.branch)) return;
+  const project = resolveBranchHeader(ctx, change.projectId, task.context.branch);
+  if (!project.head) return;
   const attempts = runAttemptIds(project.id, task.resumeRootId ?? task.id);
   if (ctx.repos.tasks.select(`project_id = ? AND id IN (${attempts.sql})`, [project.id, ...attempts.params]).some(t => !FINISHED_TASK.has(t.state))) return;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary();

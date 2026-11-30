@@ -2,10 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent } from "@scarlet/shared";
 import { applyOps, createProject, timelineFromKeepRanges, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { MAX_SPAWNED_VERSIONS } from "../services/branches.js";
+import { createSkill } from "../services/skills.js";
+import { taskPrompt } from "../services/taskPrompts.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 
@@ -430,4 +433,140 @@ it("lists the handoff folder for the version and logs the export", async () => {
   expect(res.status).toBe(200);
   expect(res.json.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(["Weekly interview.otio", "Read me.txt", "Media/interview.mov"]));
   expect(activity("export.completed")[0]).toMatchObject({ data: { format: "folder", version: head(), duration: 58 } });
+});
+
+it("creates background versions without switching main, isolates spawned edits to each version, and enforces guardrails", async () => {
+  const { ctx } = workspace;
+  const { cut } = twoVersions();
+  const captionsSkill = createSkill(ctx, null, {
+    name: "add-captions",
+    scope: "team",
+    content: "---\nname: add-captions\ndescription: Add captions\n---\nCaption it.",
+  });
+  const parentStartedAt = new Date().toISOString();
+  const parent = ctx.repos.tasks.put({
+    ...createTask(ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+      effort: "high",
+      instruction: "/clips make 2 viral clips",
+      context: { branch: "main", styleGuideIds: ["sg_brand"] },
+      createdBy: { type: "human", name: "Editor" },
+    }),
+    state: "running",
+    startedAt: parentStartedAt,
+  });
+  const parentHeaders = { [TASK_HEADER]: parent.id, [ATTEMPT_HEADER]: parentStartedAt };
+
+  const branchEvents: WsEvent[] = [];
+  const onWs = (ev: WsEvent) => { if (ev.type === "branches.updated") branchEvents.push(ev); };
+  ctx.bus.on("ws", onWs);
+  try {
+    const created = await api("POST", path("/branches"), {
+      name: "Clip 1 - Hot take",
+      settings: { aspect: "9:16" },
+      switch: false,
+      task: {
+        instruction: "Trim to 12–42 s, reframe 9:16, and burn in captions.",
+        message: "Clip 1: Hot take (0:12–0:42)",
+        skills: ["add-captions"],
+      },
+    }, parentHeaders);
+    expect(created.status).toBe(201);
+    expect(created.json.branch).toMatchObject({
+      name: "Clip 1 - Hot take",
+      head: cut.version,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+    expect(created.json.task).toMatchObject({
+      kind: "edit",
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+      effort: "high",
+      state: "queued",
+      context: {
+        branch: "Clip 1 - Hot take",
+        version: cut.version,
+        message: "Clip 1: Hot take (0:12–0:42)",
+        skillIds: [captionsSkill.id],
+        styleGuideIds: ["sg_brand"],
+        spawnedFromTaskId: parent.id,
+      },
+    });
+    // Editor stays on main untouched, and subscribers receive branches.updated live.
+    expect(branchOf()).toBe("main");
+    expect(head()).toBe(cut.version);
+    expect(branchEvents.at(-1)).toMatchObject({
+      type: "branches.updated",
+      projectId: project.id,
+      branches: expect.arrayContaining([
+        expect.objectContaining({ name: "main", head: cut.version }),
+        expect.objectContaining({ name: "Clip 1 - Hot take", head: cut.version, settings: expect.objectContaining({ aspect: "9:16" }) }),
+      ]),
+    });
+
+    // Duplicate name (case-insensitive) is refused.
+    expect(await api("POST", path("/branches"), { name: "clip 1 - hot take", switch: false }, parentHeaders))
+      .toMatchObject({ status: 409, code: "branch_exists" });
+
+    // Start the child task and verify every read/write/prompt is isolated to Clip 1 while main stays active.
+    const childStartedAt = new Date(Date.now() + 1000).toISOString();
+    const child = ctx.repos.tasks.put({ ...ctx.repos.tasks.get(created.json.task.id)!, state: "running", startedAt: childStartedAt });
+    const childHeaders = { [TASK_HEADER]: child.id, [ATTEMPT_HEADER]: childStartedAt };
+
+    const wsView = await api("GET", path("?view=workspace"), undefined, childHeaders);
+    expect(wsView.status).toBe(200);
+    expect(wsView.json.project).toMatchObject({
+      branch: "Clip 1 - Hot take",
+      head: cut.version,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+
+    const prompt = taskPrompt(ctx, child);
+    expect(prompt.systemPrompt).toContain("1080x1920");
+    expect(prompt.systemPrompt).not.toContain("/clips make 2 viral clips");
+
+    // Child task proposes a requested edit: auto-applies onto Clip 1 without moving main.
+    const proposed = await api("POST", path("/changes"), {
+      taskId: child.id,
+      intent: "requested",
+      description: "Trim clip to the 20 s highlight",
+      skipRender: true,
+      ops: [{ op: "rippleDelete", start: 20, end: 58 }],
+    }, childHeaders);
+    expect(proposed.status).toBe(201);
+    expect(proposed.json.change.state).toBe("approved");
+    const clipHead = proposed.json.change.appliedVersion as string;
+    expect(clipHead).not.toBe(cut.version);
+    expect(branchOf()).toBe("main");
+    expect(head()).toBe(cut.version);
+
+    // Child task's timeline read now sees its updated 20 s head, while main still reads its 58 s cut.
+    expect((await api("GET", path("/timeline"), undefined, childHeaders)).json.timeline.version).toBe(clipHead);
+    expect((await api("GET", path("/timeline"))).json.timeline.version).toBe(cut.version);
+
+    // A spawned child cannot recursively create more versions.
+    expect(await api("POST", path("/branches"), { name: "Nested", switch: false }, childHeaders))
+      .toMatchObject({ status: 400, code: "nested_version_create" });
+
+    // Switching to Clip 1 loads its trimmed head and 9:16 settings.
+    const switched = await api("POST", path("/branches"), { name: "Clip 1 - Hot take", expectedHead: cut.version, expectedBranch: "main" });
+    expect(switched.status).toBe(200);
+    expect(switched.json.project).toMatchObject({
+      branch: "Clip 1 - Hot take",
+      head: clipHead,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+
+    // Enforce MAX_SPAWNED_VERSIONS per parent request (1 already created above).
+    for (let i = 2; i <= MAX_SPAWNED_VERSIONS; i++) {
+      expect((await api("POST", path("/branches"), { name: `Clip ${i}`, switch: false }, parentHeaders)).status).toBe(201);
+    }
+    expect(await api("POST", path("/branches"), { name: `Clip ${MAX_SPAWNED_VERSIONS + 1}`, switch: false }, parentHeaders))
+      .toMatchObject({ status: 400, code: "too_many_versions" });
+  } finally {
+    ctx.bus.off("ws", onWs);
+  }
 });

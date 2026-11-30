@@ -341,6 +341,20 @@ export class ScarletClient extends ClientTransport {
   switchBranch(projectId: string, name: string, expectedHead: string | null, expectedBranch: string, from?: string | null, settings?: Partial<ProjectSettings>) {
     return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
   }
+  createBranch(
+    projectId: string,
+    body: {
+      name: string;
+      from?: string;
+      settings?: Partial<ProjectSettings>;
+      task?: { instruction: string; message?: string; skills?: string[] };
+    },
+  ) {
+    return this.post<{
+      branch: { name: string; head: string | null; settings: ProjectSettings };
+      task?: Task;
+    }>(`/projects/${projectId}/branches`, { ...body, switch: false });
+  }
   renameBranch(projectId: string, currentName: string, name: string) {
     return this.patch<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(currentName)}`, { name });
   }

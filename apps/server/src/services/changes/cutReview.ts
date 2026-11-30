@@ -565,7 +565,7 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
   // Only a run that finished applies it. One still going isn't done, and one that stopped early left staged cuts
   // unchecked: those are the editor's calls now, and applying on their next call would skip the rest unasked.
   if (task && task.state !== "done") return null;
-  if (task?.context.branch && task.context.branch !== ctx.repos.projects.header(change.projectId)?.branch) {
+  if (task?.context.branch && !task.context.spawnedFromTaskId && task.context.branch !== ctx.repos.projects.header(change.projectId)?.branch) {
     ctx.db.afterCommit(() => ctx.log(`[review] apply_deferred change=${logId(change.id)} project=${logId(change.projectId)} task=${logId(task.id)} reason=branch_changed`));
     return null;
   }
@@ -584,7 +584,7 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
       if (!task || task.id === change.taskId) ctx.db.afterCommit(() => ctx.log(`[review] apply_deferred change=${logId(change.id)} project=${logId(change.projectId)} reason=unsettled remaining=${remaining}`));
       return null;
     }
-    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, { restoredCuts: keptCuts(change, review) }).change;
+    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, { restoredCuts: keptCuts(change, review), branch: task?.context.branch }).change;
   } catch (error) {
     ctx.log(`[review] Could not apply ${change.id} when its pass finished: ${error}`);
     // Nobody asked for this one: it stays as it was, for the window to apply or to say why it can't.

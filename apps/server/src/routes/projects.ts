@@ -14,6 +14,8 @@ import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline } from "../services/timeline.js";
+import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
+import { requestAttempt } from "../services/taskAttempt.js";
 import { createSampleProject } from "../services/sampleProject.js";
 import { jsonBody, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity, quote } from "../services/activity.js";
@@ -54,23 +56,24 @@ export function projectRoutes(ctx: Ctx) {
   r.get("/projects/:id", async (c) => {
     const id = c.req.param("id");
     const view = c.req.query("view");
+    const branch = branchForAttempt(ctx, id, requestAttempt(c.req.raw));
     if (view === "header") {
-      const { head, settings } = requireProjectHeader(ctx, id);
+      const { head, settings } = resolveBranchHeader(ctx, id, branch);
       return c.json({ project: { id, head, settings } });
     }
     if (view === "project") {
-      const project = requireProject(ctx, id);
+      const project = resolveBranchProject(ctx, id, branch);
       return c.json({ project: { ...project, media: await annotateMissingMedia(ctx, id, project.media) } });
     }
     if (view === "workspace") {
       const snapshot = ctx.db.transaction(() => {
-        const header = requireProjectHeader(ctx, id);
+        const header = resolveBranchHeader(ctx, id, branch);
         const project = { ...header, media: ctx.repos.projects.listMedia(id) };
         return { project, timeline: project.head ? resolveTimeline(ctx, project, "head") : null };
       })();
       return c.json({ ...snapshot, project: { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) } });
     }
-    const project = requireProject(ctx, id);
+    const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };
     const detail: ProjectDetail = {
       project: annotated,
