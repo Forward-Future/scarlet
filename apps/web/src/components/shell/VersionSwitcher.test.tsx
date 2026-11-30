@@ -135,3 +135,53 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
     settings: { aspect: "16:9", width: 1920, height: 1080 },
   });
 });
+
+it("marks the version Scarlet is editing in the menu, and not while editing is paused", async () => {
+  const db = buildDb();
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const shortsSettings: typeof baseProject.settings = { ...mainSettings, aspect: "9:16", width: 1080, height: 1920 };
+  const branchesState = [
+    { name: "main", head: baseProject.head, settings: mainSettings },
+    { name: "Shorts", head: baseProject.head, settings: shortsSettings },
+  ];
+  vi.spyOn(api, "branches").mockImplementation(async () => ({ branches: branchesState.map(b => ({ ...b })) }));
+  const template = db.tasks.find(t => t.kind !== "transcribe")!;
+  const working = { ...template, id: "t_shorts_working", kind: "edit" as const, state: "running" as const,
+    context: { ...template.context, branch: "Shorts" } };
+  const waiting = { ...template, id: "t_main_waiting", kind: "edit" as const, state: "waiting_for_user" as const,
+    context: { ...template.context, branch: "main" } };
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [working, waiting],
+      taskEvents: db.taskEvents,
+      versions: db.versions[baseProject.id]!,
+      branches: branchesState,
+    },
+  });
+  useUiStore.setState({ alphaFeatures: { ...DEFAULT_ALPHA_FEATURES, versions: true } });
+  await act(async () => { root.render(<VersionSwitcher />); });
+  await click(el.querySelector(".version-pill")!);
+
+  const rows = [...el.querySelectorAll(".version-row")];
+  const mainRow = rows.find(r => r.textContent?.includes("Main"))!;
+  const shortsRow = rows.find(r => r.textContent?.includes("Shorts"))!;
+  // Only the version with a request at work says so; one waiting on an answer doesn't.
+  expect(shortsRow.querySelector(".version-row-editing")?.textContent).toBe("Editing");
+  expect(shortsRow.querySelector(".req-mark[data-state=working]")).not.toBeNull();
+  expect(mainRow.querySelector(".version-row-editing")).toBeNull();
+
+  await act(async () => {
+    const cur = useProjectStore.getState().current!;
+    useProjectStore.setState({ current: { ...cur, project: { ...cur.project, editingPaused: true } } });
+  });
+  expect(el.querySelector(".version-row-editing")).toBeNull();
+});

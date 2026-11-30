@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isProjectEditTask } from "@scarlet/shared";
 import { sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { player } from "../../lib/player";
+import { isWorkingTask } from "../../lib/taskRun";
+import { StepMark } from "../review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { ConfirmDialog, Field, Icon, InlineError, Modal, Spinner } from "../ui/primitives";
@@ -50,6 +53,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const switchBranch = useProjectStore(s => s.switchBranch);
   const renameBranch = useProjectStore(s => s.renameBranch);
   const deleteBranch = useProjectStore(s => s.deleteBranch);
+  const tasks = useProjectStore(s => s.current?.tasks);
+  const editingPaused = useProjectStore(s => s.current?.project.editingPaused);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -75,6 +80,17 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
       return a.name.localeCompare(b.name);
     });
   }, [branches, project, activeName]);
+
+  // The versions Scarlet is at work on right now (as "Scarlet is editing" under the timeline says): not paused, and
+  // not just waiting on an answer.
+  const editingBranches = useMemo(() => {
+    const names = new Set<string>();
+    if (editingPaused) return names;
+    for (const task of tasks ?? []) {
+      if (isProjectEditTask(task) && isWorkingTask(task.state)) names.add(task.context.branch ?? "main");
+    }
+    return names;
+  }, [tasks, editingPaused]);
 
   useEffect(() => {
     if (!menuOpen) {
@@ -235,6 +251,12 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                             <span className="version-row-name">{displayName}</span>
                             <span className="version-row-detail tnum">{detail}</span>
                           </span>
+                          {editingBranches.has(item.name) && (
+                            <span className="version-row-editing" title="Scarlet is editing this version">
+                              <StepMark state="working" />
+                              <span>Editing</span>
+                            </span>
+                          )}
                           {isActive && <span className="version-row-check"><Icon name="check" size={13} /></span>}
                         </button>
                         <div className="version-row-actions">

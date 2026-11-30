@@ -793,7 +793,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .version-pill-chev { display: inline-flex; flex: none; color: var(--color-dim); margin-left: 1px; transition: transform 140ms ease; }
 .version-pill-chev.is-open { transform: rotate(180deg); }
 
-.version-menu { position: absolute; top: calc(100% + 6px); right: 0; width: 288px; padding: 6px;
+.version-menu { position: absolute; top: calc(100% + 6px); right: 0; width: 312px; padding: 6px;
   border-radius: 10px; background: var(--color-panel); border: 1px solid var(--color-line);
   box-shadow: 0 8px 24px rgb(0 0 0 / 40%); font-size: 13px; z-index: 50; }
 .version-menu-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px; }
@@ -802,17 +802,22 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .version-row { position: relative; display: flex; align-items: center; gap: 2px; border-radius: 7px; }
 .version-row[data-active] { background: rgb(255 255 255 / 6%); }
 .version-row:hover { background: var(--color-raised); }
-.version-row-select { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 7px 8px;
+.version-row-select { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 7px 6px 7px 8px;
   border: 0; background: none; color: var(--color-fg); text-align: left; cursor: pointer; border-radius: 7px; }
 .version-row-glyph { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 5px;
   background: rgb(255 255 255 / 5%); color: var(--color-muted); }
 .version-row[data-active] .version-row-glyph { color: var(--color-fg); background: rgb(255 255 255 / 10%); }
 .version-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .version-row-name { font-size: 13px; font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.version-row-detail { font-size: 11px; color: var(--color-dim); line-height: 1.3; }
+.version-row-detail { font-size: 11px; color: var(--color-dim); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-row-check { flex: none; color: var(--color-fg); display: inline-flex; }
-.version-row-actions { flex: none; display: flex; align-items: center; gap: 1px; padding-right: 4px; opacity: 0; transition: opacity 100ms ease; }
-.version-row:hover .version-row-actions, .version-row:focus-within .version-row-actions { opacity: 1; }
+/* A version Scarlet is at work on: the chat's turning ring and "Editing", before the check. */
+.version-row-editing { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 6px; border-radius: 999px;
+  background: rgb(255 255 255 / 7%); color: var(--color-fg); font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap; }
+.version-row-editing .req-mark { width: 10px; height: 10px; }
+/* Rename and Delete take no room until the row is pointed at or focused, so the check (and "Editing") sit at the right edge. */
+.version-row-actions { flex: none; display: flex; align-items: center; gap: 1px; width: 0; overflow: hidden; opacity: 0; transition: opacity 100ms ease; }
+.version-row:hover .version-row-actions, .version-row:focus-within .version-row-actions { width: auto; padding-right: 4px; opacity: 1; }
 .version-row-btn { width: 24px; height: 24px; padding: 0; color: var(--color-muted); }
 .version-row-btn:hover { color: var(--color-fg); }
 .version-row-btn.is-danger:hover { color: var(--color-bad); }
