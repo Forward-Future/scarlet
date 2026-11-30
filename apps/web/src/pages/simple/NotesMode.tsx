@@ -23,7 +23,7 @@ const countNotes = (n: number) => n ? plural(n, "note") : "";
 
 /**
  * What the player shows: the edited video, or one of the raw files to watch and leave notes on. The editor picks it;
- * Scarlet doesn't guess. Before the first edit, "The video" is the footage as it came in.
+ * Scarlet doesn't guess. Before the first edit, "Your edit" is the footage as it came in.
  */
 export function ShowingPicker({ files, notes, value, hasCut, cutDuration, onChange }: {
   files: readonly MediaAsset[];
@@ -36,10 +36,10 @@ export function ShowingPicker({ files, notes, value, hasCut, cutDuration, onChan
   const shown = files.find(f => f.id === value);
   const shownNotes = shown ? countNotes(notes.get(shown.id)?.length ?? 0) : "";
   return <PreferenceSelect compact label="What the player shows" value={value} onChange={onChange}
-    valueLabel={shown ? [shown.name, shownNotes].filter(Boolean).join(" · ") : "The video"}
-    title={shown ? `${shown.name}: a raw file, in Notes mode` : "The video Scarlet is editing"}
+    valueLabel={shown ? [shown.name, shownNotes].filter(Boolean).join(" · ") : "Your edit"}
+    title={shown ? `${shown.name}: a raw file, in Notes mode` : "The edit Scarlet is working on"}
     options={[
-      { value: THE_VIDEO, label: "The video", detail: hasCut ? `Your edit · ${clock(cutDuration)}` : "Nothing edited yet" },
+      { value: THE_VIDEO, label: "Your edit", detail: hasCut ? clock(cutDuration) : "Nothing edited yet" },
       ...files.map(f => ({ value: f.id, label: f.name, group: "Raw files",
         detail: [f.duration ? clock(f.duration) : undefined, countNotes(notes.get(f.id)?.length ?? 0)].filter(Boolean).join(" · ") || undefined })),
     ]} />;
@@ -47,7 +47,7 @@ export function ShowingPicker({ files, notes, value, hasCut, cutDuration, onChan
 
 /**
  * Notes mode's heading over the player, as the other columns have theirs: its name, which says on hover what it means,
- * the picker for what the player shows, and the way back to the video (Esc too).
+ * the picker for what the player shows, and the way back to the edit (Esc too).
  */
 export function NotesModeHeader({ picker, onBack }: { picker: React.ReactNode; onBack(): void }) {
   const tip = useId();
@@ -61,8 +61,8 @@ export function NotesModeHeader({ picker, onBack }: { picker: React.ReactNode; o
       </span>
     </span>
     {picker}
-    <button type="button" className="notes-mode-back" title="Back to the video (Esc)" onClick={onBack}>
-      <span className="rotate-180 inline-flex"><Icon name="chevron" size={12} /></span>Back to the video<kbd>Esc</kbd>
+    <button type="button" className="notes-mode-back" title="Back to your edit (Esc)" onClick={onBack}>
+      <span className="rotate-180 inline-flex"><Icon name="chevron" size={12} /></span>Back to your edit<kbd>Esc</kbd>
     </button>
   </header>;
 }
