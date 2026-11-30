@@ -198,6 +198,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // What Scarlet opens again by itself at launch doesn't start playing: its card comes back with the video paused on
   // it, as if the editor had paused there. Anything the editor then does opens and plays as ever.
   const quietOpen = useRef(false);
+  // Set synchronously while advancing after a revision submitted while paused: whichever edit or call opens
+  // inside that move starts paused at its own start instead of auto-playing.
+  const openingPaused = useRef(false);
   useEffect(() => {
     const byEditor = () => { quietOpen.current = false; };
     window.addEventListener("pointerdown", byEditor, true);
@@ -239,7 +242,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
   // The request the editor went to, and an edit of it waiting to play once its markers load.
-  const [focus, setFocus] = useState<{ threadId: string; changeId?: string; spot?: number; single?: boolean }>();
+  const [focus, setFocus] = useState<{ threadId: string; changeId?: string; spot?: number; single?: boolean; paused?: boolean }>();
   // The list each request has open in the chat: every edit, or just the ones that need the editor. ↑ and ↓ read it.
   // They are kept across a restart, so the chat comes back as the editor left it.
   const [lists, setLists] = useState<Record<string, OpenList>>(() => savedOpenLists(current.id));
@@ -370,7 +373,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const edit = focus.spot !== undefined
       ? [...threadTimeline.edits, ...threadTimeline.rejected].find(e => matchesEdit(e, { changeId: focus.changeId!, spot: focus.spot! }))
       : threadTimeline.edits.find(e => belongsTo(e, { id: focus.changeId } as Change));
-    if (edit) { chooseEdit.current(edit, "chat", focus.single); setAimAgain(n => n + 1); }
+    if (edit) { chooseEdit.current(edit, "chat", focus.single, focus.paused); setAimAgain(n => n + 1); }
     setFocus({ threadId: focus.threadId });
   }, [focus, threadTimeline.edits, threadTimeline.rejected, threadTimeline.loading, threadTimeline.threadId]);
 
@@ -860,6 +863,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setFocus(undefined);
   }
   function listenCall(change: Change, a: CutAssessment) {
+    const paused = openingPaused.current;
     setAutoClearWorking(undefined);
     if (!beta && passThread) unfold(passThread);
     // The same call opened again while it's open keeps its words where they are.
@@ -873,7 +877,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       // Opened again while it's open, it plays from the top as the video runs: Before is unlit until chosen again.
       const same = prev?.changeId === change.id && prev.index === a.index;
       return { changeId: prior?.previous.id ?? change.id, index: prior?.call.index ?? a.index, cut: { start: a.start, end: a.end }, side: "after", take: (prev?.take ?? 0) + 1,
-        key: same ? prev.key : `${change.id}/${a.index}` };
+        key: same ? prev.key : `${change.id}/${a.index}`, ...paused && { paused: true } };
     });
     setAimAgain(n => n + 1);
   }
@@ -901,12 +905,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setFocus({ threadId: thread.id, changeId: change.id });
   }
   function playEdit(edit: ThreadEdit, single?: boolean) {
+    const paused = openingPaused.current;
     setAutoClearWorking(undefined);
     leaveForEdit();
-    threadTimeline.choose(edit, "chat", single);
+    threadTimeline.choose(edit, "chat", single, paused);
     setAimAgain(n => n + 1);
   }
   function openEdit(thread: Thread, ref: EditRef, from?: string, single?: boolean) {
+    const paused = openingPaused.current;
     setAutoClearWorking(undefined);
     if (!beta) unfold(thread);
     // The edit that's open, pressed again, plays again from the top: its card and the timeline's zoom stay. A cut
@@ -918,8 +924,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       setOpenedFrom(from ? { run: from, ref: { changeId: ref.changeId, spot: ref.spot } } : undefined);
       player.pause();
       // Choosing it again takes the aim off an empty message box, so the box is aimed at the cut or edit again.
-      if (cutKey) setCutSide(prev => ({ key: cutKey, side: "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
-      else threadTimeline.choose(showing, "chat");
+      if (cutKey) setCutSide(prev => ({ key: cutKey, side: "after", take: (prev?.key === cutKey ? prev.take : 0) + 1, ...paused && { paused: true } }));
+      else threadTimeline.choose(showing, "chat", undefined, paused);
       setAimAgain(n => n + 1);
       return;
     }
@@ -931,11 +937,11 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       // has already moved ahead of the last rendered rejected list, so fall through to open the restored live edit.
       const edit = threadTimeline.edits.find(e => matchesEdit(e, ref))
         ?? (useProjectStore.getState().current?.project.head === head ? threadTimeline.rejected.find(e => matchesEdit(e, ref)) : undefined);
-      if (edit) { threadTimeline.choose(edit, "chat", single); setAimAgain(n => n + 1); return; }
+      if (edit) { threadTimeline.choose(edit, "chat", single, paused); setAimAgain(n => n + 1); return; }
     }
     reloadFailedMarkers(thread);
     if (thread.id !== focus?.threadId) wentSince.current = newest;
-    setFocus({ threadId: thread.id, changeId: ref.changeId, spot: ref.spot, ...single && { single } });
+    setFocus({ threadId: thread.id, changeId: ref.changeId, spot: ref.spot, ...single && { single }, ...paused && { paused: true } });
   }
   /** A decision a rule in Learnings came from, pressed there: its cut or edit opens on the timeline, or the player goes to where it was. */
   function openDecision(decision: LearningDecision) {
@@ -2228,60 +2234,66 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   // A revision sent from a row of Needs review goes on as Keep does (the editor chose this on 2026-11-23): the row is
   // Working's now, and the card moves to the next one that waits. From Working or Done, and in a request with one
-  // list of every edit, the card stays on the edit it revised.
+  // list of every edit, the card stays on the edit it revised. When the video is paused as the revision goes out, the
+  // next edit or call opens paused at its start instead of auto-playing.
   function moveOnFromRevised() {
-    if (beta) {
-      if (reviewingEdit) {
-        const section = openSectionBeforeWork.current.section ?? openRailRow?.section ?? tabShown(focusList);
-        if (section === "you" || section === "low") {
-          // From Safe edits, on down Safe edits to the one after it, as Keep goes.
-          const safeNext = section === "low" && nextSafeBeforeWork.current.key === openItemRootKey ? nextSafeBeforeWork.current : undefined;
-          if (safeNext?.railKey) {
-            const row = rail.view().sections.low.find(r => r.key === safeNext.railKey);
-            const openNext = row?.open ?? safeNext.open;
-            if (openNext) { openNext(); return; }
+    openingPaused.current = !player.isPlaying();
+    try {
+      if (beta) {
+        if (reviewingEdit) {
+          const section = openSectionBeforeWork.current.section ?? openRailRow?.section ?? tabShown(focusList);
+          if (section === "you" || section === "low") {
+            // From Safe edits, on down Safe edits to the one after it, as Keep goes.
+            const safeNext = section === "low" && nextSafeBeforeWork.current.key === openItemRootKey ? nextSafeBeforeWork.current : undefined;
+            if (safeNext?.railKey) {
+              const row = rail.view().sections.low.find(r => r.key === safeNext.railKey);
+              const openNext = row?.open ?? safeNext.open;
+              if (openNext) { openNext(); return; }
+            }
+            moveOnFromShown();
+            return;
           }
-          moveOnFromShown();
+          const key = `edit:${editKey(reviewingEdit.previous[0] ?? reviewingEdit)}`;
+          setAutoClearWorking(was => ({ key, seq: (was?.seq ?? 0) + 1 }));
           return;
         }
-        const key = `edit:${editKey(reviewingEdit.previous[0] ?? reviewingEdit)}`;
-        setAutoClearWorking(was => ({ key, seq: (was?.seq ?? 0) + 1 }));
-        return;
-      }
-      if (!openCall || !pass || !passThread) return;
-      const view = rail.view();
-      const currentCallRow = view.findForCall(passThread.id, openCall.index);
-      if ((openSectionBeforeWork.current.section ?? currentCallRow?.section ?? tabShown(passList)) !== "you") {
-        if (listening) {
-          const key = `call:${listening.key}`;
-          setAutoClearWorking(was => ({ key, seq: (was?.seq ?? 0) + 1 }));
+        if (!openCall || !pass || !passThread) return;
+        const view = rail.view();
+        const currentCallRow = view.findForCall(passThread.id, openCall.index);
+        if ((openSectionBeforeWork.current.section ?? currentCallRow?.section ?? tabShown(passList)) !== "you") {
+          if (listening) {
+            const key = `call:${listening.key}`;
+            setAutoClearWorking(was => ({ key, seq: (was?.seq ?? 0) + 1 }));
+          }
+          return;
         }
+        const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
+        const nextRow = nextRowAfter(waits, currentCallRow, listedAt.get(openCall.index) ?? openCall.start);
+        player.pause();
+        if (nextRow) nextRow.open?.();
+        else setListening(undefined);
         return;
       }
-      const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
-      const nextRow = nextRowAfter(waits, currentCallRow, listedAt.get(openCall.index) ?? openCall.start);
+      if (dockHasTabs && !dock.explicitAllReport(threadIds)) {
+        if (tabShown(dockList) !== "you") return;
+        if (reviewingEdit) { moveOnFromShown(); return; }
+        if (!openCall || !pass) return;
+        const next = nextDockAfterKeep(listedAt.get(openCall.index) ?? openCall.start);
+        player.pause();
+        if (next?.row.open) next.row.open();
+        else setListening(undefined);
+        return;
+      }
+      if (reviewingEdit) { if (focusTabbed && tabShown(activeFocusList) === "you") moveOnFromShown(); return; }
+      if (!openCall || !pass || !passThread || tabShown(passList) !== "you") return;
+      const next = nextAfterCallDecision;
       player.pause();
-      if (nextRow) nextRow.open?.();
+      if (next && "call" in next) listenCall(pass, next.call);
+      else if (next && "edit" in next) actions.openEdit(passThread, next.edit);
       else setListening(undefined);
-      return;
+    } finally {
+      openingPaused.current = false;
     }
-    if (dockHasTabs && !dock.explicitAllReport(threadIds)) {
-      if (tabShown(dockList) !== "you") return;
-      if (reviewingEdit) { moveOnFromShown(); return; }
-      if (!openCall || !pass) return;
-      const next = nextDockAfterKeep(listedAt.get(openCall.index) ?? openCall.start);
-      player.pause();
-      if (next?.row.open) next.row.open();
-      else setListening(undefined);
-      return;
-    }
-    if (reviewingEdit) { if (focusTabbed && tabShown(activeFocusList) === "you") moveOnFromShown(); return; }
-    if (!openCall || !pass || !passThread || tabShown(passList) !== "you") return;
-    const next = nextAfterCallDecision;
-    player.pause();
-    if (next && "call" in next) listenCall(pass, next.call);
-    else if (next && "edit" in next) actions.openEdit(passThread, next.edit);
-    else setListening(undefined);
   }
   // ⌘Z takes back the editor's last Keep or revision, and the one before it on the next press. A Keep
   // taken back opens its edit again, where it waits on the editor.

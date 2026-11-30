@@ -67,6 +67,7 @@ interface ThreadTimelineView {
   cutReview?: { cuts: ThreadEdit[] };
   framing?: { beforeVersion: string; cue?: number };
   request: number;
+  paused?: boolean;
   loading?: boolean;
   error?: string;
   retry(): void;
@@ -476,18 +477,25 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // (a panel closing, a new working edit, the video's length arriving) leaves the playhead where it is, and paused if
   // the editor paused it.
   const played = useRef<{ chosen: string; reached?: typeof reached }>(undefined);
+  const openedChosen = useRef<string>(undefined);
   const skipsKey = simple.passageSkips?.map(r => `${r.start}-${r.end}`).join(",");
   useLayoutEffect(() => {
-    // Before plays a clip of its own. Back on After, the passage plays from its top.
-    if (!passage || playingBefore) played.current = undefined;
-    if (playingBefore && simple.heard) simple.heard.current = undefined;
-    if (!passage || !active || !playable || !duration) return;
-    // The clip moves the playhead as it plays. The player under it waits, and takes up from the playhead afterwards.
-    if (playingBefore) return player.lendPlayhead({ pause: () => beforeClip.current?.pause() });
     // An edit goes by its first version: a revision that lands under it is still the passage the editor chose.
     const first = selectedEdit?.previous[0] ?? selectedEdit;
     const chosen = `${first?.changeId}/${first?.spot}/${threadView?.request}`;
+    // Before plays a clip of its own. Back on After, the passage plays from its top.
+    if (!passage || playingBefore) played.current = undefined;
+    if (!passage && !playingBefore) openedChosen.current = undefined;
+    if (playingBefore && simple.heard) simple.heard.current = undefined;
+    if (!passage || !active || !playable || !duration) return;
+    // The clip moves the playhead as it plays. The player under it waits, and takes up from the playhead afterwards.
+    if (playingBefore) {
+      openedChosen.current = chosen;
+      return player.lendPlayhead({ pause: () => beforeClip.current?.pause(), playing: () => !!beforeClip.current?.playing() });
+    }
     const again = simple.quiet?.current || (played.current ? played.current.chosen === chosen && (!reached || played.current.reached === reached) : !reached && simple.heard?.current === chosen);
+    const paused = !again && openedChosen.current !== chosen && !!threadView?.paused;
+    openedChosen.current = chosen;
     if (simple.quiet) simple.quiet.current = false;
     played.current = { chosen, reached };
     if (simple.heard) simple.heard.current = chosen;
@@ -500,8 +508,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       if (!again && reached.playing && !usePlayerStore.getState().scrubGesture) player.play();
       return release;
     }
-    return simple.passageSkips ? player.previewRange(passage, fps, undefined, again, false, simple.passageSkips)
-      : player.previewRange(passage, fps, undefined, again);
+    const stillAt = paused ? passage.start : undefined;
+    return simple.passageSkips ? player.previewRange(passage, fps, stillAt, again, false, simple.passageSkips)
+      : player.previewRange(passage, fps, stillAt, again);
   }, [threadView?.request, passage?.start, passage?.end, framing?.beforeVersion, playingBefore, selectedEdit?.at, active, playable, fps, selection, duration, reached, skipsKey]);
 
   // Decode the selected edit's paused frame, including effects and overlays.

@@ -836,3 +836,44 @@ it("shuttles forward (1×, 2×, 4×), rewinds with muted stepping (−1×, −2�
     vi.useRealTimers();
   }
 });
+
+it("seeks to the listen's start without auto-playing when audition opens paused, then plays normally on Play", () => {
+  player.seek(2, true);
+  const playSpy = vi.spyOn(player, "play");
+  release = player.audition(AFTER, FPS, false, true);
+  expect(playSpy).not.toHaveBeenCalled();
+  expect(video.paused).toBe(true);
+  expect(video.currentTime).toBe(8);
+  expect(usePlayerStore.getState().time).toBe(8);
+  expect(player.isPlaying()).toBe(false);
+
+  // Pressing Play later plays through the join and stops once at the listen's end.
+  player.play();
+  expect(video.paused).toBe(false);
+  expect(player.isPlaying()).toBe(true);
+  reach(9.96);
+  reach(9.99);
+  expect(video.currentTime).toBe(70);
+  reach(72);
+  reach(73.02);
+  expect(video.paused).toBe(true);
+  expect(usePlayerStore.getState().time).toBe(73);
+});
+
+it("reports isPlaying across the main player and a clip borrowing the playhead", () => {
+  expect(player.isPlaying()).toBe(false);
+  player.play();
+  expect(player.isPlaying()).toBe(true);
+  player.pause();
+  expect(player.isPlaying()).toBe(false);
+
+  let clipPlaying = false;
+  const takeBack = player.lendPlayhead({ pause: () => { clipPlaying = false; }, playing: () => clipPlaying });
+  expect(player.isPlaying()).toBe(false);
+  clipPlaying = true;
+  expect(player.isPlaying()).toBe(true);
+  player.pause();
+  expect(clipPlaying).toBe(false);
+  expect(player.isPlaying()).toBe(false);
+  takeBack();
+});

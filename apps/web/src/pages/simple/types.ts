@@ -32,7 +32,7 @@ export type Side = "before" | "after";
  * new number, so the card keeps what the editor opened in it.
  * `at` starts the listen somewhere other than its top: where a click on the timeline pointed, inside the cut.
  */
-export interface Listening { changeId: string; index: number; cut: TimeRange; side: Side; take: number; key: string; at?: number }
+export interface Listening { changeId: string; index: number; cut: TimeRange; side: Side; take: number; key: string; at?: number; paused?: boolean }
 /** After, played from the version the cut made, where the join is inside the rendered media. */
 export interface JoinedListen { version: string; timeline: Timeline; clock: JoinClock }
 
