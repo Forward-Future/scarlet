@@ -47,7 +47,7 @@ import { createNote, rejectChange, reopenChange, reviseChange, unapproveChange }
 import { applyChange, retryAttempt, runRetry, stopTask } from "./runs";
 import { approveLearning, createSkill, declineLearning, editSkill, reviseLearning, skillFromChange, updateSkill } from "./skills";
 import { MockStore } from "./store";
-import { answerTask, createTask, holdForRewording, resumeEditing, rewordTask, startBeforeCalls, stopEditing } from "./taskActions";
+import { answerTask, createTask, holdForRewording, resumeEditing, rewordTask, startBeforeCalls, steerTask, stopEditing } from "./taskActions";
 import { Trash } from "./trash";
 import { isFinished, notFound, now, sleep } from "./util";
 import { checkout, historyEdit } from "./versions";
@@ -840,6 +840,10 @@ export class MockClient implements ScarletApi {
   async startBeforeCalls(taskId: string): Promise<{ task: Task }> {
     this.requireAuth();
     return this.latency(startBeforeCalls(this.store, taskId));
+  }
+  async steerTask(taskId: string): Promise<{ task: Task }> {
+    this.requireAuth();
+    return this.latency(steerTask(this.store, taskId));
   }
   async holdForRewording(taskId: string, on: boolean): Promise<{ task: Task }> {
     this.requireAuth();

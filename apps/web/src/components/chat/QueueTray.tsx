@@ -11,6 +11,8 @@ export interface QueuedRequest {
   target?: string;
   /** Scarlet made this request itself, so its words aren't the editor's to change. */
   fixed?: boolean;
+  /** Steer: its words can go into the run Scarlet is on now (`ready`), or are on their way there (`steering`). */
+  steer?: "ready" | "steering";
 }
 
 /**
@@ -23,6 +25,8 @@ export interface QueuedRequest {
  * when that is the editor, such as "Waits for your calls": it takes the place of Next on the closed line, since nothing
  * starts until they act. When what it waits for is theirs to waive, the calls of a dialogue pass, that request's row
  * has a small play mark before its pencil, named "Start now" on hover, which starts it without them (`onStart`).
+ * A request that waits behind the one Scarlet is on has Steer (`onSteer`): its words go into that run now, as the
+ * editor's latest word, and its row says "Steering…" until the run hears them.
  *
  * A request's pencil, or a click on its words, hands them to the message box to change (`onReword`). While they're
  * there (`rewording`) its row is lit and stays in view, and its pencil, lit too, puts them back as they were.
@@ -31,10 +35,12 @@ export interface QueuedRequest {
  * says so ("Editing paused · 2 queued"), and holds Resume itself (`onContinue`) only when no band does: editing paused
  * with nothing under way, only requests waiting their turn.
  */
-export function QueueTray({ items, hint, waits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue, opened }: {
+export function QueueTray({ items, hint, waits, rewording, onRemove, onReword, onStart, onSteer, paused: isPaused, onContinue, opened }: {
   items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
   /** Start the next request without what it waits for. Given only while that is the editor's calls. */
   onStart?(id: string): void;
+  /** Steer: send this request's words into the request Scarlet is on that it waits behind. */
+  onSteer?(id: string): void;
   /** Editing is paused in the project. */
   paused?: boolean;
   /** Resume editing the paused project, when nothing in the chat offers it. */
@@ -56,7 +62,8 @@ export function QueueTray({ items, hint, waits, rewording, onRemove, onReword, o
   if (!items.length && !action) return null;
   // The row whose words are in the box says which request the box is changing, so the list stays open around it.
   const listed = many && (open || !!rewording);
-  const marker = (first: boolean, expanded: boolean) => {
+  const marker = (first: boolean, expanded: boolean, item?: QueuedRequest) => {
+    if (item?.steer === "steering" && !isPaused) return <span className="queue-next is-steering" role="status">Steering…</span>;
     if (first && !expanded && waits) return <span className="queue-next is-waiting">{waits}</span>;
     return <span className="queue-next">{first ? "Next" : ""}</span>;
   };
@@ -65,11 +72,14 @@ export function QueueTray({ items, hint, waits, rewording, onRemove, onReword, o
     const editing = rewording === item.id;
     const reword = onReword && !item.fixed ? () => onReword(item.id) : undefined;
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"} title={item.text}>
-      {marker(first, expanded)}
+      {marker(first, expanded, item)}
       {item.target && <span className="queue-target">{item.target}</span>}
       <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span>
       {first && onStart && !editing && <button type="button" className="queue-start" aria-label={`Start now: ${item.text}`}
         title="Start now, before your calls" onClick={() => onStart(item.id)}><Icon name="play" size={10} /></button>}
+      {item.steer === "ready" && onSteer && !editing && !item.fixed && !isPaused && <button type="button" className="queue-steer"
+        aria-label={`Steer: ${item.text}`} title="Send this to Scarlet now, as your latest word on what it’s doing"
+        onClick={() => onSteer(item.id)}>Steer</button>}
       {reword && <button type="button" className="queue-reword" aria-pressed={editing} aria-label={`Reword: ${item.text}`}
         title={editing ? "Leave as it was (Esc)" : "Reword"} onClick={reword}><Icon name="pencil" size={11} /></button>}
       <button type="button" className="queue-remove" aria-label={`Remove from the queue: ${item.text}`} title="Remove from the queue"

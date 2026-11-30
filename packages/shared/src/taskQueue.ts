@@ -1,5 +1,5 @@
 /** Project edit queue ordering, admission policy, and wait-reason computation. */
-import { isAsideTask, type Task } from "./tasks.js";
+import { isAsideTask, isProjectEditTask, type Task } from "./tasks.js";
 import type { Change } from "@scarlet/timeline";
 
 export const IN_PROGRESS_STATES = new Set<string>(["claimed", "running", "waiting_for_user"]);
@@ -248,6 +248,21 @@ export function queueWaits(tasks: readonly Task[], changes: readonly Change[]): 
 /** Why a queued request hasn't started. To ask about several requests in one snapshot, use queueWaits. */
 export function queueWait(task: Task, tasks: readonly Task[], changes: readonly Change[]): QueueWait | undefined {
   return queueWaits(tasks, changes)(task);
+}
+
+/**
+ * The run each queued request could be steered into: the editor's request Scarlet is at work on that this one waits
+ * its turn behind (the same edit, or both about the whole video). Steered, the words go to that run as the editor's
+ * latest word instead of waiting for it to end. A request Scarlet made itself, or one already begun, has none.
+ */
+export function steerTargets<T extends QueueTask & Pick<Task, "startedAt" | "createdBy">>(tasks: readonly T[], changes: readonly QueueChange[],
+  lookup: (id: string) => EditLineage | undefined = () => undefined): (task: T) => T | undefined {
+  const policy = queuePolicy(tasks, changes, lookup);
+  return task => {
+    if (task.state !== "queued" || task.startedAt || task.resumeRootId || task.createdBy.type !== "human" || !isProjectEditTask(task)) return undefined;
+    const run = policy.running(task);
+    return run && (run.state === "claimed" || run.state === "running") && isProjectEditTask(run) ? run : undefined;
+  };
 }
 
 /** Work eligible beside an active edit comes first, followed by the order once active work finishes. */

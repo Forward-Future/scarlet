@@ -14,6 +14,7 @@ import {
   reviewItemPath,
   skillCommands,
   splitAgentTarget,
+  steerTargets,
   taskDialogueOperation,
   TaskPlan,
   type CompleteTaskRequest,
@@ -516,20 +517,21 @@ export function dropOrphanedChecks(ctx: Ctx): void {
  * `withdrawn`: the editor took the request's words back with ⌘Z, while it waited or ran. Stop this edit is not that:
  * it ends a run, and what the editor said still stands.
  */
-export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } = {}): Task {
+export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean; steered?: boolean } = {}): Task {
   if (FINISHED_TASK.has(task.state)) return task;
   const finishedAt = now();
   const closed = recordWorkThrough(task, finishedAt);
   const saved = saveTask(ctx, { ...closed, workedMs: closed.workedMs ?? pausedWork(ctx, task), state: "cancelled", finishedAt });
   recordTaskFinished(ctx, saved);
   const ran = since(task.startedAt, Date.parse(saved.finishedAt!));
-  ctx.log(`[task] ${task.id} cancelled while ${task.state}${ran ? ` after ${ran}` : ""}${opts.withdrawn ? ", withdrawn" : ""}`);
+  ctx.log(`[task] ${task.id} cancelled while ${task.state}${ran ? ` after ${ran}` : ""}${opts.withdrawn ? ", withdrawn" : opts.steered ? ", steered into the run Scarlet is on" : ""}`);
   ctx.db.afterCommit(() => ctx.transcriptions.get(task.id)?.controller.abort());
   skillEditEnded(ctx, saved);
   // Words taken back, as reworded ones are, teach nothing: the check reading them stops, whatever it is doing. That is
   // a request taken back before it started, or one ⌘Z took back while it ran. A request stopped with Stop this edit
   // keeps its check: a rule in what the editor said reaches Learnings whether or not the request finishes.
-  if (opts.withdrawn || task.state === "queued") for (const check of openChecks(ctx, task, "learning_check")) cancelTask(ctx, check);
+  // Words steered into the run Scarlet is on still stand, so their check carries on.
+  if (opts.withdrawn || (task.state === "queued" && !opts.steered)) for (const check of openChecks(ctx, task, "learning_check")) cancelTask(ctx, check);
   // The frames a request asked to have looked at serve its own run alone, and that run is over: stopped, taken back or
   // put back in line by a pause, where the attempt that resumes it asks again.
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
@@ -579,6 +581,46 @@ export function startBeforeCalls(ctx: Ctx, user: User, task: Task): Task {
   ctx.log(`[task] ${task.id} told to start without waiting for the editor's calls`);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   return saved;
+}
+
+/**
+ * Steer: send a waiting request's words into the request Scarlet is at work on that it waits behind, instead of
+ * waiting for that run to end. Nothing claims it while that run is at work; the run hears the words on its next tool
+ * call (`takeSteers`) and the request leaves the queue. If the run ends, pauses or asks first, the request takes its
+ * turn as it would have.
+ */
+export function steerTask(ctx: Ctx, user: User, task: Task): Task {
+  stillWaiting(task);
+  if (task.steeringInto) {
+    const into = ctx.repos.tasks.get(task.steeringInto);
+    if (into && (into.state === "claimed" || into.state === "running")) return task;
+  }
+  const pending = ctx.repos.tasks.select("project_id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')", [task.projectId]);
+  const target = steerTargets(pending, [], id => ctx.repos.changes.get(id) ?? undefined)(pending.find(t => t.id === task.id) ?? task);
+  if (!target) throw conflict("nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
+  const saved = saveTask(ctx, { ...task, steeringInto: target.id, rewordingUntil: undefined });
+  logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.steered",
+    summary: `${user.name} steered a waiting request into the one Scarlet is on: ${quote(task.context.message ?? task.instruction, 120)}`,
+    data: { taskId: task.id, threadId: task.context.threadId, into: target.id } });
+  ctx.log(`[task] ${task.id} steering into ${target.id}`);
+  return saved;
+}
+
+/**
+ * The words steered into this run that it hasn't heard yet, taken: each request they came in leaves the queue, never
+ * started, and the words are kept on the run (`steers`) for the chat, under the request they changed.
+ */
+export function takeSteers(ctx: Ctx, run: Task): { taskId: string; text: string; at: string }[] {
+  const waiting = ctx.repos.tasks.select("project_id = ? AND state = 'queued' AND json_extract(json, '$.steeringInto') = ?", [run.projectId, run.id])
+    .filter(task => !task.startedAt && !task.resumeRootId)
+    .sort((a, b) => (a.queueSequence ?? 0) - (b.queueSequence ?? 0) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+  if (!waiting.length) return [];
+  const at = now();
+  const heard = waiting.map(task => ({ taskId: task.id, text: task.context.message ?? task.instruction, at }));
+  for (const task of waiting) cancelTask(ctx, task, { steered: true });
+  saveTask(ctx, { ...run, steers: [...run.steers ?? [], ...heard] });
+  ctx.log(`[task] ${run.id} heard ${heard.length} steer${heard.length === 1 ? "" : "s"}: ${waiting.map(task => task.id).join(", ")}`);
+  return heard;
 }
 
 /**

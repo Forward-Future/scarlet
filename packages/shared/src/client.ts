@@ -591,6 +591,17 @@ export class ScarletClient extends ClientTransport {
   startBeforeCalls(taskId: string) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/start-now`, {});
   }
+  /**
+   * Steer: send a waiting request's words into the request Scarlet is on that it waits behind. The run hears them on
+   * its next tool call and the request leaves the queue; if the run ends first, the request takes its turn.
+   */
+  steerTask(taskId: string) {
+    return this.post<{ task: Task }>(`/tasks/${apiPathId(taskId)}/steer`, {});
+  }
+  /** For a run: take the words the editor steered into it since it last asked. */
+  takeSteers(projectId: string, taskId: string) {
+    return this.post<{ steers: { text: string; at: string }[] }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/steers`, {});
+  }
   /** Change the words of a request that is still waiting its turn. It keeps its place in the queue. */
   rewordTask(taskId: string, text: string, skillIds?: string[], styleGuideIds?: string[]) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/reword`, { text, skillIds, styleGuideIds } satisfies RewordTaskRequest);

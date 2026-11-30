@@ -1258,6 +1258,11 @@ button.queue-head:hover { color: var(--color-fg); }
   .queue-row:not(:hover, :focus-within, .is-rewording) :is(.queue-remove, .queue-reword) { opacity: 0; }
 }
 :is(.queue-remove, .queue-reword, .queue-start):hover { background: var(--color-line); color: var(--color-fg); }
+/* Steer: a quiet word, there whenever the request can go into the run Scarlet is on, since it says that it can. */
+.queue-steer { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 12px;
+  color: var(--color-muted); cursor: pointer; white-space: nowrap; }
+.queue-steer:hover, .queue-steer:focus-visible { background: var(--color-line); color: var(--color-fg); }
+.queue-next.is-steering { width: auto; white-space: nowrap; color: var(--color-muted); }
 /* A queued request's pencil, or a click on its words, puts them in the message box to change. Its row stays lit
    meanwhile, and so does its pencil, which puts them back. */
 .queue-text.is-rewordable { cursor: text; }

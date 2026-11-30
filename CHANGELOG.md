@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- A message waiting its turn behind the edit Scarlet is working on now has Steer: press it to send the message to Scarlet right away, as your latest word on that edit, instead of waiting for it to finish.
 - Locating missing footage on a slow drive now respects a newer file choice and stops if the project goes to the Trash.
 - Replacing a track’s color look now updates paused frames, playback and exports. Paused captions also pick up a newly installed style guide font.
 - Checking a paused frame from a slow external drive now lets the rest of Scarlet keep responding.

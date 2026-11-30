@@ -96,6 +96,7 @@ export type ScarletApi = Pick<
   | "holdForRewording"
   | "rewordTask"
   | "startBeforeCalls"
+  | "steerTask"
   | "projectUsage"
   | "usage"
   | "hosts"

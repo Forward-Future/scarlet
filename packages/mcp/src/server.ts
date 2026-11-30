@@ -34,6 +34,7 @@ import { DialogueEvidence } from "./dialogue-decisions.js";
 import { registerDialogueReviewTools } from "./dialogue-review-tools.js";
 import { registerDialogueTools } from "./dialogue-tools.js";
 import { keptEditsNote } from "./editor-kept.js";
+import { steersNote } from "./editor-steer.js";
 import { registerGraphics } from "./graphics-tools.js";
 import { listening, registerInspectionTools } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
@@ -354,6 +355,25 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       }
     }
 
+    // What the editor steered into this request while it works, which the run hears on its next tool call, a few
+    // seconds apart at most. Taking the words takes the request they came in out of the queue.
+    let steerAskedAt = 0;
+    let steerFailure: string | undefined;
+    async function steerLine() {
+      const runId = ctx.taskId ?? ctx.task?.id;
+      if (!keptThread || !runId || Date.now() - steerAskedAt < 3000) return undefined;
+      steerAskedAt = Date.now();
+      try {
+        return steersNote((await client.takeSteers(projectId, runId)).steers);
+      } catch (err) {
+        const why = describeError(err);
+        if (why !== steerFailure && !diagnosticSessionClosed && !(err instanceof ScarletApiError && err.status === 404))
+          console.error(`[scarlet-mcp] task ${ctx.taskId}: failed to read what the editor steered in: ${why}`);
+        steerFailure = why;
+        return undefined;
+      }
+    }
+
     /** A call's outcome in the run's diagnostics, and what it refused in the task's history. */
     async function reportResult(name: string, outcome: ToolOutcome, began: number, misses: number, result: ToolResult) {
       // Preserve the project's existing refusal receipt separately from the operational log.
@@ -411,6 +431,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           if (line) result = { ...result, content: [...result.content, { type: "text", text: line }] };
           const kept = await keeps;
           if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
+          // Asked once the call's work is done, so words steered in meanwhile reach this result.
+          const steered = await steerLine();
+          if (steered) result = { ...result, content: [...result.content, { type: "text", text: steered }] };
           await reportResult(name, outcome, began, misses, result);
           return result;
         } finally {
