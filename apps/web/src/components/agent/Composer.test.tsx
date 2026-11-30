@@ -97,7 +97,7 @@ it.each(["typing", "voice"])("glows softly on a project with nothing asked yet, 
   await show({ welcome: true });
   expect(hint()).not.toBeNull();
   // The glow is a light going round the box's edge, hidden from screen readers.
-  expect(hint()!.querySelector("svg.composer-hint-orbit[aria-hidden='true']")).not.toBeNull();
+  expect(hint()!.querySelector(".composer-hint-orbit[aria-hidden='true'] svg")).not.toBeNull();
   if (input === "typing") await type("Trim the intro");
   else await act(() => micProps.onStart?.());
   expect(hint()).toBeNull();
