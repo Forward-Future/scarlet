@@ -606,9 +606,9 @@ it("offers Classic workspace layout on General and omits the removed dictation r
   expect(classicToggle.getAttribute("aria-checked")).toBe("false");
 });
 
-it("shows Alpha features directly in Advanced (including on public builds) and toggles Transitions and Video versions", async () => {
+it("shows Alpha features directly in Advanced (including on public builds) and omits graduated Video versions", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
-  useUiStore.setState({ alphaFeatures: { transitions: false, versions: false } });
+  useUiStore.setState({ alphaFeatures: { transitions: false } });
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
     settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
   }));
@@ -618,17 +618,12 @@ it("shows Alpha features directly in Advanced (including on public builds) and t
   const alphaCard = el.querySelector("#alpha");
   expect(alphaCard).not.toBeNull();
   const txToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Expanded transitions & packs"]')!;
-  const versionsToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Video versions"]')!;
   expect(txToggle.getAttribute("aria-checked")).toBe("false");
-  expect(versionsToggle.getAttribute("aria-checked")).toBe("false");
+  expect(alphaCard!.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
 
   await act(async () => txToggle.click());
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true, versions: false } });
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true } });
   expect(useUiStore.getState().alphaFeatures.transitions).toBe(true);
-
-  await act(async () => versionsToggle.click());
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { transitions: true, versions: true } });
-  expect(useUiStore.getState().alphaFeatures.versions).toBe(true);
 });
 
 it("saves the Imported footage storage setting on General and updates its description", async () => {

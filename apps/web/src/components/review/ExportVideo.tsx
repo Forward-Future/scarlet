@@ -6,7 +6,6 @@ import { desktop } from "../../lib/desktop";
 import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile } from "../../lib/exportJobs";
 import { clock, fileBaseName, fmtBytes, pct, playbackClock } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
-import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, Field, Icon, InlineError, Modal } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
@@ -177,8 +176,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       {failed ? "Retry" : "Export"}
     </button>
   </>;
-  const alphaVersions = useUiStore(s => s.alphaFeatures.versions);
-  const showVersionBanner = (alphaVersions && (current.branches?.length ?? 0) > 1) || (!!project.branch && project.branch !== "main");
+  const showVersionBanner = (current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main");
   return <Modal open title={modalTitle} width={600} onClose={onClose} footer={modalFooter}>
     {showVersionBanner && (
       <div className="mb-3 flex items-center gap-2 rounded-md border border-line bg-bg/70 px-3 py-1.5 text-[12px] text-muted">
