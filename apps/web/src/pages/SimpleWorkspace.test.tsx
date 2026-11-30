@@ -16605,14 +16605,14 @@ it("keeps a call's timeline and its pictures while a dragged edge's revision com
   expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
 });
 
-it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to the video to return", () => inNewLayout(async () => {
+it("lets the editor pick what the player shows, and opens Notes mode on a raw file, with Esc or Back to your edit to return", () => inNewLayout(async () => {
   const file = data.media.find(m => m.kind === "video")!;
   useProjectStore.setState({ current: { ...data, notes: [...data.notes,
     { id: "note_raw", projectId: data.id, version: data.project.head!, mediaId: file.id, time: 4, clipIds: [], text: "Best take", author: { type: "human", name: "Ana" }, state: "open" }] } });
   await show();
   await act(async () => {});
   const picker = () => container.querySelector<HTMLButtonElement>(".stage-topbar-end .preference-select, .notes-mode-head .preference-select");
-  expect(picker()?.textContent).toContain("The video");
+  expect(picker()?.textContent).toContain("Your edit");
   expect(container.querySelector(".notes-mode-head")).toBeNull();
   expect(composer.props!.notes).toBeUndefined();
 
