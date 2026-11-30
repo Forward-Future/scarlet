@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 29, 2026
 
+- Hovering an amber marker on the timeline now shows that cut or edit's title instead of "Cut at … needs you".
 - Video versions are now on for everyone — no Alpha switch needed — with a ? icon next to Versions in the menu explaining what a version is.
 - A message waiting its turn behind the edit Scarlet is working on now has Steer: press it to send the message to Scarlet right away, as your latest word on that edit, instead of waiting for it to finish.
 - Scarlet can now look up your project's other versions when you mention them (such as "don't make it about the same topic as the other shorts"), and read what each one plays on demand.

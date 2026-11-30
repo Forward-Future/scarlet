@@ -1185,7 +1185,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         : override ? override.version === (pinnedCallVersion ?? head) ? override.range : undefined
         : pinnedCallVersion ? undefined : placeCut(a);
       return at ? [{ time: at.start, group: "call", title: `Cut at ${clockLabel(at.start)}`, summary: a.reason,
-        detail: `Cut · ${lengthLabel(a.end - a.start)}`, context: pass.description, state: "check" as const, need: `Cut at ${clockLabel(at.start)}`,
+        detail: `Cut · ${lengthLabel(a.end - a.start)}`, context: pass.description, state: "check" as const,
+        need: (a.summary || a.reason)?.trim() || `Cut at ${clockLabel(at.start)}`,
         current: listening?.changeId === pass.id && listening.index === a.index, open: () => actions.listen(pass, a) }] : [];
     })
     // A suggestion's band is on the place the player is on. Each of its other places is a dot beside it, and a press
@@ -1493,6 +1494,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   };
   /** A pass's edit by its time, as its row in the pass's list and the message box's tag say it: "Cut at 2:05". */
   const passEditName = (e: ThreadEdit, at: number) => `${e.beforeCut ? "Cut" : "Edit"} at ${clockLabel(at)}`;
+  /** An edit's row title, matching Needs review, falling back to its time when blank. */
+  const editHoverTitle = (e: Pick<ThreadEdit, "label" | "summary" | "reason">, fallback: string) =>
+    ((e.reason && e.summary) || e.label)?.trim() || fallback;
   const passEditDot = (thread: Thread, e: ThreadEdit, at: number) => editDot(thread, e, passEditName(e, at), at);
 
   const [compareHost, setCompareHost] = useState<HTMLElement | null>(null);
@@ -1579,7 +1583,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       detail: `B-roll · ${span(info.range)}`,
       state: info.state ?? baseDot.state,
       current: info.on || baseDot.current,
-      need: info.state === "check" ? `Edit at ${clockLabel(at)}` : undefined,
+      need: info.state === "check" ? (info.label.trim() || `Edit at ${clockLabel(at)}`) : undefined,
       open: info.open ?? baseDot.open,
     };
   };
@@ -1592,7 +1596,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // The new layout marks only what asks for a look, what is open, and the rest of an open batch.
     if (beta && effectiveState !== "check" && !effectiveCurrent && !openBatchKeys.has(editKey(e))) return [];
     const at = (state === "check" ? e.reviewRange?.start : undefined) ?? e.at ?? e.range.start;
-    const need = state === "check" ? passEditNo.get(editKey(e))?.name ?? passEditName(e, at) : undefined;
+    const need = state === "check" ? editHoverTitle(e, passEditNo.get(editKey(e))?.name ?? passEditName(e, at)) : undefined;
     const rawDot = beta && passFocused
       ? { ...passEditDot(focusThread, e, at), group: pass && passEditNum(e) !== undefined ? "pass" : undefined, state, current, need }
       : !beta && passWaits
@@ -1618,7 +1622,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : passEdits.flatMap(e => {
       if (!e.check || passReviewed(e) || passRevising(e)) return [];
       const at = e.reviewRange?.start ?? (e as ThreadEdit).at ?? e.range.start;
-      const rawDot: TimelineDot = { ...passEditDot(passThread, e, at), group: "pass", state: "check" as const, need: passEditNo.get(editKey(e))?.name ?? passEditName(e, at) };
+      const rawDot: TimelineDot = { ...passEditDot(passThread, e, at), group: "pass", state: "check" as const,
+        need: editHoverTitle(e, passEditNo.get(editKey(e))?.name ?? passEditName(e, at)) };
       const collapsed = continuousBrollDot(passThread, e, rawDot);
       if (collapsed === null) return [];
       return [collapsed ?? rawDot];
@@ -1641,7 +1646,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       drawnChecks.add(key);
       const at = (state === "check" ? edit.reviewRange?.start : undefined) ?? edit.at ?? edit.range.start;
       const rawDot: TimelineDot = { ...editDot(thread, edit, `${shortTitle(thread.title)} · ${clockLabel(at)}`, at),
-        ...!beta && { group: thread.id }, state, need: state === "check" ? passEditName(edit, at) : undefined };
+        ...!beta && { group: thread.id }, state, need: state === "check" ? editHoverTitle(edit, passEditName(edit, at)) : undefined };
       const collapsed = continuousBrollDot(thread, edit, rawDot);
       if (collapsed === null) return [];
       return [collapsed ?? rawDot];

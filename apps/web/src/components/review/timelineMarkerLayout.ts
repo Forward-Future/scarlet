@@ -86,7 +86,7 @@ export interface TimelineDot {
    */
   group?: string;
   state?: "kept" | "check";
-  /** What the hover note calls it while it waits on the editor, as "Cut at 2:47 needs you". Only such a dot has a note. */
+  /** The title shown in the hover note while it waits on the editor (the cut or edit's title). Only such a dot has a note. */
   need?: string;
   /** The edit or call that's open. Its marker is lit, at the start of its band while that is on the timeline. */
   current?: boolean;

@@ -283,10 +283,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     })}</>;
   }, [markLayout, hotMark, litMark]); // eslint-disable-line react-hooks/exhaustive-deps
   // Hovering a marker shows the frame and its time, as anywhere on the timeline. One holding what waits on the editor
-  // says which, and the frame is that one's.
+  // shows its title, and the frame is that one's.
   const hotDots = hotMark === undefined ? undefined : markLayout.find(mark => mark.key === hotMark)?.dots;
   const waiting = hotDots?.find(dot => dot.state === "check" && dot.need);
-  const markNote = waiting && <span className="simple-timeline-need">{waiting.need} needs you</span>;
+  const markNote = waiting && <span className="simple-timeline-need"><span className="simple-timeline-need-text">{waiting.need}</span></span>;
   // With Shift held, a click adds the time under the pointer to the message being written, and the hover says so.
   const [shiftHeld, setShiftHeld] = useState(false);
   useEffect(() => {

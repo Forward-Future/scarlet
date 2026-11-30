@@ -581,20 +581,20 @@ it("zooms a cluster when another group's tick is under the pointer too", async (
   expect([...container.querySelectorAll(".simple-timeline-mark")].map(mark => mark.classList.contains("is-cluster"))).toEqual([false, false, false]);
 });
 
-it("names what waits on the editor in one amber line under the frame", async () => {
+it("shows the title of what waits on the editor in an amber line under the frame", async () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  const dot = (time: number, waits = false) => ({ time, title: `Cut at ${time}`, open: () => {},
-    ...waits && { state: "check" as const, need: `Cut at 0:${Math.round(time)}` } });
+  const dot = (time: number, need?: string) => ({ time, title: `Cut at ${time}`, open: () => {},
+    ...need && { state: "check" as const, need } });
   // 100 s across 1000 px: cuts 1 to 3 share a cluster, and the second of them waits on the editor.
   await show(<TimelineScrubber duration={100} playhead={0} frameAt={() => undefined} onSeek={() => {}}
-    marks={[dot(10.6), dot(11, true), dot(11.4), dot(60)]} />);
+    marks={[dot(10.6), dot(11, "Breath before the price."), dot(11.4), dot(60)]} />);
   const cluster = container.querySelector<HTMLElement>(".simple-timeline-mark")!;
   expect([cluster.textContent, cluster.dataset.state]).toEqual(["", "check"]);
   const strip = container.querySelector<HTMLElement>(".simple-timeline-hover")!;
   vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 24));
   const point = (clientX: number) => act(() => strip.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, isPrimary: true, button: 0, clientX, bubbles: true })));
   await point(108);
-  expect(container.querySelector(".simple-timeline-need")?.textContent).toBe("Cut at 0:11 needs you");
+  expect(container.querySelector(".simple-timeline-need")?.textContent).toBe("Breath before the price.");
   // A marker with nothing waiting writes nothing under the frame.
   await point(600);
   expect(container.querySelector(".simple-timeline-need")).toBeNull();
