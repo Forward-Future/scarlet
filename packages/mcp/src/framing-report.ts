@@ -417,10 +417,12 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
             if (txt.length < 3) continue;
             const b = l.box, bw = b[2] - b[0], bh = b[3] - b[1];
             if (bw <= 0 || bh <= 0) continue;
-            const seen = area(meet(b, s.frame)) / (bw * bh) >= 0.4 && (!covers.length || !coverOnText(s.frame, covers, [l]));
-            if (PLAYER_CLOCK.test(txt) && seen) playerClocks.add(txt);
-            // Each reading of a clock alone, at the recording's second it was first read.
-            if (LONE_CLOCK.test(txt) && seen) loneClocks.set(`${txt}@${l.start}`, { text: txt, at: l.start, seconds: clockSeconds(txt), y: (b[1] + b[3]) / 2 });
+            const timer = PLAYER_CLOCK.test(txt), lone = !timer && LONE_CLOCK.test(txt);
+            if ((timer || lone) && area(meet(b, s.frame)) / (bw * bh) >= 0.4 && (!covers.length || !coverOnText(s.frame, covers, [l]))) {
+              if (timer) playerClocks.add(txt);
+              // Each reading of a clock alone, at the recording's second it was first read.
+              else loneClocks.set(`${txt}@${l.start}`, { text: txt, at: l.start, seconds: clockSeconds(txt), y: (b[1] + b[3]) / 2 });
+            }
             const vIn = Math.max(0, Math.min(b[3], fb) - Math.max(b[1], ft)) / bh;
             const hIn = Math.max(0, Math.min(b[2], fr) - Math.max(b[0], fl)) / bw;
             if (vIn >= 0.4) {
