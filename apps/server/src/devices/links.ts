@@ -1,34 +1,32 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { request as httpRequest, type IncomingMessage } from "node:http";
-import { createServer, type Server } from "node:https";
-import { hostname } from "node:os";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
-import type { TLSSocket } from "node:tls";
 import { getRequestListener } from "@hono/node-server";
 import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedDevicesView } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { DeviceId, PeerInfo, connectPeer, deviceAddresses, discover, endpoint, forwardHeaders, LINK_PORT, linkTLS,
-  reachableAddresses, readReply, send, type Identity, type PeerKey } from "./transport.js";
+import { DeviceId, Hello, forwardHeaders, readReply, send } from "./transport.js";
+import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
 
-const Invitation = "scarlet-invitation-v1";
 const instances = new WeakMap<Ctx, DeviceLinks>();
 export function devices(ctx: Ctx) {
   const instance = instances.get(ctx);
-  if (!instance) throw new HttpError(503, "devices_unavailable", "Linked devices are unavailable in this engine.");
+  if (!instance) throw new HttpError(503, "devices_unavailable", "Linked computers are unavailable in this engine.");
   return instance;
 }
 
-type KnownPeer = Identity & { secret: string };
+type PeerRow = { id: string; node: string; name: string; removed: number; projects: string | null; seen: number };
 const errorResponse = (err: unknown) => Response.json({ error: {
   code: err instanceof HttpError ? err.code : "linked_device",
-  message: err instanceof Error ? err.message : "The device couldn’t complete the request.",
+  message: err instanceof Error ? err.message : "The computer couldn’t complete the request.",
 } }, { status: err instanceof HttpError ? err.status : 400 });
 
 async function smallJson(req: Request) {
@@ -55,8 +53,8 @@ function plainPath(path: string) {
     !path.split("?")[0]!.split("/").some(s => s === "." || s === "..");
 }
 
-// Only workspace operations cross a device link. Pairing, credentials, host registration,
-// filesystem paths and the other device’s links are owned by its local desktop session.
+// Only workspace operations cross a link. Signing in, credentials, host registration, filesystem paths and the other
+// computer's own links are owned by its local desktop session.
 function workspaceRoute(path: string, method: string) {
   if (!plainPath(path)) return false;
   if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export)(?:\/|$)/.test(path)) return false;
@@ -89,161 +87,238 @@ function upgradeHeaders(req: IncomingMessage) {
     "sec-websocket-key": String(req.headers["sec-websocket-key"] ?? "") };
 }
 
+const sameSecret = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+export interface LinkOptions {
+  /** This computer's name as the editor's other computers show it. */
+  name?: string;
+  /** The network between the editor's computers; null when this build has none. Defaults to the bundled scarlet-net. */
+  net?: NetFactory | null;
+}
+
+/**
+ * Scarlet on the editor's other computers. Signing in to the same Tailscale account on each computer is all it takes:
+ * the computers find each other there (scarlet-net, net.ts), say hello once, and from then on list each other's
+ * projects, open them live, move them and share the library. Nothing is reachable while this computer is signed out.
+ */
 export class DeviceLinks {
   readonly id: string;
+  readonly name: string;
   readonly moves: ProjectMoves;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
+  private readonly factory?: NetFactory;
+  private readonly token = randomBytes(32).toString("hex");
+  private net?: LinkNet;
   private server?: Server;
   private opening?: Promise<void>;
-  private stoppedDiscovery?: () => void;
-  private invitation?: { key: string; until: number; attempts: number };
-  private nearby = new Map<string, { info: Identity; at: number }>();
-  private invites = new WeakMap<TLSSocket,object>();
-  private sockets = new Map<TLSSocket, string>();
-  private outbound = new Map<TLSSocket, string>();
+  private timer?: NodeJS.Timeout;
+  private last: NetStatus = { state: "NoState", peers: [] };
+  private lastError = "";
+  private sockets = new Map<Duplex, string>();
   private polling = new Map<string, Promise<DeviceProjects>>();
-  private port = LINK_PORT;
-  constructor(readonly ctx: Ctx, readonly localPort: number, readonly options: { port?: number; host?: string; name?: string; discovery?: boolean } = {}) {
+  private greeting = new Map<string, Promise<void>>();
+  private listed = 0;
+  /** Computers that just didn't answer: offline here at once, before Tailscale notices, and tried again shortly. */
+  private unreachable = new Map<string, number>();
+
+  constructor(readonly ctx: Ctx, readonly localPort: number, options: LinkOptions = {}) {
     const db = ctx.db;
-    db.exec(`CREATE TABLE IF NOT EXISTS linked_device (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS linked_peers (id TEXT PRIMARY KEY, name TEXT NOT NULL, addresses TEXT NOT NULL, secret TEXT NOT NULL, projects TEXT NOT NULL DEFAULT '[]')`);
-    db.prepare("INSERT OR IGNORE INTO linked_device(singleton,id) VALUES(1,?)").run(randomUUID());
-    this.id = (db.prepare("SELECT id FROM linked_device").get() as {id:string}).id;
+    db.exec(`CREATE TABLE IF NOT EXISTS device_link (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, signed_in INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS device_peers (id TEXT PRIMARY KEY, node TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+        removed INTEGER NOT NULL DEFAULT 0, projects TEXT, seen INTEGER NOT NULL DEFAULT 0)`);
+    db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
+    this.id = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
+    this.name = options.name ?? computerName();
+    if (options.net !== undefined) this.factory = options.net ?? undefined;
+    else {
+      const binary = netBinary();
+      if (binary) this.factory = netOptions => new TailnetNet(binary, netOptions);
+    }
     this.handoffs = new DeviceHandoffs(ctx);
-    void this.handoffs.cleanup().catch(()=>{});
+    void this.handoffs.cleanup().catch(() => {});
     this.moves = new ProjectMoves(this);
     this.library = new SharedLibrary(this);
     instances.set(ctx, this);
-    if (this.enabled()) void this.start().then(() => this.library.start()).catch(e => ctx.log("[devices] " + e.message));
+    if (this.signedIn()) void this.start().catch(e => ctx.log("[devices] " + (e as Error).message));
     ctx.shutdown.addEventListener("abort", () => this.stop(), { once: true });
   }
-  enabled() { return !!(this.ctx.db.prepare("SELECT enabled FROM linked_device").get() as { enabled:number }).enabled; }
-  self(): Identity {
-    const addresses = this.options.host ? [this.options.host + ":" + this.port] : deviceAddresses(this.port);
-    return { id: this.id, name: this.options.name ?? hostname().replace(/\.local$/, ""), addresses };
+
+  /** Signed in (or signing in): the editor asked for their computers to be linked and hasn't signed out since. */
+  signedIn() { return !!(this.ctx.db.prepare("SELECT signed_in FROM device_link").get() as { signed_in: number }).signed_in; }
+  /** Linked and reachable: signed in, and the account is up. */
+  enabled() { return this.signedIn() && this.last.state === "Running"; }
+
+  private rows(): PeerRow[] {
+    return this.ctx.db.prepare("SELECT * FROM device_peers WHERE removed=0 ORDER BY name").all() as PeerRow[];
   }
-  peers(): Identity[] {
-    return (this.ctx.db.prepare("SELECT id,name,addresses FROM linked_peers ORDER BY name").all() as Array<{id:string;name:string;addresses:string}>)
-      .map(p => ({ ...p, addresses: JSON.parse(p.addresses) }));
+  private row(id: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE id=?").get(id) as PeerRow | undefined; }
+  private rowByNode(node: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE node=?").get(node) as PeerRow | undefined; }
+  private present(): Map<string, NetPeer> {
+    const now = Date.now();
+    for (const [node, at] of this.unreachable) if (now - at > 30_000) this.unreachable.delete(node);
+    return new Map(this.last.state === "Running" ? this.last.peers.map(p => [p.id, { ...p, online: p.online && !this.unreachable.has(p.id) }]) : []);
   }
-  private peer(id: string): KnownPeer {
-    const row = this.ctx.db.prepare("SELECT id,name,addresses,secret FROM linked_peers WHERE id=?").get(id) as KnownPeer & { addresses:string } | undefined;
-    if (!row) throw notFound("Linked device");
-    return { ...row, addresses: JSON.parse(row.addresses) };
+
+  /** The editor's other computers that are linked now: in the account, and not removed. */
+  peers() {
+    const present = this.present();
+    return this.rows().filter(r => present.has(r.node)).map(r => ({ id: r.id, name: r.name, online: !!present.get(r.node)?.online }));
   }
-  private remember(peer: Identity, secret: string) {
-    if (peer.id === this.id) throw conflict("same_device", "Choose a different Scarlet library.");
-    this.ctx.db.prepare(`INSERT INTO linked_peers(id,name,addresses,secret) VALUES(?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET name=excluded.name, addresses=excluded.addresses, secret=excluded.secret`)
-      .run(peer.id, peer.name, JSON.stringify(peer.addresses), secret);
+
+  async view(): Promise<LinkedDevicesView> {
+    const device = { id: this.id, name: this.name };
+    if (!this.factory) return { state: "unavailable", device, peers: [] };
+    if (!this.signedIn()) return { state: "off", device, peers: [] };
+    await this.refresh();
+    const st = this.last;
+    if (st.state === "Running") {
+      const present = this.present();
+      return { state: "on", account: st.account, device, peers: this.rows().filter(r => present.has(r.node)).map(r => {
+        const peer = present.get(r.node)!;
+        const lastSeen = peer.online ? undefined : peer.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
+        // How many projects it has, once it has said: never a guess of 0.
+        const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
+        return { id: r.id, name: r.name, online: peer.online, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
+      }) };
+    }
+    if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
+      return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers: [], ...(this.lastError && { error: this.lastError }) };
+    }
+    return { state: "starting", device, peers: [], ...(this.lastError && { error: this.lastError }) };
   }
-  view(): LinkedDevicesView {
-    const peers = this.peers();
-    for (const [id, p] of this.nearby) if (Date.now() - p.at > 20000) this.nearby.delete(id);
-    return { enabled: this.enabled(), device: this.self(), peers, nearby: [...this.nearby.values()].map(n => n.info).filter(n => !peers.some(p => p.id === n.id)) };
-  }
+
   private async start() {
+    if (this.net) return;
     if (this.opening) return this.opening;
-    if (this.server?.listening) return;
-    const tls = createServer({ ...linkTLS, handshakeTimeout: 5000, pskCallback: (socket, name) => {
-      let key: string | undefined;
-      if (name === Invitation) {
-        const invite = this.invitation;
-        if (invite && invite.until > Date.now() && ++invite.attempts <= 12) { key = invite.key; this.invites.set(socket,invite); }
-      } else if (DeviceId.safeParse(name).success) {
-        key = (this.ctx.db.prepare("SELECT secret FROM linked_peers WHERE id=?").get(name) as {secret:string} | undefined)?.secret;
-      }
-      if (!key) return null;
-      this.sockets.set(socket, name);
-      socket.once("close", () => this.sockets.delete(socket));
-      return Buffer.from(key, "hex");
-    } });
-    this.server = tls;
-    tls.requestTimeout = 6 * 60 * 60 * 1000;
-    tls.on("request", getRequestListener(async (req, env) => {
-      try {
-        const socket = env.incoming.socket as TLSSocket;
-        return await this.receive(req, this.sockets.get(socket), socket);
-      } catch (error) { return errorResponse(error); }
-    }));
-    tls.on("upgrade", (req, socket, head) => {
-      const id = this.sockets.get(req.socket as TLSSocket);
-      if (!id || id === Invitation || req.url !== "/ws") { socket.destroy(); return; }
-      bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
-        headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx) } }));
-    });
-    this.opening = new Promise<void>((resolve, reject) => {
-      tls.once("error", reject);
-      tls.listen(this.options.port ?? LINK_PORT, this.options.host ?? "0.0.0.0", () => {
-        tls.removeListener("error", reject);
-        tls.on("error", () => this.stop());
-        this.port = (tls.address() as {port:number}).port;
-        if (this.options.discovery !== false) this.stoppedDiscovery = discover(() => this.self(), info => {
-          if (this.nearby.size < 100 || this.nearby.has(info.id)) this.nearby.set(info.id, { info, at: Date.now() });
-        });
-        resolve();
-      });
-    }).finally(() => { this.opening = undefined; });
+    this.opening = (async () => {
+      if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
+      const port = await this.listen();
+      this.net = this.factory({ dir: join(this.ctx.paths.root, "linked-computers"), hostname: netHostname(this.name), token: this.token,
+        forward: "127.0.0.1:" + port, log: line => this.ctx.log(line) });
+      this.timer = setInterval(() => { void this.refresh(); }, 10_000);
+      this.timer.unref();
+      this.library.start();
+    })().finally(() => { this.opening = undefined; });
     return this.opening;
   }
+
   private stop() {
-    this.invitation = undefined;
-    this.stoppedDiscovery?.();
-    this.nearby.clear();
-    for (const socket of [...this.sockets.keys(), ...this.outbound.keys()]) socket.destroy();
+    clearInterval(this.timer);
+    this.timer = undefined;
+    this.net?.stop();
+    this.net = undefined;
+    this.last = { state: "NoState", peers: [] };
+    for (const socket of this.sockets.keys()) socket.destroy();
     this.server?.close();
     this.server = undefined;
     this.library.stop();
   }
-  async enable(value: boolean) {
-    if (value) await this.start();
-    else { if (this.opening) await this.opening; this.stop(); }
-    this.ctx.db.prepare("UPDATE linked_device SET enabled=?").run(value);
-    if (value) this.library.start();
+
+  async signIn() {
+    if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
+    this.ctx.db.prepare("UPDATE device_link SET signed_in=1").run();
+    await this.start();
+    try { this.last = await this.net!.login(); this.lastError = ""; }
+    catch (e) { this.lastError = (e as Error).message; throw e; }
     return this.view();
   }
-  async invite() {
-    await this.enable(true);
-    const key = randomBytes(12).toString("hex");
-    const until = Date.now() + 5 * 60_000;
-    this.invitation = { key, until, attempts: 0 };
-    return { code: key.match(/.{4}/g)!.join("-"), until };
-  }
-  async pair(address: string, code: string) {
-    endpoint(address);
-    const key = code.replace(/[-\s]/g, "").toLowerCase();
-    if (!/^[a-f\d]{24}$/.test(key)) throw badRequest("device_code", "Enter the full pairing code shown on the other device.");
-    await this.enable(true);
-    const socket = await connectPeer([address], { identity: Invitation, key });
-    const peer = await readReply<{ device: Identity; secret: string }>(await send(socket, "/pair", jsonRequest(this.self())));
-    const info = PeerInfo.parse(peer.device);
-    this.remember({ ...info, addresses: reachableAddresses([address, ...info.addresses]) }, z.string().regex(/^[a-f\d]{64}$/).parse(peer.secret));
-    void this.library.sync();
+
+  async signOut() {
+    try { await this.net?.logout(); } catch (e) { this.ctx.log("[devices] sign-out: " + (e as Error).message); }
+    this.ctx.db.prepare("UPDATE device_link SET signed_in=0").run();
+    this.stop();
     return this.view();
   }
-  remove(id: string) {
-    this.ctx.db.prepare("DELETE FROM linked_peers WHERE id=?").run(id);
-    for (const [socket, owner] of [...this.sockets, ...this.outbound]) if (owner === id) socket.destroy();
-  }
-  async unlink(id: string) {
-    try { await (await this.request(id, "/unlink", { method: "POST" })).body?.cancel(); } catch { /* An offline device loses access here immediately. */ }
-    this.remove(id);
+
+  /** Forget a computer (one sold or lost). It comes back only once it signs in again, as a new computer. */
+  async remove(id: string) {
+    const row = this.row(id);
+    if (!row) throw notFound("Linked computer");
+    try { await (await this.request(id, "/unlink", { method: "POST", signal: AbortSignal.timeout(4000) })).body?.cancel(); }
+    catch { /* An offline computer is refused from now on. */ }
+    this.forget(row.node);
     return this.view();
   }
-  private async connection(id: string, signal?: AbortSignal) {
-    if (!this.enabled()) throw conflict("devices_disabled", "Turn on linked devices to connect.");
-    const peer = this.peer(id);
-    const key: PeerKey = { identity: this.id, key: peer.secret };
-    const socket = await connectPeer(peer.addresses, key, signal);
-    if (!this.enabled() || this.peer(id).secret !== peer.secret) { socket.destroy(); throw forbidden(); }
-    this.outbound.set(socket, id);
-    socket.once("close", () => this.outbound.delete(socket));
+  private forget(node: string) {
+    this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+    for (const [socket, owner] of this.sockets) if (owner === node) socket.destroy();
+  }
+
+  /** What Tailscale says now, and a hello to any computer met for the first time. */
+  async refresh(): Promise<NetStatus> {
+    if (!this.net) return this.last;
+    try { this.last = await this.net.status(); this.lastError = ""; }
+    catch (e) { this.lastError = (e as Error).message; this.last = { state: "NoState", peers: [] }; return this.last; }
+    if (this.last.state !== "Running") return this.last;
+    const now = Date.now();
+    for (const peer of this.last.peers) {
+      if (!peer.online) continue;
+      const row = this.rowByNode(peer.id);
+      if (row?.removed) continue;
+      if (row) this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, peer.id);
+      else void this.greet(peer);
+    }
+    // Each computer's project list, kept current every half minute so it shows while that computer sleeps.
+    if (now - this.listed > 30_000) { this.listed = now; void this.catalogs().catch(() => {}); }
+    return this.last;
+  }
+
+  private greet(peer: NetPeer) {
+    const existing = this.greeting.get(peer.id);
+    if (existing) return existing;
+    const job = (async () => {
+      const socket = await this.dial(peer, AbortSignal.timeout(8000));
+      const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest({ id: this.id, name: this.name }))));
+      this.remember(reply, peer.id);
+      this.listed = 0;
+    })().catch(e => this.ctx.log(`[devices] hello ${peer.name}: ${(e as Error).message}`)).finally(() => this.greeting.delete(peer.id));
+    this.greeting.set(peer.id, job);
+    return job;
+  }
+
+  private remember(hello: Hello, node: string) {
+    if (hello.id === this.id) throw conflict("same_library", "Both computers use the same Scarlet library.");
+    const db = this.ctx.db;
+    db.transaction(() => {
+      // A computer removed here stays out until it signs in again, which gives it a new place in the account.
+      if (this.rowByNode(node)?.removed) throw forbidden();
+      db.prepare("DELETE FROM device_peers WHERE node=? AND id<>?").run(node, hello.id);
+      db.prepare(`INSERT INTO device_peers(id,node,name,seen) VALUES(?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET node=excluded.node, name=excluded.name, seen=excluded.seen, removed=0`).run(hello.id, node, hello.name, Date.now());
+    })();
+  }
+
+  private async dial(peer: NetPeer, signal?: AbortSignal) {
+    if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    const ip = peer.ips.find(a => !a.includes(":")) ?? peer.ips[0];
+    if (!ip) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
+    let socket: Duplex;
+    try { socket = await this.net.dial(ip, signal); }
+    catch (e) {
+      if (!signal?.aborted || (signal.reason as Error)?.name === "TimeoutError") this.unreachable.set(peer.id, Date.now());
+      throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
+    }
+    this.unreachable.delete(peer.id);
+    this.sockets.set(socket, peer.id);
+    socket.once("close", () => this.sockets.delete(socket));
     return socket;
   }
+
+  private async connection(id: string, signal?: AbortSignal) {
+    if (!this.signedIn() || !this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    const row = this.row(id);
+    if (!row || row.removed) throw notFound("Linked computer");
+    let peer = this.present().get(row.node);
+    if (!peer?.online) { await this.refresh(); peer = this.present().get(row.node); }
+    if (!peer?.online) throw new HttpError(503, "device_offline", `${row.name} is offline.`);
+    return this.dial(peer, signal);
+  }
+
   async request(id: string, path: string, init: RequestInit = {}): Promise<Response> {
     return send(await this.connection(id, init.signal ?? undefined), path, init);
   }
+
   async websocket(req: IncomingMessage, socket: Duplex, head: Buffer) {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -255,6 +330,7 @@ export class DeviceLinks {
       bridge(socket, head, httpRequest({ createConnection: () => peer, path: "/ws", headers: upgradeHeaders(req) }));
     } catch { socket.destroy(); }
   }
+
   async catalogs() {
     return Promise.all(this.peers().map(peer => {
       const existing = this.polling.get(peer.id);
@@ -264,67 +340,102 @@ export class DeviceLinks {
       return job;
     }));
   }
-  private async catalog(peer: Identity): Promise<DeviceProjects> {
+
+  private async catalog(peer: { id: string; name: string; online: boolean }): Promise<DeviceProjects> {
+    const cached = () => {
+      const row = this.row(peer.id);
+      return { id: peer.id, name: peer.name, online: false, projects: JSON.parse(row?.projects || "[]") as DeviceProjects["projects"] };
+    };
+    if (!peer.online) return cached();
     try {
-      const reply = await readReply<{ projects: unknown }>(await this.request(peer.id, "/api/projects", {signal:AbortSignal.timeout(6000)}));
+      const reply = await readReply<{ projects: unknown }>(await this.request(peer.id, "/api/projects", { signal: AbortSignal.timeout(6000) }));
       const projects = z.array(ProjectSummary).parse(reply.projects);
-      this.ctx.db.prepare("UPDATE linked_peers SET projects=? WHERE id=?").run(JSON.stringify(projects), peer.id);
-      return { ...peer, projects, online: true };
-    } catch {
-      const cache = this.ctx.db.prepare("SELECT projects FROM linked_peers WHERE id=?").get(peer.id) as {projects:string} | undefined;
-      return { ...peer, online: false, projects: JSON.parse(cache?.projects ?? "[]") };
-    }
+      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=?").run(JSON.stringify(projects), peer.id);
+      return { id: peer.id, name: peer.name, projects, online: true };
+    } catch { return cached(); }
   }
-  private async receive(req: Request, peerId: string | undefined, socket: TLSSocket) {
+
+  /** The link server on loopback. scarlet-net forwards the editor's other computers here, each request tagged. */
+  private async listen(): Promise<number> {
+    if (this.server?.listening) return (this.server.address() as AddressInfo).port;
+    const server = createServer();
+    server.requestTimeout = 6 * 60 * 60 * 1000;
+    const caller = (req: IncomingMessage) => {
+      const node = String(req.headers["x-scarlet-computer"] ?? "");
+      return sameSecret(String(req.headers["x-scarlet-net"] ?? ""), this.token) && node ? node : undefined;
+    };
+    const listener = getRequestListener(async (req, env) => {
+      try {
+        const incoming = env.incoming as IncomingMessage;
+        const node = caller(incoming);
+        if (!node) throw forbidden();
+        this.sockets.set(incoming.socket, node);
+        incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
+        return await this.receive(req, node);
+      } catch (error) { return errorResponse(error); }
+    });
+    server.on("request", listener);
+    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const node = caller(req);
+      const row = node ? this.rowByNode(node) : undefined;
+      if (!row || row.removed || !this.signedIn() || req.url !== "/ws") { socket.destroy(); return; }
+      this.sockets.set(socket, node!);
+      socket.once("close", () => this.sockets.delete(socket));
+      bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
+        headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx) } }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
+    });
+    this.server = server;
+    return (server.address() as AddressInfo).port;
+  }
+
+  private async receive(req: Request, node: string) {
     const url = new URL(req.url);
-    if (!peerId || !this.enabled()) throw forbidden();
-    if (peerId === Invitation) {
-      const issued = this.invitation;
-      if (url.pathname !== "/pair" || req.method !== "POST" || !issued || this.invites.get(socket)!==issued || issued.until < Date.now()) throw forbidden();
-      const info = PeerInfo.parse(await smallJson(req));
-      if (this.invitation !== issued || issued.until < Date.now()) throw forbidden();
-      this.invitation = undefined;
-      const secret = randomBytes(32).toString("hex");
-      const addresses = reachableAddresses(info.addresses, socket.remoteAddress, info.addresses[0] ? endpoint(info.addresses[0]).port : LINK_PORT);
-      this.remember({ ...info, addresses }, secret);
-      return Response.json({ device: this.self(), secret });
+    if (!this.signedIn()) throw forbidden();
+    if (url.pathname === "/hello" && req.method === "POST") {
+      this.remember(Hello.parse(await smallJson(req)), node);
+      void this.refresh();
+      return Response.json({ id: this.id, name: this.name } satisfies Hello);
     }
-    this.peer(peerId);
+    const row = this.rowByNode(node);
+    if (!row || row.removed) throw forbidden();
+    const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
-      this.ctx.db.prepare("DELETE FROM linked_peers WHERE id=?").run(peerId);
-      setImmediate(() => this.remove(peerId));
-      return Response.json({ok:true});
+      setImmediate(() => this.forget(node));
+      return Response.json({ ok: true });
     }
     if (url.pathname === "/move/start" && req.method === "POST") {
-      const body = z.object({projectId:z.string(),destination:DeviceId}).parse(await smallJson(req));
-      return Response.json(this.moves.start(body.projectId, body.destination), {status:202});
+      const body = z.object({ projectId: z.string(), destination: DeviceId }).parse(await smallJson(req));
+      return Response.json(this.moves.start(body.projectId, body.destination), { status: 202 });
     }
-    if (url.pathname === "/move/status" && req.method === "GET") return Response.json({moves:this.moves.list()});
+    if (url.pathname === "/move/status" && req.method === "GET") return Response.json({ moves: this.moves.list() });
     if (url.pathname.startsWith("/move/cancel/") && req.method === "POST") return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop())));
     if (url.pathname.startsWith("/move/")) return this.moves.receive(peerId, url.pathname, req);
-    if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId,url.pathname.slice(9));
-    if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx,peerId,await smallJson(req)));
-    if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({renders:this.ctx.renders.exports().filter(r=>r.export?.deviceId===peerId)});
+    if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
+    if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
+    if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
-    if (!workspaceRoute(url.pathname, req.method)) throw forbidden("This action belongs to the other device’s local settings.");
+    if (!workspaceRoute(url.pathname, req.method)) throw forbidden("This belongs to the other computer’s own settings.");
     if (/\/attachments$/.test(url.pathname) && req.method === "POST" && !req.headers.get("content-type")?.startsWith("multipart/form-data")) throw forbidden();
-    if (/\/media\/import$/.test(url.pathname) && req.method === "POST" && (await req.clone().json() as {path?:string}).path !== undefined)
-      throw forbidden("Choose footage on the device that holds it.");
+    if (/\/media\/import$/.test(url.pathname) && req.method === "POST" && (await req.clone().json() as { path?: string }).path !== undefined)
+      throw forbidden("Choose footage on the computer that holds it.");
     url.searchParams.delete("token");
     let body: RequestInit["body"] = req.body;
     const headers = forwardHeaders(req.headers);
     if (/^\/api\/projects\/[\w-]+\/renders$/.test(url.pathname) && req.method === "POST") {
-      const input = await req.json() as {export?:{deviceId:string}};
+      const input = await req.json() as { export?: { deviceId: string } };
       if (input.export) input.export.deviceId = peerId;
-      body=JSON.stringify(input);
+      body = JSON.stringify(input);
       delete headers["content-length"];
     }
     headers.authorization = "Bearer " + accessToken(this.ctx);
     const response = await fetch("http://127.0.0.1:" + this.localPort + url.pathname + url.search, {
       method: req.method, headers, body, duplex: "half", signal: req.signal, redirect: "error",
     } as RequestInit);
-    if (response.ok && url.pathname.endsWith("/handoff") && req.method==="POST") return this.handoffs.offer(peerId,await response.json() as HandoffResponse);
+    if (response.ok && url.pathname.endsWith("/handoff") && req.method === "POST") return this.handoffs.offer(peerId, await response.json() as HandoffResponse);
     return response;
   }
 }
-

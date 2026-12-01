@@ -1,46 +1,98 @@
-import { useState } from "react";
-import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
+import { useEffect, useState } from "react";
+import type { LinkedComputer } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { Field, InlineError, Toggle } from "../ui/primitives";
+import { desktop, isDesktop } from "../../lib/desktop";
+import { plural, relTime } from "../../lib/format";
+import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
+import { ConfirmDialog, InlineError } from "../ui/primitives";
 
-export function LinkedDevicesSettings() {
-  const {view,refresh,error:readError}=useDeviceList();
-  const [invite,setInvite]=useState<{code:string;until:number}|null>(null);
-  const [pairing,setPairing]=useState(false);
-  const [address,setAddress]=useState(""), [code,setCode]=useState("");
-  const [error,setError]=useState(""), [busy,setBusy]=useState(false);
-  if (!devicesAvailable) return null;
-  async function run(action:()=>Promise<void>) {
-    setBusy(true); setError("");
-    try { await action(); refresh(); window.dispatchEvent(new Event("scarlet:device-change")); }
-    catch(e) { setError(errorMessage(e)); }
-    finally { setBusy(false); }
-  }
-  return <section className="card p-5 linked-settings" aria-labelledby="linked-heading">
-    <div className="flex items-center justify-between gap-4">
-      <div><h2 id="linked-heading" className="text-[15px] font-semibold">Linked devices</h2>
-        <p className="mt-1 text-xs text-muted">Open projects from your other computers and share skills, style guides, LUTs and transitions.</p></div>
-      <Toggle label="Allow connections from my other devices" checked={view?.enabled ?? false} disabled={busy||!view}
-        onChange={v=>void run(async()=>{await deviceCall("","PUT",{enabled:v});setInvite(null);setPairing(false);})} />
-    </div>
-    {view?.enabled && <>
-      <div className="linked-setting-row"><span><strong>{view.device.name}</strong><small>{view.device.addresses.join(" · ")||"Connect to Wi-Fi or Tailscale to show an address."}</small></span>
-        <button className="btn-ghost" disabled={busy} onClick={()=>void run(async()=>setInvite(await deviceCall("/invite","POST")))}>Get pairing code</button></div>
-      {invite && invite.until>Date.now() && <div className="linked-code"><span>Enter this code on your other device within five minutes.</span><code>{invite.code}</code></div>}
-      {view.peers.map(p=><div className="linked-setting-row" key={p.id}><span>{p.name}</span><button className="btn-quiet" disabled={busy}
-        onClick={()=>void run(async()=>{await deviceCall("/peers/"+p.id,"DELETE");})}>Unlink</button></div>)}
-      {!pairing ? <button className="btn-ghost mt-3" onClick={()=>setPairing(true)}>Link a device…</button> :
-      <form className="linked-pair" onSubmit={e=>{e.preventDefault();void run(async()=>{await deviceCall("/pair","POST",{address:address.trim(),code:code.trim()});setPairing(false);setCode("");setAddress("");});}}>
-        {view.nearby.length>0 && <div className="flex gap-2 items-center"><small>Nearby</small>{view.nearby.map(d=><button key={d.id} className="btn-quiet" type="button"
-          onClick={()=>setAddress(d.addresses[0]??"")}>{d.name}</button>)}</div>}
-        <Field label="Other device’s address" htmlFor="link-address"><input className="field" id="link-address" value={address} autoComplete="off"
-          placeholder="192.168.1.10:43872" onChange={e=>setAddress(e.target.value)} /></Field>
-        <Field label="Pairing code" htmlFor="link-code"><input className="field" id="link-code" value={code} autoComplete="off" spellCheck={false} onChange={e=>setCode(e.target.value)} /></Field>
-        <div className="flex gap-2"><button className="btn-primary" disabled={!address.trim()||!code.trim()||busy}>Link device</button>
-          <button className="btn-ghost" type="button" disabled={busy} onClick={()=>setPairing(false)}>Cancel</button></div>
-      </form>}
-    </>}
-    <InlineError>{error||readError}</InlineError>
-  </section>;
+function ComputersMark() {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden>
+    <rect x="2" y="3.5" width="14" height="10" rx="1.6" />
+    <path d="M6.5 17.5h5M9 13.5v4" strokeLinecap="round" />
+    <rect x="13" y="10" width="9" height="6.5" rx="1.2" fill="var(--color-panel)" />
+    <path d="M11.5 19h12" strokeLinecap="round" />
+  </svg>;
 }
 
+async function openExternal(url: string) {
+  if (isDesktop()) await desktop.openUrl(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function computerLine(peer: LinkedComputer) {
+  if (!peer.online) return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
+  return "Linked" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
+}
+
+/**
+ * Settings → General → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
+ * else). Sign in opens Tailscale's page in the browser; every computer signed in to the same account shows up here by
+ * itself, and its projects in the Projects list. Built like the YouTube card beside it.
+ */
+export function LinkedDevicesSettings() {
+  const { view, refresh, error: readError } = useDeviceList();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<LinkedComputer | null>(null);
+  const waiting = view?.state === "signingIn" || view?.state === "starting";
+  // While the browser is open, look again often so the card turns as soon as the sign-in finishes.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(refresh, 1500);
+    return () => window.clearInterval(timer);
+  }, [waiting, refresh]);
+  if (!devicesAvailable || !view || view.state === "unavailable") return null;
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true); setError("");
+    try { await action(); refresh(); window.dispatchEvent(new Event("scarlet:device-change")); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  const signIn = () => run(async () => {
+    const next = await deviceCall<typeof view>("/sign-in", "POST");
+    if (next.authURL) await openExternal(next.authURL);
+  });
+  const signOut = () => run(async () => { await deviceCall("/sign-out", "POST"); });
+  const quiet = "btn-quiet text-[12px] py-1 px-2";
+  const dot = view.state === "on" ? "bg-ok" : waiting ? "bg-fg pulse" : "bg-dim";
+  const status = view.state === "on" ? `Signed in as ${view.account ?? "your Tailscale account"}`
+    : view.state === "signingIn" ? "Finish signing in in your browser…" : view.state === "starting" ? "Connecting…" : "Not signed in";
+
+  return <section id="linked-settings" className="card transcription-preferences linked-settings" aria-labelledby="linked-heading">
+    <div className="transcription-header">
+      <div className="transcription-heading">
+        <span className="transcription-glyph"><ComputersMark /></span>
+        <div><h2 id="linked-heading">Your other computers</h2>
+          <p>Open and edit your projects from any of your computers, at home or away. Sign in with the same account on each one.</p></div>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        {view.state === "off" && <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>}
+        {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>Cancel</button>}
+      </div>
+    </div>
+    {view.state === "on" && <div className="linked-computers">
+      <div className="linked-setting-row"><span><strong>{view.device.name}</strong><small>This computer</small></span></div>
+      {view.peers.map(peer => <div key={peer.id} className={`linked-setting-row${peer.online ? "" : " is-offline"}`}>
+        <span><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
+        <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
+      </div>)}
+      {!view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
+    </div>}
+    <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted" role="status">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className={`size-2 rounded-full shrink-0 ${dot}`} aria-hidden />
+        <span>{status}</span>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        {view.state === "off" && <span className="text-dim">Uses a free Tailscale account</span>}
+        {view.state === "on" && <button type="button" className={quiet} disabled={busy} onClick={() => void signOut()}>Sign out</button>}
+      </div>
+    </div>
+    {(error || view.error || readError) && <div className="px-5 pb-4"><InlineError>{error || view.error || readError}</InlineError></div>}
+    {removing && <ConfirmDialog open danger onClose={() => setRemoving(null)} title={`Remove ${removing.name}?`} confirmLabel="Remove"
+      body="It won’t reach your projects here, and its projects leave your list. To link it again, sign out and back in on it."
+      onConfirm={() => run(async () => { await deviceCall("/peers/" + removing.id, "DELETE"); setRemoving(null); })} />}
+  </section>;
+}

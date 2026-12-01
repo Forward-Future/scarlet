@@ -78,6 +78,7 @@ jobs:
           pnpm -r build
           pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
           node apps/desktop/scripts/build-whisper.mjs
+          node apps/desktop/scripts/build-net.mjs
 
       - name: Test the native shell
         working-directory: apps/desktop/src-tauri
@@ -113,13 +114,13 @@ jobs:
           engine=$(grep -E '/scarlet-engine$' <<< "$payload")
           resources=$(dirname "$engine")
           [[ "$resources" == /usr/lib/* ]]
-          for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" \
+          for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" "$resources/scarlet-net" \
               "$resources/chrome-headless-shell/chrome-headless-shell" /usr/bin/scarlet-desktop; do
             test -s "$executable" && test -x "$executable"
           done
           for license in scarlet.txt uhm.txt uhm-model-license.txt runtime/node.txt runtime/rust.txt runtime/javascript.txt \
               runtime/rust-standard-library.html runtime/whisper-audio-dependencies.txt runtime/sherpa-dependencies.txt runtime/rnnoise-models.txt \
-              runtime/speaker-onnxruntime-1.28.2-third-party.txt runtime/chrome-headless-shell.txt; do
+              runtime/speaker-onnxruntime-1.28.2-third-party.txt runtime/chrome-headless-shell.txt runtime/scarlet-net.txt; do
             test -s "$resources/licenses/$license"
           done
           if grep -Eq '/(ffmpeg|ffprobe)$' <<< "$payload"; then exit 1; fi

@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request as httpRequest, type Server } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
@@ -12,19 +12,84 @@ import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { DeviceLinks } from "./links.js";
+import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
 
 const clean:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const f of clean.splice(0).reverse()) await f();});
 
-async function machine(name:string) {
+/**
+ * Stands in for the editor's Tailscale account, as scarlet-net sees it (its own Go tests run the real one): computers
+ * signed in to one account list and reach each other, and each request reaches the engine tagged with its caller.
+ */
+class Account {
+  computers=new Map<string,Computer>();
+  approve=false;
+  factory(user:string):NetFactory { return options=>new Computer(this,user,options); }
+  byIp(ip:string) { return [...this.computers.values()].find(c=>c.ip===ip); }
+}
+class Computer implements LinkNet {
+  static count=0;
+  node:string; ip:string; signedIn=false; asked=false; online=true; stopped=false;
+  private proxies=new Map<string,Promise<number>>();
+  private servers:Server[]=[];
+  constructor(private account:Account, readonly user:string, readonly options:NetOptions) {
+    const n=++Computer.count;
+    this.node="node"+n; this.ip="100.64.0."+n;
+    account.computers.set(this.node,this);
+  }
+  async status():Promise<NetStatus> {
+    if (this.stopped) throw new Error("stopped");
+    if (!this.signedIn) return {state:"NeedsLogin",peers:[],...(this.asked&&{authURL:"https://login.example/a/"+this.node})};
+    const peers=[...this.account.computers.values()].filter(c=>c!==this&&c.user===this.user&&c.signedIn&&c.options.hostname.startsWith("scarlet-"))
+      .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped}));
+    return {state:"Running",account:this.user+"@example.com",self:{id:this.node,name:this.options.hostname,ips:[this.ip],online:true},peers};
+  }
+  async login() { this.asked=true; if (this.account.approve) this.signedIn=true; return this.status(); }
+  async logout() { this.signedIn=false; this.asked=false; return this.status(); }
+  async dial(ip:string) {
+    const target=this.account.byIp(ip);
+    if (!target||target.user!==this.user||!target.signedIn||!target.online||target.stopped||!this.signedIn) throw new Error("unreachable");
+    const port=await target.proxy(this.node);
+    const socket=connect(port,"127.0.0.1");
+    await once(socket,"connect");
+    return socket;
+  }
+  stop() { this.stopped=true; for (const s of this.servers) { s.closeAllConnections(); s.close(); } }
+  /** What scarlet-net does for each caller: tag every request with who sent it and the engine's token. */
+  proxy(caller:string) {
+    let port=this.proxies.get(caller);
+    if (port) return port;
+    const [host,forward]=this.options.forward.split(":") as [string,string];
+    const tag={"x-scarlet-net":this.options.token,"x-scarlet-computer":caller};
+    const server=createServer((req,res)=>{
+      const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...tag}},r=>{res.writeHead(r.statusCode!,r.headers);r.pipe(res);});
+      up.on("error",()=>res.destroy()); req.pipe(up);
+    });
+    server.on("upgrade",(req,socket,head)=>{
+      const up=connect(+forward,host,()=>{
+        const headers={...req.headers,...tag};
+        up.write(`${req.method} ${req.url} HTTP/1.1\r\n`+Object.entries(headers).map(([k,v])=>`${k}: ${v}`).join("\r\n")+"\r\n\r\n");
+        if (head.length) up.write(head);
+        socket.pipe(up).pipe(socket);
+      });
+      up.on("error",()=>socket.destroy()); socket.on("error",()=>up.destroy());
+    });
+    this.servers.push(server);
+    port=new Promise<number>(resolve=>server.listen(0,"127.0.0.1",()=>resolve((server.address() as AddressInfo).port)));
+    this.proxies.set(caller,port);
+    return port;
+  }
+}
+
+async function machine(name:string, account:Account, user="editor") {
   const root=await mkdtemp(join(tmpdir(),"scarlet-linked-"));
   const {app,ctx}=createApp({dataDir:root,log:()=>{},env:{}});
   const server=serve({hostname:"127.0.0.1",port:0,fetch:app.fetch}) as Server;
   if(!server.listening) await once(server,"listening");
   const port=(server.address() as AddressInfo).port;
-  const links=new DeviceLinks(ctx,port,{host:"127.0.0.1",port:0,name,discovery:false});
+  const links=new DeviceLinks(ctx,port,{name,net:account.factory(user)});
   const ws=attachWebSocket(server,ctx,(req,sock,head)=>{void links.websocket(req,sock,head);});
   const baseUrl="http://127.0.0.1:"+port,token=accessToken(ctx);
   const client=new ScarletClient({baseUrl,token});
@@ -34,21 +99,36 @@ async function machine(name:string) {
   });
   return {ctx,links,client,root,baseUrl,token,remote:(peer:DeviceLinks)=>new ScarletClient({baseUrl:baseUrl+"/api/devices/to/"+peer.id,token})};
 }
+const linked=async(a:DeviceLinks,b:DeviceLinks)=>vi.waitFor(async()=>{
+  await a.refresh(); await b.refresh();
+  expect(a.peers().map(p=>p.id)).toContain(b.id);
+  expect(b.peers().map(p=>p.id)).toContain(a.id);
+},{timeout:5000});
 async function paired() {
-  const studio=await machine("Mac Studio"), laptop=await machine("MacBook Pro");
-  const invite=await studio.links.invite();
-  await laptop.links.pair(studio.links.self().addresses[0]!,invite.code);
-  return {studio,laptop};
+  const account=new Account(); account.approve=true;
+  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
+  await studio.links.signIn(); await laptop.links.signIn();
+  await linked(studio.links,laptop.links);
+  return {studio,laptop,account};
 }
 
-it("pairs once over encrypted transport, routes live edits and events, caches offline projects, and revokes access",async()=>{
-  const studio=await machine("Mac Studio"), laptop=await machine("MacBook Pro");
-  expect(studio.links.enabled()).toBe(false);
-  const {code}=await studio.links.invite(), address=studio.links.self().addresses[0]!;
-  await expect(laptop.links.pair(address,"a".repeat(24))).rejects.toThrow();
-  await laptop.links.pair(address,code);
-  await expect(laptop.links.pair(address,code)).rejects.toThrow();
-  expect(studio.links.peers().map(p=>p.id)).toEqual([laptop.links.id]);
+it("links computers signed in to one account, edits live, lists projects while offline, and removes a computer",async()=>{
+  const account=new Account();
+  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account), stranger=await machine("Neighbour",account,"someone-else");
+  expect(await studio.links.view()).toMatchObject({state:"off",device:{name:"Mac Studio"},peers:[]});
+  expect(await studio.links.signIn()).toMatchObject({state:"signingIn",authURL:expect.stringContaining("/a/")});
+  account.approve=true;
+  for (const c of account.computers.values()) if (c.asked) c.signedIn=true;
+  expect(await studio.links.view()).toMatchObject({state:"on",account:"editor@example.com",peers:[]});
+  await laptop.links.signIn(); await stranger.links.signIn();
+  await linked(studio.links,laptop.links);
+  // Someone else's computer, though signed in, is never listed or let in.
+  expect((await laptop.links.view()).peers.map(p=>p.name)).toEqual(["Mac Studio"]);
+  expect(studio.links.peers().map(p=>p.name)).toEqual(["MacBook Pro"]);
+  // A request that didn't come through the account, or that names itself, is refused.
+  const link=[...account.computers.values()].find(c=>c.options.hostname==="scarlet-mac-studio")!;
+  const refused=await fetch("http://"+link.options.forward+"/api/projects",{headers:{"x-scarlet-computer":"node2","x-scarlet-net":"guess"}});
+  expect(refused.status).toBe(403);
   const remote=laptop.remote(studio.links);
   const {project}=await remote.createProject({name:"Studio interview"});
   const socket=new WebSocket(remote.wsUrl());
@@ -61,12 +141,36 @@ it("pairs once over encrypted transport, routes live edits and events, caches of
   await remote.updateProject(project.id,{name:"Revised cut"}); await updated; socket.close();
   expect((await studio.client.projects()).projects[0]?.name).toBe("Revised cut");
   expect((await laptop.links.catalogs())[0]).toMatchObject({online:true,projects:[{id:project.id}]});
-  await studio.links.enable(false);
+  // Asleep: still listed, with its projects as they were.
+  link.online=false;
+  await laptop.links.refresh();
   expect((await laptop.links.catalogs())[0]).toMatchObject({online:false,projects:[{id:project.id}]});
-  await studio.links.enable(true);
-  await laptop.links.unlink(studio.links.id);
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false,projects:1}]);
   await expect(remote.projects()).rejects.toThrow();
+  // Gone without Tailscale noticing yet (a lid just closed): offline as soon as it doesn't answer.
+  link.online=true; await laptop.links.refresh();
+  const answer=Computer.prototype.proxy; link.proxy=()=>Promise.reject(new Error("asleep"));
+  await expect(remote.projects()).rejects.toThrow();
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false}]);
+  link.proxy=answer;
+  (laptop.links as unknown as {unreachable:Map<string,number>}).unreachable.clear();
+  await laptop.links.refresh();
+  await laptop.links.remove(studio.links.id);
+  await expect(remote.projects()).rejects.toThrow();
+  expect((await laptop.links.view()).peers).toEqual([]);
+  expect((await studio.links.view()).peers).toEqual([]);
+  // Signing out leaves nothing reachable.
+  await studio.links.signOut();
+  expect(await studio.links.view()).toMatchObject({state:"off"});
 },20000);
+
+it("says when this build can't link computers",async()=>{
+  const {ctx}=createApp({dataDir:await mkdtemp(join(tmpdir(),"scarlet-linked-")),log:()=>{},env:{}});
+  clean.push(()=>ctx.close());
+  const links=new DeviceLinks(ctx,1,{name:"Mac Studio",net:null});
+  expect(await links.view()).toMatchObject({state:"unavailable"});
+  await expect(links.signIn()).rejects.toThrow();
+});
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();

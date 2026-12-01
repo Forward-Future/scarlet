@@ -167,7 +167,7 @@ export function ProjectsPage() {
   const list = useMemo<LibraryProject[]>(()=>peers.length ? [...localList,...peers.flatMap(d=>d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:!d.online})))]
     .sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "")) : localList,[localList,peers]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
-  const homes=devices?.enabled && devices.peers.length ? [devices.device,...peers.filter(p=>p.online)] : [];
+  const homes=devices?.state === "on" && devices.peers.length ? [devices.device,...peers.filter(p=>p.online)] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const status = useProjectStore((s) => s.listStatus);
   const error = useProjectStore((s) => s.listError);
@@ -314,7 +314,6 @@ export function ProjectsPage() {
             {!!devices?.peers.length && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={filter} onChange={setFilter}
                 options={[{value:"all",label:"All devices"},{value:"local",label:"This device"},...devices.peers.map(d=>({value:d.id,label:d.name}))]} />
-              {peers.some(p=>!p.online) && <button className="btn-quiet" onClick={refreshDevices}>Retry offline devices</button>}
             </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>

@@ -182,6 +182,10 @@ async function main() {
   // The speech model voice cleanup runs is part of the engine itself, so its notice ships beside the engine's.
   cpSync(join(sources, "rnnoise-models.txt"), join(dest, "rnnoise-models.txt"));
   cpSync(join(sources, "onnxruntime-1.28.2-third-party.txt"), join(dest, "speaker-onnxruntime-1.28.2-third-party.txt"));
+  // The linking helper is Go, with Tailscale's tsnet; build-net.mjs lists every module it links and their licenses.
+  const net = join(tauri, "binaries/scarlet-net-notices.txt");
+  if (!existsSync(net)) throw new Error("Run node scripts/build-net.mjs to include the linking helper and its notices.");
+  cpSync(net, join(dest, "scarlet-net.txt"));
   // Chrome for Testing's headless shell carries its own credits for Chromium and every library it links.
   const chrome = join(tauri, "binaries/chrome-headless-shell/LICENSE.headless_shell");
   if (!existsSync(chrome)) throw new Error("Run pnpm desktop:chrome to include the headless browser and its notices.");

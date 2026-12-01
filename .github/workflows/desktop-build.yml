@@ -161,6 +161,10 @@ jobs:
       - name: Build bundled whisper.cpp runtime
         run: node apps/desktop/scripts/build-whisper.mjs
 
+      # Links the editor's computers through their own Tailscale account. Fetches its pinned Go toolchain itself.
+      - name: Build the linking helper
+        run: node apps/desktop/scripts/build-net.mjs --target ${{ matrix.triple }}
+
       # Windows only: sherpa-onnx built against ONNX Runtime DirectML for speaker analysis on the GPU.
       - name: Build the GPU speaker runtime
         run: node apps/desktop/scripts/build-speaker-gpu.mjs

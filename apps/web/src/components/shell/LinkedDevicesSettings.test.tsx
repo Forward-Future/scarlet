@@ -1,0 +1,87 @@
+// @vitest-environment happy-dom
+import type { LinkedDevicesView } from "@scarlet/shared";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, calls: [] as string[], refresh: vi.fn(), opened: [] as string[] }));
+vi.mock("../../lib/linkedDevices", () => ({
+  devicesAvailable: true,
+  useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
+  deviceCall: vi.fn(async (path: string, method = "GET") => {
+    state.calls.push(method + " " + path);
+    return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
+  }),
+}));
+vi.mock("../../lib/desktop", () => ({ isDesktop: () => true, desktop: { openUrl: async (url: string) => { state.opened.push(url); } } }));
+const { LinkedDevicesSettings } = await import("./LinkedDevicesSettings");
+
+let el: HTMLDivElement;
+let root: Root;
+const device = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
+const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
+const show = (view: LinkedDevicesView) => act(async () => { state.view = view; root.render(<LinkedDevicesSettings />); });
+const button = (text: string) => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  state.calls = []; state.opened = [];
+  el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("LinkedDevicesSettings", () => {
+  it("signs in with one press and opens the sign-in page", async () => {
+    await show({ state: "off", device, peers: [] });
+    expect(text()).toContain("Your other computers");
+    expect(text()).toContain("Not signed in");
+    expect(text()).toContain("Uses a free Tailscale account");
+    await act(async () => button("Sign in")!.click());
+    expect(state.calls).toEqual(["POST /sign-in"]);
+    expect(state.opened).toEqual(["https://login.tailscale.com/a/abc"]);
+  });
+
+  it("waits on the browser, with Cancel", async () => {
+    await show({ state: "signingIn", authURL: "https://login.tailscale.com/a/abc", device, peers: [] });
+    expect(text()).toContain("Finish signing in in your browser…");
+    expect(button("Sign in")).toBeUndefined();
+    await act(async () => button("Cancel")!.click());
+    expect(state.calls).toEqual(["POST /sign-out"]);
+  });
+
+  it("lists this computer, says what to do next, and lists the others as they sign in", async () => {
+    await show({ state: "on", account: "you@gmail.com", device, peers: [] });
+    expect(text()).toContain("MacBook ProThis computer");
+    expect(text()).toContain("Now sign in on your other computers with the same account.");
+    expect(text()).toContain("Signed in as you@gmail.com");
+    await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 1 }] });
+    expect(text()).toContain("Mac StudioLinked · 1 project");
+    expect(text()).not.toContain("Now sign in on your other computers");
+    await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: false, lastSeen: new Date(Date.now() - 2 * 3600e3).toISOString() }] });
+    expect(text()).toContain("Mac StudioOffline · last seen 2h ago");
+  });
+
+  it("asks before removing a computer, and signs out in one press", async () => {
+    await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 0 }] });
+    await act(async () => button("Remove")!.click());
+    expect(document.body.textContent).toContain("Remove Mac Studio?");
+    expect(state.calls).toEqual([]);
+    const confirm = [...document.querySelectorAll("dialog button")].find(b => b.textContent?.trim() === "Remove") as HTMLButtonElement;
+    await act(async () => confirm.click());
+    expect(state.calls).toEqual(["DELETE /peers/" + studio.id]);
+    await act(async () => button("Sign out")!.click());
+    expect(state.calls).toContain("POST /sign-out");
+  });
+
+  it("stays out of a build that can't link computers", async () => {
+    await show({ state: "unavailable", device, peers: [] });
+    expect(el.innerHTML).toBe("");
+  });
+});

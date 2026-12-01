@@ -1,0 +1,331 @@
+// Command scarlet-net links Scarlet on the editor's computers through their own Tailscale account, with Tailscale's
+// open-source tsnet built in, so no Tailscale app is needed. The engine starts it and talks to it on loopback.
+//
+// Environment:
+//
+//	SCARLET_NET_DIR          where this computer's Tailscale identity is kept (inside the Scarlet library)
+//	SCARLET_NET_HOSTNAME     the name this computer has in the editor's Tailscale account ("scarlet-mac-studio")
+//	SCARLET_NET_TOKEN        the secret the engine and this helper share; every loopback call carries it
+//	SCARLET_NET_FORWARD      the engine's link server, where calls from the editor's other computers go
+//	SCARLET_NET_CONTROL_URL  a coordination server other than Tailscale's (tests only)
+//
+// It prints {"port":N} once its loopback API listens, and exits when its standard input closes.
+//
+// Only computers signed in to the same Tailscale account reach the engine: every incoming request is checked with
+// WhoIs, and reaches the engine with X-Scarlet-Computer (which computer) and X-Scarlet-Net (the shared token).
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"tailscale.com/client/local"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
+)
+
+// LinkPort is where every Scarlet listens inside the editor's Tailscale account.
+const LinkPort = 43872
+
+// Prefix starts the Tailscale name of every Scarlet, so other devices in the account are never listed or reached.
+const Prefix = "scarlet-"
+
+type Config struct {
+	Dir, Hostname, Token, Forward, ControlURL string
+	Logf                                      func(string, ...any)
+}
+
+type Node struct {
+	cfg Config
+	srv *tsnet.Server
+	lc  *local.Client
+	ln  net.Listener
+}
+
+type Peer struct {
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	IPs      []string   `json:"ips"`
+	Online   bool       `json:"online"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+	OS       string     `json:"os,omitempty"`
+}
+
+type Status struct {
+	State   string `json:"state"`
+	AuthURL string `json:"authURL,omitempty"`
+	Account string `json:"account,omitempty"`
+	Self    *Peer  `json:"self,omitempty"`
+	Peers   []Peer `json:"peers"`
+}
+
+func Start(cfg Config) (*Node, error) {
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	srv := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, Logf: cfg.Logf, UserLogf: cfg.Logf}
+	if err := srv.Start(); err != nil {
+		return nil, err
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		srv.Close()
+		return nil, err
+	}
+	ln, err := srv.Listen("tcp", fmt.Sprintf(":%d", LinkPort))
+	if err != nil {
+		srv.Close()
+		return nil, err
+	}
+	n := &Node{cfg: cfg, srv: srv, lc: lc, ln: ln}
+	go n.serve()
+	return n, nil
+}
+
+func (n *Node) Close() error { return n.srv.Close() }
+
+func (n *Node) Status(ctx context.Context) (Status, error) {
+	st, err := n.lc.Status(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	out := Status{State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
+	if st.Self == nil || st.BackendState != "Running" {
+		return out, nil
+	}
+	user := st.Self.UserID
+	if profile, ok := st.User[user]; ok {
+		out.Account = profile.LoginName
+	}
+	view := func(id tailcfg.StableNodeID, host, os string, ips []netip.Addr, online bool, seen *time.Time) Peer {
+		p := Peer{ID: string(id), Name: host, OS: os, Online: online, IPs: []string{}}
+		for _, ip := range ips {
+			p.IPs = append(p.IPs, ip.String())
+		}
+		if seen != nil && !seen.IsZero() {
+			p.LastSeen = seen
+		}
+		return p
+	}
+	self := view(st.Self.ID, st.Self.HostName, st.Self.OS, st.Self.TailscaleIPs, true, nil)
+	out.Self = &self
+	for _, p := range st.Peer {
+		if p.UserID != user || !strings.HasPrefix(strings.ToLower(p.HostName), Prefix) || p.Expired {
+			continue
+		}
+		seen := p.LastSeen
+		out.Peers = append(out.Peers, view(p.ID, p.HostName, p.OS, p.TailscaleIPs, p.Online, &seen))
+	}
+	return out, nil
+}
+
+// Login starts Tailscale's sign-in and waits for the address the editor opens in the browser.
+func (n *Node) Login(ctx context.Context) (Status, error) {
+	st, err := n.Status(ctx)
+	if err != nil || st.State == "Running" {
+		return st, err
+	}
+	if st.AuthURL == "" {
+		if err := n.lc.StartLoginInteractive(ctx); err != nil {
+			return st, err
+		}
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err = n.Status(ctx); err != nil || st.AuthURL != "" || st.State == "Running" {
+			return st, err
+		}
+		select {
+		case <-ctx.Done():
+			return st, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return st, errors.New("Tailscale didn't offer a sign-in page. Check the internet connection and try again.")
+}
+
+func (n *Node) Logout(ctx context.Context) (Status, error) {
+	if err := n.lc.Logout(ctx); err != nil {
+		return Status{}, err
+	}
+	return n.Status(ctx)
+}
+
+// Dial reaches another Scarlet in the same account. Anything else in the account, or outside it, is refused.
+func (n *Node) Dial(ctx context.Context, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port != fmt.Sprint(LinkPort) {
+		return nil, errors.New("not a Scarlet address")
+	}
+	st, err := n.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range st.Peers {
+		for _, ip := range p.IPs {
+			if ip == host {
+				return n.srv.Dial(ctx, "tcp", addr)
+			}
+		}
+	}
+	return nil, errors.New("not one of this account's computers running Scarlet")
+}
+
+// serve answers the other computers: each request goes on to the engine's link server, tagged with the computer it
+// came from and the shared token, once WhoIs confirms that computer is in the same account and runs Scarlet.
+func (n *Node) serve() {
+	target := &url.URL{Scheme: "http", Host: n.cfg.Forward}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+			r.Out.Header.Set("X-Scarlet-Net", n.cfg.Token)
+			r.Out.Header.Set("X-Scarlet-Computer", r.In.Header.Get("X-Scarlet-Computer"))
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "Scarlet isn't answering", http.StatusBadGateway) },
+	}
+	http.Serve(n.ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Scarlet-Net")
+		r.Header.Del("X-Scarlet-Computer")
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		who, err := n.lc.WhoIs(ctx, r.RemoteAddr)
+		self, serr := n.lc.StatusWithoutPeers(ctx)
+		cancel()
+		if err != nil || serr != nil || who.Node == nil || self.Self == nil || who.Node.User != self.Self.UserID ||
+			!who.Node.Hostinfo.Valid() || !strings.HasPrefix(strings.ToLower(who.Node.Hostinfo.Hostname()), Prefix) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Header.Set("X-Scarlet-Computer", string(who.Node.StableID))
+		proxy.ServeHTTP(w, r)
+	}))
+}
+
+func pipe(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	copyHalf := func(dst, src net.Conn) {
+		io.Copy(dst, src)
+		if c, ok := dst.(interface{ CloseWrite() error }); ok {
+			c.CloseWrite()
+		} else {
+			dst.Close()
+		}
+		done <- struct{}{}
+	}
+	go copyHalf(a, b)
+	go copyHalf(b, a)
+	<-done
+	<-done
+	a.Close()
+	b.Close()
+}
+
+// Handler is the loopback API the engine calls: GET /status, POST /login, POST /logout, and CONNECT to a Scarlet.
+func (n *Node) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(auth), []byte(n.cfg.Token)) != 1 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		reply := func(st Status, err error) {
+			w.Header().Set("Content-Type", "application/json")
+			if err != nil {
+				w.WriteHeader(http.StatusBadGateway)
+				json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "tailscale", "message": err.Error()}})
+				return
+			}
+			json.NewEncoder(w).Encode(st)
+		}
+		switch {
+		case r.Method == http.MethodConnect:
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			peer, err := n.Dial(ctx, r.Host)
+			cancel()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				peer.Close()
+				http.Error(w, "unsupported", http.StatusInternalServerError)
+				return
+			}
+			local, rw, err := hj.Hijack()
+			if err != nil {
+				peer.Close()
+				return
+			}
+			rw.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
+			rw.Flush()
+			if buffered := rw.Reader.Buffered(); buffered > 0 {
+				head, _ := rw.Reader.Peek(buffered)
+				peer.Write(head)
+			}
+			pipe(local, peer)
+		case r.Method == http.MethodGet && r.URL.Path == "/status":
+			reply(n.Status(r.Context()))
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			reply(n.Login(r.Context()))
+		case r.Method == http.MethodPost && r.URL.Path == "/logout":
+			reply(n.Logout(r.Context()))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func main() {
+	cfg := Config{Dir: os.Getenv("SCARLET_NET_DIR"), Hostname: os.Getenv("SCARLET_NET_HOSTNAME"), Token: os.Getenv("SCARLET_NET_TOKEN"),
+		Forward: os.Getenv("SCARLET_NET_FORWARD"), ControlURL: os.Getenv("SCARLET_NET_CONTROL_URL")}
+	if cfg.Dir == "" || cfg.Hostname == "" || len(cfg.Token) < 32 || cfg.Forward == "" {
+		log.Fatal("scarlet-net is started by Scarlet's engine")
+	}
+	// Tailscale's own log upload stays off: what happens on the editor's computers stays there.
+	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+	if os.Getenv("SCARLET_NET_VERBOSE") != "" {
+		cfg.Logf = log.Printf
+	}
+	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	node, err := Start(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go http.Serve(api, node.Handler())
+	json.NewEncoder(os.Stdout).Encode(map[string]int{"port": api.Addr().(*net.TCPAddr).Port})
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	gone := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, bufio.NewReader(os.Stdin))
+		close(gone)
+	}()
+	select {
+	case <-stop:
+	case <-gone:
+	}
+	node.Close()
+}

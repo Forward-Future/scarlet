@@ -78,7 +78,7 @@ export class SharedLibrary {
   }
   private async pull() {
     if (!this.links.enabled()) return;
-    for (const peer of this.links.peers()) {
+    for (const peer of this.links.peers().filter(p => p.online)) {
       if (this.ctx.shutdown.aborted) return;
       let revisions:Revision[];
       try {

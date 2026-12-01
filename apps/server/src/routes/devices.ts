@@ -17,14 +17,11 @@ import { jsonBody } from "./util.js";
 export function deviceRoutes(ctx:Ctx) {
   const r = new Hono<AppEnv>();
   const progress = new Map<string,number>();
-  r.get("/", c => c.json(devices(ctx).view()));
-  r.put("/", async c => c.json(await devices(ctx).enable((await jsonBody(c,z.object({enabled:z.boolean()}))).enabled)));
-  r.post("/invite", async c => c.json(await devices(ctx).invite()));
-  r.post("/pair", async c => {
-    const {address,code} = await jsonBody(c,z.object({address:z.string().max(260),code:z.string().max(64)}));
-    return c.json(await devices(ctx).pair(address,code));
-  });
-  r.delete("/peers/:id", async c => c.json(await devices(ctx).unlink(DeviceId.parse(c.req.param("id")))));
+  r.get("/", async c => c.json(await devices(ctx).view()));
+  // Signing in opens Tailscale's page in the browser; the same account on each computer links them.
+  r.post("/sign-in", async c => c.json(await devices(ctx).signIn()));
+  r.post("/sign-out", async c => c.json(await devices(ctx).signOut()));
+  r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
   r.get("/projects", async c => c.json({devices:await devices(ctx).catalogs()}));
   r.get("/progress/:id", c => c.json({fraction:progress.get(c.req.param("id")) ?? 0}));
   r.post("/exports/:peer", async c => {

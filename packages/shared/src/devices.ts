@@ -3,7 +3,15 @@ import type { ProjectSummary } from "./api.js";
 export interface DeviceIdentity {
   id: string;
   name: string;
-  addresses: string[];
+}
+
+/** One of the editor's other computers, linked through their Tailscale account. */
+export interface LinkedComputer extends DeviceIdentity {
+  online: boolean;
+  /** When it was last online, while it isn't. */
+  lastSeen?: string;
+  /** How many projects it had when it last answered. */
+  projects?: number;
 }
 
 export interface DeviceProjects extends DeviceIdentity {
@@ -12,10 +20,18 @@ export interface DeviceProjects extends DeviceIdentity {
 }
 
 export interface LinkedDevicesView {
-  enabled: boolean;
+  /**
+   * unavailable: this build can't link computers. off: not signed in. signingIn: waiting for the editor to finish
+   * signing in in the browser. starting: signed in, connecting. on: linked.
+   */
+  state: "unavailable" | "off" | "signingIn" | "starting" | "on";
+  /** The Tailscale account this computer is signed in to. */
+  account?: string;
+  /** The sign-in page to open while signing in. */
+  authURL?: string;
+  error?: string;
   device: DeviceIdentity;
-  peers: DeviceIdentity[];
-  nearby: DeviceIdentity[];
+  peers: LinkedComputer[];
 }
 
 export interface ProjectMove {
@@ -27,4 +43,3 @@ export interface ProjectMove {
   total: number;
   error?: string;
 }
-
