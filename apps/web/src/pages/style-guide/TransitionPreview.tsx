@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { BUILT_IN_STYLE_SOUNDS, type StyleGuideRecord, type StyleGuideTransition } from "@scarlet/shared";
-import type { TransitionType } from "@scarlet/timeline";
+import { BUILT_IN_STYLE_SOUNDS, dbToLinearGain, type StyleGuideRecord, type StyleGuideTransition, type StyleGuideTransitionType } from "@scarlet/shared";
+import { api } from "../../lib/client";
+import { isVideoGraphic } from "./GraphicPreview";
 
-const TYPE_LABEL: Record<TransitionType, string> = {
+const TYPE_LABEL: Record<StyleGuideTransitionType, string> = {
   dissolve: "Dissolve",
   dip: "Dip",
   push: "Push",
@@ -15,10 +16,15 @@ const TYPE_LABEL: Record<TransitionType, string> = {
   wipe: "Diagonal wipe",
   spin: "Whip spin",
   pack: "Custom pack",
+  sting: "Sting",
 };
 
-/** A transition's kind in a few words, with its direction where it has one: "Push left". */
-export function transitionKind(tr: Pick<StyleGuideTransition, "type" | "direction">): string {
+/** A transition's kind in a few words, with its direction (or sting name) where it has one: "Push left", "Sting · Logo sting". */
+export function transitionKind(tr: Pick<StyleGuideTransition, "type" | "direction" | "graphicId">, guide?: StyleGuideRecord | null): string {
+  if (tr.type === "sting") {
+    const graphic = tr.graphicId ? guide?.graphics.find(g => g.id === tr.graphicId) : undefined;
+    return graphic ? `Sting · ${graphic.name}` : "Sting";
+  }
   const moves = tr.type === "push" || tr.type === "slide" || tr.type === "whip";
   return `${TYPE_LABEL[tr.type]}${moves ? ` ${tr.direction}` : ""}`;
 }
@@ -34,6 +40,9 @@ function easeQuint(p: number): number {
 export function transitionStyles(tr: StyleGuideTransition | null, t: number): { a: CSSProperties; b: CSSProperties; dipOverlay?: CSSProperties } {
   if (!tr) return { a: { opacity: 1 }, b: { opacity: 0 } };
   const p = Math.min(1, Math.max(0, t));
+  if (tr.type === "sting") {
+    return p < 0.5 ? { a: { opacity: 1 }, b: { opacity: 0 } } : { a: { opacity: 0 }, b: { opacity: 1 } };
+  }
   if (tr.type === "dissolve") {
     const e = easeInOut(p);
     return { a: { opacity: 1 }, b: { opacity: e } };
@@ -153,8 +162,31 @@ export function useTransitionPlayback(playSound: (soundKey: string) => void): Tr
 }
 
 /** Two sample clips with the transition between them, drawn as far along as `phase` says. */
-export function TransitionPreview({ transition, phase }: { transition: StyleGuideTransition; phase: number }) {
+export function TransitionPreview({ transition, phase, guide }: { transition: StyleGuideTransition; phase: number; guide?: StyleGuideRecord | null }) {
   const styles = transitionStyles(transition, phase);
+  const sting = transition.type === "sting" && transition.graphicId
+    ? guide?.graphics.find(g => g.id === transition.graphicId)
+    : undefined;
+  const stingIsVideo = Boolean(sting && guide && isVideoGraphic(guide, sting));
+  const stingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [stingVideoFailed, setStingVideoFailed] = useState(false);
+
+  useEffect(() => {
+    setStingVideoFailed(false);
+  }, [transition.id, sting?.id]);
+
+  useEffect(() => {
+    const el = stingVideoRef.current;
+    if (!el || !sting || !stingIsVideo || stingVideoFailed) return;
+    const mute = Boolean(transition.soundId) || !sting.hasAudio;
+    el.muted = mute;
+    el.volume = Math.min(1, Math.max(0, dbToLinearGain(sting.volumeDb ?? -14)));
+    const p = el.play?.();
+    if (p && typeof p.catch === "function") p.catch(() => undefined);
+  }, [sting, stingIsVideo, stingVideoFailed, transition.soundId]);
+
+  const stingEnvelope = Math.sin(Math.min(1, Math.max(0, phase)) * Math.PI);
+
   return (
     <div className="sg-ab-stage" role="img" aria-label={`${transition.name}, from clip A to clip B`}>
       <div className="sg-ab-clip is-a" style={styles.a}>
@@ -176,6 +208,28 @@ export function TransitionPreview({ transition, phase }: { transition: StyleGuid
         <span className="sg-ab-tag">Clip B · Screen Demo</span>
       </div>
       {styles.dipOverlay && <div className="sg-ab-dip" style={styles.dipOverlay} />}
+      {sting && guide && (
+        <div className="sg-sting-overlay" aria-hidden="true">
+          {stingIsVideo && sting.assetId && !stingVideoFailed ? (
+            <video
+              ref={stingVideoRef}
+              className="sg-graphic-media"
+              src={api.styleGuideAssetUrl(guide.id, sting.assetId)}
+              playsInline
+              autoPlay
+              muted={Boolean(transition.soundId) || !sting.hasAudio}
+              onError={() => setStingVideoFailed(true)}
+            />
+          ) : (
+            <img
+              className="sg-graphic-media"
+              style={{ opacity: stingEnvelope }}
+              src={api.styleGuideGraphicThumbnailUrl(guide.id, sting.id, guide.updatedAt)}
+              alt=""
+            />
+          )}
+        </div>
+      )}
       <div className="sg-ab-progress" aria-hidden="true">
         <div className="sg-ab-progress-fill" style={{ width: `${Math.round(phase * 100)}%` }} />
       </div>

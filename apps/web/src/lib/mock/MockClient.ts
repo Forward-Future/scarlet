@@ -990,7 +990,7 @@ export class MockClient implements ScarletApi {
     const styleGuide: import("@scarlet/shared").StyleGuideRecord = {
       id: newId("sg"), name: body.name, description: body.description?.trim() ?? "", instructions: body.instructions ?? "",
       ...(body.captionStyle && Object.keys(body.captionStyle).length && { captionStyle: body.captionStyle }),
-      isDefault: Boolean(body.isDefault), assets: [], transitions: body.transitions ?? [], sounds: body.sounds ?? [],
+      isDefault: Boolean(body.isDefault), assets: [], transitions: body.transitions ?? [], graphics: body.graphics ?? [], sounds: body.sounds ?? [],
       ...(body.colorLook && { colorLook: body.colorLook }), createdAt: ts, updatedAt: ts,
     };
     this.store.db.styleGuides.push(styleGuide);
@@ -1024,6 +1024,7 @@ export class MockClient implements ScarletApi {
         ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
         ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
         ...(parsed.transitions !== undefined && { transitions: parsed.transitions }),
+        ...(parsed.graphics !== undefined && { graphics: parsed.graphics }),
         ...(parsed.sounds !== undefined && { sounds: parsed.sounds }),
         ...(parsed.colorLook !== undefined && { colorLook: parsed.colorLook }),
       });
@@ -1042,6 +1043,7 @@ export class MockClient implements ScarletApi {
       ...(parsed.captionStyle ? { captionStyle: parsed.captionStyle } : {}),
       isDefault: parsed.isDefault,
       transitions: parsed.transitions,
+      graphics: parsed.graphics,
       sounds: parsed.sounds,
       ...(parsed.colorLook ? { colorLook: parsed.colorLook } : {}),
     });
@@ -1061,6 +1063,7 @@ export class MockClient implements ScarletApi {
       ...(body.instructions !== undefined && { instructions: body.instructions }),
       ...(body.isDefault !== undefined && { isDefault: body.isDefault }),
       ...(body.transitions !== undefined && { transitions: body.transitions }),
+      ...(body.graphics !== undefined && { graphics: body.graphics }),
       ...(body.sounds !== undefined && { sounds: body.sounds }),
       ...(body.colorLook !== undefined && { colorLook: body.colorLook ?? undefined }),
       updatedAt: new Date().toISOString(),
@@ -1122,9 +1125,29 @@ export class MockClient implements ScarletApi {
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
     if (!guide) throw new ScarletApiError(404, "not_found", "style guide not found");
     const removedSounds = new Set(guide.sounds.filter(s => s.source === "asset" && s.assetId === assetId).map(s => s.id));
+    const removedGraphics = new Set(guide.graphics.filter(g => g.assetId === assetId && !g.html?.trim()).map(g => g.id));
     guide.assets = guide.assets.filter(a => a.id !== assetId);
+    guide.graphics = guide.graphics
+      .filter(g => !(g.assetId === assetId && !g.html?.trim()))
+      .map(g => (g.assetId === assetId ? { ...g, assetId: undefined } : g));
     guide.sounds = guide.sounds.filter(s => !(s.source === "asset" && s.assetId === assetId));
-    guide.transitions = guide.transitions.map(t => (t.soundId && removedSounds.has(t.soundId) ? { ...t, soundId: undefined } : t));
+    let lostDefault = false;
+    guide.transitions = guide.transitions
+      .filter(t => {
+        if (t.type === "sting" && t.graphicId && removedGraphics.has(t.graphicId)) {
+          if (t.isDefault) lostDefault = true;
+          return false;
+        }
+        return true;
+      })
+      .map(t => ({
+        ...t,
+        ...(t.soundId && removedSounds.has(t.soundId) ? { soundId: undefined } : {}),
+        ...(t.graphicId && removedGraphics.has(t.graphicId) ? { graphicId: undefined } : {}),
+      }));
+    if (lostDefault && guide.transitions.length > 0 && !guide.transitions.some(t => t.isDefault)) {
+      guide.transitions = guide.transitions.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
+    }
     if (guide.colorLook?.lutAssetId === assetId) {
       guide.colorLook = { ...guide.colorLook, lutAssetId: undefined, lutName: undefined };
     }
@@ -1143,6 +1166,10 @@ export class MockClient implements ScarletApi {
   }
   styleGuideAssetUrl(styleGuideId: string, assetId: string) {
     return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/assets/${encodeURIComponent(assetId)}`);
+  }
+  styleGuideGraphicThumbnailUrl(styleGuideId: string, graphicId: string, updatedAt?: string) {
+    const query = updatedAt ? `?v=${encodeURIComponent(updatedAt)}` : "";
+    return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/graphics/${encodeURIComponent(graphicId)}/thumbnail${query}`);
   }
   styleGuidePreviewUrl(styleGuideId: string, updatedAt?: string) {
     const query = updatedAt ? `?v=${encodeURIComponent(updatedAt)}` : "";

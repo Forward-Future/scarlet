@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
+import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
+import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { soundLabelFor, TransitionPreview, transitionKind, useTransitionPlayback } from "./TransitionPreview";
 
@@ -20,10 +21,40 @@ function matches(query: string, words: (string | undefined)[]): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => said.includes(word));
 }
 
+function GraphicThumb({
+  guide,
+  graphic,
+  active,
+}: {
+  guide: StyleGuideRecord;
+  graphic: StyleGuideGraphic;
+  active: boolean;
+}) {
+  const [broken, setBroken] = useState(false);
+  const src = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
+  useEffect(() => { setBroken(false); }, [src]);
+  const alpha = graphic.hasAlpha !== false && graphic.kind !== "intro" && graphic.kind !== "outro";
+  return (
+    <span className={`sg-item-thumb ${alpha ? "is-alpha" : ""}`} aria-hidden="true">
+      {!broken ? (
+        <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />
+      ) : (
+        <span className="sg-item-thumb-fallback">
+          <Icon name="image" size={11} />
+        </span>
+      )}
+      <span className="sg-item-thumb-badge">
+        <Icon name={active ? "stop" : "play"} size={7} />
+      </span>
+    </span>
+  );
+}
+
 function Row({
   name,
   active,
   icon = "play",
+  leading,
   hint,
   pressed,
   chips,
@@ -36,6 +67,7 @@ function Row({
   name: string;
   active: boolean;
   icon?: IconName;
+  leading?: ReactNode;
   /** What a press does, said on hover. */
   hint: string;
   pressed?: boolean;
@@ -49,9 +81,11 @@ function Row({
   return (
     <li className={`sg-item-row ${active ? "is-active" : ""}`}>
       <button type="button" className="sg-item-main" title={hint} aria-pressed={pressed} onClick={onPress}>
-        <span className="sg-item-play" aria-hidden="true">
-          <Icon name={icon} size={11} />
-        </span>
+        {leading ?? (
+          <span className="sg-item-play" aria-hidden="true">
+            <Icon name={icon} size={11} />
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <div className="sg-item-title-line">
             <span className="sg-item-name">{name}</span>
@@ -70,11 +104,18 @@ function Row({
   );
 }
 
+function affectedTransitionsNote(affected: readonly StyleGuideTransition[]): string {
+  if (!affected.length) return "";
+  if (affected.length === 1) return `${affected[0]!.name} goes back to a plain cut. `;
+  if (affected.length === 2) return `${affected[0]!.name} and ${affected[1]!.name} go back to plain cuts. `;
+  return `${affected[0]!.name}, ${affected[1]!.name} and ${affected.length - 2} more go back to plain cuts. `;
+}
+
 /**
  * A style's picture and, under it, one list of everything else the style holds, grouped by kind under quiet headings:
- * its transitions, its sounds and its color look. A press on a row plays or shows it in the picture, and its × takes it out of the style. Nothing is set
- * here by hand: adding or changing any of it is asked of Scarlet in the style's chat or comes from a style file (the
- * editor's decision, 2026-11-29, in place of a tab for each kind).
+ * its transitions, its graphics, its sounds and its color look. A press on a row plays or shows it in the picture, and
+ * its × takes it out of the style. Nothing is set here by hand: adding or changing any of it is asked of Scarlet in the
+ * style's chat or comes from a style file (the editor's decision, 2026-11-29, in place of a tab for each kind).
  */
 export function StyleStage({
   guide,
@@ -89,25 +130,38 @@ export function StyleStage({
   player: StyleSoundPlayer;
   /** The style's graphics preview, which the picture shows whenever no row is playing or showing in it. */
   graphics: ReactNode;
-  onSave(patch: Pick<UpdateStyleGuideRequest, "transitions" | "sounds" | "colorLook">): Promise<void>;
+  onSave(patch: Pick<UpdateStyleGuideRequest, "transitions" | "graphics" | "sounds" | "colorLook">): Promise<void>;
   onGuideUpdated(next: StyleGuideRecord): void;
 }) {
   const transitions = guide?.transitions ?? [];
+  const graphicItems = guide?.graphics ?? [];
   const sounds = guide?.sounds ?? [];
   const look = guide?.colorLook;
   const playback = useTransitionPlayback(player.play);
+  const [shownGraphicId, setShownGraphicId] = useState<string | null>(null);
   const [lookShown, setLookShown] = useState(false);
   /** The sound row that started the sound playing, so a transition's own sound doesn't light a row. */
   const [soundRow, setSoundRow] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  // A transition's × and an uploaded sound's × ask first, as every press that deletes does; a starter sound comes back from the chat.
-  const [removal, setRemoval] = useState<{ kind: "transition"; item: StyleGuideTransition } | { kind: "sound"; item: StyleGuideSound } | null>(null);
+  // A transition's ×, a graphic's ×, and an uploaded sound's × ask first, as every press that deletes does; a starter sound comes back from the chat.
+  const [removal, setRemoval] = useState<
+    | { kind: "transition"; item: StyleGuideTransition }
+    | { kind: "graphic"; item: StyleGuideGraphic }
+    | { kind: "sound"; item: StyleGuideSound }
+    | null
+  >(null);
 
   useEffect(() => {
     if (!look) setLookShown(false);
   }, [look]);
+
+  useEffect(() => {
+    if (shownGraphicId && !graphicItems.some(g => g.id === shownGraphicId)) {
+      setShownGraphicId(null);
+    }
+  }, [shownGraphicId, graphicItems]);
 
   const locked = disabled || busy;
   const save = async (work: () => Promise<void>) => {
@@ -125,12 +179,22 @@ export function StyleStage({
 
   const playTransition = (tr: StyleGuideTransition) => {
     setSoundRow(null);
+    setShownGraphicId(null);
     player.stop();
     playback.play(tr);
   };
 
+  const toggleGraphic = (item: StyleGuideGraphic) => {
+    playback.stop();
+    setSoundRow(null);
+    player.stop();
+    setLookShown(false);
+    setShownGraphicId(cur => (cur === item.id ? null : item.id));
+  };
+
   const toggleSound = (sound: StyleGuideSound) => {
     playback.stop();
+    setShownGraphicId(null);
     if (soundRow === sound.id && player.playingId === sound.id) {
       player.stop();
       setSoundRow(null);
@@ -142,6 +206,7 @@ export function StyleStage({
 
   const toggleLook = () => {
     playback.stop();
+    setShownGraphicId(null);
     setLookShown(shown => !shown);
   };
 
@@ -151,6 +216,47 @@ export function StyleStage({
     // A style with transitions keeps a default: the first one left takes it over.
     const next = tr.isDefault && !rest.some(t => t.isDefault) ? rest.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t)) : rest;
     await onSave({ transitions: next });
+  });
+
+  const isOwnedGraphicFile = (item: StyleGuideGraphic) => Boolean(
+    item.assetId
+    && !item.html?.trim()
+    && !graphicItems.some(g => g.id !== item.id && g.assetId === item.assetId)
+    && !sounds.some(s => s.source === "asset" && s.assetId === item.assetId)
+    && look?.lutAssetId !== item.assetId,
+  );
+
+  const removeGraphic = (item: StyleGuideGraphic) => save(async () => {
+    if (shownGraphicId === item.id) setShownGraphicId(null);
+    if (playback.transition?.graphicId === item.id) playback.stop();
+    if (isOwnedGraphicFile(item) && item.assetId) {
+      const res = await api.deleteStyleGuideAsset(guide!.id, item.assetId);
+      onGuideUpdated(res.styleGuide);
+      return;
+    }
+    const nextGraphics = graphicItems.filter(g => g.id !== item.id);
+    let lostDefault = false;
+    let changedTransitions = false;
+    let nextTransitions = transitions
+      .filter(t => {
+        if (t.type === "sting" && t.graphicId === item.id) {
+          changedTransitions = true;
+          if (t.isDefault) lostDefault = true;
+          return false;
+        }
+        return true;
+      })
+      .map(t => {
+        if (t.graphicId === item.id) {
+          changedTransitions = true;
+          return { ...t, graphicId: undefined };
+        }
+        return t;
+      });
+    if (lostDefault && nextTransitions.length > 0 && !nextTransitions.some(t => t.isDefault)) {
+      nextTransitions = nextTransitions.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
+    }
+    await onSave(changedTransitions ? { graphics: nextGraphics, transitions: nextTransitions } : { graphics: nextGraphics });
   });
 
   const removeSound = (sound: StyleGuideSound) => save(async () => {
@@ -174,13 +280,20 @@ export function StyleStage({
     await onSave({ colorLook: null });
   });
 
-  const showingLook = lookShown && !!look && !playback.transition;
-  const holds = transitions.length + sounds.length + (look ? 1 : 0);
+  const shownGraphic = !playback.transition && shownGraphicId
+    ? graphicItems.find(g => g.id === shownGraphicId) ?? null
+    : null;
+  const showingLook = lookShown && !!look && !playback.transition && !shownGraphic;
+  const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
 
   // One group for each kind the style holds, under a quiet heading; a kind it has none of has no heading.
   const searching = holds > SEARCH_FROM && query.trim() !== "";
   const shown = (kind: string, words: (string | undefined)[]) => !searching || matches(query, [kind, ...words]);
-  const transitionRows = transitions.filter(tr => shown("Transitions", [tr.name, tr.usageRule, transitionKind(tr), soundLabelFor(guide, tr.soundId)])).map(tr => {
+  const transitionRows = transitions.filter(tr => {
+    const sting = tr.type === "sting" && tr.graphicId ? graphicItems.find(g => g.id === tr.graphicId) : undefined;
+    return shown("Transitions", [tr.name, tr.usageRule, transitionKind(tr, guide), sting?.name, soundLabelFor(guide, tr.soundId)]);
+  }).map(tr => {
+    const sting = tr.type === "sting" && tr.graphicId ? graphicItems.find(g => g.id === tr.graphicId) : undefined;
     const paired = soundLabelFor(guide, tr.soundId);
     return (
       <Row
@@ -191,18 +304,65 @@ export function StyleStage({
         chips={
           <>
             {tr.isDefault && <span className="style-guide-default-badge">Default</span>}
-            <span className="sg-meta-chip">{transitionKind(tr)} · {tr.duration.toFixed(2)}s</span>
-            {paired && (
+            <span className="sg-meta-chip">{transitionKind(tr, guide)} · {tr.duration.toFixed(2)}s</span>
+            {paired ? (
               <span className="sg-meta-chip">
                 <Icon name="audio" size={10} /> {paired}
               </span>
-            )}
+            ) : sting?.hasAudio ? (
+              <span className="sg-meta-chip">
+                <Icon name="audio" size={10} /> own sound
+              </span>
+            ) : null}
           </>
         }
         rule={tr.usageRule}
         locked={locked}
         onPress={() => playTransition(tr)}
         onRemove={() => setRemoval({ kind: "transition", item: tr })}
+      />
+    );
+  });
+  const graphicRows = graphicItems.filter(item =>
+    shown("Graphics", [
+      item.name,
+      GRAPHIC_KIND_LABEL[item.kind],
+      item.placement,
+      item.usageRule,
+      item.editableText ? "words change each time" : undefined,
+    ]),
+  ).map(item => {
+    const active = shownGraphic?.id === item.id;
+    const isVideo = isVideoGraphic(guide, item);
+    const meta = [
+      GRAPHIC_KIND_LABEL[item.kind],
+      item.placement,
+      item.duration !== undefined ? `${item.duration.toFixed(2)}s` : undefined,
+      item.hasAlpha ? "alpha" : undefined,
+    ].filter(Boolean).join(" · ");
+    return (
+      <Row
+        key={item.id}
+        name={item.name}
+        active={active}
+        leading={guide ? <GraphicThumb guide={guide} graphic={item} active={active} /> : undefined}
+        hint={active ? (isVideo ? "Stop" : "Back to the graphics") : (isVideo ? "Play this graphic" : "Preview this graphic")}
+        pressed={active}
+        chips={
+          <>
+            <span className="sg-meta-chip tnum">{meta}</span>
+            {item.editableText && <span className="sg-meta-chip">Words change each time</span>}
+            {item.hasAudio && (
+              <span className="sg-meta-chip tnum">
+                <Icon name="audio" size={10} /> {item.volumeDb !== undefined ? level(item.volumeDb) : "Audio"}
+              </span>
+            )}
+          </>
+        }
+        rule={item.usageRule}
+        locked={locked}
+        onPress={() => toggleGraphic(item)}
+        onRemove={() => setRemoval({ kind: "graphic", item })}
       />
     );
   });
@@ -249,18 +409,36 @@ export function StyleStage({
   );
   const groups = [
     { name: "Transitions", rows: transitionRows },
+    { name: "Graphics", rows: graphicRows },
     { name: "Sounds", rows: soundRows },
     { name: "Color look", rows: lookRow ? [lookRow] : [] },
   ].filter(group => group.rows.length > 0);
+
+  const removalBody = (() => {
+    if (!removal) return "";
+    if (removal.kind === "sound") {
+      return "Scarlet deletes the style guide's copy of this file. This cannot be undone.";
+    }
+    if (removal.kind === "graphic") {
+      const affected = transitions.filter(t => t.graphicId === removal.item.id);
+      const lead = isOwnedGraphicFile(removal.item)
+        ? "Scarlet deletes the style guide's copy of this file."
+        : "Scarlet takes this graphic out of the style guide.";
+      return `${lead} ${affectedTransitionsNote(affected)}Videos already edited keep it. This cannot be undone.`;
+    }
+    return "Scarlet takes this transition out of the style guide. This cannot be undone.";
+  })();
 
   return (
     <div className="sg-stage-shell">
       <div className="style-guide-preview-stage">
         {playback.transition
-          ? <TransitionPreview transition={playback.transition} phase={playback.phase} />
-          : showingLook
-            ? <ColorLookPreview look={look} />
-            : graphics}
+          ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
+          : shownGraphic && guide
+            ? <GraphicPreview guide={guide} graphic={shownGraphic} onEnded={() => setShownGraphicId(null)} />
+            : showingLook
+              ? <ColorLookPreview look={look} />
+              : graphics}
         {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
       </div>
 
@@ -272,10 +450,14 @@ export function StyleStage({
           onClose={() => setRemoval(null)}
           title={`Remove “${removal.item.name}”?`}
           confirmLabel="Remove"
-          body={removal.kind === "sound"
-            ? "Scarlet deletes the style guide's copy of this file. This cannot be undone."
-            : "Scarlet takes this transition out of the style guide. This cannot be undone."}
-          onConfirm={() => (removal.kind === "sound" ? removeSound(removal.item) : removeTransition(removal.item))}
+          body={removalBody}
+          onConfirm={() => (
+            removal.kind === "sound"
+              ? removeSound(removal.item)
+              : removal.kind === "graphic"
+                ? removeGraphic(removal.item)
+                : removeTransition(removal.item)
+          )}
         />
       )}
 
@@ -313,7 +495,7 @@ export function StyleStage({
         <p className="sg-stage-hint">
           {holds > 0
             ? "To add or change anything, ask Scarlet in the chat or drop a file."
-            : "Transitions, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
+            : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
         </p>
       </div>
     </div>

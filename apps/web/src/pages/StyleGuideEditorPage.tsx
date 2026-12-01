@@ -337,7 +337,7 @@ export function StyleGuideEditorPage() {
   };
 
   /** Saves what a press in the style's list took out of it. */
-  const saveStylePart = async (patch: Pick<UpdateStyleGuideRequest, "transitions" | "sounds" | "colorLook">) => {
+  const saveStylePart = async (patch: Pick<UpdateStyleGuideRequest, "transitions" | "graphics" | "sounds" | "colorLook">) => {
     if (!guide) return;
     const saved = await update(guide.id, patch);
     setLoaded(saved);
@@ -503,6 +503,7 @@ export function StyleGuideEditorPage() {
     hasVisualRules ||
     guide?.preview ||
     guide?.transitions.length ||
+    guide?.graphics.length ||
     guide?.sounds.length ||
     guide?.colorLook,
   );
