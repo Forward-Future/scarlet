@@ -552,6 +552,26 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("saves a framing with no area on record as asked, and says so, when the request's model can't see pictures", async () => {
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/picture-cuts")) return reply(res, { from: 0, to: 120, readSeconds: 1, done: true, cuts: [] });
+      if (req.path.endsWith("/show-area")) return reply(res, { mediaId: "scr", step: 5, done: true, areas: [], unset: [[0, 120]] });
+      if (req.path.endsWith("/show-area/ask")) return reply(res, { mediaId: "scr", step: 5, done: true, areas: [], unset: [[0, 120]], asked: 0, answered: 0, waiting: 0, cannotLook: true });
+      return others(req, res);
+    };
+    const c = await connect({ taskId: "task-blind" });
+    try {
+      await ok(c, "timeline_get");
+      const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
+        intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." })));
+      expect(saved.noAreaUnchecked).toEqual([expect.objectContaining({ mediaId: "scr" })]);
+      expect(saved.noAreaUncheckedNext).toContain("doesn't see pictures");
+    } finally {
+      await c.close();
+    }
+  });
+
   describe("with areas viewers may see on record", () => {
     // One window from 0 to 60 s of the screen recording: 10-80% across, 10-90% down. Nothing is set after that.
     const window = { at: 5, area: [0.1, 0.1, 0.8, 0.9], noLine: [], holds: [[0, 60]] };

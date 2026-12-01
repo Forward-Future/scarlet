@@ -60,7 +60,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'hand_off') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
     WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
     AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
-    AND (q.kind NOT IN ('area_check', 'listen_check', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind != 'broll_make'
+    AND (q.kind NOT IN ('area_check', 'listen_check', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
     ORDER BY coalesce(asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
     .iterate(checkedAt, ...filterArgs) as Iterable<{

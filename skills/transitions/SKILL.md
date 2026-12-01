@@ -13,7 +13,8 @@ A straight cut is the default, and most joins stay that way. A transition tells 
 - **Dissolve:** time passing, a soft move between related pictures, a run of B-roll that should flow. About half a second as a guide.
 - **Dip to black:** a real break, such as the end of a chapter, the start of a new section, or the very end of the video. About 0.6 to 1 second as a guide; longer feels heavier.
 - **Dip to white:** a flash for a reveal or a jump in time. Rarely.
-- **Push, slide or whip:** energy between sections in a fast, playful video, such as a tech demo or a social clip. Keep them short and use one kind for the whole video.
+- **Push, slide or whip:** energy between sections in a fast, playful video, such as a tech demo or a social clip. Keep them short, about a third to under half a second, and use one kind for the whole video.
+- **Zoom, blur, wipe, spin, light leak or film burn:** a flourish for a stylised video, and rarely. About half a second or less.
 
 ## Where to leave the cut straight
 

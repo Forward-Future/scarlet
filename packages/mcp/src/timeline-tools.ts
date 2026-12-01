@@ -357,7 +357,7 @@ ${OPS_DOC}`,
 
   tool(
     "timeline_crossfade_audio",
-    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, from the skill; two project frames when omitted. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
+    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, two project frames when omitted; your skill says which. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
     {
       intent: intentInput,
       joins: z.array(z.object({ leftClipId: z.string(), rightClipId: z.string() })).min(1),
@@ -382,7 +382,7 @@ ${OPS_DOC}`,
       intent: intentInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
-      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join"),
+      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join; each type's own length when omitted. Your skill says which."),
       direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out"),
       color: z.string().optional().describe("dip: the colour it passes through, default black"),
       packId: z.string().optional().describe("pack: id of an imported transition pack"),
