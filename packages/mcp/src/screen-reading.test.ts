@@ -216,7 +216,7 @@ describe("framingReport", () => {
     const left: ScreenLine = { start: 0, end: 90, text: "RiemannBench", box: [0.05, 0.8, 0.2, 0.83] };
     const evidence = (lines: ScreenLine[]) => ({ lines: new Map([["screen", lines]]), seconds: new Map(), words: [] });
     const [stretch] = framingReport(before, after, media, canvas, [], [], evidence([header, covered, left]));
-    expect(stretch!.holds).toEqual([{ from: 5, to: 15, frame: [0, 0, 100, 100], underCover: ["80.0%"], cornersClearOfText: ["top-left"] }]);
+    expect(stretch!.holds).toEqual([{ from: 5, to: 15, frame: [0, 0, 100, 100], sourcePixels: expect.any(Number), underCover: ["80.0%"], cornersClearOfText: ["top-left"] }]);
     // Text beside the inset, not under it, isn't named.
     expect(framingReport(before, after, media, canvas, [], [], evidence([header, left]))[0]!.holds[0]!.underCover).toBeUndefined();
     // A ring with no text in it, most of it under the inset's left edge, and a flat background elsewhere.

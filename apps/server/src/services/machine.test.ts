@@ -20,7 +20,7 @@ it("says which FFmpeg runs, and the hardware decoders and encoders its build has
 });
 
 it("says the settings that change decoding, encoding and transcription", () => {
-  const settings = ServerSettings.parse({ transcription: { provider: "whispercpp" }, noteCleanup: {}, render: { previewHeight: 720 } });
+  const settings = ServerSettings.parse({ transcription: { provider: "whispercpp" }, render: { previewHeight: 720 } });
   expect(settingsLine(settings)).toBe("hwaccel=auto preview_height=720 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced");
 });
 

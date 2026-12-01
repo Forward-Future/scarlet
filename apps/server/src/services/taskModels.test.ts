@@ -65,7 +65,8 @@ it("hands off only kinds of work given to another model that is signed in now", 
   expect(handOffTypes(ctx, request("gemini", "gemini-3-pro"))).toEqual([]);
   const prompt = taskPrompt(ctx, claude).systemPrompt;
   expect(prompt).toContain("# Work the editor gives to other models");
-  expect(prompt).toContain("- Motion graphics, to gemini-3-pro: Titles, lower thirds");
+  // What counts as each kind, and which model does it, is hand_off's to say.
+  expect(prompt).toContain("the editor gave Motion graphics to other models. `hand_off` says what counts as each");
 });
 
 it("runs the hand-off beside the request with the editor's model, and its edits join the request with who made them", async () => {

@@ -420,8 +420,9 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
   // An ask's note is the one line the editor reads on that call, in the list and on its card. Asks that all carry
   // the same words can't be told apart there: a pass whose four calls each read "The restart should come out; the
   // measured edge needs a listening check." left the editor to open every one to learn what it was (2026-11-11).
-  // The save is refused with the cuts named, so each gets a note of its own. Cuts the editor has already been
-  // shown under one note aren't held against a save that doesn't touch them.
+  // The save goes in and names the calls that share a note (`sameNote`), so the model can amend them: how a note
+  // is written is the model's (AI-AGENTS rule 5), and until 2026-11-30 the whole save was refused. Cuts the editor has
+  // already been shown under one note aren't reported for a save that doesn't touch them.
   const newCall = (index: number) => {
     const before = previous.get(index);
     return !before || !isPublishedCall(before) || amended.includes(index);
@@ -432,12 +433,7 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
     const words = a.reason.toLowerCase().replace(/\s+/g, " ").trim();
     byNote.set(words, [...(byNote.get(words) ?? []), a.index]);
   }
-  const repeated = [...byNote.values()].find(cuts => cuts.length > 1 && cuts.some(newCall));
-  if (repeated) {
-    throw badRequest("same_note", `Cuts ${repeated.join(", ")} would reach the editor with the same note: “${byIndex.get(repeated[0]!)!.reason.slice(0, 120)}”. `
-      + "The note is the one line the editor reads on each call, so they couldn’t tell these apart. Nothing was saved. "
-      + "Give each its own: the words this cut takes out or keeps, and what to listen for at its join.");
-  }
+  const sameNote = [...byNote.values()].filter(cuts => cuts.length > 1 && cuts.some(newCall));
   // Each new ask is numbered after every ask before it: in the order Scarlet makes them, and within one save in
   // timeline order. The calls keep that order. A pass whose asks aren't numbered yet, as one saved
   // before the engine numbered them, numbers the asks it already has first, in timeline order, so none of the calls
@@ -488,6 +484,8 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
     ...(heldCalls.length ? { heldCalls, existingCalls: "These cuts already reached the editor as calls. Their original notes and the editor's choices stand. "
       + "To change the note of one still waiting on the editor, save it as an ask with amend:true." } : {}),
     ...(amended.length ? { amended, amendedCalls: "These calls show their new note to the editor." } : {}),
+    ...(sameNote.length ? { sameNote, sameNoteCalls: sameNote.map(cuts => `Cuts ${cuts.join(", ")} reach the editor with the same note: “${byIndex.get(cuts[0]!)!.reason.slice(0, 120)}”.`).join(" ")
+      + " The note is the one line the editor reads on each call, so they can't tell these apart. They were saved; to give each its own, save it again as an ask with amend:true." } : {}),
     ...(heldForEditor.length ? { heldForEditor, editorPreference: "These cuts were staged with the editor’s approval required." } : {}),
     ...(heldRevised.length ? { heldRevised, editorRequest: "The editor sent these cuts back, so each revised cut waits in Needs your call. Its revised note is preserved." } : {}) };
 }

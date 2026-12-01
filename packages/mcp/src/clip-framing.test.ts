@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, emptyTimeline, type MediaAsset } from "@scarlet/timeline";
-import { addedSounds, backgroundShows, insetsToLook, pictureBeneathShows, unframedBeside } from "./clip-framing.js";
+import { addedSounds, backgroundShows, insetsToLook, outOfStep, pictureBeneathShows, unframedBeside } from "./clip-framing.js";
 
 const inset = { x: 0.35, y: 0.315, scale: 0.32, rotation: 0, cropLeft: 0.15, cropRight: 0.15, cropTop: 0.09, cropBottom: 0.09 };
 
@@ -135,5 +135,62 @@ describe("addedSounds", () => {
     expect(addedSounds(before, mute, media)).toEqual([]);
     const after = applyOps(before, [{ op: "addClip", trackId: "broll", clip: { id: "b", kind: "media", mediaId: "web", sourceIn: 0, sourceOut: 4, timelineIn: 25 } }]);
     expect(addedSounds(before, after, media)).toEqual([]);
+  });
+});
+
+describe("outOfStep", () => {
+  const recordings: MediaAsset[] = [
+    { id: "cam", kind: "video", name: "Camera", path: "cam", duration: 200, hasAudio: true },
+    { id: "scr", kind: "video", name: "Screen", path: "scr", duration: 300, hasAudio: false },
+  ];
+  const half = 0.5 / 30;
+  /** The camera and the screen recorded together, the screen 100 s further in, cut together at 10 s. */
+  function synced() {
+    return applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "cam", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c2", kind: "media", mediaId: "cam", sourceIn: 15, sourceOut: 25, timelineIn: 10 } },
+      { op: "addClip", trackId: "v2", clip: { id: "s1", kind: "media", mediaId: "scr", sourceIn: 100, sourceOut: 110, timelineIn: 0, volume: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "s2", kind: "media", mediaId: "scr", sourceIn: 115, sourceOut: 125, timelineIn: 10, volume: 0 } },
+    ]);
+  }
+
+  it("names where a removal on one track throws two recordings of one event out of step", () => {
+    const before = synced();
+    const after = applyOps(before, [{ op: "rippleDelete", start: 12, end: 13, trackIds: ["v2"] }]);
+    expect(outOfStep(before, after, recordings, half)).toEqual([
+      // The screen jumps a second ahead from 12 s, its clip split there; the camera plays on.
+      { mediaIds: ["cam", "scr"], clips: ["c2", expect.any(String)], from: 12, to: 19, inStep: -100, now: [-101, -101] },
+    ]);
+  });
+
+  it("names a speed change on one track, whose offset drifts", () => {
+    const before = synced();
+    const after = applyOps(before, [{ op: "updateClip", clipId: "c2", patch: { speed: 2 } }]);
+    const [found] = outOfStep(before, after, recordings, half);
+    expect(found).toMatchObject({ mediaIds: ["cam", "scr"], from: 10, to: 15, inStep: -100 });
+    expect(found!.now[0]).toBeCloseTo(-100, 2);
+    expect(found!.now[1]).toBeCloseTo(-95, 2);
+  });
+
+  it("says nothing for a cut on every track, a J cut's sound beside its picture, or recordings never laid in step", () => {
+    const before = synced();
+    expect(outOfStep(before, applyOps(before, [{ op: "rippleDelete", start: 12, end: 13 }]), recordings, half)).toEqual([]);
+    // The camera's sound comes in a second before the cut, on its own track; its picture is still in step with the screen.
+    const jCut = applyOps(before, [
+      { op: "addTrack", track: { id: "dlg", kind: "audio", name: "Dialogue", clips: [] } },
+      { op: "updateClip", clipId: "c1", patch: { volume: 0 } }, { op: "updateClip", clipId: "c2", patch: { volume: 0 } },
+      { op: "addClip", trackId: "dlg", clip: { id: "c1_audio", kind: "media", mediaId: "cam", sourceIn: 0, sourceOut: 9, timelineIn: 0 } },
+      { op: "addClip", trackId: "dlg", clip: { id: "c2_audio", kind: "media", mediaId: "cam", sourceIn: 14, sourceOut: 25, timelineIn: 9 } },
+    ]);
+    expect(outOfStep(before, jCut, recordings, half)).toEqual([]);
+    // Laid once, at one place, nothing says they were recorded together.
+    const once = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "cam", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "s1", kind: "media", mediaId: "scr", sourceIn: 100, sourceOut: 110, timelineIn: 5, volume: 0 } },
+    ]);
+    expect(outOfStep(once, applyOps(once, [{ op: "moveClip", clipId: "s1", timelineIn: 8 }]), recordings, half)).toEqual([]);
+    expect(outOfStep(null, before, recordings, half)).toEqual([]);
   });
 });

@@ -6,6 +6,20 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Scarlet's dialogue cuts that play a word twice at a join, or take a word nobody says again, are now made as Scarlet chose and it is told exactly what the join plays, instead of having the cut sent back unsaved.
+- Shortening a pause next to words the transcript missed now works, as long as the part taken out is silent.
+- Scarlet's notes on its calls are saved even when two share the same words or quote a nearby line; Scarlet is told, so it can reword them.
+- Scarlet now looks for gaps of about a second while reading through a recording, as the dialogue skill describes.
+- A quiet note to the editor that asks for something now leaves a To do at that spot instead of being flagged for review.
+- Clips you make from a finished video now keep its shape unless you ask for another.
+- Scarlet can now put your camera inset in whichever corner your skill asks for.
+- Your skill can ask Scarlet to leave a picture on screen for just a moment, instead of it always being moved onto the cut beside it.
+- Scarlet now notices when an edit knocks your camera and screen out of sync with each other.
+- Scarlet can layer the same sound on two tracks when the edit is meant to.
+- You can turn Learnings off in Settings › General, so Scarlet stops reading your requests and decisions for rules.
+- A new switch in Checking with you, "Show a pass’s cuts as it goes", lets a dialogue pass save its cuts when it chooses instead of a few at a time.
+- When Scarlet picks an edit back up after a pause or a restart, it carries on without going over everything again.
+- A skill you write yourself is read in full whatever you call it, and deleting it no longer removes Scarlet's own skill of that name.
 - Before it finishes a dialogue cut, Scarlet now transcribes a few seconds either side of every join in the finished edit and sends back any join whose playback doesn't match the words it expected.
 - Scarlet now catches a sentence cut in half where it moves a piece of footage (such as your sponsor read placed ahead of your sign-off) or hands off between dialogue tracks, reading from the scan's corrected timings.
 - Where a recording's transcript squeezed a burst of retakes into the wrong place, Scarlet reads that stretch again when it transcribes, so cuts land on the words you actually said.

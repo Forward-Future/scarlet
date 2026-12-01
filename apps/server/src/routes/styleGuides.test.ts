@@ -240,11 +240,12 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     const projectTasks = (await (await api("GET", `/projects/${project.id}/tasks`)).json() as { tasks: Task[] }).tasks;
     expect(projectTasks.some(t => t.id === task.id)).toBe(false);
 
-    // Prompt describes style guide authoring mode and tools.
+    // Prompt describes style guide authoring mode and its goal; the tools describe themselves.
     const text = await prompt(task);
     expect(text).toContain("@editorial-look");
-    expect(text).toContain("style_guide_preview_render");
-    expect(text).toContain("style_guide_update");
+    // The prompt states the goal; how to draw the preview is the tool's description.
+    expect(text).toContain("its Graphics preview shows the new look in action");
+    expect(text).toContain("Make the guide say what the editor asks");
 
     // Claim and mark task running so active attempt checks pass.
     const startedAt = "2026-11-24T12:00:00.000Z";

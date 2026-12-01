@@ -21,7 +21,7 @@ On a single-camera talking head, move between the wide framing and a tighter one
 - Place each framing from where the face actually is through that stretch, not from one frame, so a lean or a turn doesn't take the face out of frame.
 - The framing changes on the cut, or on a beat between sentences, never mid-word. It is a cut, not a move. Use a slow push only when the editor asks for one.
 - Never let a framing flash by. Where an insert or a screen demo hands back to the camera on or near a cut that changes the framing, make both changes on the same frame, so the wide shot doesn't play for a moment between the insert and the punch-in. A framing on screen for well under a second reads as a glitch.
-- Keep within what the source can hold. A 4K source punched into a 1080p edit stays sharp up to about twice the size; an HD source softens past a small punch-in.
+- Keep within what the source can hold: a punch-in that enlarges the picture past its own detail softens it.
 
 A camera shown as an inset over a screen recording stays as it is. Framing the screen is a separate job.
 

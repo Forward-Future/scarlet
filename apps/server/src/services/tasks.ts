@@ -1,6 +1,7 @@
 import {
   AgentId,
   dialogueCommand,
+  harnessResumes,
   isAsideTask,
   isBatchSummary,
   isHandOff,
@@ -37,7 +38,7 @@ import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds } from "./runAttempts.js";
-import { aboutStagedCut, followUpInstruction, RESUMABLE } from "./taskPrompts.js";
+import { followUpInstruction } from "./taskPrompts.js";
 
 /** States a task never leaves. */
 export const FINISHED_TASK: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
@@ -283,7 +284,7 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   } else if (ev.type === "change" && typeof ev.data?.changeId === "string") {
     const id = ev.data.changeId;
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };
-  } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && RESUMABLE.has(task.agent)) {
+  } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
     if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
   }
@@ -638,10 +639,9 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   stillWaiting(task);
   const said = task.context.message ?? task.instruction;
   if (text === said) return holdForRewording(ctx, task, false);
-  // A revision of a staged change has its words alone, then the cut it's about. Any other request has what came before
-  // it in its thread too, which is nothing for one that began its thread.
-  const words = task.kind === "revise" ? text : followUpInstruction(ctx, task.projectId, task.context.threadId ?? task.id, text, task.id);
-  const instruction = words + aboutStagedCut(ctx, task.projectId, task.context);
+  // A revision of a staged change has its words alone (the cut it's about is named as its prompt is built). Any other
+  // request has what came before it in its thread too, which is nothing for one that began its thread.
+  const instruction = task.kind === "revise" ? text : followUpInstruction(ctx, task.projectId, task.context.threadId ?? task.id, text, task.id);
   const message = task.context.message !== undefined ? { message: text } : {};
   // Reworded, the request is the editor's own words: what the app had worded for them, such as an undo, no longer stands.
   const skills = skillIds?.length ? [...new Set(skillIds)] : undefined;

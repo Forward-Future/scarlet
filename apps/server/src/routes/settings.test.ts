@@ -30,20 +30,18 @@ async function save(patch: unknown): Promise<{ status: number; settings: ServerS
 const status = async () => (await app.app.request("/api/settings/local-model", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } })).json();
 
 it("clears a field sent as null, and keeps one the patch leaves out", async () => {
-  await save({ transcription: { provider: "openai", language: "fr" }, noteCleanup: { enabled: true, provider: "anthropic", model: "claude-haiku-4-5" } });
+  await save({ transcription: { provider: "openai", language: "fr" } });
   // JSON leaves an undefined field out of the patch, so nothing says to change it.
   const kept = await save({ transcription: { openaiModel: "whisper-1", language: undefined } });
   expect(kept.settings.transcription.language).toBe("fr");
 
-  const cleared = await save({ transcription: { language: null }, noteCleanup: { model: null } });
+  const cleared = await save({ transcription: { language: null } });
   expect(cleared.status).toBe(200);
   expect(cleared.settings.transcription).toEqual({ provider: "openai", openaiModel: "whisper-1" });
-  expect(cleared.settings.noteCleanup).toEqual({ enabled: true, provider: "anthropic" });
   // Cleared in what is stored too: transcription reads it from there, and so does the next launch.
   expect(app.ctx.settings().transcription.language).toBeUndefined();
   const stored = JSON.parse((app.ctx.db.prepare("SELECT json FROM settings WHERE id = 1").get() as { json: string }).json);
   expect(stored.transcription).not.toHaveProperty("language");
-  expect(stored.noteCleanup).not.toHaveProperty("model");
 });
 
 it("says whether the speech model the editor pointed to is there, and otherwise where Scarlet's own stands", async () => {

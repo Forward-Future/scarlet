@@ -268,7 +268,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       return { content };
     });
 
-  tool("dialogue_review_save", "Record your cut, keep or ask recommendation on a pending suggestion. An ask's reason appears on its card, where it explains why you recommend it and what to listen or look for. Cuts that would wait under the same reason are refused, and so is an ask whose reason quotes words its cut neither removes nor plays within 3 s of it: the refusal says what the cut removes and what its join plays. An ask or cut on a staged cut whose edge is inside a word that sounds there is refused with what was measured: move it with dialogue_revise_cut and record it as moved, or keep it. A cut on a same-word join, which Scarlet placed by matching the two deliveries but can't hear, is saved, and sameWordJoins returns what was measured there. Use the exact change versions, chronological cut index and original timeline range. Saving an ask gives the passage and its note to the editor. A cut goes into the video when the request finishes, or with the editor's last call when some wait for them, so it is not removed again with another tool. A keep leaves the footage in the video and the editor is never shown that cut; a cut whose range is wrong can be moved with dialogue_revise_cut before it is recorded. Later recommendations preserve that call (heldCalls, or heldRevised after a requested revision). To tell the editor something new about a call still waiting on them, such as a join that clips a word, save it as an ask with amend:true and the new reason: its card shows that note, and its number, footage and verdict stay. The inspected flag reports whether this session completed an inspection of that exact cut, including its measured join (or a cut with no join).",
+  tool("dialogue_review_save", `Record your cut, keep or ask recommendation on a pending suggestion. An ask's reason appears on its card, where it explains why you recommend it and what to listen or look for. Calls that would wait under the same note come back in sameNote, and an ask whose reason quotes words its cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it in noteQuotesAway, with what the cut removes and what its join plays; both save as written. An ask or cut on a staged cut whose edge is inside a word that sounds there is left out in notSaved with what was measured, while the rest saves: move it with dialogue_revise_cut and record it as moved, or keep it. A cut on a same-word join, which Scarlet placed by matching the two deliveries but can't hear, is saved, and sameWordJoins returns what was measured there. Use the exact change versions, chronological cut index and original timeline range. Saving an ask gives the passage and its note to the editor. A cut goes into the video when the request finishes, or with the editor's last call when some wait for them, so it is not removed again with another tool. A keep leaves the footage in the video and the editor is never shown that cut; a cut whose range is wrong can be moved with dialogue_revise_cut before it is recorded. Later recommendations preserve that call (heldCalls, or heldRevised after a requested revision). To tell the editor something new about a call still waiting on them, such as a join that clips a word, save it as an ask with amend:true and the new reason: its card shows that note, and its number, footage and verdict stay. The inspected flag reports whether this session completed an inspection of that exact cut, including its measured join (or a cut with no join).`,
     { changeId: z.string(), fromVersion: z.string(), toVersion: z.string(), assessments: z.array(CutAssessment.omit({ inspected: true, revised: true, askOrder: true, provisional: true }).extend({
       summary: CutAssessment.shape.summary.describe(`${cutRow} Supply it alongside the reason shown on the card.`),
       amend: z.boolean().optional().describe("Replace the note of a call that already waits on the editor."),
@@ -282,29 +282,32 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           throw new Error("Choose a staged pause from this request.");
       }
       if (change.projectId !== projectId) throw new Error(`Change ${changeId} belongs to another project.`);
-      // A call's note is the editor's only account of it, so it is about that cut: a note that quotes words the cut
-      // neither removes nor plays beside goes back with what the cut does (quotesAwayFromCut).
+      // A call's note is the editor's only account of it, so it should be about that cut: a note that quotes words the
+      // cut neither removes nor plays beside is reported with what the cut does (quotesAwayFromCut), and the call saves.
+      // Whether the note is about another cut or quotes the line on purpose is the model's to say. Until 2026-11-30 such
+      // a note refused the whole save; one note had described a restart four seconds on.
       const asks = assessments.filter(a => a.verdict === "ask" && a.reason && quotesAwayFromCut(a.reason, [], a).length);
+      let noteQuotesAway: Array<{ index: number; quotes: string[]; removes: string; plays: string }> = [];
       if (asks.length) {
         const [tl, { project }] = await Promise.all([peekTimeline(fromVersion), getProject()]);
         const words = (mediaId: string) => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} near a call's note`, null));
-        const away = (await Promise.all(asks.map(async a => {
+        noteQuotesAway = (await Promise.all(asks.map(async a => {
           const near = await timelineWordsNear(tl, project, a, words, NOTE_QUOTE_REACH + 15);
           const quotes = quotesAwayFromCut(a.reason, near, a);
           if (!quotes.length) return undefined;
-          const removed = near.filter(h => h.at > a.start && h.at < a.end).map(h => h.text).join(" ");
-          return `Cut ${a.index}: the note quotes ${quotes.map(q => `“${q}”`).join(" and ")}, which this cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it. ` +
-            `It removes “${removed}” and plays “${await joinPlays(tl, project, a, words)}”.`;
+          const removes = near.filter(h => h.at > a.start && h.at < a.end).map(h => h.text).join(" ");
+          return { index: a.index, quotes, removes, plays: await joinPlays(tl, project, a, words) };
         }))).filter(line => line !== undefined);
-        if (away.length) throw new Error(`${away.join(" ")} Nothing was saved. Write each note about its own cut, or check that the cut is the one you meant.`);
       }
       // A clipped word is not a creative call, and cutting there plays it clipped: a staged cut whose edge is inside a word
-      // that sounds there is moved or kept, never asked about or cut as placed (his rule, 2026-11-16).
+      // that sounds there is moved or kept, never asked about or cut as placed (his rule, 2026-11-16). Only that cut is
+      // left out; the rest of the save goes in (rule 13).
       const toCheck = assessments.filter(a => a.verdict === "ask" || a.verdict === "cut");
       // A cut recorded on a same-word join, with what was measured there. Such a cut used to be refused, the join the
       // editor's to hear (his rule, 2026-11-17). Since 2026-11-21 the model decides, and the default is in the skill;
       // the measurement goes back with the save.
       let sameWordJoins: Array<{ index: number; reason: string }> = [];
+      let clipped: Array<{ index: number; why: string }> = [];
       if (toCheck.length) {
         // A cut moved on a newer version (cutEdits) is judged where it is now, on that version: judged at its old place,
         // the edge the move took out of a word refused the save again (2026-11-30).
@@ -321,23 +324,30 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           const check = dialogueJoinChecker(tl, project, joinPages());
           for (const p of here) joins.push({ a: p.a, join: check(p.range) });
         }
-        const clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [`Cut ${a.index} (${a.verdict}): ${join.reason}`] : []);
-        if (clipped.length) throw new Error(`${clipped.join(" ")} Nothing was saved. A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.`);
+        clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [{ index: a.index, why: `Cut ${a.index} (${a.verdict}): ${join.reason}` }] : []);
         sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: join.reason ?? "" }] : []);
       }
-      const recorded = assessments.map(a => ({ ...a,
+      const inWordNext = "A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.";
+      const saving = assessments.filter(a => !clipped.some(c => c.index === a.index));
+      if (!saving.length) throw new Error(`${clipped.map(c => c.why).join(" ")} Nothing was saved. ${inWordNext}`);
+      const recorded = saving.map(a => ({ ...a,
         inspected: inspections.has(JSON.stringify([changeId, fromVersion, toVersion, a.index])) }));
       const result = await client.assessCuts(changeId, fromVersion, toVersion, recorded);
       await postEvent({ type: "log", text: `Saved recommendations for ${result.assessed} of ${result.total} suggested cuts.`,
         data: { kind: "editor_progress", reviewCounter: `cuts/${changeId}/${toVersion}`, count: result.assessed } });
       await cutProgress(changeId, result.assessed, result.total);
-      if (stagedState.stageWithoutAppliedCuts === changeId && result.assessed > assessedCuts(change)) stagedState.stageWithoutAppliedCuts = undefined;
       if ((await stagedState.stagedReview)?.changeId === changeId)
         stagedState.stagedReview = Promise.resolve({ changeId, total: result.total, unchecked: Math.max(0, result.total - result.assessed) });
       // What happens to a cut recorded as cut is not in its name: passes went on to remove such cuts a second time with
       // timeline_propose, three refused calls a pass, and one resubmitted held cuts in seconds to get them in (2026-11-15).
       const settled = result.assessed >= result.total && !result.needsDecision;
-      return json({ ...result, ...(sameWordJoins.length && { sameWordJoins }), ...(settled && { next: "Every staged cut has your recommendation and none waits for the editor. "
+      const saved = (n: { index: number }) => saving.some(a => a.index === n.index);
+      const away = noteQuotesAway.filter(saved), sameWord = sameWordJoins.filter(saved);
+      return json({ ...result, ...(sameWord.length && { sameWordJoins: sameWord }),
+        ...(away.length && { noteQuotesAway: away, noteQuotesAwayWhy: `These calls' notes quote words their cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it, ` +
+          "with what each cut removes and plays. They were saved as you wrote them, and the editor reads each note as about its own cut: if one is about another cut, save it again with amend:true and a note of its own." }),
+        ...(clipped.length && { notSaved: clipped, notSavedNext: `The other recommendations were saved. ${inWordNext}` }),
+        ...(settled && { next: "Every staged cut has your recommendation and none waits for the editor. "
         + "The ones recorded as cut go into the video when this request finishes, and the keeps stay. Leave their footage as it is: removing it with another tool is refused." }) });
     });
 

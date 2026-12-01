@@ -79,7 +79,7 @@ export function skillFromChange(store: MockStore, changeId: string, name: string
   const task = store.makeTask(change.projectId, {
     kind: "skill_from_change",
     agent: (agent as AgentId | undefined) ?? store.db.settings.defaultAgent,
-    instruction: `Write a SKILL.md named "${name}" capturing change ${changeId}: ${change.description}`,
+    instruction: `Write the skill "${name}" from change ${changeId}: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.`,
     context: { changeId, version, skillName: name },
   });
   const isCancelled = () => task.state === "cancelled";

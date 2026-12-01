@@ -49,6 +49,44 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
   return isExtraProvider(agent) ? "claude" : agent;
 }
 
+/**
+ * Current frontier models recommended for editing, shown in the model selector out of the box for each CLI provider.
+ * A provider's other models stay hidden until the editor turns them on in Settings › Models (or stars one), unless its
+ * catalog has none of these (an older CLI).
+ */
+export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
+  claude: ["opus", "fable"],
+  codex: ["gpt-6.2-sol", "gpt-6.2-astra"],
+  gemini: ["gemini-4-neon"],
+};
+
+/**
+ * Providers that offer hundreds of models: their models stay out of the selector until the editor shows the ones they
+ * want in Settings › Models (or stars one).
+ */
+export const OPT_IN_PROVIDERS: readonly AgentId[] = ["openrouter"];
+
+/** The provider a model's name says it comes from, for a model no live host lists (Usage keeps every model run). */
+export function providerOfModel(id: string): AgentId | null {
+  const lower = id.toLowerCase();
+  if (lower.startsWith("claude") || lower === "opus" || lower === "sonnet" || lower === "haiku") return "claude";
+  if (lower.startsWith("gemini")) return "gemini";
+  if (/^(gpt|o[1-9]|codex)/.test(lower)) return "codex";
+  return null;
+}
+
+/** A model's name as people say it, read from a versioned Claude ID ("Claude Opus 5.5"); any other ID as it is. */
+export function modelIdLabel(id: string): string {
+  const [, family, major, minor] = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)$/.exec(id) ?? [];
+  return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}` : id;
+}
+
+/**
+ * The harness that runs the models a desktop host lists as custom ones, by whose models they are: custom OpenAI
+ * models run on Codex, custom Claude models on Claude Code, custom Gemini models on agy.
+ */
+export const CUSTOM_MODEL_HARNESS = { openai: "codex", claude: "claude", gemini: "gemini" } as const satisfies Record<string, AgentId>;
+
 /** Where each extra provider is reached by default. A custom endpoint has none: it is wherever the editor says. */
 export const PROVIDER_DEFAULT_URL: Record<Exclude<ExtraProvider, "custom">, string> = {
   ollama: "http://127.0.0.1:11434",

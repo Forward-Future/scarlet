@@ -29,7 +29,11 @@ function onPositionClock(position: ReviseRequest["position"]) {
   return marked && !marked.mediaId && !position.mediaId && (marked.version ?? position.version) === position.version ? marked : undefined;
 }
 
-/** Name the one staged cut a revision is about, with why it was proposed and how it was assessed. */
+/**
+ * Name the one staged cut a revision is about, with why it was proposed and how it was assessed. Built as the request's
+ * prompt is (`taskPrompt`), from the pass that waits then: written into the editor's words when they sent them, it named
+ * a pass a later version had replaced by the time the request ran.
+ */
 export function cutRevisionReference(change: Change, position: ReviseRequest["position"]): string {
   const index = position?.cutIndex;
   if (index === undefined) return "";
@@ -93,7 +97,7 @@ export function reviseChange(ctx: Ctx, user: User, change: Change, body: ReviseR
     model: target.model,
     effort: body.effort,
     serviceTier: body.serviceTier,
-    instruction: body.text + cutRevisionReference(change, position),
+    instruction: body.text,
     context: { skillIds: body.skillIds, changeId: change.id, noteIds: [note.id], ...position, version: note.version, time: position?.time ?? note.time, end: position ? position.end : note.end, threadId: threadOfChange(ctx, change), message: body.text },
     createdBy: actorFor(user),
   });

@@ -432,7 +432,7 @@ describe("timeline_framing", () => {
       expect(result.briefPictures).toEqual([
         { from: 6, to: 6.4, seconds: 0.4, shows: ["cam", "s0"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
       ]);
-      expect(result.briefNext).toContain("Never fade out of one graphic, flash A-roll briefly, and fade into another");
+      expect(result.briefNext).toContain("a graphic or overlay fades out to show the picture beneath for that moment");
       expect(result.metCut).toBeUndefined();
     } finally { await c.close(); }
   });
@@ -457,6 +457,29 @@ describe("timeline_framing", () => {
       expect(res.content.filter(part => part.type === "image")).toHaveLength(2);
       expect(textOf(res)).toContain("snapped cut (9.9 s -> 10 s) — frame before cut:");
       expect(textOf(res)).toContain("snapped cut — first frame at cut (10 s):");
+    } finally { await c.close(); }
+  });
+
+  it("keeps a flash's edges where the save placed them with briefPictures keep, and says how in the moved cut's next", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const tight = { scale: 1.18, x: 0, y: -0.06 };
+      const camera = (id: string, from: number, to: number, at: number, transform?: object) =>
+        ({ op: "addClip", trackId: "v3", clip: { id, kind: "media", mediaId: "m1", sourceIn: from, sourceOut: to, timelineIn: at, volume: 0, ...(transform && { transform }) } });
+      const ops = [{ op: "addTrack", track: { id: "v3", kind: "video", name: "Full camera", clips: [] } }, camera("wide", 0, 9.9, 0), camera("punch", 10, 30, 10, tight)];
+      const base = structuredClone(mock.state.timeline);
+      const moved = JSON.parse(textOf(await ok(c, "timeline_propose", { ops, description: "Punched in on the camera", reason: "He makes the main point here." })).split("\n")[0]!);
+      expect(moved.metCutNext).toContain('save with briefPictures: "keep", which leaves every edge of that save as placed');
+      // Put back as placed, with keep: the 0.1 s of screen stays, and is reported.
+      mock.state.timeline = structuredClone(base);
+      await ok(c, "timeline_get");
+      const kept = JSON.parse(textOf(await ok(c, "timeline_propose", { ops, description: "Punched in on the camera", reason: "He makes the main point here.", briefPictures: "keep" })).split("\n")[0]!);
+      expect(kept.metCut).toBeUndefined();
+      expect(kept.briefPictures).toEqual([expect.objectContaining({ from: 9.9, to: 10, seconds: 0.1, before: ["wide"], after: ["punch"] })]);
+      const sentOps = (sent("/projects/prj_test/changes").at(-1)!.body as { ops: Array<{ op: string; clip?: { id: string; sourceOut: number } }> }).ops;
+      expect(sentOps.find(op => op.clip?.id === "wide")!.clip!.sourceOut).toBe(9.9);
+      expect(sentOps.some(op => op.op === "updateClip")).toBe(false);
     } finally { await c.close(); }
   });
 
@@ -602,6 +625,25 @@ describe("timeline_framing", () => {
         // Every area too small is named in one refusal.
         const several = textOf(await call(c, "screen_area", { mediaId: "scr", set: [{ at: 5, area: [10, 10, 12, 90] }, { at: 9, area: [10, 10, 80, 90] }, { at: 20, area: [10, 10, 80, 11] }] }));
         expect(several).toContain("set[0].area and set[2].area are each [left, top, right, bottom] in percent");
+      } finally { await c.close(); }
+    });
+
+    it("lets a request's run give an area, and says what each given area rests on: the frame it saw, or none", async () => {
+      const c = await connect({ taskId: "task-areas" });
+      try {
+        await ok(c, "timeline_get");
+        const tools = (await c.listTools()).tools.find(t => t.name === "screen_area")!;
+        expect(Object.keys(tools.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["set", "remove", "ask"]));
+        const unseen = JSON.parse(textOf(await ok(c, "screen_area", { mediaId: "scr", set: [{ at: 5, area: [10, 10, 80, 90] }] })));
+        expect(posted).toEqual([{ set: [{ at: 5, area: [0.1, 0.1, 0.8, 0.9] }] }]);
+        expect(unseen.given).toEqual([{ at: 5, area: [10, 10, 80, 90], heldSeconds: 60, unseen: true }]);
+        // A request's run reads the areas without pictures unless it asks for them.
+        expect(unseen.pictures).toBeUndefined();
+        await ok(c, "media_frame", { mediaId: "scr", t: 4.5, width: 1920 });
+        const seen = JSON.parse(textOf(await ok(c, "screen_area", { mediaId: "scr", set: [{ at: 5, area: [10, 10, 80, 90] }] })));
+        expect(seen.given).toEqual([{ at: 5, area: [10, 10, 80, 90], heldSeconds: 60, seen: { at: 4.5, width: 1920 } }]);
+        // Reading the areas gives nothing.
+        expect(JSON.parse(textOf(await ok(c, "screen_area", { mediaId: "scr" }))).given).toBeUndefined();
       } finally { await c.close(); }
     });
 
@@ -2150,6 +2192,29 @@ describe("lip_sync and timeline_picture_sync", () => {
         { op: "updateClip", clipId: opening.id, patch: { sourceIn: 10.434, sourceOut: 20.434 } }, { op: "updateClip", clipId: rest.id, patch: { sourceIn: 30.2, sourceOut: 40.2 } }] })));
       expect(saved.pictureFromSound).toEqual([{ mediaId: "m1", moved: [{ soundLeads: 0.434, clips: 1, from: 0, to: 10 }, { soundLeads: 0.2, clips: 1, from: 10, to: 20 }] }]);
       expect(saved.pictureFromSoundNext).toContain("timeline_picture_sync sets that for every clip");
+      expect(saved.oneEdit).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
+  it("says when the edits a picture-sync-only save named are listed for the editor as one", async () => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    const opening = makeMediaClip("m1", 10, 20, 0, { volume: 0 }), rest = makeMediaClip("m1", 30, 40, 10, { volume: 0 });
+    tl.tracks[0]!.clips = [opening, rest];
+    tl.tracks.push({ id: "v1_dialogue", kind: "audio", name: "V1 dialogue", muted: false, hidden: false, clips: [makeMediaClip("m1", 10, 20, 0), makeMediaClip("m1", 30, 40, 10)] });
+    mock.state.timeline = tl;
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Matched your camera to your voice", reason: "Your voice was ahead of your mouth.",
+        ops: [{ op: "updateClip", clipId: opening.id, patch: { sourceIn: 10.2, sourceOut: 20.2 } }, { op: "updateClip", clipId: rest.id, patch: { sourceIn: 30.2, sourceOut: 40.2 } }],
+        timelineEdits: [{ label: "Opening in sync", range: { start: 0, end: 10 }, reason: "Mouth late." }, { label: "Rest in sync", range: { start: 10, end: 20 }, reason: "Mouth late." }] })));
+      expect(saved.oneEdit).toEqual({ listed: 2 });
+      expect(saved.oneEditNext).toContain("the editor's list has it as one edit");
+      // Any other save keeps the edits as named.
+      const cut = JSON.parse(textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Took out a pause", reason: "Dead air.",
+        ops: [{ op: "rippleDelete", start: 5, end: 5.5 }], timelineEdits: [{ label: "Pause", range: { start: 5, end: 5 }, reason: "Dead air." }] })));
+      expect(cut.oneEdit).toBeUndefined();
     } finally { await c.close(); }
   });
 });

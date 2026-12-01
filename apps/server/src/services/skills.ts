@@ -6,11 +6,9 @@ import type { Author } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { BUNDLED_SKILLS } from "../bundledSkills.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { atomicWriteFileSync } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
-import { RETIRED_WORKFLOWS, renamedTo } from "./skillSeed.js";
 
 export { addCommandHeaders, migrateGlobalSkills, retireMergedSkills, seedSkillList, seedSkills } from "./skillSeed.js";
 
@@ -246,10 +244,19 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
   return saved;
 }
 
+/**
+ * A copy of a skill Scarlet came with, edited or not, known by where it came from (`bundledName`, `source`) and never
+ * by its name: a skill the editor wrote from scratch is theirs whatever they call it.
+ */
+export function stockCopy(skill: Skill) {
+  return skill.bundledName !== undefined || outOfBoxSkill(skill);
+}
+
 export function deleteSkill(ctx: Ctx, skill: Skill, user?: User | null) {
   // The entry for a skill Scarlet comes with names it, which is how seeding knows the editor deleted it and leaves it
-  // deleted. One they had edited is theirs by then, and is known by its name.
-  const stockSkill = skill.bundledName ?? (outOfBoxSkill(skill) || BUNDLED_SKILLS.some(s => s.folder === skill.name) ? skill.name : undefined);
+  // deleted. One they had edited is theirs by then, and is known by the stock skill it came from. A skill of their own
+  // that shares a stock skill's name records nothing: deleting it doesn't delete the stock one.
+  const stockSkill = skill.bundledName ?? (outOfBoxSkill(skill) ? skill.name : undefined);
   if (user) logActivity(ctx, { projectId: skill.projectId ?? null, actor: actorFor(user), type: "skill.deleted", summary: `${user.name} deleted the skill ${quote(skill.name)}`, data: { skillId: skill.id, stockSkill } });
   unmirrorSkill(ctx, skill);
   ctx.repos.skillVersions.removeAll(skill.id);
@@ -278,12 +285,8 @@ export function assistantSkills(skills: Skill[], selected: string[] | undefined,
   const available = forPrompt ? skills.filter(s => !s.source?.startsWith("quick-action:")) : skills;
   return available.filter(skill => skill.enabled).map(skill => {
     // House rules and explicitly selected skills belong in the initial prompt.
-    // Workflows, customized or not, are read one pass at a time.
-    if (!forPrompt) return skill;
-    const workflow = BUNDLED_SKILLS.some(s => s.folder === skill.name || s.folder === skill.bundledName) ||
-      (skill.bundledName !== undefined && renamedTo(skill.bundledName) !== undefined) ||
-      RETIRED_WORKFLOWS.includes(skill.name);
-    if (!workflow) return skill;
+    // Workflows Scarlet came with, customized or renamed or not, are read one pass at a time.
+    if (!forPrompt || !stockCopy(skill)) return skill;
     return { ...skill, content: `Read this workflow when it applies using skills_list with skillId "${skill.id}".` };
   });
 }
