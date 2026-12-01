@@ -17,6 +17,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Moving an existing clip earlier on the timeline no longer creates a bogus extra cut beside the move.
 - Back-to-back B-roll no longer flashes a frame of the camera between clips in previews and exports.
 - Scarlet's last check of a dialogue cut now catches a repeated line that only one of its two transcripts heard, and one left playing behind a held cut it decided to keep.
+- Scarlet no longer uses AI-generated pictures for B-roll: it shows real footage, pages and screenshots, or draws a clean graphic.
+- A dialogue pass now cuts restarts that change their words, and stalls such as a filler and a hum, or puts them in Needs review when it can't tell whether they were meant.
+- Punch-ins now also change the framing now and then on a long stretch of camera with no cut, so the picture doesn't sit still.
 - Scarlet can now see and act on everything happening across your project when you ask: inspect or manage edits in Needs review, Safe edits, Working, and Done, work across mixes and version history, manage queued or paused tasks, adjust project and media settings, update notes, learnings, and skills, and start exports or YouTube uploads.
 - Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Dialogue cuts no longer clip the end of a word the recognizer split into letters, such as the “T” of “MIT”, and no longer leave a stray hum or breath just before the line that follows a cut.
