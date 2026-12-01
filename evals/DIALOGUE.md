@@ -54,8 +54,8 @@ Add an entry to `ledger.json` with the editor's words, the project, run and time
 **Count the class, not only the spot.** A report is one instance of a kind of mistake. Before fixing, find how many
 others of the same kind his edits play now, and which gate let each through: not found (the transcript or a finder
 missed it), found but held and routed around, or found and kept (a keep plays on and is never shown to him).
-`tsx evals/src/leftovers.ts` sweeps his library with no engine and no model, and lists by family what each project's
-current edit plays: `restart`, `deadAir`, `lateCut`, `lateVoice`, `edgeInWord`, `brokenSentence`, `doubledAtJoin` and
+`tsx evals/src/leftovers.ts` sweeps his library with no engine and no model, and lists by family what each edit plays,
+every mix of every project, on a sound track or in a picture's own sound: `restart`, `deadAir`, `lateCut`, `lateVoice`, `edgeInWord`, `brokenSentence`, `doubledAtJoin` and
 `shortNumber` (`--family` narrows it), with how many repeats each pass kept silently. Every figure is a flag read from
 the transcript, to listen to, not a count of mistakes.
 

@@ -3,9 +3,10 @@
  *
  * - For you. Of what Scarlet sent the editor (its calls and the edits it flagged), how much they changed, by revising
  *   or rejecting it, and how much they kept as it was. Of every edit they changed, how much Scarlet had sent them first.
- * - Revisions. Of each revision the editor asked for, whether they kept the result or sent it back again.
+ * - Revisions. Of each revision the editor asked for, whether they kept the result or sent it back again. A To do the
+ *   editor had Scarlet do ("Add it") is counted apart: it asks for the work the To do named, not a correction.
  * - Speed and tokens. For each request: how long until it saved something to judge, until it was done, how long
- *   Scarlet worked, and the tokens it used (per minute of footage for a first cut).
+ *   Scarlet worked, and the tokens it used (per minute of footage for a first cut: the recordings its dialogue plays).
  *
  * The library is opened read-only, so it can be read while Scarlet runs. Every figure is worked out again each time,
  * so running it again is all it takes to keep it current. Deleting a project deletes its history from the library, so
@@ -15,7 +16,8 @@
  *   node_modules/.bin/tsx evals/src/inUse.ts [--db <scarlet.db> [--save]] [--since 2026-11-18] [--project <id or name>] [--json]
  */
 import { DatabaseSync } from "node:sqlite";
-import { Change, mergeRanges, Note, Timeline, type CutAssessment } from "../../packages/timeline/src/index.ts";
+import { Change, mergeRanges, Note, Timeline, type CutAssessment, type MediaClip } from "../../packages/timeline/src/index.ts";
+import { plays } from "../../packages/timeline/src/audible.ts";
 import { Task } from "../../packages/shared/src/tasks.ts";
 import { callNumbers, cutInPass, passRunOver } from "../../packages/shared/src/passCalls.ts";
 import { buildThreads, type Thread } from "../../packages/shared/src/threads.ts";
@@ -43,6 +45,8 @@ export interface ProjectData {
   tokens: Map<string, number>;
   /** Length in seconds of each version, as the library recorded it. */
   durations: Map<string, number>;
+  /** Length in seconds of each recording, as the library recorded it. */
+  media?: Map<string, number>;
   read(version: string): Timeline | undefined;
 }
 
@@ -65,17 +69,20 @@ export interface Decision {
 
 export type RevisionOutcome = "kept" | "revised again" | "rejected" | "waiting" | "gone";
 
-/** One revision the editor asked for, of a call or of an edit, and what they did with what came back. */
+/**
+ * One revision the editor asked for, of a call or of an edit, and what they did with what came back. `todo`: a request
+ * about a To do while it was one, asking Scarlet to do what it named, which corrects nothing.
+ */
 export interface Revision {
   project: string;
   task: string;
-  of: "call" | "edit";
+  of: "call" | "edit" | "todo";
   outcome: RevisionOutcome;
   at: string;
   model?: string;
 }
 
-export type RequestKind = "first cut" | "revision" | "rejection" | "edit";
+export type RequestKind = "first cut" | "revision" | "rejection" | "to do" | "edit";
 
 /** One request the editor made, with every attempt of its run (a resume, a Retry) and the checks it started. */
 export interface RequestStat {
@@ -98,7 +105,7 @@ export interface RequestStat {
   tokens: number;
   /** Tokens of the checks it started (picture and learning checks). */
   checkTokens: number;
-  /** Minutes of footage a first cut worked through. */
+  /** Minutes of footage a first cut worked through: the recordings its dialogue plays, each whole. */
   sourceMinutes?: number;
 }
 
@@ -123,6 +130,8 @@ export function withLibrary<T>(use: (projects: ProjectData[]) => T, dbPath = def
         FROM task_usage WHERE project_id = ? GROUP BY task_id`).all(p.id) as Array<{ task: string; total: number }>).map(r => [r.task, r.total]));
       const durations = new Map((db.prepare("SELECT version, duration FROM timeline_versions WHERE project_id = ? AND duration IS NOT NULL")
         .all(p.id) as Array<{ version: string; duration: number }>).map(r => [r.version, r.duration]));
+      const media = new Map((db.prepare("SELECT id, json_extract(json, '$.duration') AS duration FROM media WHERE project_id = ? AND json_extract(json, '$.duration') IS NOT NULL")
+        .all(p.id) as Array<{ id: string; duration: number }>).map(r => [r.id, r.duration]));
       return {
         id: p.id, name: p.name, head: p.head, fps: (JSON.parse(p.settings) as { fps?: number }).fps ?? 30,
         changes: parsed(Change, "SELECT json FROM changes WHERE project_id = ?", p.id),
@@ -131,7 +140,7 @@ export function withLibrary<T>(use: (projects: ProjectData[]) => T, dbPath = def
         links: db.prepare(`SELECT v.version, v.parent, v.change_id AS changeId, v.description, v.created_at AS createdAt,
           json_extract(c.json, '$.revertsVersion') AS revertsVersion
           FROM timeline_versions v LEFT JOIN changes c ON c.id = v.change_id WHERE v.project_id = ?`).all(p.id) as unknown as Link[],
-        tokens, durations,
+        tokens, durations, media,
         read(version: string) {
           if (!versions.has(version)) {
             const row = timeline.get(p.id, version) as { json: string } | undefined;
@@ -272,15 +281,29 @@ export function reviewOutcomes(project: ProjectData): { decisions: Decision[]; r
     }
     const passJoins = pass?.appliedReview ? joinIndexes(pass) : [];
     for (const edit of edits) {
-      if (edit.elsewhere || edit.marker) continue;
+      if (edit.elsewhere) continue;
       const key = `${edit.changeId}#${edit.spot}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      if (edit.marker) {
+        // A To do Scarlet hasn't done yet: a request about it waits on Scarlet, and corrects nothing.
+        for (const t of asked) if (t.context.editIndex !== undefined && matchesEdit(edit, { changeId: t.context.changeId!, spot: t.context.editIndex }))
+          revisions.push({ project: project.id, task: t.id, of: "todo", outcome: "waiting", at: madeAt(t), model: t.model });
+        continue;
+      }
       if (pass && edit.changeId === pass.id && calls.has(passJoins[edit.spot] ?? -1)) continue;
       const made = changes.get(edit.previous[0]?.changeId ?? edit.changeId);
       const base = { id: `${project.id}/${key}`, project: project.id, thread: thread.id, kind: "edit" as const,
         at: made?.createdAt ?? thread.createdAt, model: modelOf(made?.taskId) };
-      const back = asked.filter(t => t.context.editIndex !== undefined && matchesEdit(edit, { changeId: t.context.changeId!, spot: t.context.editIndex }));
+      const about = asked.filter(t => t.context.editIndex !== undefined && matchesEdit(edit, { changeId: t.context.changeId!, spot: t.context.editIndex }));
+      // A request about a To do while it was one has Scarlet do what it named ("Add it" on a spot for B-roll): the edit
+      // that did it is judged as Scarlet's own, and only a later request about it is a revision. Six such requests on
+      // one project read as six corrections (2026-11-30).
+      const asTodo = (t: Task) => !!edit.priorMarkers && !!editsAt(project, thread, madeAt(t))
+        ?.find(e => matchesEdit(e, { changeId: t.context.changeId!, spot: t.context.editIndex! }))?.marker;
+      const todos = about.filter(asTodo), back = about.filter(t => !todos.includes(t));
+      todos.forEach(t => revisions.push({ project: project.id, task: t.id, of: "todo", outcome: edit.rejected ? "rejected" : isKept(changes, edit) ? "kept" : "waiting",
+        at: madeAt(t), model: t.model }));
       // A doubt another request raised about this edit lists it there.
       const doubted = threads.some(other => other !== thread && other.flagged?.some(c => c.id === edit.changeId &&
         c.flags?.some(f => f.spot === edit.spot)));
@@ -312,8 +335,23 @@ export function reviewOutcomes(project: ProjectData): { decisions: Decision[]; r
 
 const ms = (from: string, to?: string) => from && to ? Math.max(0, Date.parse(to) - Date.parse(from)) : undefined;
 
-/** Each request the editor made, with how fast it got to something they could judge and what it cost. */
-export function requestStats(project: ProjectData): RequestStat[] {
+/**
+ * The footage a cut worked through: each recording whose sound it plays, whole. A first cut reads the whole recording
+ * to choose what to keep, so the cut's own length, a third of a 47-minute camera recording, put its tokens per minute
+ * of footage at 2.7 times what they were (2026-11-30).
+ */
+function footageSeconds(project: ProjectData, version: string | undefined): number {
+  const tl = version ? project.read(version) : undefined;
+  if (!tl || !project.media) return 0;
+  const heard = new Set(tl.tracks.flatMap(t => t.clips.filter(c => c.kind === "media" && plays(t, c)).map(c => (c as MediaClip).mediaId)));
+  return [...heard].reduce((n, id) => n + (project.media!.get(id) ?? 0), 0);
+}
+
+/**
+ * Each request the editor made, with how fast it got to something they could judge and what it cost. `todos`: the
+ * requests that had Scarlet do a To do (`reviewOutcomes`' revisions of a `todo`), which are new work, not revisions.
+ */
+export function requestStats(project: ProjectData, todos: ReadonlySet<string> = new Set()): RequestStat[] {
   const all = project.tasks;
   return firstAttempts(all).filter(t => t.kind === "edit" || t.kind === "revise").map(root => {
     const run = attempts(root, all);
@@ -323,8 +361,9 @@ export function requestStats(project: ProjectData): RequestStat[] {
     const firstEdit = saves.find(c => c.cutReasons?.length || c.timelineEdits?.length || c.appliedReview);
     const playable = saves.flatMap(c => c.firstDecisionPreview?.briefToPlayableMs ?? []);
     const checks = all.filter(t => t.context.checksTaskId && ids.has(t.context.checksTaskId));
-    const kind: RequestKind = root.context.dialogueOperation === "first-cut" ? "first cut" : isRejectRequest(root) ? "rejection" : aboutOne(root) ? "revision" : "edit";
-    const longest = Math.max(0, ...saves.map(c => project.durations.get(c.toVersion) ?? 0));
+    const kind: RequestKind = root.context.dialogueOperation === "first-cut" ? "first cut" : isRejectRequest(root) ? "rejection"
+      : todos.has(root.id) ? "to do" : aboutOne(root) ? "revision" : "edit";
+    const footage = kind === "first cut" ? footageSeconds(project, saves.at(-1)?.toVersion) : 0;
     return {
       project: project.id, task: root.id, kind, at: madeAt(root), model: last.model ?? root.model, effort: last.effort ?? root.effort, state: last.state,
       firstResultMs: firstEdit && ms(madeAt(root), firstEdit.createdAt),
@@ -333,7 +372,7 @@ export function requestStats(project: ProjectData): RequestStat[] {
       activeMs: run.reduce((n, t) => n + (t.workedMs ?? 0), 0),
       tokens: run.reduce((n, t) => n + (project.tokens.get(t.id) ?? 0), 0),
       checkTokens: checks.reduce((n, t) => n + (project.tokens.get(t.id) ?? 0), 0),
-      ...(kind === "first cut" && longest > 0 && { sourceMinutes: longest / 60 }),
+      ...(footage > 0 && { sourceMinutes: footage / 60 }),
     };
   });
 }
@@ -370,17 +409,21 @@ export interface Summary {
   forYou: { sent: number; waiting: number; decided: number; changed: number; kept: number };
   missed: { changed: number; sentFirst: number };
   revisions: { asked: number; kept: number; again: number; rejected: number; waiting: number; gone: number };
+  /** To dos the editor had Scarlet do, apart from the revisions. */
+  todos: number;
 }
 
-export function summarize(decisions: readonly Decision[], revisions: readonly Revision[]): Summary {
+export function summarize(decisions: readonly Decision[], all: readonly Revision[]): Summary {
   const sent = decisions.filter(d => d.flagged);
   const changed = (d: Decision) => d.outcome === "revised" || d.outcome === "rejected";
+  const revisions = all.filter(r => r.of !== "todo");
   const count = (o: RevisionOutcome) => revisions.filter(r => r.outcome === o).length;
   return {
     forYou: { sent: sent.length, waiting: sent.filter(d => d.outcome === "waiting").length, decided: sent.filter(d => d.outcome !== "waiting").length,
       changed: sent.filter(changed).length, kept: sent.filter(d => d.outcome === "kept").length },
     missed: { changed: decisions.filter(changed).length, sentFirst: sent.filter(changed).length },
     revisions: { asked: revisions.length, kept: count("kept"), again: count("revised again"), rejected: count("rejected"), waiting: count("waiting"), gone: count("gone") },
+    todos: all.length - revisions.length,
   };
 }
 
@@ -435,7 +478,7 @@ export function report(projects: ReadonlyArray<{ id: string }>, decisions: reado
   out.push(`  Sent to you first   ${share(s.missed.sentFirst, s.missed.changed)}  the rest Scarlet missed`);
   out.push("", "Revisions you asked for");
   const settled = s.revisions.kept + s.revisions.again + s.revisions.rejected;
-  if (!s.revisions.asked) out.push("  none yet");
+  if (!s.revisions.asked && !s.todos) out.push("  none yet");
   else if (settled) {
     out.push(`  Kept first time     ${share(s.revisions.kept, settled)}`);
     out.push(`  Revised again       ${share(s.revisions.again, settled)}`);
@@ -444,8 +487,9 @@ export function report(projects: ReadonlyArray<{ id: string }>, decisions: reado
   if (s.revisions.waiting || s.revisions.gone) {
     out.push(`  Not settled         ${s.revisions.waiting} waiting${s.revisions.gone ? `, ${s.revisions.gone} no longer in the video` : ""}`);
   }
+  if (s.todos) out.push(`  To dos done for you ${s.todos}  not counted as revisions: you had Scarlet do what they named`);
   out.push("", "Speed and tokens, median per request");
-  const order: RequestKind[] = ["first cut", "revision", "rejection", "edit"];
+  const order: RequestKind[] = ["first cut", "revision", "rejection", "to do", "edit"];
   if (!requests.length) out.push("  none yet");
   else out.push(table(speedRows([...requests].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)), r => r.kind[0]!.toUpperCase() + r.kind.slice(1))));
   const firstCuts = requests.filter(r => r.kind === "first cut");
@@ -480,7 +524,10 @@ if (isMain(import.meta.url)) {
     const since = values.since ? new Date(values.since).toISOString() : "";
     const now = withLibrary(projects => ({
       projects: projects.map(p => ({ id: p.id, name: p.name })),
-      ...(projects.map(p => ({ ...reviewOutcomes(p), requests: requestStats(p) })).reduce((all, r) => ({
+      ...(projects.map(p => {
+        const outcomes = reviewOutcomes(p);
+        return { ...outcomes, requests: requestStats(p, new Set(outcomes.revisions.filter(r => r.of === "todo").map(r => r.task))) };
+      }).reduce((all, r) => ({
         decisions: [...all.decisions, ...r.decisions], revisions: [...all.revisions, ...r.revisions], requests: [...all.requests, ...r.requests],
       }), { decisions: [] as Decision[], revisions: [] as Revision[], requests: [] as RequestStat[] })),
     }), values.db, values.project);
