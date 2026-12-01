@@ -669,19 +669,19 @@ describe("timeline_first_cut indexed keeps", () => {
     mock.state.waveform = spokenWaveform;
     const editor = await connectEditor();
     try {
+      // Keeping both is the model's call: the first cut saves as asked, and says where the phrase plays twice.
       const result = await editor.callTool({ name: "timeline_first_cut", arguments: {
-        intent: "requested", mediaId: "m1", description: "Join the opening lines.",
+        intent: "requested", mediaId: "m1", description: "Join the opening lines.", reason: "Both openings.",
         keep: [{ fromWord: 0, toWord: 3 }, { fromWord: 5, toWord: 9 }],
       } }) as CallToolResult;
-      expect(result.isError).toBe(true);
       const message = textOf(result);
+      expect(result.isError, message).toBeFalsy();
       expect(message).toMatch(/welcome back/i);
       expect(message).toContain("1.1–1.8 s");
       expect(message).toContain("3.6–4.3 s");
       expect(message).toMatch(/kept word indices/i);
-      expect(message).toMatch(/exact source seconds/i);
       expect(message).not.toContain("keepRepeat");
-      expect(mock.requests.some(r => r.method === "POST" && r.path === "/projects/prj_test/changes")).toBe(false);
+      expect(mock.requests.some(r => r.method === "POST" && r.path === "/projects/prj_test/changes")).toBe(true);
     } finally { await editor.close(); }
   });
 
@@ -2803,7 +2803,7 @@ describe("first-cut dialogue save checkpoints", () => {
   });
 });
 
-it.each(["first cut", "ordinary edit", "closed review", "superseded review", "partly assessed review", "fully assessed review"])("surfaces staged-only cuts while the agent reads on during a %s", async mode => {
+it.each(["first cut", "ordinary edit", "partly assessed review", "fully assessed review"])("surfaces staged-only cuts while the agent reads on during a %s", async mode => {
   const original = { extra: mock.state.extra, timeline: mock.state.timeline };
   const task = Task.parse({ id: "staged_review", projectId: mock.state.project.id, kind: "edit", state: "running", agent: "claude",
     instruction: mode === "ordinary edit" ? "Edit this" : "/first-cut-dialogue", context: { dialogueOperation: mode === "ordinary edit" ? "none" : "first-cut" },
@@ -2816,14 +2816,13 @@ it.each(["first cut", "ordinary edit", "closed review", "superseded review", "pa
   const removed = [{ start: 1, end: 1.4 }, { start: 3, end: 3.3 }, { start: 4, end: 4.5 }];
   const carried = mode === "fully assessed review" ? removed.length : mode === "partly assessed review" ? 1 : 0;
   const assessed = new Set(removed.slice(0, carried).map((_, i) => i));
-  let state = "ready", replacedBy: string | undefined;
   mock.state.extra = (req, res) => {
     let result;
     if (req.path.endsWith("/dialogue-detections")) result = { segments: transcript.segments, acoustic: [] };
     else if (req.path.endsWith("/dialogue-cuts")) result = { changes: [{ id: "pass1", projectId: "prj_test", intent: "suggestion", state: "ready",
       description: "Review 3 optional dialogue cuts", fromVersion: "staged", toVersion: "staged-review" }] };
     else if (req.path === "/projects/prj_test/changes/pass1") result = { change: { id: "pass1", projectId: "prj_test", intent: "suggestion",
-      state, replacedBy, fromVersion: "staged", toVersion: "staged-review",
+      state: "ready", fromVersion: "staged", toVersion: "staged-review",
       cutAssessments: [...assessed].map(index => ({ index, ...removed[index], verdict: "ask", reason: "Close call." })) } };
     else if (req.path.endsWith("/pass1/cut-review")) result = { review: { cuts: removed.map(range => ({ removed: range })) } };
     else if (req.path.endsWith("/pass1/cut-assessments")) {
@@ -2855,27 +2854,19 @@ it.each(["first cut", "ordinary edit", "closed review", "superseded review", "pa
     }
     if (mode === "partly assessed review") expect(reminder).toMatch(/^2 cuts you staged on pass1 have no recommendation yet/);
     else expect(reminder).toMatch(/^3 cuts you staged on pass1 have no recommendation yet\. The editor sees a staged cut as a call only once it has one/);
-    if (mode !== "ordinary edit") {
-      const blocked = await next();
-      expect(blocked.isError).toBe(true);
-      expect(textOf(blocked)).toContain("dialogue_review_save");
-    }
-    if (mode === "closed review" || mode === "superseded review") {
-      if (mode === "closed review") state = "rejected";
-      else replacedBy = "pass2";
-      expect(JSON.parse(textOf(await next()))).toMatchObject({ from: 58 });
-      return;
-    }
-    if (mode === "ordinary edit") expect(JSON.parse(textOf(await next()))).toMatchObject({ from: 58 });
+    // The reminder is all: when to record them is the model's call, so the next section reads at once (rule 4).
+    // Until 2026-11-30 a first cut's scan refused new pages until one of them had a recommendation.
+    const page = await next();
+    expect(page.isError, textOf(page)).toBeFalsy();
+    expect(JSON.parse(textOf(page))).toMatchObject({ from: 58, reviewReminder: reminder });
     expect((await save(0, 1, 1.4)).isError).toBeFalsy();
     if (mode === "partly assessed review") {
       // Rewriting a carried assessment still leaves both of this section's cuts without a recommendation.
-      expect((await next()).isError).toBe(true);
+      expect(JSON.parse(textOf(await next())).reviewReminder).toMatch(/^2 cuts you staged on pass1 have no recommendation yet/);
       expect((await save(1, 3, 3.3)).isError).toBeFalsy();
       expect(JSON.parse(textOf(await next()))).toMatchObject({ from: 58 });
       return;
     }
-    expect(JSON.parse(textOf(await next()))).toMatchObject({ from: 58 });
     expect((await scan()).reviewReminder).toMatch(/^2 cuts you staged on pass1 have no recommendation yet \(of 3\)\./);
     await save(1, 3, 3.3);
     await save(2, 4, 4.5);
@@ -3014,7 +3005,7 @@ it("reports distinct prepared picture passages and confirmed review saves during
   }
 });
 
-it("sends a call's note back when it quotes words its cut neither removes nor plays beside", async () => {
+it("saves a call whose note quotes words its cut neither removes nor plays beside, and returns what the cut does", async () => {
   const original = { extra: mock.state.extra, timeline: mock.state.timeline };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -3033,11 +3024,13 @@ it("sends a call's note back when it quotes words its cut neither removes nor pl
   try {
     const save = (reason: string) => editor.callTool({ name: "dialogue_review_save", arguments: { changeId: "cut", fromVersion: tl.version, toVersion: tl.version,
       assessments: [{ index: 0, start: 1.05, end: 2.4, verdict: "ask", reason }] } }) as Promise<CallToolResult>;
+    // How a note is written is the model's: the call saves, and the result says what the cut does instead.
     const away = await save("Keep ‘the next words that are not here’ and listen for the join.");
-    expect(away.isError).toBe(true);
-    expect(textOf(away)).toContain("Cut 0: the note quotes “the next words that are not here”, which this cut neither removes nor plays within 3 s of it.");
-    expect(mock.requests.some(r => r.path.endsWith("/cut-assessments"))).toBe(false);
-    expect((await save("The two takes overlap.")).isError).toBeFalsy();
+    expect(away.isError, textOf(away)).toBeFalsy();
+    expect(JSON.parse(textOf(away))).toMatchObject({ assessed: 1, noteQuotesAway: [{ index: 0, quotes: ["the next words that are not here"],
+      removes: expect.any(String), plays: expect.any(String) }], noteQuotesAwayWhy: expect.stringContaining("neither removes nor plays within 3 s") });
+    expect(mock.requests.filter(r => r.path.endsWith("/cut-assessments"))).toHaveLength(1);
+    expect(JSON.parse(textOf(await save("The two takes overlap.")))).not.toHaveProperty("noteQuotesAway");
   } finally {
     await editor.close();
     Object.assign(mock.state, original);
@@ -3074,6 +3067,17 @@ it("never asks the editor about, or cuts as placed, a staged cut whose edge is i
     }
     expect(mock.requests.some(r => r.path.endsWith("/cut-assessments"))).toBe(false);
     expect((await save("keep")).isError).toBeFalsy();
+    // Beside other recommendations, only that cut is left out, with what was measured, and the rest save (rule 13).
+    const saves = () => mock.requests.filter(r => r.path.endsWith("/cut-assessments"));
+    const before = saves().length;
+    const mixed = await editor.callTool({ name: "dialogue_review_save", arguments: { changeId: "cut", fromVersion: tl.version, toVersion: tl.version,
+      assessments: [{ index: 0, start: 1.25, end: 3.5, verdict: "ask", reason: "The second take is cleaner." },
+        { index: 1, start: 4, end: 5, verdict: "keep", reason: "The pause is a beat." }] } }) as CallToolResult;
+    expect(mixed.isError, textOf(mixed)).toBeFalsy();
+    expect(JSON.parse(textOf(mixed))).toMatchObject({ notSaved: [{ index: 0, why: expect.stringContaining("Cut 0 (ask): A boundary falls inside “welcome”.") }],
+      notSavedNext: expect.stringContaining("The other recommendations were saved.") });
+    expect(saves()).toHaveLength(before + 1);
+    expect((saves().at(-1)!.body as { assessments: Array<{ index: number }> }).assessments.map(a => a.index)).toEqual([1]);
   } finally {
     await editor.close();
     Object.assign(mock.state, original);
@@ -3831,7 +3835,7 @@ it("snaps a dialogue_revise_cut edge onto an adjacent existing cut join instead 
 const dialogueSkill = { source: "bundled", id: "skl_dialogue", name: "first-cut-dialogue", description: "First cut", content: "# First cut", scope: "team" as const,
   ownerId: null, projectId: null, agents: [], enabled: true, version: 1 };
 
-it("checks each surviving side independently before preview and save, then accepts the repaired join", async () => {
+it("checks each surviving side independently before preview and save, and reports the doubled word on the saved cut", async () => {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -3863,10 +3867,11 @@ it("checks each surviving side independently before preview and save, then accep
   try {
     const repeat = { words: "now", before: { start: 1.6, end: 1.78 }, after: { start: 3.6, end: 3.78 } };
     expect(await call("dialogue_check_join", { start: 1.9, end: 3.5 })).toMatchObject({ repeatAtJoin: repeat });
-    expect(await plan(1.9)).toMatchObject({ needsRevision: true, disputedEdges: [{ repeat }] });
-    expect(saved).toBe(0);
-    await plan(1.5);
+    // Saved as asked: whether “now” plays twice on purpose is the model's call, and the gate says it does.
+    expect(await plan(1.9)).toMatchObject({ gate: { decisions: [{ cut: 0, outcome: "cut", repeatAtJoin: repeat }] } });
     expect(saved).toBe(1);
+    expect((await plan(1.5)).gate.decisions.some((d: { repeatAtJoin?: unknown }) => d.repeatAtJoin)).toBe(false);
+    expect(saved).toBe(2);
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
@@ -3949,7 +3954,7 @@ it("skips the partial-word check quietly where no speech reading is cached, and 
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
-it("returns an opening trim that leaves two six-word deliveries, then saves the uninterrupted take", async () => {
+it("returns an opening trim that leaves two six-word deliveries as evidence on the saved trim", async () => {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -3983,16 +3988,16 @@ it("returns an opening trim that leaves two six-word deliveries, then saves the 
     return JSON.parse(textOf(result));
   };
   try {
-    expect(await apply(3)).toMatchObject({ needsRevision: true, disputedEdges: [{ pickup: { words: phrase, side: "end",
-      first: { start: 3.2, end: 4.9 }, second: { start: 6.2, end: 7.9 } } }] });
-    expect(saves).toBe(0);
-    await apply(6);
+    expect(await apply(3)).toMatchObject({ gate: { decisions: [{ cut: 0, outcome: "cut", pickupRepeat: { words: phrase, side: "end",
+      first: { start: 3.2, end: 4.9 }, second: { start: 6.2, end: 7.9 } } }] } });
     expect(saves).toBe(1);
+    expect((await apply(6)).gate.decisions.some((d: { pickupRepeat?: unknown }) => d.pickupRepeat)).toBe(false);
+    expect(saves).toBe(2);
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
 it("exposes cross-page attempts and lets the agent choose whether to check the next words", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline };
+  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const task = Task.parse({ id: "repeated-intro", state: "running", projectId: mock.state.project.id, kind: "edit", agent: "claude",
     instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
   const editor = await connect(task.id, undefined, task);
@@ -4060,27 +4065,32 @@ it("exposes cross-page attempts and lets the agent choose whether to check the n
     expect(checked.joins[0]).toMatchObject({ status: "unchanged", resumeAtOriginalEnd: "matches", repeatAtJoin: repeat });
     const saves = () => mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).length;
     const before = saves();
-    expect(JSON.parse(await apply([doubled]))).toMatchObject({ needsRevision: true, disputedEdges: [{ repeat }] });
-    expect(saves()).toBe(before);
-    // A dispute sets aside only the cuts that make it: the rest of the batch saves, and the result says what didn't.
-    const other = { start: 1, end: 1.5, decision: "cut", kind: "retake", reason: "Drop a false start." };
-    const partial = JSON.parse(await apply([other, doubled]));
-    expect(partial.needsRevision).toBeUndefined();
-    expect(partial.notSaved).toMatchObject({ cuts: [1], disputedEdges: [{ repeat }], next: expect.stringContaining("Resubmit only these") });
-    expect(mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).at(-1)?.body).toMatchObject({ cuts: [{ start: 1, end: 1.5 }] });
+    // Saved as asked, with the doubled phrase on its gate line: whether it plays twice on purpose is the model's call.
+    const repeated = (result: string) => (JSON.parse(result) as { gate: { decisions: Array<Record<string, unknown>> } }).gate.decisions;
+    expect(repeated(await apply([doubled]))).toContainEqual(expect.objectContaining({ cut: 0, outcome: "cut", repeatAtJoin: expect.objectContaining(repeat) }));
     expect(saves()).toBe(before + 1);
-    mock.requests.splice(mock.requests.findLastIndex(r => r.path.endsWith("/dialogue-cuts")), 1);
-    await apply([{ ...doubled, keepRepeat: repeat.words }]);
-    expect(saves()).toBe(before + 1);
+    // Named as meant, it isn't reported.
+    expect(repeated(await apply([{ ...doubled, keepRepeat: repeat.words }])).some(d => d.repeatAtJoin)).toBe(false);
+    expect(saves()).toBe(before + 2);
     // Finishing a production cut before both takes leaves a restart wholly in the kept recording.
     const production = { start: 3.6, end: 5, kind: "coaching", decision: "cut", reason: "Remove the direction." };
     const pickup = { words: repeat.words, side: "end", first: { start: 5, end: 5.6 }, second: { start: 6, end: 6.6 } };
     expect(JSON.parse(await call("dialogue_check_join", { version: tl.version, start: production.start, end: production.end })))
       .toMatchObject({ pickupRepeats: [pickup] });
-    expect(JSON.parse(await apply([production], { only: undefined }))).toMatchObject({ needsRevision: true, disputedEdges: [{ pickup }] });
-    expect(saves()).toBe(before + 1);
-    await apply([{ ...production, keepRepeat: [repeat.words] }], { only: undefined });
-    expect(saves()).toBe(before + 2);
+    expect(repeated(await apply([production], { only: undefined }))).toContainEqual(expect.objectContaining({ cut: 0, outcome: "cut", pickupRepeat: expect.objectContaining(pickup) }));
+    expect(saves()).toBe(before + 3);
+    expect(repeated(await apply([{ ...production, keepRepeat: [repeat.words] }], { only: undefined })).some(d => d.pickupRepeat)).toBe(false);
+    expect(saves()).toBe(before + 4);
+    // A finding that still refuses sets aside only the cut it is about: the rest of the batch saves, and the result says
+    // what didn't. A pause named by its word that already plays shorter than asked has nothing to trim.
+    mock.state.transcripts = { m2: { ...transcript, segments } };
+    const other = { start: 1, end: 1.5, decision: "cut", kind: "retake", reason: "Drop a false start." };
+    const noTrim = { mediaId: "m2", afterWord: 0, leave: .1, kind: "pause", decision: "cut", reason: "Tighten the pause." };
+    const partial = JSON.parse(await apply([other, noTrim], { only: undefined }));
+    expect(partial.needsRevision).toBeUndefined();
+    expect(partial.notSaved).toMatchObject({ cuts: [1], disputedEdges: [{ reason: expect.stringContaining("nothing to trim") }], next: expect.stringContaining("Resubmit only these") });
+    expect(mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).at(-1)?.body).toMatchObject({ cuts: [{ start: 1, end: 1.5 }] });
+    expect(saves()).toBe(before + 5);
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
@@ -4124,7 +4134,9 @@ it("lists a silence the pauses miss with what its picture does, and reports it w
     const end = words.findLast(w => w.text === "note.")!.end;
     const inside = page.pauses.map(([start, end]: [number, number]) => ({ start, end })).filter((r: { start: number; end: number }) => r.start >= end && r.end <= 12.25);
     expect(Math.max(0, ...inside.map((r: { start: number; end: number }) => r.end - r.start))).toBeLessThan(2);
-    expect(page.silences.filter((s: { open?: string }) => !s.open)).toEqual([{ start: expect.closeTo(end, 2), end: 12.25, seconds: expect.closeTo(12.25 - end, 2),
+    // From about a second, the stock skill's dead air: the 1.4 s before “You” early on is listed too.
+    expect(page.silences.filter((s: { open?: string }) => !s.open)).toEqual([expect.objectContaining({ start: 1.2, end: 2.6, seconds: 1.4, after: "works.", before: "You" }),
+      { start: expect.closeTo(end, 2), end: 12.25, seconds: expect.closeTo(12.25 - end, 2),
       after: "note.", before: "You", voiceSeconds: 3.6, maxPeakDb: -60, picture: [
         { mediaId: "m3", changedFrames: 59, frames: 246, typicalAreaPct: .04, largestAreaPct: 27, largestAt: expect.closeTo(end + .2, 2), lastChangeAt: 12.15 },
         // The recording's own picture carries no mediaId.
@@ -4158,7 +4170,7 @@ describe("checking a short piece of dialogue kept between cuts", () => {
   const pause = { kind: "pause", decision: "cut", start: 3.4, end: 4.7, reason: "Tighten the lead-in." };
 
   it.each([
-    { title: "returns conflicting word times before saving either cut", conflict: true },
+    { title: "returns conflicting word times on the saved cuts", conflict: true },
     { title: "checks the word after a cut made in an earlier batch", earlierCut: true, conflict: true, heardLater: true },
     { title: "accepts a softly spoken word in the retained footage", spoken: true },
     { title: "accepts a quiet word when the rest of the recording is just as soft", quietMic: true },
@@ -4219,26 +4231,25 @@ describe("checking a short piece of dialogue kept between cuts", () => {
       };
       const response = await apply(cuts);
       const saves = () => mock.requests.filter(r => r.path.endsWith("/dialogue-cuts"));
+      // The cuts save as placed either way; a kept word measured at room tone is reported on the first cut beside it.
+      expect(response.needsRevision).toBeUndefined();
+      expect(saves()).toHaveLength(1);
+      const reported = (response.gate.decisions as Array<{ cut: number; quietKeptWord?: Record<string, unknown>; evidence?: string }>).filter(d => d.quietKeptWord);
       if (conflict) {
-        expect(response).toMatchObject({ needsRevision: true, disputedEdges: [{
-          start: earlierCut ? 1 : 3, end: earlierCut ? 1.4 : 3.4,
-          quietKeptWord: { word: word.text, mediaId: "m1", source: { start: word.start, end: word.end },
+        expect(reported).toEqual([expect.objectContaining({ cut: 0, outcome: "cut", evidence: expect.stringContaining(`holds “${word.text}”`),
+          quietKeptWord: expect.objectContaining({ word: word.text, mediaId: "m1", source: { start: word.start, end: word.end },
             retainedSource: { start: 3, end: 3.4 }, peakRmsDbfs: -68,
-            ...(heardLater && { heardNearby: { start: later.start, end: later.end } }) },
-        }] });
-        const evidence = response.disputedEdges[0].quietKeptWord;
+            ...(heardLater && { heardNearby: { start: later.start, end: later.end } }) }) })]);
+        const evidence = reported[0]!.quietKeptWord as { nearbySound: { start: number; end: number }; heardNearby?: unknown };
         expect(evidence.nearbySound.start).toBeCloseTo(4.76, 2);
         expect(evidence.nearbySound.end).toBeGreaterThan(later.start);
         if (!heardLater) expect(evidence.heardNearby).toBeUndefined();
-        expect(saves()).toHaveLength(0);
         if (!earlierCut) {
-          expect((await apply([{ ...aside, end: pause.end }])).needsRevision).toBeUndefined();
-          expect(saves()).toHaveLength(1);
+          const joined = await apply([{ ...aside, end: pause.end }]);
+          expect((joined.gate.decisions as Array<{ quietKeptWord?: unknown }>).some(d => d.quietKeptWord)).toBe(false);
+          expect(saves()).toHaveLength(2);
         }
-      } else {
-        expect(response.needsRevision).toBeUndefined();
-        expect(saves()).toHaveLength(1);
-      }
+      } else expect(reported).toEqual([]);
     } finally {
       Object.assign(mock.state, original);
       await editor.close();
@@ -4433,7 +4444,7 @@ it("says what the recording holds between two words, in the transcript and in wh
   }
 });
 
-it("hands back a pause trim that takes only the quiet between takes the transcript tidied into one", async () => {
+it("saves a pause trim that takes only the quiet between takes the transcript tidied into one, and says what those words are", async () => {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -4481,18 +4492,18 @@ it("hands back a pause trim that takes only the quiet between takes the transcri
     return JSON.parse(textOf(r));
   };
   try {
-    // The quiet the trim would take, between “was,” and the next “it”, holds no sound; the words beside it are the
-    // first take and the start of the second, which the transcript doesn't have. They are the model's to decide on.
-    const refused = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 2, leave: .1, decision: "cut" });
-    expect(refused.needsRevision).toBe(true);
-    expect(refused.disputedEdges).toEqual([{ cuts: [0], reason: "cuts[0]: The transcript has nothing between “what” and “it” (#2, #3) for 1.30 s, " +
+    // The quiet the trim takes, between “was,” and the next “it”, holds no sound; the words beside it are the first take
+    // and the start of the second, which the transcript doesn't have. They play on whatever the trim does, so it saves
+    // and its gate line says what they are: they are the model's to decide on (rule 5). Until 2026-11-30 it was refused.
+    const reported = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 2, leave: .1, decision: "cut" });
+    expect(reported.needsRevision).toBeUndefined();
+    expect(reported.notSaved).toBeUndefined();
+    expect(reported.gate.decisions).toEqual([expect.objectContaining({ cut: 0, outcome: "cut", evidence: "The transcript has nothing between “what” and “it” (#2, #3) for 1.30 s, " +
       "but the recording says “would do, it was, it” at 2.20–3.75 s in m1 (2.20–3.75 s on version tidied) there. " +
-      "A trim would take out only the quiet beside those words and leave them playing. A pause trim removes quiet only, so this one was not saved. " +
+      "The trim takes out only the quiet beside those words, and they play on. " +
       "Read on its own, 1.40–4.40 s in m1 (1.40–4.40 s on version tidied) says “what it would do, it was, it would,”, where the transcript has “what it”. " +
-      "Decide on those words as you would on any: a take said again is a retake to cut, and words that belong play as they are. " +
-      "To remove sound there, give the range in timeline seconds as the kind of cut it is." }]);
+      "Saved as you placed it: decide on those words as you would on any, a take said again is a retake to cut and words that belong play as they are." })]);
     expect(reads).toBe(1);
-    expect(mock.state.timeline.version).toBe(tl.version);
     // Sound beside a trim that the reading finds no word in, such as a breath, plays as it did: the trim saves.
     const saved = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 7, leave: .1, decision: "cut" });
     expect(saved.needsRevision).toBeUndefined();
@@ -4700,7 +4711,7 @@ it("lets a request sent from an applied edit cut outside where that edit plays, 
   }
 });
 
-it("checks an optional production quote and leaves unselected pauses out of the plan", async () => {
+it("checks an optional production quote, reports one the scan reads differently, and leaves unselected pauses out of the plan", async () => {
   const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform };
   const tl = emptyTimeline(mock.state.project.id);
   tl.tracks[1]!.clips = [makeMediaClip("m1", 0, 6, 0)];
@@ -4729,9 +4740,12 @@ it("checks an optional production quote and leaves unselected pauses out of the 
     expect((await apply({ range: { start: .5, end: 3 } })).isError).toBeFalsy();
     expect(submitted()).toMatchObject({ cuts: [{ start: .96, end: 2, review: false }] });
     const before = mock.requests.filter(r => r.path.endsWith("/dialogue-cuts")).length;
+    // A quote the scan reads differently is reported on its cut, which saves as placed (as resumeWith is).
     const wrongQuote = await apply({ cuts: [{ ...cut, productionQuote: "Show the next shot." }] });
-    expect(JSON.parse(textOf(wrongQuote))).toMatchObject({ needsRevision: true, disputedEdges: [{ start: .96, end: 2 }] });
-    expect(mock.requests.filter(r => r.path.endsWith("/dialogue-cuts"))).toHaveLength(before);
+    expect(JSON.parse(textOf(wrongQuote)).gate.decisions).toContainEqual(expect.objectContaining({ cut: 0, outcome: "cut",
+      evidence: expect.stringContaining("The scan reads “Mark that for editing.” inside this cut, where your productionQuote says “Show the next shot.”. Saved as you placed it.") }));
+    expect(mock.requests.filter(r => r.path.endsWith("/dialogue-cuts"))).toHaveLength(before + 1);
+    expect(submitted()).toMatchObject({ cuts: [{ start: .96, end: 2, review: false }] });
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
@@ -5983,6 +5997,42 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       expect(alone.isError).toBe(true);
       expect(textOf(alone)).toContain("Read dialogue_check_repeats on this version");
       expect(sent).toHaveLength(1);
+    } finally {
+      restore();
+      await editor.close();
+    }
+  });
+  it("sets aside a cut that would also take the delivery another cut's removeRepeat keeps, and saves the rest", async () => {
+    const { tl, sent, restore } = await setup({ changes: [] });
+    const clipId = tl.tracks[0]!.clips[0]!.id;
+    const saving = mock.state.extra;
+    // The check heard “this” said twice: the first saying is to go, the second (4.6–5.2 s here) to stay.
+    const repeat = { id: "rep_this", phrase: "this", first: { start: 2, end: 2.3 }, second: { start: 4.6, end: 5.2 }, before: "Watch.", after: "now.", atJoin: false,
+      occurrences: { first: { mediaId: "m1", clipId, words: [{ text: "this", start: 12, end: 12.3 }], before: pauseWords[0], after: pauseWords[2] } } };
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return saving!(req, res);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ version: tl.version, heard: 1, remaining: 1, repeats: [repeat], staged: 0 }));
+      return true;
+    };
+    const editor = await connect("task_reaching");
+    try {
+      const checked = await editor.callTool({ name: "dialogue_check_repeats", arguments: { version: tl.version } }) as CallToolResult;
+      expect(checked.isError, textOf(checked)).toBeFalsy();
+      const retake = { kind: "retake", decision: "cut", reason: "Earlier take.", summary: "Cut the first “this”", removeRepeat: { id: "rep_this", occurrence: "first" } };
+      const over = { kind: "retake", decision: "cut", start: 4.5, end: 5.3, reason: "Tighten.", summary: "Cut “now”" };
+      const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Took out the first take.", cuts: [retake, over] } }) as CallToolResult;
+      expect(r.isError, textOf(r)).toBeFalsy();
+      const receipt = firstJson(r);
+      // Until 2026-11-30 the whole batch came back unsaved; now only the cut that reaches the kept saying does (rule 13).
+      expect(receipt.needsRevision).toBeUndefined();
+      expect(receipt.notSaved).toMatchObject({ cuts: [1], disputedEdges: [{ start: 4.6, end: 5.2, reason: expect.stringContaining("reaches the delivery of “this” cut 0 keeps") }] });
+      expect(sent).toHaveLength(1);
+      type Range = { start: number; end: number };
+      const body = sent[0] as { cuts: Array<Range & { review: boolean }>; kept: Range[] };
+      expect(body.cuts).toEqual([expect.objectContaining({ summary: "Cut the first “this”" })]);
+      expect(body.cuts[0]!.end).toBeLessThan(4.6);
+      expect(body.kept).toContainEqual({ start: 4.6, end: 5.2 });
     } finally {
       restore();
       await editor.close();

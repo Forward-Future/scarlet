@@ -104,10 +104,12 @@ export async function planDialogueBatch(req: DialoguePlanRequest, sources: Dialo
     const named: number[] = rest.disputedEdges.flatMap(d => d.cuts).filter(i => !disputed.has(i));
     if (round) edges.push(...rest.disputedEdges);
     for (const i of named) disputed.add(i);
-    rest = named.length && req.cuts.some((c, i) => !disputed.has(i) && c.decision !== "keep" && c.picture !== "protect")
+    // What is left is planned even when it is only keeps: those are decisions too, and they stand (rule 13).
+    rest = named.length && req.cuts.some((_, i) => !disputed.has(i))
       ? await planDialogueCuts({ ...req, setAside: disputed }, sources).catch(plannedWithout(sources, "failed to plan the batch with its disputed cuts set aside", undefined)) : undefined;
   }
-  return rest?.outcome === "ready" ? { plan: rest, setAside: { cuts: [...disputed].filter(i => !given.has(i)).sort((a, b) => a - b), disputedEdges: edges } } : { plan };
+  return rest && rest.outcome !== "needsRevision"
+    ? { plan: rest, setAside: { cuts: [...disputed].filter(i => !given.has(i)).sort((a, b) => a - b), disputedEdges: edges } } : { plan };
 }
 
 /** Phase 1: resolve every cut input into timeline seconds, enforce scope and non-overlap, and check opt-in quotes. */
@@ -147,6 +149,9 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
         ` To remove sound there, give the range in timeline seconds as the kind of cut it is.`, cuts: [i] });
       return undefined;
     }
+    // Words beside the trim, outside what it takes out, play on either way: the trim saves, and the gate says what they are.
+    if ("holdsSound" in resolved && resolved.notes.length) resolved.notes.push(`${resolved.heard ? `${resolved.heard} ` : ""}Saved as you placed it: ` +
+      `decide on those words as you would on any, a take said again is a retake to cut and words that belong play as they are.`);
     // A pause given in seconds is read for what it holds, as one named by its word is.
     if (c.kind === "pause" && c.decision !== "keep" && c.picture !== "protect" && afterWord === undefined && c.mediaId === undefined) {
       const holds = await secondsPauseHolds(tl, resolved, sources);
@@ -212,31 +217,31 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
   const kept = sorted.filter(c => c.decision === "keep" || c.picture === "protect").map(({ start, end }) => ({ start, end }));
   if (!removals.length) return { early: { outcome: "preserved", kept } };
 
-  // Quotes are opt-in assertions about the exact cut the agent submitted. A production quote that conflicts goes
-  // back to the caller before any part of the plan is written; a resume quote that does is reported on its cut.
+  // Quotes are opt-in assertions about the exact cut the agent submitted. One the scan reads differently, or can't
+  // compare, is reported on its cut, which saves as placed. A production quote that didn't match set its cut aside
+  // until 2026-11-30, as a resume quote did until 2026-11-22.
   const quoted = removals.filter(c => c.decision === "cut" &&
     ((c.kind === "retake" && c.resumeWith) || (c.kind === "coaching" && c.productionQuote)));
   const project = await sources.project();
-  if (quoted.length) {
-    const disputedEdges = quoted.flatMap(c => {
-      let reason: string | undefined;
-      if (c.kind === "coaching" && c.productionQuote) {
-        reason = sources.evidence.checkProductionQuote(c, c.productionQuote, tl, project);
-      } else if (c.resumeWith) {
-        // A resume quote the scan reads differently is reported, not refused: the scan and the transcript the agent
-        // quotes from are two readings of the recording, and neither is the recording. On two passes all nine cuts
-        // set aside this way were right, spelled or timed differently by the two (“open ai” and “OpenAI”, “gonna” and
-        // “going to”, a first “It” the transcript lacked), and each was sent again without its quote. One was a false
-        // start the editor paused the pass after: the resumed pass never heard of it and it played (2026-11-22).
-        const read = readResumeQuote(tl, project, c.end, sources.evidence.scans, c.resumeWith);
-        if (read.result === "different") c.notes = [...(c.notes ?? []),
-          `After this cut the scan reads “${read.heard}”, where your resumeWith quote says “${c.resumeWith}”. Saved as you placed it.`];
-        if (read.result === "unverified") c.notes = [...(c.notes ?? []),
-          "The scan has no words after this cut to compare your resumeWith quote with. Saved as you placed it."];
-      }
-      return reason ? [{ start: c.start, end: c.end, reason, cuts: [c.input] }] : [];
-    });
-    if (disputedEdges.length) return { early: { outcome: "needsRevision", disputedEdges } };
+  for (const c of quoted) {
+    if (c.kind === "coaching" && c.productionQuote) {
+      const read = sources.evidence.checkProductionQuote(c, c.productionQuote, tl, project);
+      if (read.result === "different") c.notes = [...(c.notes ?? []),
+        `The scan reads “${read.heard}” inside this cut, where your productionQuote says “${c.productionQuote}”. Saved as you placed it.`];
+      if (read.result === "unverified") c.notes = [...(c.notes ?? []),
+        `Your productionQuote couldn't be checked against the scan: ${read.why} Saved as you placed it.`];
+    } else if (c.resumeWith) {
+      // A resume quote the scan reads differently is reported, not refused: the scan and the transcript the agent
+      // quotes from are two readings of the recording, and neither is the recording. On two passes all nine cuts
+      // set aside this way were right, spelled or timed differently by the two (“open ai” and “OpenAI”, “gonna” and
+      // “going to”, a first “It” the transcript lacked), and each was sent again without its quote. One was a false
+      // start the editor paused the pass after: the resumed pass never heard of it and it played (2026-11-22).
+      const read = readResumeQuote(tl, project, c.end, sources.evidence.scans, c.resumeWith);
+      if (read.result === "different") c.notes = [...(c.notes ?? []),
+        `After this cut the scan reads “${read.heard}”, where your resumeWith quote says “${c.resumeWith}”. Saved as you placed it.`];
+      if (read.result === "unverified") c.notes = [...(c.notes ?? []),
+        "The scan has no words after this cut to compare your resumeWith quote with. Saved as you placed it."];
+    }
   }
   return { project, duration, scope, sorted, removals, kept };
 }
@@ -327,7 +332,6 @@ export async function planDialogueCuts(req: DialoguePlanRequest, sources: Dialog
   const report: GateLine[] = [];
   const decisions = await adjustDecisionEdges(req, sources, project, scope, sorted, removals, kept, report);
   const verified = await verifySurvivingJoins(req, sources, project, duration, scope, sorted, removals, decisions, kept, report);
-  if (verified.disputedEdges) return { outcome: "needsRevision", disputedEdges: verified.disputedEdges };
   const gate = await appendGateEvidence(req.tl, project, sources, removals, decisions, report);
   return { outcome: "ready", removals, decisions, gate, kept,
     ...(verified.unreadJoinAudio.length && { unreadJoinAudio: verified.unreadJoinAudio.sort((a, b) => a.cut - b.cut) }) };

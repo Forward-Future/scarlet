@@ -34,7 +34,7 @@ import { QUIET_PHRASE_CONTEXT } from "./gap-sound.js";
 import type { MediaSession } from "./media-session.js";
 import { levelPoints, type SessionErrorHelpers } from "./media-state.js";
 import { levelProfile } from "./media-profile.js";
-import { assessedCuts, reviewReminderText, type StagedReviewState } from "./staged-review.js";
+import { reviewReminderText, type StagedReviewState } from "./staged-review.js";
 import { pictureReading, pictureWindows, silences, type Silence } from "./silences.js";
 import {
   describeError,
@@ -283,28 +283,6 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
   const readTo = new Map<string, number>();
   const savedAt = new Map<string, number>();
 
-  async function firstRecommendationNeeded() {
-    const id = stagedState.stageWithoutAppliedCuts;
-    if (!id) return;
-    // The editor can finish or replace this proposal while the model works.
-    const record = await client.changeRecord(id).catch((error: unknown) => {
-      if (!(error instanceof ScarletApiError && error.status === 404)) throw error;
-      return undefined;
-    });
-    const change = record?.change;
-    if (change?.state === "ready" && !change.replacedBy) {
-      const prepared = await stagedState.stagedReview;
-      const assessed = assessedCuts(change);
-      // A replacement review can inherit every recommendation from the preceding section.
-      const hasRecommendation = prepared?.changeId === id
-        ? prepared.unchecked === 0 || assessed > prepared.total - prepared.unchecked
-        : assessed > 0;
-      if (!hasRecommendation && stagedState.stageWithoutAppliedCuts === id)
-        return `This batch only staged cuts on ${id}. Use dialogue_review_inspect and dialogue_review_save to give the editor a recommendation on a new cut before reading another section.`;
-    }
-    if (stagedState.stageWithoutAppliedCuts === id) stagedState.stageWithoutAppliedCuts = undefined;
-  }
-
   const scanBatches = new Map<string, DialogueScanBatch>();
   async function scan({ mediaId, from, until, noCutsReadyThrough }: { mediaId: string; from: number; until?: number; noCutsReadyThrough?: number }) {
     const { media } = await client.media(projectId);
@@ -337,8 +315,6 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
       const saved = await raceTimeout(finished(["dialogue_apply_cuts", "dialogue_review_save"]).then(() => true), waitLeft(20) * 1000, false);
       if (!saved) throw new MediaPreparing(`A save you sent is still being made, and this page is read after it. Call dialogue_scan again with from ${from} once it has answered.`);
     }
-    const reviewFirst = batch && await firstRecommendationNeeded();
-    if (reviewFirst && batch?.isNewPage(from, firstEnd)) throw new Error(reviewFirst);
     batch?.startRead(from, firstEnd, noCutsReadyThrough);
     const { saved, background } = await scanPages(asset, from, end);
     const first = await readDialoguePage(asset, from, end, saved, background);
@@ -352,7 +328,7 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     let responseSize = JSON.stringify(shown).length;
     while (nextFrom !== null && saved.has(nextFrom) && restoredPages.length < 2 && responseSize < scanBudget) {
       const pageEnd = saved.get(nextFrom)!;
-      if (batch?.needsSave(nextFrom, pageEnd) || (reviewFirst && batch?.isNewPage(nextFrom, pageEnd))) break;
+      if (batch?.needsSave(nextFrom, pageEnd)) break;
       // A page still being read is left for the next call to collect: what this call has read is answered now.
       const page = await readDialoguePage(asset, nextFrom, end, saved, background).catch((err: unknown) => {
         if (err instanceof MediaPreparing) return undefined;

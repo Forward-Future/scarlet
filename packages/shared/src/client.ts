@@ -412,8 +412,10 @@ export class ScarletClient extends ClientTransport {
       onFrames?: { cuts: number; largestShift: number; why: string };
       /** Staged cuts of an earlier part that left the review because their footage changed. */
       droppedFromReview?: Array<{ changeId: string; version: string; start: number; end: number; why: string }>;
-      /** Cuts left out because they would have swapped a held staged cut for other edges Scarlet couldn't place either. */
-      heldCutsStay?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+      /** Cuts that took the place of a staged cut held for its join, with other edges, applied as placed by unsureJoins cut. */
+      replacedHeldCuts?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+      /** Cuts whose edges Scarlet moved a few frames to meet a cut or a join beside them, so no flash plays between. */
+      slivers?: Array<{ asked: TimeRange; saved: TimeRange; why: string }>;
       /** Earlier staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save. */
       settledApplied?: { cuts: number; why: string };
       /** The project head after this submission. Older engines omit it. */
@@ -471,7 +473,7 @@ export class ScarletClient extends ClientTransport {
     // A published or revised call keeps its note and decision with the editor, unless Scarlet amends the note of one still waiting.
     return this.withResource("changes", changeId, path => this.post<{ total: number; assessed: number; needsDecision: number;
       heldForEditor?: number[]; editorPreference?: string; heldRevised?: number[]; editorRequest?: string; heldCalls?: number[]; existingCalls?: string;
-      amended?: number[]; amendedCalls?: string }>(
+      amended?: number[]; amendedCalls?: string; sameNote?: number[][]; sameNoteCalls?: string }>(
       `${path}/cut-assessments`, { fromVersion, toVersion, assessments }));
   }
   saveCutChoices(changeId: string, body: CutChoicesRequest) {

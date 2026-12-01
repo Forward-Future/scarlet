@@ -298,7 +298,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     const revision = createRevisionTracker(client, ctx.task);
     const scanScopes = new Map<string, number>();
-    const stagedState: StagedReviewState = { stagedReview: undefined, stageWithoutAppliedCuts: undefined };
+    const stagedState: StagedReviewState = { stagedReview: undefined };
     const errors = createSessionErrorHelpers();
 
     /** Posts an event to this session's task. `error` is why one didn't arrive; a session without a task has nowhere to post. */

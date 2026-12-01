@@ -668,11 +668,6 @@ export function createMediaSession(deps: MediaSessionDeps) {
       : e.withoutAt !== undefined ? ` (clean at ${e.withoutAt.toFixed(2)} s without “${e.word}”)` : "") +
     (e.fragment ? `: ${Math.round(e.fragment.seconds * 1000)} ms of it would play at ${e.fragment.db} dBFS, and the recording is quiet at ${e.fragment.quietAt.toFixed(2)} s (${e.fragment.quietDb} dBFS)` : "") +
     (e.levels ? ` [dBFS in 20 ms steps: ${e.levels}]` : "");
-  const refusalNext = (disputed: Array<{ quietKeptWord?: unknown; takenWords?: unknown }>) => disputed.some(d => d.quietKeptWord)
-    ? "Inspect the reported source interval, then resubmit adjusted cuts. To retain the short piece deliberately, include its timeline range as a keep."
-    : disputed.every(d => d.takenWords)
-      ? "Read each join as it would play, then resubmit the cut with its edge off the words it names, or with them in dropWords."
-      : "Check the measured words at each disputed edge with dialogue_check_join. If a quote conflicts, compare the deliveries in dialogue_scan and resubmit the verified edge and words.";
   // Checking a hundred joins can request hundreds of speech windows. Share the available connections across joins.
   const keptSpeechReads = new Lanes(8);
   /** Live reads for the dialogue planner (dialogue-plan.ts), which replay feeds from stored evidence instead. */
@@ -729,7 +724,6 @@ export function createMediaSession(deps: MediaSessionDeps) {
     outgoingPausePages,
     edgesInSound,
     edgeInSoundText,
-    refusalNext,
     planSources,
   };
 }
