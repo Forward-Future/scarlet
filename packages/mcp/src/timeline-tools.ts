@@ -236,7 +236,7 @@ ${OPS_DOC}`,
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
         if (before && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
           body.range = cutScope(before, await cutAnchor(before), range);
-          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before));
+          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before), before);
           const drift = rippleDrift();
           for (const [i, op] of aligned.entries()) {
             const asked = v.ops[i]!;

@@ -1,4 +1,4 @@
-import { frameAlignedRemoval, makeTimeMap, mergeRanges, removedJoins, sourceToTimeline, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { applyOps, cutSliverLimit, frameAlignedRemoval, makeTimeMap, mergeRanges, onFrame, removedJoins, snapRangeToCutJoins, sourceToTimeline, timelineCutJoins, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Task } from "./tasks.js";
 
 /**
@@ -119,20 +119,31 @@ export function rippleDrift() {
  * and placed inside the selection as they were made: an earlier removal rounded out to a whole frame can carry a later
  * one's start a little before the selection's, where it is held.
  */
-export function boundedRippleOps(ops: readonly TimelineOp[], scope: TimeRange, fps: number, duration: number) {
+export function boundedRippleOps(ops: readonly TimelineOp[], scope: TimeRange, fps: number, duration: number, base?: Timeline) {
   let end = scope.end, askedEnd = scope.end;
   const runsToEnd = Math.abs(duration - end) < 1e-6;
   const drift = rippleDrift();
+  const sliver = cutSliverLimit(fps);
+  let cur: Timeline | undefined = base;
   return ops.map(op => {
     if (op.op !== "rippleDelete" || op.trackIds || op.end <= op.start || op.start < scope.start - 1e-6 || op.end > askedEnd + 1e-6)
       throw new Error("Ripple operations must stay inside the selected timeline range as it shortens.");
     const shifted = drift.place(op);
     const placed = { start: Math.min(Math.max(shifted.start, scope.start), end), end: Math.max(Math.min(shifted.end, end), scope.start) };
-    const aligned = frameAlignedRemoval(placed, fps, { start: scope.start, end });
-    if (runsToEnd && Math.abs(placed.end - end) < 1e-6) aligned.end = end;
+    const met = cur && placed.end > placed.start
+      ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: scope.start, max: end })
+      : { range: placed, snapped: [] };
+    const aligned = frameAlignedRemoval(met.range, fps, { start: scope.start, end });
+    if (met.snapped.some(s => s.side === "start")) aligned.start = Math.max(scope.start, onFrame(met.range.start, fps));
+    if (met.snapped.some(s => s.side === "end")) aligned.end = Math.min(end, onFrame(met.range.end, fps));
+    if (runsToEnd && Math.abs(met.range.end - end) < 1e-6) aligned.end = end;
+    const nextOp = { ...op, ...aligned };
+    if (cur) {
+      try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+    }
     drift.removed(op, aligned);
     end -= aligned.end - aligned.start;
     askedEnd -= op.end - op.start;
-    return { ...op, ...aligned };
+    return nextOp;
   });
 }

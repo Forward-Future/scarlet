@@ -11,8 +11,8 @@ import {
   type Task,
   type TaskEvent,
 } from "@scarlet/shared";
-import { CutAssessment, type Author, type Change } from "@scarlet/timeline";
-import { round3 } from "./analysis.js";
+import { CutAssessment, cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
+import { round2, round3 } from "./analysis.js";
 import {
   checkDialogueJoin,
   checkKeptWords,
@@ -420,6 +420,14 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       // A request about one staged cut seldom reads the recording in pages, so the sound beside each new edge is measured
       // here, as dialogue_check_join does. Without it no edge could be judged, and none snapped.
       if (!pause) await measureTimeline(tl, moves.flatMap(m => m.keep ? [] : [m.start, m.end]));
+      // Joins already on this timeline: a revised cut stopping a few frames short of one meets it so no 1-3 frame flash sits between them.
+      const joinsHere = !pause ? timelineCutJoins(tl) : [];
+      const tlDuration = timelineDuration(tl);
+      const sliver = cutSliverLimit(project.settings.fps);
+      const local = !pause && joinsHere.length > 0 && await localPausesMode();
+      const reviewCuts = !pause && joinsHere.length > 0 && tl.version === change.fromVersion
+        ? (await client.cutReview(change.id).catch(without("failed to read neighboring staged cuts while revising", undefined)))?.review?.cuts.map(c => ({ ...c.removed }))
+        : undefined;
       // Revisions keep their slots. When a later part has carried the pass, the engine translates every
       // remaining request from its original pass, where the agent measured its ranges and indices.
       let current = change.id, revised: Awaited<ReturnType<typeof client.reviseStagedCut>>["change"] | undefined;
@@ -443,16 +451,41 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const join = move.keep || pause ? undefined : checkDialogueJoin(tl, project, move, joinPages());
         // Snapping keeps every word, and so does an edge in quiet moved onto a quiet frame (`unchanged`), as dialogue_apply_cuts
         // saves it. Otherwise the requested edges stand; the editor auditions the cut before approving it.
-        const range = join?.status === "snapped" || join?.status === "unchanged" ? { start: join.start, end: join.end } : { start: move.start, end: move.end };
-        const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, range) : undefined;
+        const baseRange = join?.status === "snapped" || join?.status === "unchanged" ? { start: join.start, end: join.end } : { start: move.start, end: move.end };
+        const pad = 1 / project.settings.fps;
+        const own = reviewCuts?.[move.index];
+        const prev = reviewCuts?.[move.index - 1], next = reviewCuts?.[move.index + 1];
+        const sliverBounds = local
+          ? (own ? { min: own.start, max: own.end } : { min: baseRange.start, max: baseRange.end })
+          : { min: prev ? Math.max(0, prev.end + pad) : 0, max: next ? Math.min(tlDuration, next.start - pad) : tlDuration };
+        const met = move.keep || pause || !joinsHere.length
+          ? { range: baseRange, snapped: [] }
+          : snapRangeToCutJoins(baseRange, joinsHere, sliver, sliverBounds);
+        const range = met.range;
+        const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, baseRange) : undefined;
+        const sliverNote = met.snapped.map(s => `The ${s.side} met the join at ${round2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.`).join(" ");
+        const audioNote = [join?.status === "unchanged" ? onQuietFrame : join?.reason, sliverNote].filter(Boolean).join(" ") || undefined;
+        let savedRange = range;
+        let savedAudioNote = audioNote;
         let savedIndex = move.index;
         try {
-          const saved = await client.reviseStagedCut(current, move.index, { ...range, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
-            author, noteIds: noteIds ?? task?.context.noteIds });
+          let saved;
+          try {
+            saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
+              author, noteIds: noteIds ?? task?.context.noteIds });
+          } catch (err) {
+            if (!reviewCuts && met.snapped.length && err instanceof ScarletApiError && err.code === "invalid_cuts") {
+              savedRange = baseRange;
+              savedAudioNote = (join?.status === "unchanged" ? onQuietFrame : join?.reason) || undefined;
+              saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
+                author, noteIds: noteIds ?? task?.context.noteIds });
+            } else throw err;
+          }
           revised = saved.change;
           savedIndex = saved.index ?? move.index;
           carried ||= !!saved.carried;
           replaced ??= saved.replaced;
+          if (reviewCuts?.[move.index] && !move.keep) reviewCuts[move.index] = { ...savedRange };
         } catch (err) {
           if (pause && err instanceof ScarletApiError && err.code === "cut_review_moved")
             return { ...json({ error: err.message, currentCut: err.details }), isError: true };
@@ -480,9 +513,9 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         if (revision.conflictAt(changeId, move.index)) revision.cutConflict = undefined;
         const settled = !join || join.status === "unchanged" || join.status === "snapped" || !!join.sameWord;
         // The words either side of the new join, so the move can be judged from its result without reading the passage again.
-        const nearbyWords = move.keep ? undefined : dialogueJoinWords(tl, project, range, joinPages());
-        const heard = move.keep ? undefined : await cutReading(tl, project, range, mediaId => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a moved cut`, null)));
-        results.push({ index: savedIndex, ...(savedIndex !== move.index && { requestedIndex: move.index }), ...range, ...(move.keep && { choice: "keep" }), ...heard, audio: join?.status === "unchanged" ? onQuietFrame : join?.reason,
+        const nearbyWords = move.keep ? undefined : dialogueJoinWords(tl, project, savedRange, joinPages());
+        const heard = move.keep ? undefined : await cutReading(tl, project, savedRange, mediaId => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a moved cut`, null)));
+        results.push({ index: savedIndex, ...(savedIndex !== move.index && { requestedIndex: move.index }), ...savedRange, ...(move.keep && { choice: "keep" }), ...heard, audio: savedAudioNote,
           ...(join?.sameWordJoin && { sameWordJoin: join.sameWordJoin }),
           ...(nearbyWords && (nearbyWords.start.length || nearbyWords.end.length) && { nearbyWords }),
           next: settled ? undefined : "An edge isn't on measured silence. Check it with dialogue_check_join and call again with a quiet edge if one exists. The latest call replaces this one." });

@@ -4,6 +4,7 @@ import {
   assignSpots,
   clipById,
   clipRange,
+  cutSliverLimit,
   describeDiff,
   diffTimelines,
   frameAligned,
@@ -14,6 +15,8 @@ import {
   onFrame,
   OpError,
   pictureSyncOnly,
+  snapRangeToCutJoins,
+  timelineCutJoins,
   timelineDuration,
   WritableTimeline,
   type Change,
@@ -130,7 +133,7 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     try {
       const range = cutScope(base, cutAnchorOn(anchor, base, original), body.range);
       if (!body.ops?.length || body.timeline) throw new Error("A bounded ripple edit takes synchronized ripple removals on an existing timeline.");
-      return { ...body, range, ops: boundedRippleOps(body.ops, range, project.settings.fps, timelineDuration(base)) };
+      return { ...body, range, ops: boundedRippleOps(body.ops, range, project.settings.fps, timelineDuration(base), base) };
     } catch (error) {
       throw badRequest("cut_scope", errorMessage(error));
     }
@@ -148,21 +151,36 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     return moved.length ? { ...o, ...Object.fromEntries(moved.map(k => [k, onFrame(values[k] as number, fps)])) } : o;
   };
   const clipTimes = ["timelineIn", "sourceIn", "sourceOut"];
+  const pureGlobalRipples = body.ops.every(op => op.op === "rippleDelete" && !op.trackIds);
+  const sliver = cutSliverLimit(fps);
+  let cur: Timeline | undefined = pureGlobalRipples ? resolveTimeline(ctx, project, version) : undefined;
   // Each removal is written on the edit the earlier ones leave as asked. One that went onto frames took out a little
   // less, so a later one moves by that before it goes onto frames, or it lands early on the footage (rippleDrift).
   const drift = rippleDrift();
   return { ...body, ops: body.ops.map(op => {
     if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
-      duration ??= timelineDuration(resolveTimeline(ctx, project, version));
+      duration ??= timelineDuration(cur ?? resolveTimeline(ctx, project, version));
       const placed = drift.place(op);
-      const aligned = selectedRange(task?.context) ? frameAlignedRemoval(placed, fps, placed) : frameAligned(placed, fps);
-      const removed = { start: aligned.start, end: placed.end >= duration - 1e-6 ? placed.end : aligned.end };
+      const met = cur && placed.end > placed.start && !selectedRange(task?.context)
+        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) })
+        : { range: placed, snapped: [] };
+      const aligned = selectedRange(task?.context) ? frameAlignedRemoval(met.range, fps, met.range) : frameAligned(met.range, fps);
+      const startSnapped = met.snapped.some(s => s.side === "start");
+      const endSnapped = met.snapped.some(s => s.side === "end");
+      const removed = {
+        start: startSnapped ? onFrame(met.range.start, fps) : aligned.start,
+        end: met.range.end >= duration - 1e-6 ? met.range.end : (endSnapped ? onFrame(met.range.end, fps) : aligned.end),
+      };
+      const nextOp = { ...op, ...removed };
+      if (cur) {
+        try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+      }
       if (!op.trackIds) {
         drift.removed(op, removed);
         const cut = Math.max(0, Math.min(duration, removed.end) - Math.min(duration, removed.start));
         duration = Math.max(0, duration - cut);
       }
-      return { ...op, ...removed };
+      return nextOp;
     }
     if (op.op === "rippleInsertGap") {
       const snapped = near(op, ["at", "duration"]);

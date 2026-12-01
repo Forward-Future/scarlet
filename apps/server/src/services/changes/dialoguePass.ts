@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { cutAnchorOn, cutScope, selectedRange, taskDialogueOperation, type DialogueCutsRequest, type JoinCrossfades, type Task, type User } from "@scarlet/shared";
 import {
+  cutSliverLimit,
   describeDialogueRemovals,
   frameAlignedRemoval,
   historyLineage,
   isPublishedCall,
   makeTimeMap,
   mergeRanges,
+  onFrame,
+  snapRangeToCutJoins,
   SUMMARY_MAX,
+  timelineCutJoins,
   timelineDuration,
   type Change,
   type CutAssessment,
@@ -461,13 +465,109 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         ...(droppedFromReview.length && { droppedFromReview }), ...(heldCutsStay.length && { heldCutsStay }),
         ...(overruled.length && { editorDecided: overruled.map(c => c.asked) }) };
     }
+    const headTimeline = toHead ? resolveTimeline(ctx, project, head) : base;
     if (toHead) {
       if (!current) cuts = cuts.map(c => ({ ...c, ...moveToHead(c), ...(c.originalRange && { originalRange: moveToHead(c.originalRange) }) }));
-      duration = timelineDuration(resolveTimeline(ctx, project, head));
+      duration = timelineDuration(headTimeline);
     }
     const aligned = onWholeFrames(cuts, fps, duration, { range: body.range, kept, rebasing: !!toHead });
     cuts = aligned.cuts;
     const onFrames = aligned.onFrames;
+    // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
+    // and between submitted cuts and existing joins on the target version, without crossing scope, kept footage,
+    // or merging protected review slots.
+    const boundedRebase = !!toHead && (!!body.range || kept.length > 0);
+    if (cuts.length && !boundedRebase) {
+      const sliver = cutSliverLimit(fps);
+      const isApplied = (c: Planned) => requested && !c.review;
+      const scopeMin = body.range ? body.range.start : 0;
+      const scopeMax = body.range ? body.range.end : duration;
+      const wouldMergeProtected = (list: readonly Planned[]) => {
+        if (!protectedCuts.size) return false;
+        let prior: Planned | undefined, removedBetween = 0;
+        for (const cut of list) {
+          if (isApplied(cut)) { removedBetween += cut.end - cut.start; continue; }
+          if (prior && prior.protectedSlot !== cut.protectedSlot && cut.start - removedBetween < prior.end + 1e-5) return true;
+          prior = cut;
+          removedBetween = 0;
+        }
+        return false;
+      };
+      const originalValid = (list: readonly Planned[]) => {
+        const appliedNow = list.filter(isApplied);
+        return !list.some(c => c.originalRange && (c.originalRange.start < scopeMin - 1e-6 || c.originalRange.end > Math.min(duration, scopeMax) + 1e-6
+          || appliedNow.some(other => overlaps(other, c.originalRange!))));
+      };
+      const widened = (c: Planned, start: number, end: number): Planned => ({
+        ...c,
+        start,
+        end,
+        ...(c.originalRange && { originalRange: { start: Math.min(c.originalRange.start, start), end: Math.max(c.originalRange.end, end) } }),
+      });
+      // Pass A: close slivers between neighboring cuts in the combined plan.
+      for (let i = 1; i < cuts.length; i++) {
+        const before = cuts[i - 1]!, after = cuts[i]!;
+        const gap = after.start - before.end;
+        if (gap <= 1e-6 || gap > sliver) continue;
+        if (!before.submitted && !after.submitted) continue;
+        if (kept.some(k => k.start < after.start - 1e-9 && k.end > before.end + 1e-9)) continue;
+        if (before.end < scopeMin - 1e-9 || after.start > scopeMax + 1e-9) continue;
+        const bApp = isApplied(before), aApp = isApplied(after);
+        const canMoveBefore = !before.preserveEdges && !before.protectedSlot;
+        const canMoveAfter = !after.preserveEdges && !after.protectedSlot;
+        const order: Array<"before" | "after"> = bApp && !aApp
+          ? [ ...(canMoveAfter ? ["after" as const] : []), ...(canMoveBefore ? ["before" as const] : []) ]
+          : !bApp && aApp
+            ? [ ...(canMoveBefore ? ["before" as const] : []), ...(canMoveAfter ? ["after" as const] : []) ]
+            : bApp && aApp
+              ? [ ...(canMoveBefore ? ["before" as const] : []), ...(canMoveAfter ? ["after" as const] : []) ]
+              : canMoveBefore && canMoveAfter ? ["before"] : [];
+        for (const move of order) {
+          const candidate = [...cuts];
+          if (move === "before") {
+            candidate[i - 1] = widened(before, before.start, after.start);
+            if (after.originalRange && after.originalRange.start < after.start)
+              candidate[i] = { ...after, originalRange: { start: after.start, end: after.originalRange.end } };
+          } else {
+            candidate[i] = widened(after, before.end, after.end);
+            if (before.originalRange && before.originalRange.end > before.end)
+              candidate[i - 1] = { ...before, originalRange: { start: before.originalRange.start, end: before.end } };
+          }
+          if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
+            cuts = candidate;
+            break;
+          }
+        }
+      }
+      // Pass B: snap submitted cuts onto existing joins on the target timeline.
+      const joins = timelineCutJoins(headTimeline);
+      if (joins.length) {
+        const pad = 1 / fps;
+        for (let i = 0; i < cuts.length; i++) {
+          const c = cuts[i]!;
+          if (!c.submitted || c.preserveEdges || c.protectedSlot) continue;
+          const prev = cuts[i - 1], next = cuts[i + 1];
+          const prevReviewGuard = !isApplied(c) && prev && !isApplied(prev) && (prev.protectedSlot || prev.preserveEdges);
+          const nextReviewGuard = !isApplied(c) && next && !isApplied(next) && (next.protectedSlot || next.preserveEdges);
+          const min = Math.max(scopeMin, prev ? prev.end + (prevReviewGuard ? pad : 0) : 0);
+          const max = Math.min(scopeMax, next ? next.start - (nextReviewGuard ? pad : 0) : duration);
+          const { range, snapped } = snapRangeToCutJoins(
+            c,
+            joins,
+            sliver,
+            { min, max },
+            reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+              || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
+          );
+          if (!snapped.length) continue;
+          const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
+          const end = snapped.some(s => s.side === "end") ? Math.min(max, onFrame(range.end, fps)) : c.end;
+          const candidate = [...cuts];
+          candidate[i] = widened(c, start, end);
+          if (!wouldMergeProtected(candidate) && originalValid(candidate)) cuts = candidate;
+        }
+      }
+    }
     const satisfied = { ...(alreadyRemoved.length && { alreadyRemoved }), ...(droppedFromReview.length && { droppedFromReview }), ...(heldCutsStay.length && { heldCutsStay }) };
     if (!cuts.length) return { changes: [], ...satisfied };
     const applied = cuts.filter(c => requested && !c.review);
