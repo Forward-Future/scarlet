@@ -92,6 +92,61 @@ describe("native retake boundaries", () => {
     const moved = checkDialogueJoin(tl, p, { start: 1.73, end: 3.5 }, [heard(.001)]);
     expect(moved.start).toBeLessThan(1.7);
   });
+  it("starts a cut after the kept word as the scan reads it when the cut's own reading ends that word on its release", () => {
+    // cracked 3, 13:47, “who works at MIT. He's basically one of the, he's basically one of the most …”: the levels of
+    // 2018.90–2020.30 s as recorded, 10 ms a bucket, then a pause and “one”. The speech reading the repeat came from
+    // spelled “MIT” as “am i t”, its “t” the 40 ms of the release at 2019.60 s; the “ee” of the letter sounds on to
+    // 2019.88 s, where the scan ends the word. Measured from that “t”, the word read as ended and the cut started in
+    // the closure before the release: the join played “MI‖ basically” (2026-12-01).
+    const recorded = [-30, -29, -29, -30, -29, -29, -29, -28, -28, -28, -28, -27, -28, -27, -27, -30, -37, -44, -43, -43, -49, -47, -50, -53, -52, -48, -41, -41,
+      -39, -38, -37, -35, -35, -35, -34, -34, -34, -34, -37, -34, -34, -34, -35, -35, -36, -36, -34, -33, -34, -34, -34, -35, -35, -34, -34, -35, -34, -35, -34, -35,
+      -36, -40, -44, -46, -51, -54, -54, -54, -52, -56, -49, -47, -47, -46, -46, -49, -51, -53, -56, -42, -40, -39, -38, -39, -41, -43, -42, -43, -42, -43, -43, -44,
+      -45, -42, -42, -41, -41, -40, -42, -42, -41, -40, -39, -38, -36, -37, -38, -41, -43, -43, -43, -43, -44, -43, -43, -43, -44, -46, -51, -49, -53, -54, -58, -61,
+      -44, -35, -34, -34, -33, -33, -33, -32, -32, -29, -30, -30, -29, -31, -31, -33];
+    const db = [...recorded, ...Array.from({ length: 50 }, () => -65), ...Array.from({ length: 70 }, () => -30)];
+    const rms = db.map(v => 10 ** (v / 20)), from = 2018.9, to = from + db.length / 100;
+    const scan = [{ start: 2018.98, end: 2019.14, text: "at" }, { start: 2019.3, end: 2019.88, text: "MIT." }, { start: 2019.88, end: 2020.1, text: "He's" },
+      { start: 2020.12, end: 2020.3, text: "basically" }, { start: 2020.8, end: 2021.08, text: "one" }];
+    const page = joinEvidence(scan, { from, to, peaks: rms, rms, speechActivity: [{ start: from, end: 2020.32 }, { start: 2020.8, end: to }] });
+    const heard = [{ start: 2019, end: 2019.08, text: "at" }, { start: 2019.26, end: 2019.36, text: "am" }, { start: 2019.44, end: 2019.46, text: "i" },
+      { start: 2019.6, end: 2019.64, text: "t" }, { start: 2019.9, end: 2020.04, text: "he's" }, { start: 2020.14, end: 2020.28, text: "basically" },
+      { start: 2020.8, end: 2021.08, text: "one" }];
+    const cut = wordCutRange(heard, 4, 5, () => page, undefined, { after: .06, before: .03 });
+    expect(cut.start).toBeGreaterThan(2019.85);
+    expect(cut.start).toBeLessThan(2019.92);
+    expect(cut.retimed.join(" ")).toContain("The words the edge is measured with have the kept “MIT” at 2019.3–2019.88 s, sounding on past where “t” ends (2019.64 s)");
+    // A kept word the page has stretched over the quiet after it is no reason to move: what it adds must sound.
+    const stretched = joinEvidence([{ start: 2019.3, end: 2020.6, text: "MIT." }, scan[4]!], { from, to, peaks: rms, rms, speechActivity: [{ start: from, end: 2020.32 }, { start: 2020.8, end: to }] });
+    const quietTail = [{ start: 2019.3, end: 2020.3, text: "MIT." }, { start: 2020.8, end: 2021.08, text: "one" }, { start: 2021.1, end: 2021.3, text: "more" }];
+    expect(wordCutRange(quietTail, 1, 1, () => stretched).retimed.join(" ")).not.toContain("have the kept");
+  });
+  it("ends a cut after a sound no word explains when the level drops between it and the word the cut resumes with", () => {
+    // cracked 3, 11:20, “… everyone is terrified at. [mm] Just got a briefing …”: the levels of 1543.20–1544.80 s as
+    // recorded, moved to 1.20 s. A hum sounds 0.4 s before “Just”, at up to -35 dBFS, and the level stays under -48
+    // dBFS for the 0.26 s between them. The speech detector came on with the hum, the quiet the end was padded into
+    // stopped there, and the join played “ago ‖ mm. Just” (2026-12-01).
+    const recorded = [-38, -43, -42, -41, -37, -36, -37, -37, -38, -40, -39, -38, -39, -43, -43, -44, -42, -47, -42, -42, -45, -45, -45, -49, -51, -58, -66, -60,
+      -59, -65, -64, -65, -59, -58, -64, -63, -62, -64, -59, -64, -64, -60, -64, -60, -65, -64, -60, -66, -64, -64, -64, -68, -67, -71, -66, -64, -68, -68, -64, -67,
+      -67, -60, -67, -68, -63, -63, -63, -62, -68, -60, -60, -60, -64, -62, -54, -60, -59, -60, -64, -60, -65, -65, -58, -64, -58, -44, -40, -38, -37, -35, -36, -37,
+      -38, -38, -38, -38, -38, -38, -42, -41, -45, -49, -53, -50, -53, -61, -58, -60, -50, -55, -59, -58, -54, -60, -60, -60, -58, -53, -63, -68, -64, -62, -53, -65,
+      -64, -69, -68, -57, -40, -37, -38, -32, -26, -26, -25, -26, -27, -29, -35, -36, -37, -39, -41, -50, -53, -53, -55, -45, -38, -39, -29, -25, -25, -25, -25, -27,
+      -27, -32, -36, -28];
+    const db = Array.from({ length: 500 }, (_, i) => i >= 120 && i < 280 ? recorded[i - 120]! : (i >= 10 && i < 50) || (i >= 72 && i < 120) || (i >= 280 && i < 290) ? -30 : -65);
+    const rms = db.map(v => 10 ** (v / 20));
+    const said = [{ start: .1, end: .5, text: "ago" }, { start: .72, end: 1.3, text: "terrified" }, { start: 1.34, end: 1.5, text: "at." },
+      { start: 2.46, end: 2.68, text: "Just" }, { start: 2.68, end: 2.86, text: "got" }];
+    const heard: JoinPage = { mediaId: "mic", start: 0, end: 5,
+      edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: [{ start: .1, end: .5 }, { start: .72, end: 1.6 }, { start: 2.04, end: 2.9 }] }) };
+    const pace = { after: .06, before: .03 };
+    const cut = wordCutRange(said, 1, 2, () => heard.edges, undefined, pace);
+    // “Just” sounds from 2.48 s: the end is the pace's 0.03 s before it, past the hum (2.05–2.21 s).
+    expect(cut.end).toBeCloseTo(2.48 - .03, 2);
+    expect(cut.breath).toContain("Sound no word explains comes before “Just”: 0.16 s at up to -35 dBFS");
+    // The join check keeps that end where the word's voice starts, rather than giving the hum back.
+    const { p, tl } = fixture();
+    const join = checkDialogueJoin(tl, p, { start: cut.start, end: cut.end }, [heard], undefined, pace);
+    expect(join.end).toBeCloseTo(cut.end, 2);
+  });
   it("says how far the nearest quiet or low point is in timeline seconds on a clip at half speed", () => {
     // The low point at -45 dBFS between “game” and “let” from the first test, 0.055 s of the recording before the
     // start: at half speed that is 0.11 s of the video.
