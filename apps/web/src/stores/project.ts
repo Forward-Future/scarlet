@@ -28,6 +28,7 @@ import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
+import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -40,8 +41,6 @@ export interface ProjectData {
   notes: Note[];
   /** Rules Scarlet picked up from requests here, each until the editor has approved or declined it and it is saved. */
   learnings?: Learning[];
-  /** AI-generated short titles for collapsed edit batches in the beta edits column, keyed by batch hash. */
-  batchSummaries?: Record<string, string>;
   renders: Render[];
   fullRenderKeys?: FullRenderKeys;
   renderSettingsRevision?: number;
@@ -92,11 +91,11 @@ interface ProjectState {
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
-  switchBranch(name: string, opts?: { from?: string; settings?: Partial<Project["settings"]> }): Promise<Project>;
+  /** `from: null` starts a new version from the one open now, even before the project has a saved edit. */
+  switchBranch(name: string, opts?: { from?: string | null; settings?: Partial<Project["settings"]> }): Promise<Project>;
   renameBranch(currentName: string, nextName: string): Promise<Project>;
   deleteBranch(name: string): Promise<Project>;
   applyEvent(ev: WsEvent): void;
-  mergeBatchSummaries(projectId: string, summaries: Record<string, string>): void;
 
   setThreadDone(threadId: string, done: boolean, revision: string): Promise<void>;
   updateProject(body: { mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<Project["settings"]>; expectedFormat?: Pick<Project, "head" | "settings"> }, projectId?: string): Promise<void>;
@@ -386,6 +385,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       await api.deleteProject(id);
       listRevision++;
       set({ list: get().list.filter((p) => p.id !== id) });
+      clearVersionPlaces(id);
       if (get().current?.id === id) set({ current: null, status: "idle" });
     },
 
@@ -568,6 +568,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
+        case "branches.updated":
+          patch(cur.id, () => ({ branches: ev.branches }));
+          break;
         case "media.updated":
           patch(cur.id, (d) => ({ media: upsert(d.media, ev.media) }));
           break;
@@ -592,11 +595,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           break;
         case "learning.updated":
           patch(cur.id, (d) => ({ learnings: upsert(d.learnings ?? [], ev.learning) }));
-          break;
-        case "batch_summary.updated":
-          patch(cur.id, (d) => (d.batchSummaries?.[ev.key] === ev.title
-            ? {}
-            : { batchSummaries: { ...d.batchSummaries, [ev.key]: ev.title } }));
           break;
         case "render.updated":
           // The stream loads its own fragments. Their encoder progress has no project UI.
@@ -630,16 +628,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         default:
           break;
       }
-    },
-
-    mergeBatchSummaries(projectId, summaries) {
-      const entries = Object.entries(summaries);
-      if (!entries.length) return;
-      patch(projectId, (d) => {
-        const prev = d.batchSummaries;
-        if (prev && entries.every(([k, v]) => prev[k] === v)) return {};
-        return { batchSummaries: { ...prev, ...summaries } };
-      });
     },
 
     async setThreadDone(threadId, done, revision) {
@@ -742,49 +730,67 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async switchBranch(name, opts) {
       const cur = get().current;
-      if (!cur?.project.head) throw new Error("No video edit to start a version from yet.");
+      if (!cur) throw new Error("No project is open.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
-      const { project } = await api.switchBranch(cur.id, name, cur.project.head, cur.project.branch ?? "main", opts?.from, opts?.settings);
-      showRewritten(cur.id, project);
-      const list = get().list, was = list.find(p => p.id === cur.id);
-      if (was) {
-        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-        set({ list: list.map(p => p === was ? saved : p) });
+      const endCreate = opts?.from !== undefined ? beginBranchCreate(cur.id, name.trim()) : undefined;
+      try {
+        const { project } = await api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings);
+        showRewritten(cur.id, project);
+        const list = get().list, was = list.find(p => p.id === cur.id);
+        if (was) {
+          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+          set({ list: list.map(p => p === was ? saved : p) });
+        }
+        void get().loadBranches().catch(() => {});
+        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        return project;
+      } finally {
+        endCreate?.();
       }
-      void get().loadBranches().catch(() => {});
-      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
-      return project;
     },
     async renameBranch(currentName, nextName) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project } = await api.renameBranch(cur.id, currentName, nextName);
-      showRewritten(cur.id, project);
-      patch(cur.id, d => ({
-        tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
-          ? { ...t, context: { ...t.context, branch: nextName.trim() } } : t),
-      }));
-      void get().loadBranches().catch(() => {});
-      return project;
+      const trimmed = nextName.trim();
+      const endRename = beginBranchRename(cur.id, currentName, trimmed);
+      try {
+        const { project } = await api.renameBranch(cur.id, currentName, nextName);
+        renameVersionPlace(cur.id, currentName, trimmed);
+        showRewritten(cur.id, project);
+        patch(cur.id, d => ({
+          tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
+            ? { ...t, context: { ...t.context, branch: trimmed } } : t),
+        }));
+        void get().loadBranches().catch(() => {});
+        return project;
+      } finally {
+        endRename();
+      }
     },
     async deleteBranch(name) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
-      const { project } = await api.deleteBranch(cur.id, name);
-      showRewritten(cur.id, project);
-      const list = get().list, was = list.find(p => p.id === cur.id);
-      if (was) {
-        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-        set({ list: list.map(p => p === was ? saved : p) });
+      const endDelete = beginBranchDelete(cur.id, name);
+      try {
+        const { project } = await api.deleteBranch(cur.id, name);
+        deleteVersionPlace(cur.id, name);
+        showRewritten(cur.id, project);
+        const list = get().list, was = list.find(p => p.id === cur.id);
+        if (was) {
+          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+          set({ list: list.map(p => p === was ? saved : p) });
+        }
+        void get().loadBranches().catch(() => {});
+        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        return project;
+      } finally {
+        endDelete();
       }
-      void get().loadBranches().catch(() => {});
-      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
-      return project;
     },
     async historyEdit(version, action) {
       const cur = get().current;

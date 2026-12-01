@@ -14,6 +14,8 @@ import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js
 import { serveFile } from "../files.js";
 import { throttledLog } from "../logText.js";
 import { ensureProjectHead } from "../services/timeline.js";
+import { clip, logId, throttledLog } from "../logText.js";
+import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { extractTimelineFrameJpeg } from "../services/frameExtraction.js";
 import { framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
@@ -214,11 +216,13 @@ export function renderRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/renders", async (c) => {
     const body = await jsonBody(c, RenderRequest);
-    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("id");
     const attempt = requestAttempt(c.req.raw);
+    const branch = branchForAttempt(ctx, id, attempt);
+    const project = resolveBranchHeader(ctx, id, branch);
     const head = project.head && ctx.repos.versions.exists(project.id, project.head) ? project.head : ctx.db.transaction(() => {
       requireProjectEditAttempt(ctx, attempt, project.id);
-      return ensureProjectHead(ctx, project.id).head;
+      return ensureBranchHead(ctx, project.id, branch).head;
     }, "immediate")();
     const version = body.version && body.version !== "head" ? body.version : head;
     if (version !== head && !ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
@@ -261,6 +265,7 @@ export function renderRoutes(ctx: Ctx) {
         range: body.range ?? null,
         quality: body.quality,
         exportOptions: body.exportOptions,
+        projectSettings: project.settings,
       }, owner, body.export);
     }, "immediate")());
     if (wait) {

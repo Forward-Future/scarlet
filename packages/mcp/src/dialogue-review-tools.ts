@@ -11,8 +11,8 @@ import {
   type Task,
   type TaskEvent,
 } from "@scarlet/shared";
-import { CutAssessment, type Author, type Change } from "@scarlet/timeline";
-import { round3 } from "./analysis.js";
+import { CutAssessment, cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Author, type Change } from "@scarlet/timeline";
+import { round2, round3 } from "./analysis.js";
 import {
   checkDialogueJoin,
   checkKeptWords,
@@ -268,7 +268,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       return { content };
     });
 
-  tool("dialogue_review_save", "Record your cut, keep or ask recommendation on a pending suggestion. An ask's reason appears on its card, where it explains why you recommend it and what to listen or look for. Cuts that would wait under the same reason are refused, and so is an ask whose reason quotes words its cut neither removes nor plays within 3 s of it: the refusal says what the cut removes and what its join plays. An ask or cut on a staged cut whose edge is inside a word that sounds there is refused with what was measured: move it with dialogue_revise_cut and record it as moved, or keep it. A cut on a same-word join, which Scarlet placed by matching the two deliveries but can't hear, is saved, and sameWordJoins returns what was measured there. Use the exact change versions, chronological cut index and original timeline range. Saving an ask gives the passage and its note to the editor. A cut goes into the video when the request finishes, or with the editor's last call when some wait for them, so it is not removed again with another tool. A keep leaves the footage in the video and the editor is never shown that cut; a cut whose range is wrong can be moved with dialogue_revise_cut before it is recorded. Later recommendations preserve that call (heldCalls, or heldRevised after a requested revision). To tell the editor something new about a call still waiting on them, such as a join that clips a word, save it as an ask with amend:true and the new reason: its card shows that note, and its number, footage and verdict stay. The inspected flag reports whether this session completed an inspection of that exact cut, including its measured join (or a cut with no join).",
+  tool("dialogue_review_save", `Record your cut, keep or ask recommendation on a pending suggestion. An ask's reason appears on its card, where it explains why you recommend it and what to listen or look for. Calls that would wait under the same note come back in sameNote, and an ask whose reason quotes words its cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it in noteQuotesAway, with what the cut removes and what its join plays; both save as written. An ask or cut on a staged cut whose edge is inside a word that sounds there is left out in notSaved with what was measured, while the rest saves: move it with dialogue_revise_cut and record it as moved, or keep it. A cut on a same-word join, which Scarlet placed by matching the two deliveries but can't hear, is saved, and sameWordJoins returns what was measured there. Use the exact change versions, chronological cut index and original timeline range. Saving an ask gives the passage and its note to the editor. A cut goes into the video when the request finishes, or with the editor's last call when some wait for them, so it is not removed again with another tool. A keep leaves the footage in the video and the editor is never shown that cut; a cut whose range is wrong can be moved with dialogue_revise_cut before it is recorded. Later recommendations preserve that call (heldCalls, or heldRevised after a requested revision). To tell the editor something new about a call still waiting on them, such as a join that clips a word, save it as an ask with amend:true and the new reason: its card shows that note, and its number, footage and verdict stay. The inspected flag reports whether this session completed an inspection of that exact cut, including its measured join (or a cut with no join).`,
     { changeId: z.string(), fromVersion: z.string(), toVersion: z.string(), assessments: z.array(CutAssessment.omit({ inspected: true, revised: true, askOrder: true, provisional: true }).extend({
       summary: CutAssessment.shape.summary.describe(`${cutRow} Supply it alongside the reason shown on the card.`),
       amend: z.boolean().optional().describe("Replace the note of a call that already waits on the editor."),
@@ -282,51 +282,72 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
           throw new Error("Choose a staged pause from this request.");
       }
       if (change.projectId !== projectId) throw new Error(`Change ${changeId} belongs to another project.`);
-      // A call's note is the editor's only account of it, so it is about that cut: a note that quotes words the cut
-      // neither removes nor plays beside goes back with what the cut does (quotesAwayFromCut).
+      // A call's note is the editor's only account of it, so it should be about that cut: a note that quotes words the
+      // cut neither removes nor plays beside is reported with what the cut does (quotesAwayFromCut), and the call saves.
+      // Whether the note is about another cut or quotes the line on purpose is the model's to say. Until 2026-11-30 such
+      // a note refused the whole save; one note had described a restart four seconds on.
       const asks = assessments.filter(a => a.verdict === "ask" && a.reason && quotesAwayFromCut(a.reason, [], a).length);
+      let noteQuotesAway: Array<{ index: number; quotes: string[]; removes: string; plays: string }> = [];
       if (asks.length) {
         const [tl, { project }] = await Promise.all([peekTimeline(fromVersion), getProject()]);
         const words = (mediaId: string) => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} near a call's note`, null));
-        const away = (await Promise.all(asks.map(async a => {
+        noteQuotesAway = (await Promise.all(asks.map(async a => {
           const near = await timelineWordsNear(tl, project, a, words, NOTE_QUOTE_REACH + 15);
           const quotes = quotesAwayFromCut(a.reason, near, a);
           if (!quotes.length) return undefined;
-          const removed = near.filter(h => h.at > a.start && h.at < a.end).map(h => h.text).join(" ");
-          return `Cut ${a.index}: the note quotes ${quotes.map(q => `“${q}”`).join(" and ")}, which this cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it. ` +
-            `It removes “${removed}” and plays “${await joinPlays(tl, project, a, words)}”.`;
+          const removes = near.filter(h => h.at > a.start && h.at < a.end).map(h => h.text).join(" ");
+          return { index: a.index, quotes, removes, plays: await joinPlays(tl, project, a, words) };
         }))).filter(line => line !== undefined);
-        if (away.length) throw new Error(`${away.join(" ")} Nothing was saved. Write each note about its own cut, or check that the cut is the one you meant.`);
       }
       // A clipped word is not a creative call, and cutting there plays it clipped: a staged cut whose edge is inside a word
-      // that sounds there is moved or kept, never asked about or cut as placed (his rule, 2026-11-16).
+      // that sounds there is moved or kept, never asked about or cut as placed (his rule, 2026-11-16). Only that cut is
+      // left out; the rest of the save goes in (rule 13).
       const toCheck = assessments.filter(a => a.verdict === "ask" || a.verdict === "cut");
       // A cut recorded on a same-word join, with what was measured there. Such a cut used to be refused, the join the
       // editor's to hear (his rule, 2026-11-17). Since 2026-11-21 the model decides, and the default is in the skill;
       // the measurement goes back with the save.
       let sameWordJoins: Array<{ index: number; reason: string }> = [];
+      let clipped: Array<{ index: number; why: string }> = [];
       if (toCheck.length) {
-        const [tl, { project }] = await Promise.all([peekTimeline(fromVersion), getProject()]);
-        await measureTimeline(tl, toCheck.flatMap(a => [a.start, a.end])).catch(withoutOnce("failed to measure the joins of the reviewed cuts", undefined));
-        const check = dialogueJoinChecker(tl, project, joinPages());
-        const joins = toCheck.map(a => ({ a, join: check({ start: a.start, end: a.end }) }));
-        const clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [`Cut ${a.index} (${a.verdict}): ${join.reason}`] : []);
-        if (clipped.length) throw new Error(`${clipped.join(" ")} Nothing was saved. A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; or record keep, which leaves its words playing without the editor hearing this passage.`);
+        // A cut moved on a newer version (cutEdits) is judged where it is now, on that version: judged at its old place,
+        // the edge the move took out of a word refused the save again (2026-11-30).
+        const { project } = await getProject();
+        const placed = toCheck.map(a => {
+          const edit = change.cutEdits?.find(e => e.index === a.index);
+          return { a, version: edit?.version ?? fromVersion, range: edit ? edit.range : { start: a.start, end: a.end } };
+        });
+        const joins: Array<{ a: typeof toCheck[number]; join: ReturnType<ReturnType<typeof dialogueJoinChecker>> }> = [];
+        for (const version of new Set(placed.map(p => p.version))) {
+          const here = placed.filter(p => p.version === version);
+          const tl = await peekTimeline(version);
+          await measureTimeline(tl, here.flatMap(p => [p.range.start, p.range.end])).catch(withoutOnce("failed to measure the joins of the reviewed cuts", undefined));
+          const check = dialogueJoinChecker(tl, project, joinPages());
+          for (const p of here) joins.push({ a: p.a, join: check(p.range) });
+        }
+        clipped = joins.flatMap(({ a, join }) => join.inWord?.length ? [{ index: a.index, why: `Cut ${a.index} (${a.verdict}): ${join.reason}` }] : []);
         sameWordJoins = joins.flatMap(({ a, join }) => join.sameWord && a.verdict === "cut" ? [{ index: a.index, reason: join.reason ?? "" }] : []);
       }
-      const recorded = assessments.map(a => ({ ...a,
+      const inWordNext = "A cut with an edge inside a word that sounds there can't be asked about or made as placed. Move it with dialogue_revise_cut, onto the quiet or low point named or to the boundary of the words, then record cut or ask on it as moved; replace it via dialogue_apply_cuts using clean word boundaries (fromWord/toWord or removeRepeat); or record keep only if the passage itself should stay in the video.";
+      const saving = assessments.filter(a => !clipped.some(c => c.index === a.index));
+      if (!saving.length) throw new Error(`${clipped.map(c => c.why).join(" ")} Nothing was saved. ${inWordNext}`);
+      const recorded = saving.map(a => ({ ...a,
         inspected: inspections.has(JSON.stringify([changeId, fromVersion, toVersion, a.index])) }));
       const result = await client.assessCuts(changeId, fromVersion, toVersion, recorded);
       await postEvent({ type: "log", text: `Saved recommendations for ${result.assessed} of ${result.total} suggested cuts.`,
         data: { kind: "editor_progress", reviewCounter: `cuts/${changeId}/${toVersion}`, count: result.assessed } });
       await cutProgress(changeId, result.assessed, result.total);
-      if (stagedState.stageWithoutAppliedCuts === changeId && result.assessed > assessedCuts(change)) stagedState.stageWithoutAppliedCuts = undefined;
       if ((await stagedState.stagedReview)?.changeId === changeId)
         stagedState.stagedReview = Promise.resolve({ changeId, total: result.total, unchecked: Math.max(0, result.total - result.assessed) });
       // What happens to a cut recorded as cut is not in its name: passes went on to remove such cuts a second time with
       // timeline_propose, three refused calls a pass, and one resubmitted held cuts in seconds to get them in (2026-11-15).
       const settled = result.assessed >= result.total && !result.needsDecision;
-      return json({ ...result, ...(sameWordJoins.length && { sameWordJoins }), ...(settled && { next: "Every staged cut has your recommendation and none waits for the editor. "
+      const saved = (n: { index: number }) => saving.some(a => a.index === n.index);
+      const away = noteQuotesAway.filter(saved), sameWord = sameWordJoins.filter(saved);
+      return json({ ...result, ...(sameWord.length && { sameWordJoins: sameWord }),
+        ...(away.length && { noteQuotesAway: away, noteQuotesAwayWhy: `These calls' notes quote words their cut neither removes nor plays within ${NOTE_QUOTE_REACH} s of it, ` +
+          "with what each cut removes and plays. They were saved as you wrote them, and the editor reads each note as about its own cut: if one is about another cut, save it again with amend:true and a note of its own." }),
+        ...(clipped.length && { notSaved: clipped, notSavedNext: `The other recommendations were saved. ${inWordNext}` }),
+        ...(settled && { next: "Every staged cut has your recommendation and none waits for the editor. "
         + "The ones recorded as cut go into the video when this request finishes, and the keeps stay. Leave their footage as it is: removing it with another tool is refused." }) });
     });
 
@@ -409,6 +430,14 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       // A request about one staged cut seldom reads the recording in pages, so the sound beside each new edge is measured
       // here, as dialogue_check_join does. Without it no edge could be judged, and none snapped.
       if (!pause) await measureTimeline(tl, moves.flatMap(m => m.keep ? [] : [m.start, m.end]));
+      // Joins already on this timeline: a revised cut stopping a few frames short of one meets it so no 1-3 frame flash sits between them.
+      const joinsHere = !pause ? timelineCutJoins(tl) : [];
+      const tlDuration = timelineDuration(tl);
+      const sliver = cutSliverLimit(project.settings.fps);
+      const local = !pause && joinsHere.length > 0 && await localPausesMode();
+      const reviewCuts = !pause && joinsHere.length > 0 && tl.version === change.fromVersion
+        ? (await client.cutReview(change.id).catch(without("failed to read neighboring staged cuts while revising", undefined)))?.review?.cuts.map(c => ({ ...c.removed }))
+        : undefined;
       // Revisions keep their slots. When a later part has carried the pass, the engine translates every
       // remaining request from its original pass, where the agent measured its ranges and indices.
       let current = change.id, revised: Awaited<ReturnType<typeof client.reviseStagedCut>>["change"] | undefined;
@@ -432,16 +461,41 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const join = move.keep || pause ? undefined : checkDialogueJoin(tl, project, move, joinPages());
         // Snapping keeps every word, and so does an edge in quiet moved onto a quiet frame (`unchanged`), as dialogue_apply_cuts
         // saves it. Otherwise the requested edges stand; the editor auditions the cut before approving it.
-        const range = join?.status === "snapped" || join?.status === "unchanged" ? { start: join.start, end: join.end } : { start: move.start, end: move.end };
-        const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, range) : undefined;
+        const baseRange = join?.status === "snapped" || join?.status === "unchanged" ? { start: join.start, end: join.end } : { start: move.start, end: move.end };
+        const pad = 1 / project.settings.fps;
+        const own = reviewCuts?.[move.index];
+        const prev = reviewCuts?.[move.index - 1], next = reviewCuts?.[move.index + 1];
+        const sliverBounds = local
+          ? (own ? { min: own.start, max: own.end } : { min: baseRange.start, max: baseRange.end })
+          : { min: prev ? Math.max(0, prev.end + pad) : 0, max: next ? Math.min(tlDuration, next.start - pad) : tlDuration };
+        const met = move.keep || pause || !joinsHere.length
+          ? { range: baseRange, snapped: [] }
+          : snapRangeToCutJoins(baseRange, joinsHere, sliver, sliverBounds);
+        const range = met.range;
+        const onQuietFrame = join?.status === "unchanged" ? quietFrameNote(move, baseRange) : undefined;
+        const sliverNote = met.snapped.map(s => `The ${s.side} met the join at ${round2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.`).join(" ");
+        const audioNote = [join?.status === "unchanged" ? onQuietFrame : join?.reason, sliverNote].filter(Boolean).join(" ") || undefined;
+        let savedRange = range;
+        let savedAudioNote = audioNote;
         let savedIndex = move.index;
         try {
-          const saved = await client.reviseStagedCut(current, move.index, { ...range, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
-            author, noteIds: noteIds ?? task?.context.noteIds });
+          let saved;
+          try {
+            saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
+              author, noteIds: noteIds ?? task?.context.noteIds });
+          } catch (err) {
+            if (!reviewCuts && met.snapped.length && err instanceof ScarletApiError && err.code === "invalid_cuts") {
+              savedRange = baseRange;
+              savedAudioNote = (join?.status === "unchanged" ? onQuietFrame : join?.reason) || undefined;
+              saved = await client.reviseStagedCut(current, move.index, { ...savedRange, version, crossfadeFrames, ...(pause && { requireCurrentCut: true }), keep: move.keep, reason: move.reason, summary: move.summary, taskId,
+                author, noteIds: noteIds ?? task?.context.noteIds });
+            } else throw err;
+          }
           revised = saved.change;
           savedIndex = saved.index ?? move.index;
           carried ||= !!saved.carried;
           replaced ??= saved.replaced;
+          if (reviewCuts?.[move.index] && !move.keep) reviewCuts[move.index] = { ...savedRange };
         } catch (err) {
           if (pause && err instanceof ScarletApiError && err.code === "cut_review_moved")
             return { ...json({ error: err.message, currentCut: err.details }), isError: true };
@@ -469,9 +523,9 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         if (revision.conflictAt(changeId, move.index)) revision.cutConflict = undefined;
         const settled = !join || join.status === "unchanged" || join.status === "snapped" || !!join.sameWord;
         // The words either side of the new join, so the move can be judged from its result without reading the passage again.
-        const nearbyWords = move.keep ? undefined : dialogueJoinWords(tl, project, range, joinPages());
-        const heard = move.keep ? undefined : await cutReading(tl, project, range, mediaId => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a moved cut`, null)));
-        results.push({ index: savedIndex, ...(savedIndex !== move.index && { requestedIndex: move.index }), ...range, ...(move.keep && { choice: "keep" }), ...heard, audio: join?.status === "unchanged" ? onQuietFrame : join?.reason,
+        const nearbyWords = move.keep ? undefined : dialogueJoinWords(tl, project, savedRange, joinPages());
+        const heard = move.keep ? undefined : await cutReading(tl, project, savedRange, mediaId => transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a moved cut`, null)));
+        results.push({ index: savedIndex, ...(savedIndex !== move.index && { requestedIndex: move.index }), ...savedRange, ...(move.keep && { choice: "keep" }), ...heard, audio: savedAudioNote,
           ...(join?.sameWordJoin && { sameWordJoin: join.sameWordJoin }),
           ...(nearbyWords && (nearbyWords.start.length || nearbyWords.end.length) && { nearbyWords }),
           next: settled ? undefined : "An edge isn't on measured silence. Check it with dialogue_check_join and call again with a quiet edge if one exists. The latest call replaces this one." });

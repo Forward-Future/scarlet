@@ -28,6 +28,7 @@ import {
   createStyleGuideFromGraphic,
   deleteStyleGuide,
   deleteStyleGuideAsset,
+  exportStyleGuideDefinition,
   findStyleGuideAsset,
   importStyleGuideDefinition,
   importStyleGuideSoundToProject,
@@ -126,7 +127,10 @@ export function styleGuideRoutes(ctx: Ctx) {
       if (!found) throw badRequest("missing_file", "multipart field `file` is required");
     }
 
-    const result = importStyleGuideDefinition(ctx, c.var.user, rawText, fileName, { styleGuideId });
+    const result = await importStyleGuideDefinition(ctx, c.var.user, rawText, fileName, {
+      styleGuideId,
+      signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
+    });
     return c.json(result, result.imported ? (styleGuideId ? 200 : 201) : 200);
   });
 
@@ -173,6 +177,11 @@ export function styleGuideRoutes(ctx: Ctx) {
   r.get("/style-guides/:styleGuideId", (c) => {
     const styleGuide = requireStyleGuide(c.req.param("styleGuideId"));
     return c.json({ styleGuide, edits: styleGuideEdits(ctx, styleGuide.id) });
+  });
+
+  r.get("/style-guides/:styleGuideId/export", async (c) => {
+    const id = c.req.param("styleGuideId");
+    return c.json({ definition: await exportStyleGuideDefinition(ctx, id) });
   });
 
   r.put("/style-guides/:styleGuideId", async (c) => {

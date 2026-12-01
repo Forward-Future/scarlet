@@ -1,10 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { BatchSummaryItem, ThreadEdit } from "@scarlet/shared";
+import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow } from "../../components/review/AimRow";
 import { EditVersion, RejectedMark } from "../../components/review/ThreadEdits";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { Icon } from "../../components/ui/primitives";
-import { api } from "../../lib/client";
 import { clock as clockLabel } from "../../lib/format";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { recordUndo } from "../../lib/undo";
@@ -70,7 +69,7 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onHover, compact = false, reserve = 0, hidden = false }: {
+export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
@@ -81,6 +80,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
   quietWorking?: boolean;
   /** Keep all confident edits at once. */
   onDoneLow?(): void;
+  /** Stop active edits or remove queued edits directly from Working (for one row or Stop all). */
+  onStopWorking?(taskIds: readonly string[], queuedOnly?: boolean): void;
   /** Light the timeline's marker while hovering a row. */
   onHover?(time?: number, target?: HoveredReviewRow): void;
   compact?: boolean;
@@ -95,11 +96,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   store.setLowOpen(!!open.low);
   store.setDoneOpen(open.done);
-  const batchSummaries = useProjectStore(s => s.current?.id === projectId ? s.current.batchSummaries : undefined);
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  useEffect(() => {
-    store.setBatchSummaries(batchSummaries);
-  }, [store, batchSummaries]);
   const host = useRef<HTMLElement>(null);
   useLeavingRows(host);
   useArrivingRows(host);
@@ -107,11 +104,6 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
   const tipId = useId();
   const [tip, setTip] = useState<RowTooltip | null>(null);
   const [tipLeft, setTipLeft] = useState<number | null>(null);
-  // `failures` counts the requests that failed and `failedAt` is the column as it stood at the last one: see below.
-  const requestedSummaries = useRef<{ projectId: string; keys: Set<string>; failures: number; failedAt?: number }>({ projectId, keys: new Set(), failures: 0 });
-  if (requestedSummaries.current.projectId !== projectId) {
-    requestedSummaries.current = { projectId, keys: new Set(), failures: 0 };
-  }
   const view = store.view();
   const { need, optional, pastHour, display } = view;
   const sections = display.sections;
@@ -165,44 +157,6 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
     prev.count = working;
   }, [projectId, nothing, working]);
 
-  // Ask the engine for AI-generated titles for any settled collapsed batches that don't have one cached yet.
-  // A request that failed is asked again once the column next changes, and not before: it never asks in a loop of its own.
-  const failedAsItStands = requestedSummaries.current.failedAt === store.snapshot();
-  const unsummarized: BatchSummaryItem[] = [];
-  const seenKeys = new Set<string>();
-  for (const row of [...view.sections.low, ...view.sections.done]) {
-    const input = row.batchSummaryInput;
-    if (failedAsItStands || !input || seenKeys.has(input.key) || batchSummaries?.[input.key] || requestedSummaries.current.keys.has(input.key)) continue;
-    seenKeys.add(input.key);
-    unsummarized.push(input);
-  }
-  const unsummarizedKey = unsummarized.map(b => b.key).join("|");
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  useEffect(() => {
-    if (!unsummarized.length || typeof api.summarizeBatches !== "function") return;
-    const batch = unsummarized.slice(0, 20);
-    const timer = window.setTimeout(() => {
-      for (const item of batch) requestedSummaries.current.keys.add(item.key);
-      void api.summarizeBatches(projectId, { batches: batch }).then(res => {
-        if (!mounted.current || !res?.summaries) return;
-        useProjectStore.getState().mergeBatchSummaries(projectId, res.summaries);
-      }).catch(() => {
-        // Its batches are let go, to be asked for again; `failures` runs this effect again for the same batches.
-        const asked = requestedSummaries.current;
-        if (asked.projectId !== projectId) return;
-        for (const item of batch) asked.keys.delete(item.key);
-        asked.failures++;
-        asked.failedAt = store.snapshot();
-      });
-    }, 120);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [projectId, unsummarizedKey, requestedSummaries.current.failures]); // eslint-disable-line react-hooks/exhaustive-deps
   // The row of the cut or edit that's open stays in view as Keep or ↑ ↓ reveals it.
   useEffect(() => {
     if (selected) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -347,8 +301,6 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
     };
     return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
       {rows.map(row => {
-        const batchCount = row.batch && row.batch.length > 1 ? row.batch.length : 0;
-        const activeRow = row.batch?.find(r => r.on) ?? row;
         const leaving = !!row.leaving;
         const arriving = !!row.arriving;
         const lingerKind = row.lingerFrom
@@ -358,25 +310,24 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
         const spinning = workingState === "busy" || (lingerKind === "working" && workingState === "pending" && !paused);
         const canUnkeepRow = key === "done" && !leaving && !row.pending && !row.rejected && !row.skipped && !row.isMarker
           && (!!row.unkeepCall || row.members.some(m => m.canUnkeep));
+        const canStopRow = key === "working" && !leaving && !!onStopWorking && !!row.workingTaskIds?.length;
         const value = row.decision ?? row.value;
         const rowTime = clockLabel(row.displayAt);
         const needTime = row.needs || row.asks;
         const lead = <span className={needTime ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
-        const activeLead = <span className={activeRow.needs || activeRow.asks ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{clockLabel(activeRow.displayAt)}</span>;
         const tipText = row.tipText ?? row.label;
         const tipMeta = row.tipMeta && row.tipMeta !== tipText ? row.tipMeta : undefined;
         const tipDetail = row.tipDetail && row.tipDetail !== tipText && row.tipDetail !== tipMeta ? row.tipDetail : undefined;
         const moment = row.moment;
         const unkeepTip = row.unkeepTip ?? "Move back to Needs review";
-        const statusWord = row.word;
-        const ariaLabel = row.ariaLabel ?? (batchCount > 1
-          ? `${rowTime}: ${row.label}${row.decided ? ", kept" : ""}`
-          : moment
+        const statusWord = key === "working" ? (row.workingStatus ?? row.word) : row.word;
+        const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
-        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep"].filter(Boolean).join(" ") || undefined;
+        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         return <li key={row.key} className={itemClass}
+          data-run={key === "working" ? row.workingRunId : undefined}
           data-lingering={lingerKind}
           data-working={workingState}
           data-paused={workingState === "pending" && paused ? "" : undefined}>
@@ -384,8 +335,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
             className={["simple-edit", row.on && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={row.on || undefined}
             data-log-control={row.logControl}
-            data-log-label={batchCount > 1 ? "Edit group" : row.logLabel}
-            data-batch-count={batchCount > 1 ? batchCount : undefined}
+            data-log-label={row.logLabel}
             disabled={!row.open}
             data-row-tip={tipText}
             data-row-meta={tipMeta}
@@ -398,25 +348,44 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
             <span className="simple-pass-label">
               {(row.rejected || row.skipped) && <RejectedMark />}
               {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
-              {spinning && <span className="simple-pass-spin" aria-hidden="true" />}
+              {spinning && key !== "working" && <span className="simple-pass-spin" aria-hidden="true" />}
               <span className="simple-pass-words simple-edit-words">{row.label}</span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
-              {/* A group whose name doesn't lead with its count says how many edits it holds, as a moment's row does. */}
-              {batchCount > 1 && !moment && !row.label.trim().startsWith(String(batchCount)) && <span className="simple-pass-more is-count">{batchCount} edits</span>}
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
-            {!statusWord && value && <span className={row.busy ? "simple-edit-value simple-pass-value working-text" : "simple-edit-value simple-pass-value"} title={row.spent}>{value}</span>}
-            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy ? " working-text" : ""}`} title={row.spent}>{statusWord}</span>}
+            {!statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+              {key === "working" && row.busy && <span className="review-work-spin" aria-hidden="true" />}
+              {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
+            </span>}
+            {!statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
+              <span className="review-work-spin" aria-hidden="true" />
+            </span>}
+            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+              {key === "working" && row.busy && <span className="review-work-spin" aria-hidden="true" />}
+              {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
+            </span>}
           </button>
+          {canStopRow && <span className="simple-row-stop"
+            onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
+            <button type="button" className="simple-stop" data-log-control="stop-working-edit"
+              aria-label={row.busy ? `Stop ${row.label}` : `Remove ${row.label} from queue`}
+              title={row.busy ? "Stop this edit" : "Remove from queue"}
+              onClick={letGo(() => {
+                onHover?.();
+                const fresh = freshRow(row.key);
+                const ids = fresh?.workingTaskIds ?? row.workingTaskIds;
+                if (ids?.length) onStopWorking!(ids, !row.busy);
+              })}>{row.busy ? "Stop" : "Remove"}</button>
+          </span>}
           {canUnkeepRow && <span className="simple-row-unkeep"
             onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
             <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
               aria-label={`Unkeep ${row.label}`} title={unkeepTip}
               onClick={letGo(() => { const fresh = freshRow(row.key); if (fresh) unkeepRow(fresh); })}>Unkeep</button>
           </span>}
-          <AimRow on={row.on}>{activeLead}<span className="composer-aim-words">{activeRow.label}</span>{activeRow.version > 0 && <EditVersion n={activeRow.version} />}</AimRow>
+          <AimRow on={row.on}>{lead}<span className="composer-aim-words">{row.label}</span>{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {row.nests.map(nest => nest.node)}
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
             {moment.subRows.map(m => <li key={m.key} className={m.unkeep ? "has-unkeep" : undefined} data-working={m.busy && !m.asks ? "busy" : undefined}>
@@ -453,15 +422,23 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
     const shown = open[key] && count > 0;
     const bump = key === "working" ? workingBump : undefined;
     const bumped = !!bump?.active;
+    const showStopAll = key === "working" && shown && !!onStopWorking && display.workingTaskIds.length > 0;
+    const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+      onClick={letGo(() => onOpen(key, !open[key]))}>
+      <span>{name}</span>
+      <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
+        <span className="review-sec-num">{count}</span>
+      </b>
+      {/* With nothing in it there is nothing to open, so it has no arrow. */}
+      {count > 0 && <Icon name="chevron" size={10} />}</button>;
     return <>
-      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-        onClick={letGo(() => onOpen(key, !open[key]))}>
-        <span>{name}</span>
-        <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
-          <span className="review-sec-num">{count}</span>
-        </b>
-        {/* With nothing in it there is nothing to open, so it has no arrow. */}
-        {count > 0 && <Icon name="chevron" size={10} />}</button>
+      {showStopAll ? <div className="review-sec-head has-action">
+        {toggle}
+        <button type="button" className="review-sec-stop" data-log-control="stop-all-working"
+          aria-label={`Stop all ${count} working ${count === 1 ? "edit" : "edits"}`}
+          title="Stop all edits in progress and waiting"
+          onClick={letGo(() => onStopWorking!(display.workingTaskIds, false))}>Stop all</button>
+      </div> : toggle}
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
     </>;
   };

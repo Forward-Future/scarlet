@@ -47,10 +47,12 @@ export interface ProviderSettingsView {
   ollama: { url: string | null; disabled: boolean };
   lmstudio: { url: string | null; disabled: boolean };
   openrouter: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
+  /** Its address (saved, else SCARLET_CUSTOM_URL) and whether it has a key; never the key. */
+  custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
 }
 
 export interface ProviderSettingsChange {
-  provider: "ollama" | "lmstudio" | "openrouter";
+  provider: "ollama" | "lmstudio" | "openrouter" | "custom";
   url?: string | null;
   apiKey?: string | null;
   disabled?: boolean | null;
@@ -77,6 +79,8 @@ export interface DesktopInfo {
   arch: string;
   configFile: string;
   dataDir: string;
+  defaultDataDir?: string;
+  customDataDir?: boolean;
   workDir: string;
   logDir: string;
 }
@@ -155,8 +159,23 @@ export interface ProblemReportWords {
   onScreen?: string[];
 }
 
-export interface StorageSize { bytes: number; files: number; estimated: boolean }
+export interface StorageSize {
+  bytes: number;
+  files: number;
+  estimated: boolean;
+  segmentBytes?: number;
+  renderBytes?: number;
+  proxyBytes?: number;
+  graphicBytes?: number;
+}
 export interface DeveloperStorage extends StorageSize { kind: "cargo" | "scratch"; path: string }
+export interface LibraryTargetInfo {
+  kind: "empty" | "existing_library" | "same";
+  targetPath: string;
+  libraryBytes: number;
+  targetFreeBytes: number;
+  enoughSpace: boolean;
+}
 
 /**
  * A build the updater has under way. `done` and `step` are shares of the whole build: what finished before the current
@@ -180,14 +199,16 @@ export const desktop = {
       return getCurrentWindow().onDragDropEvent(event => cb(event.payload));
     });
   },
-  measureProjectStorage: (projects: Pick<import("@scarlet/shared").StorageProject, "id" | "deletedAt" | "segments">[]) =>
+  measureProjectStorage: (projects: Pick<import("@scarlet/shared").StorageProject, "id" | "deletedAt" | "segments" | "renders" | "proxies" | "unusedGraphics">[]) =>
     invoke<Record<string, StorageSize>>("measure_project_storage", { projects }),
+  inspectLibraryTarget: (folder: string) => invoke<LibraryTargetInfo>("inspect_library_target", { folder }),
+  changeLibraryLocation: (target: string, mode: "move" | "switch" | "reset") => invoke<string>("change_library_location", { target, mode }),
   developerStorage: () => invoke<DeveloperStorage[]>("developer_storage"),
   engineStatus: () => invoke<EngineStatus>("engine_status"),
   hostStatus: () => invoke<HostStatus>("host_status"),
   hostRefreshAgents: () => invoke<HostStatus>("host_refresh_agents"),
   hostRefreshQuota: (force = false) => invoke<HostStatus>("host_refresh_quota", { force }),
-  /** How Ollama, LM Studio and OpenRouter are set up on this computer. The OpenRouter key itself never comes back. */
+  /** How Ollama, LM Studio, OpenRouter and a custom endpoint are set up on this computer. No key itself ever comes back. */
   providerSettings: () => invoke<ProviderSettingsView>("provider_settings"),
   /** Save one provider's address, key or switch (left out: unchanged; null or "": cleared), then look for models again. */
   saveProviderSettings: (change: ProviderSettingsChange) => invoke<HostStatus>("save_provider_settings", { ...change }),

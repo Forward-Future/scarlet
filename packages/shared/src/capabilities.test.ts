@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentCapabilities, canHear, modelAbilities, modelSeesImages, chooseListener, chooseWatcher, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
+import { agentCapabilities, canHear, harnessResumes, modelAbilities, modelSeesImages, chooseListener, chooseWatcher, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("agentCapabilities", () => {
   it("gives each known harness what it delivers, and an unknown one the conservative set", () => {
     // No harness's to-do tool is on: the chat shows no plan. Gemini's runner reads none.
-    expect(agentCapabilities("claude")).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 });
-    expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
-    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
+    expect(agentCapabilities("claude")).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
+    expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
     for (const agent of [undefined, "", "api", "toString", "Claude"]) expect(agentCapabilities(agent), String(agent)).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000 });
+  });
+
+  it("knows which harnesses carry a run on in its own session from the table, not a list of agents", () => {
+    for (const agent of ["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]) expect(harnessResumes(agent), agent).toBe(true);
+    // A client Scarlet didn't launch, or an agent it doesn't know, starts afresh with the engine's recap.
+    for (const agent of [undefined, "", "api", "toString"]) expect(harnessResumes(agent), String(agent)).toBe(false);
   });
 
   it("treats only Gemini models on agy as hearing WAV files, not third-party models hosted there", () => {
@@ -21,7 +27,7 @@ describe("agentCapabilities", () => {
     }
     for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b-medium"]) {
       const caps = agentCapabilities("gemini", undefined, model);
-      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, videoFiles: false, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 });
+      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, videoFiles: false, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
       expect(canHear(caps), model).toBe(false);
       expect(modelHearsAudioFiles("gemini", model), model).toBe(false);
     }
@@ -30,11 +36,11 @@ describe("agentCapabilities", () => {
   });
 
   it("applies an override given as an object or as SCARLET_AGENT_CAPS JSON, taking its supported capabilities", () => {
-    expect(agentCapabilities("claude", { audio: true })).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 });
+    expect(agentCapabilities("claude", { audio: true })).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
     expect(agentCapabilities("claude", '{"plan":true}').plan).toBe(true);
     expect(agentCapabilities("codex", '{"plan":true}').plan).toBe(true);
-    expect(agentCapabilities("codex", '{"audio":true,"files":false}')).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
-    expect(agentCapabilities("claude", ' {"images": false, "audio": "yes", "files": 1, "shell": "yes"} ')).toEqual({ images: false, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 });
+    expect(agentCapabilities("codex", '{"audio":true,"files":false}')).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("claude", ' {"images": false, "audio": "yes", "files": 1, "shell": "yes"} ')).toEqual({ images: false, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
     expect(agentCapabilities("codex", '{"resultChars":8000}').resultChars).toBe(8_000);
     expect(agentCapabilities("gemini", '{"resultChars":20000}').resultChars).toBe(20_000);
     // A tool wait and brief listing are set the same way, for a harness whose deadline or tool budget differs.
@@ -46,8 +52,8 @@ describe("agentCapabilities", () => {
     expect(agentCapabilities("codex", { resultChars: 200 }).resultChars).toBe(40_000);
     expect(agentCapabilities("gemini", { resultChars: 200 }).resultChars).toBe(9_000);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    for (const unset of [undefined, "", "   "]) expect(agentCapabilities("codex", unset)).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
-    expect(agentCapabilities("codex", "{}")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
+    for (const unset of [undefined, "", "   "]) expect(agentCapabilities("codex", unset)).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("codex", "{}")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -55,7 +61,7 @@ describe("agentCapabilities", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const bad of ["files=true", "{files:true}", '{"files":true', "null", '["files"]', '"files"', "17"]) {
       warn.mockClear();
-      expect(agentCapabilities("codex", bad), bad).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240 });
+      expect(agentCapabilities("codex", bad), bad).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
       expect(warn, bad).toHaveBeenCalledTimes(1);
       // One fixed line: the variable's name and what it should hold, never what it held.
       expect(warn.mock.calls[0]).toEqual(['[scarlet] SCARLET_AGENT_CAPS ignored: it must be a JSON object such as {"audio":true}']);
@@ -66,7 +72,9 @@ describe("agentCapabilities", () => {
 
 describe("video and what each model can take in", () => {
   it("counts only the Gemini models that watched a test clip, picture and sound, as watching video", () => {
-    for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"]) {
+    // The same models at another thinking effort watch the same way: `pnpm hear` runs gemini-4-neon-medium.
+    for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
+      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon"]) {
       expect(modelWatchesVideoFiles("gemini", model), String(model)).toBe(true);
       expect(agentCapabilities("gemini", undefined, model).videoFiles, String(model)).toBe(true);
     }
@@ -157,9 +165,9 @@ describe("a run launched with its harness's own tools", () => {
   });
 });
 
-describe("Ollama, LM Studio and OpenRouter", () => {
+describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
   it("run on Claude Code's harness with tools listed briefly, and send pictures only to a model that reads them", () => {
-    for (const agent of ["ollama", "lmstudio", "openrouter"]) {
+    for (const agent of ["ollama", "lmstudio", "openrouter", "custom"]) {
       const caps = agentCapabilities(agent);
       expect([caps.images, caps.audio, caps.briefTools, caps.toolDescriptionChars, caps.toolPrefix, caps.toolWaitSeconds], agent)
         .toEqual([false, false, true, 4_000, "mcp__scarlet__", 240]);
@@ -173,7 +181,17 @@ describe("Ollama, LM Studio and OpenRouter", () => {
     for (const model of ["deepseek/deepseek-chat", "qwen/qwen3-coder", "openai/gpt-oss-120b", undefined]) {
       expect(agentCapabilities("openrouter", undefined, model).images, String(model)).toBe(false);
     }
-    // Only OpenRouter's names say what a model reads; a local model's never turn pictures on.
+    // Only OpenRouter's and a gateway's names say what a model reads; a local model's never turn pictures on.
     expect(modelSeesImages("ollama", "anthropic/claude")).toBe(false);
+    // GPT-6 reads pictures as GPT-5 does, through a gateway too.
+    expect(modelSeesImages("openrouter", "openai/gpt-6.2-sol")).toBe(true);
+    expect(modelSeesImages("custom", "gpt-6.2-sol")).toBe(true);
+    expect(agentCapabilities("custom").resultChars).toBe(40_000);
+    for (const model of ["claude-sonnet-4-5", "anthropic/claude-opus-4", "gemini-2.5-pro", "gpt-5", "openai/gpt-4o", "o4-mini", "o3"]) {
+      expect(agentCapabilities("custom", undefined, model).images, model).toBe(true);
+    }
+    for (const model of ["qwen3-coder", "gpt-oss-120b", "deepseek-chat", "llama-3.3-70b", "glm-4.6", undefined]) {
+      expect(agentCapabilities("custom", undefined, model).images, String(model)).toBe(false);
+    }
   });
 });

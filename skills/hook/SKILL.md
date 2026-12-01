@@ -17,7 +17,7 @@ A hook, or cold open, puts a moment from later in the video at the very start, s
 
 ## Suggesting it
 
-Make one suggestion: the moment copied to the very start of the edit across every synchronized track, followed by the video as it was. Flag it for the editor, so it waits for them to play it and keep it. Its one sentence says what the moment is and why it pulls the viewer in. When another moment came close, name it in a few words in your reply, so the editor can send the suggestion back for that one instead.
+Make one suggestion: the moment copied to the very start of the edit, followed by the video as it was. Save it as a suggestion with a `check` on its edit, so it waits for them to play it and keep it. Its one sentence says what the moment is and why it pulls the viewer in. When another moment came close, name it in a few words in the suggestion's reason, so the editor can send it back for that one instead.
 
 When the editor names the moment, make that one. When they send a suggestion back, make the one they ask for, or the next strongest.
 

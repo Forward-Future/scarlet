@@ -93,6 +93,8 @@ export const DialogueCutsRequest = ProposeChangeRequest.pick({ description: true
     check: z.string().trim().min(1).max(120).optional(),
     /** Why Scarlet held a cut the agent sent to apply: what it measured. Kept apart from the agent's reason. */
     held: z.string().trim().min(1).max(800).optional(),
+    /** Held because an edge fell inside a sounding word, so it cannot be applied or asked as placed. */
+    inWord: z.literal(true).optional(),
     /** Scarlet placed this staged cut on a same-word join, which nothing it measures can settle. A record only: since 2026-11-21 it is staged as any held cut is. */
     unheard: z.literal(true).optional(),
     /** Scarlet held this cut for how its join measured, and it applies as placed only because the agent sent it with unsureJoins cut. */
@@ -198,34 +200,6 @@ export const UnkeepEditsRequest = z.object({
 export type UnkeepEditsRequest = z.infer<typeof UnkeepEditsRequest>;
 /** An edit the editor kept, as a run of its request hears of it. */
 export interface KeptEdit { changeId: string; spot: number; label: string; check?: string; at: string; place?: { version: string; range: TimeRange } }
-
-/** One collapsed group of similar edits sent to the server for an AI-generated summary title. */
-export const BatchSummaryItem = z.object({
-  key: z.string().min(1).max(120),
-  kind: z.string().max(40).optional(),
-  isDialoguePass: z.boolean().optional(),
-  count: z.number().int().min(2).max(10000),
-  removedSeconds: z.number().finite().nonnegative().optional(),
-  request: z.string().max(400).optional(),
-  descriptions: z.array(z.string().max(300)).max(8).optional(),
-  breakdown: z.record(z.string().max(40), z.number().int().positive()).optional(),
-  samples: z.array(z.object({
-    label: z.string().max(200),
-    reason: z.string().max(240).optional(),
-  })).max(20),
-});
-export type BatchSummaryItem = z.infer<typeof BatchSummaryItem>;
-
-export const BatchSummariesRequest = z.object({
-  batches: z.array(BatchSummaryItem).min(1).max(20),
-});
-export type BatchSummariesRequest = z.infer<typeof BatchSummariesRequest>;
-
-export const BatchSummariesResponse = z.object({
-  summaries: z.record(z.string(), z.string()),
-  pending: z.array(z.string()),
-});
-export type BatchSummariesResponse = z.infer<typeof BatchSummariesResponse>;
 
 // ---------------------------------------------------------------------------
 // Notes

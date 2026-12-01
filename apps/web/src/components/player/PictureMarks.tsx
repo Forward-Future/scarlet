@@ -6,6 +6,7 @@ import { blurOnPointerClick, isInEditableElement } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
 import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
+import { formatBinding, matchesShortcut, useShortcutsStore, type ShortcutActionId } from "../../stores/shortcuts";
 import { Icon } from "../ui/primitives";
 import { boxOf, framePoint, isClosedDraw, polylinePoints, thin, translateMark, type FramePoint } from "./pictureMarkGeometry";
 
@@ -68,10 +69,10 @@ interface MarkToolTip {
   description: string;
 }
 
-const TOOLS: { tool: PictureMarkKind; label: string; key: string; description: string; icon: "pencil" | "box" | "point" }[] = [
-  { tool: "draw", label: "Draw", key: "D", description: "Draw freehand on the video to highlight something for your next message.", icon: "pencil" },
-  { tool: "box", label: "Box", key: "B", description: "Drag a box around an area on the video for your next message.", icon: "box" },
-  { tool: "point", label: "Point", key: "P", description: "Drop a pin on a specific spot in the video for your next message.", icon: "point" },
+const TOOLS: { tool: PictureMarkKind; shortcutId: Extract<ShortcutActionId, "markDraw" | "markBox" | "markPoint">; label: string; description: string; icon: "pencil" | "box" | "point" }[] = [
+  { tool: "draw", shortcutId: "markDraw", label: "Draw", description: "Draw freehand on the video to highlight something for your next message.", icon: "pencil" },
+  { tool: "box", shortcutId: "markBox", label: "Box", description: "Drag a box around an area on the video for your next message.", icon: "box" },
+  { tool: "point", shortcutId: "markPoint", label: "Point", description: "Drop a pin on a specific spot in the video for your next message.", icon: "point" },
 ];
 
 const UNDO_KEY = typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh") ? "⌘Z" : "Ctrl+Z";
@@ -177,7 +178,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
         did = "undo";
       } else if (marking) {
         const store = usePictureMarksStore.getState();
-        const pick = plain && TOOLS.find(t => t.key.toLowerCase() === e.key.toLowerCase());
+        const pick = TOOLS.find(t => matchesShortcut(e, t.shortcutId));
         if (pick) { store.setTool(pick.tool); did = "tool"; tool = pick.tool; }
         else return;
       } else return;
@@ -332,10 +333,16 @@ export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: s
     onBlur: () => setFocused(cur => cur?.id === item.id ? undefined : cur),
   });
 
+  const markDraw = useShortcutsStore(s => s.bindings.markDraw);
+  const markBox = useShortcutsStore(s => s.bindings.markBox);
+  const markPoint = useShortcutsStore(s => s.bindings.markPoint);
+  const markKeyFor = (id: "markDraw" | "markBox" | "markPoint") =>
+    formatBinding(id === "markDraw" ? markDraw : id === "markBox" ? markBox : markPoint) || undefined;
+
   return <div className="picture-mark-anchor">
-    <div className="picture-mark-tools" role="toolbar" aria-label="Mark the picture">
+    <div className="picture-mark-tools" role="toolbar" aria-label="Mark the picture" data-tauri-drag-region="false">
       {TOOLS.map(t => {
-        const item: MarkToolTip = { id: t.tool, label: t.label, key: t.key, description: t.description };
+        const item: MarkToolTip = { id: t.tool, label: t.label, key: markKeyFor(t.shortcutId), description: t.description };
         return <span key={t.tool} {...wrap(item)}>
           <button type="button" className="picture-mark-tool" aria-pressed={marking && tool === t.tool} disabled={!enabled}
             aria-label={t.label} aria-describedby={tip?.id === item.id ? tipId : undefined} {...focusProps(item)}

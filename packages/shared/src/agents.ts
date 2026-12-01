@@ -12,10 +12,11 @@ export const ModelTuning = z.object({
 });
 
 /**
- * Known agent runtimes. Hosts report which are installed and logged in. `ollama`, `lmstudio` and `openrouter` are
- * model providers rather than harnesses: their runs go through Claude Code pointed at the provider (`EXTRA_PROVIDERS`).
+ * Known agent runtimes. Hosts report which are installed and logged in. `ollama`, `lmstudio`, `openrouter` and
+ * `custom` are model providers rather than harnesses: their runs go through Claude Code pointed at the provider
+ * (`EXTRA_PROVIDERS`).
  */
-export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter"]);
+export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
 export type AgentId = z.infer<typeof AgentId>;
 
 /** What each agent is called, in the interface and in the sentences the engine keeps in a project's history. */
@@ -27,14 +28,16 @@ export const AGENT_LABEL: Record<AgentId, string> = {
   ollama: "Ollama",
   lmstudio: "LM Studio",
   openrouter: "OpenRouter",
+  custom: "Custom endpoint",
 };
 
 /**
- * Providers beside the three plans: two that run models on this computer and one that routes to many hosted models.
- * Each is offered only once it is set up (its server running, or its key saved), and Claude Code runs the agent loop
- * against its Anthropic-compatible endpoint, so Scarlet's tools and prompt are the same as for any other model.
+ * Providers beside the three plans: two that run models on this computer, one that routes to many hosted models, and
+ * a custom endpoint, any server or proxy the editor names that speaks Anthropic's API (a company gateway, LiteLLM).
+ * Each is offered only once it is set up (its server running, or its key or address saved), and Claude Code runs the
+ * agent loop against its Anthropic-compatible endpoint, so Scarlet's tools and prompt are the same as for any other model.
  */
-export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter"] as const satisfies readonly AgentId[];
+export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter", "custom"] as const satisfies readonly AgentId[];
 export type ExtraProvider = typeof EXTRA_PROVIDERS[number];
 
 export function isExtraProvider(agent: string | undefined): agent is ExtraProvider {
@@ -46,18 +49,60 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
   return isExtraProvider(agent) ? "claude" : agent;
 }
 
-/** Where each extra provider is reached by default, and the variable that moves it. */
-export const PROVIDER_DEFAULT_URL: Record<ExtraProvider, string> = {
+/**
+ * Current frontier models recommended for editing, shown in the model selector out of the box for each CLI provider.
+ * A provider's other models stay hidden until the editor turns them on in Settings › Models (or stars one), unless its
+ * catalog has none of these (an older CLI).
+ */
+export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
+  claude: ["opus", "fable"],
+  codex: ["gpt-6.2-sol", "gpt-6.2-astra"],
+  gemini: ["gemini-4-neon"],
+};
+
+/**
+ * Providers that offer hundreds of models: their models stay out of the selector until the editor shows the ones they
+ * want in Settings › Models (or stars one).
+ */
+export const OPT_IN_PROVIDERS: readonly AgentId[] = ["openrouter"];
+
+/** The provider a model's name says it comes from, for a model no live host lists (Usage keeps every model run). */
+export function providerOfModel(id: string): AgentId | null {
+  const lower = id.toLowerCase();
+  if (lower.startsWith("claude") || lower === "opus" || lower === "sonnet" || lower === "haiku") return "claude";
+  if (lower.startsWith("gemini")) return "gemini";
+  if (/^(gpt|o[1-9]|codex)/.test(lower)) return "codex";
+  return null;
+}
+
+/** A model's name as people say it, read from a versioned Claude ID ("Claude Opus 5.5"); any other ID as it is. */
+export function modelIdLabel(id: string): string {
+  const [, family, major, minor] = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)$/.exec(id) ?? [];
+  return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}` : id;
+}
+
+/**
+ * The harness that runs the models a desktop host lists as custom ones, by whose models they are: custom OpenAI
+ * models run on Codex, custom Claude models on Claude Code, custom Gemini models on agy.
+ */
+export const CUSTOM_MODEL_HARNESS = { openai: "codex", claude: "claude", gemini: "gemini" } as const satisfies Record<string, AgentId>;
+
+/** Where each extra provider is reached by default. A custom endpoint has none: it is wherever the editor says. */
+export const PROVIDER_DEFAULT_URL: Record<Exclude<ExtraProvider, "custom">, string> = {
   ollama: "http://127.0.0.1:11434",
   lmstudio: "http://127.0.0.1:1234",
   openrouter: "https://openrouter.ai/api",
 };
 
-/** How an extra provider is set up on a host: a server address for a local one, an API key for OpenRouter. */
+/**
+ * How an extra provider is set up on a host: a server address for a local one, an API key for OpenRouter, and an
+ * address with an optional key for a custom endpoint.
+ */
 export const ProviderSettings = z.object({
   ollama: z.object({ url: z.string().url().optional() }).optional(),
   lmstudio: z.object({ url: z.string().url().optional() }).optional(),
   openrouter: z.object({ apiKey: z.string().optional() }).optional(),
+  custom: z.object({ url: z.string().url().optional(), apiKey: z.string().optional() }).optional(),
 });
 export type ProviderSettings = z.infer<typeof ProviderSettings>;
 

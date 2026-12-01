@@ -20,7 +20,8 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   const [attempt, setAttempt] = useState(0);
   // `single`: one edit of a moment, picked from under its row, and not the moment it is in.
   // `leaving`: the editor rejected it a moment ago. It stays on its card as it was while it leaves the timeline.
-  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; request: number; single?: boolean; leaving?: boolean }>();
+  // `paused`: opened while advancing after a revision submitted while paused — seek to it without auto-playing.
+  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; request: number; single?: boolean; leaving?: boolean; paused?: boolean }>();
   const owner = JSON.stringify([projectId, thread?.id]);
   useEffect(() => { setPicked(undefined); }, [owner]);
   useEffect(() => {
@@ -118,29 +119,29 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   return { edits, rejected, rows, selected, chosen, leaving: !!leaving, originalChange: cutChange || (selected && originalChangeFor(selected)), cutReview, framingFor, framing: selected && framingFor(selected), selectedTarget: selected && replyTarget(selected, selectedMoment),
     /** The open edit by itself, also when it is open as the edit its moment is named for. */
     selectedAlone: selected && replyTarget(selected),
-    moments, selectedMoment, single, threadId: thread?.id, request: picked?.request ?? 0,
+    moments, selectedMoment, single, threadId: thread?.id, request: picked?.request ?? 0, paused: !!picked?.paused,
     /** The edits are placed on the working cut that's showing, not the list of the one before it. */
     located: !!current?.edits,
     error: current?.error, loading: !!head && !!thread && !current,
     retry: () => { setResult(undefined); setAttempt(n => n + 1); },
     /**
      * Open an edit. A moment's main edit opens the whole moment, as its row does; any other edit of a moment, or one
-     * picked with `single: true` from under the moment's row, is that edit alone. `"moment"` opens the edit without
-     * forcing `single` even before a new timeline's moment list arrives (e.g. after rejecting a moment's lead edit).
+     * picked with `single` from under the moment's row, is that edit alone.
      */
-    choose: (edit: ThreadEdit, origin: "timeline" | "chat" = "timeline", single: boolean | "moment" = false) => {
+    choose: (edit: ThreadEdit, origin: "timeline" | "chat" = "timeline", single = false, paused = false) => {
       const ui = useUiStore.getState();
       const found = momentOf(edit);
-      const moment = single === true ? undefined : found && found.edits.length > 1 && found.main === edit ? found : undefined;
-      const alone = single === "moment" ? false : !moment && !!found && found.edits.length > 1;
+      const moment = !single && found && found.edits.length > 1 && found.main === edit ? found : undefined;
+      const alone = !moment && !!found && found.edits.length > 1;
       // Timeline selections explicitly target the reply. Chat previews preserve a draft already in progress.
       // A stretch marked on the ruler stays with the box either way: the workspace aims it at the edit that opens.
       if (origin === "timeline" || !ui.agentDraft.trim()) ui.setAgentContext(withMarkedRange(ui.agentDraft.trim() ? replyTarget(edit, moment) : null, markedRangeOf(ui.agentContext)));
-      setPicked(prev => ({ owner, ref: { changeId: edit.changeId, spot: edit.spot }, request: (prev?.request ?? 0)+1, ...alone && { single: true } }));
+      setPicked(prev => ({ owner, ref: { changeId: edit.changeId, spot: edit.spot }, request: (prev?.request ?? 0)+1, ...alone && { single: true }, ...paused && { paused: true } }));
     },
     /**
      * Hold the open edit steady while an engine put-back is in flight so an arriving timeline doesn't blink or close
-     * the card before the workspace advances to the next edit. `stay` releases the hold if the engine didn't reject it.
+     * the card before the workspace finishes the rejection and shows the timeline without it. `stay` releases the hold
+     * if the engine didn't reject it.
      */
     leave: () => setPicked(prev => prev && { ...prev, leaving: true }),
     stay: () => setPicked(prev => prev?.leaving ? { ...prev, leaving: false } : prev),

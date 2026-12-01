@@ -4,6 +4,76 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## November 30, 2026
+
+- Two cuts that land a frame or three apart no longer leave a flash of footage between them.
+- After Scarlet hands part of an edit to another model, its updates and reply speak of that work as Scarlet's own instead of crediting the model, which the chat and the edit's card already name.
+- `/clips` now sums up what it found in a sentence instead of a list full of symbols.
+- Active rows in Working now always show an animated spinner (including when Reduce Motion is enabled), keep their spinner when no status label is present, and stay aligned on one line for nested tasks.
+- Removed the colored ambient glow outside the video player.
+- Scarlet's dialogue cuts that play a word twice at a join, or take a word nobody says again, are now made as Scarlet chose and it is told exactly what the join plays, instead of having the cut sent back unsaved.
+- Shortening a pause next to words the transcript missed now works, as long as the part taken out is silent.
+- Scarlet's notes on its calls are saved even when two share the same words or quote a nearby line; Scarlet is told, so it can reword them.
+- Scarlet now looks for gaps of about a second while reading through a recording, as the dialogue skill describes.
+- A quiet note to the editor that asks for something now leaves a To do at that spot instead of being flagged for review.
+- Clips you make from a finished video now keep its shape unless you ask for another.
+- Scarlet can now put your camera inset in whichever corner your skill asks for.
+- Your skill can ask Scarlet to leave a picture on screen for just a moment, instead of it always being moved onto the cut beside it.
+- Scarlet now notices when an edit knocks your camera and screen out of sync with each other.
+- Scarlet can layer the same sound on two tracks when the edit is meant to.
+- You can turn Learnings off in Settings › General, so Scarlet stops reading your requests and decisions for rules.
+- A new switch in Checking with you, "Show a pass’s cuts as it goes", lets a dialogue pass save its cuts when it chooses instead of a few at a time.
+- When Scarlet picks an edit back up after a pause or a restart, it carries on without going over everything again.
+- A skill you write yourself is read in full whatever you call it, and deleting it no longer removes Scarlet's own skill of that name.
+- Before it finishes a dialogue cut, Scarlet now transcribes a few seconds either side of every join in the finished edit and sends back any join whose playback doesn't match the words it expected.
+- Scarlet now catches a sentence cut in half where it moves a piece of footage (such as your sponsor read placed ahead of your sign-off) or hands off between dialogue tracks, reading from the scan's corrected timings.
+- Where a recording's transcript squeezed a burst of retakes into the wrong place, Scarlet reads that stretch again when it transcribes, so cuts land on the words you actually said.
+- `/b-roll` and `/motion-graphics` now keep visuals simple with one clear subject, minimal text (no sentences repeating what you say), no cluttered dashboard cards, tabs, or status badges, and constant movement throughout (continuous zoom on stills and ongoing motion on every graphic — never static screens).
+- `/b-roll` and `/motion-graphics` now keep text and visual details big, uncluttered, and easy to read at normal video viewing sizes (including smaller player windows and phones), trimming crowded layouts and cropping web captures tightly onto the focal point.
+- Dragging an edit's edge on the timeline no longer opens frame-by-frame zoom when you pause: drag up to open a smaller close-up with its zoomed waveform above the timeline (leaving the timeline waveform and cut edge uncovered), and drag back down to exit.
+- Cut words on edit cards now show in red without a strikethrough.
+- Rows in Working now keep their timestamps and progress labels visible, and the Stop and Remove buttons on hover no longer overlap the edit title.
+- Dragging a cut's edge now marks on the timeline where it will stop and says why once it gets there ("Up to the cut before", "Up to the start of the video"), and a cut whose edge you drag onto the cut beside it stays open on the card as the one cut they make, instead of vanishing.
+- The welcome glow around the message box no longer leaves a faint rectangular smear as it moves.
+- Drawn graphics now save static frames as lossless PNGs and full-screen opaque animations as full-quality MP4s instead of huge ProRes files, Settings › Usage › Storage now shows drive free space, clears finished renders, playback proxies, and unused graphic drafts (even while Scarlet is waiting on an answer), trims stale caches automatically when space gets low, and lets you move Scarlet’s library folder to another drive.
+- The timeline waveform now draws a single loudness curve with clean headroom instead of a second peak outline behind it, and highlights only bars that genuinely clip in red.
+- Running out of disk space while drawing motion graphics, fetching web videos, or saving changes now reports a clear out-of-space message right away instead of stalling or failing mid-edit, and Scarlet keeps its background database checkpoints running once space is freed.
+- Motion graphics now render one at a time instead of piling up in parallel, and picture-cut scans stay responsive so Scarlet stays smooth while working through many requests.
+- Speaker detection now recovers automatically from very short speech clips that previously crashed it, and waits longer between retries instead of retrying every five minutes.
+- Edits that reference a missing LUT file are now caught before saving instead of breaking playback frames and renders.
+- Note cleanup with Gemini now uses a current Flash model (with automatic fallback) instead of the retired Gemini 2.5 Flash model.
+- Captions Scarlet makes now default to the lengths the captions skill asks for: up to two lines a caption, on screen long enough to read, and ending with their sentence.
+- When Scarlet evens out a video's loudness without a target, it now aims for about -14 LUFS, the level for online video, as the levels skill says, instead of -16.
+- Models that can't see pictures can now crop, punch in or place a camera inset: the edit is saved and says where nobody could check what the picture shows.
+- Voice cleanup, when you ask for it, now keeps about a third of the original sound by default, as the clean-up skill suggests, so voices sound more natural.
+- A screen recording's browser tabs and address bar are no longer always cropped out: whether they show is now up to your framing skill.
+- The play, playback speed, and full screen buttons now sit directly below the video window instead of floating at the bottom of the player area.
+- Settings → Shortcuts now lets you customize timeline scrolling (including Option/Alt + scroll to zoom and normal scroll to move along the timeline) and rebind timeline zoom, suggestion/to-do, and frame-marking keys.
+- To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
+- An added to-do is now replaced in the list by what Scarlet made for it and ticked off, instead of by a separate "to-do resolved" edit that changed nothing.
+- `/b-roll` and `/motion-graphics` now plan across complete analogies and multi-part explanations with ranged To dos (preserving their full span instead of collapsing to 3-second pins), vary lengths naturally to match the narration, and keep visuals actively animated in sync with speech.
+- Finishing the items waiting on you in Needs review now closes the card instead of opening and expanding Safe edits.
+- Exporting a style guide now includes its rendered preview and attached files so re-importing restores the full guide right away, and importing a `.style.json` without a saved preview shows its confirmation notice, imported rules and color swatches, full-rules view, and a one-click Render preview button instead of an empty page.
+- Export now puts Video, Captions, Timeline and YouTube in one set of tabs, brings quality, resolution and range up front with live output details in the footer, and switches to a focused progress view while an export runs.
+- Switching to a mix for the first time now starts the playhead at 0:00, and returning to a mix you already opened picks up where you left off.
+- Creating a new clip or mix now reports it as building in Mixes instead of claiming it is ready while Scarlet is still editing it in the background.
+- Settings › Style guides now shows Built-in styles right under its compact header instead of an empty "No style guides yet" box with a second New style guide button.
+- The Versions menu at the top right of the player is now called Mixes.
+- `/clips` now checks each clip's actual audio edges and opening frame directly (listening to the edit's start and end, inspecting sharp frames for frame 0 and captions, and adding tiny edge fades to prevent clicks), protects natural cadence on multi-cam interviews, avoids source-range overlap across versions, and notes the question or context that set up each clip.
+- Reframing a camera inset or adjusting a clip over an earlier cutaway now keeps its own label (such as Reframe) instead of being labeled B-roll, and screen layouts paired with a camera inset read as Overlay rather than B-roll.
+- Clicking, double-clicking or dragging around Scarlet no longer highlights buttons, labels, the player or the timeline in blue. Only the messages in the chat, what you type, and error details can still be selected and copied, and a stray highlight goes away as soon as you click elsewhere.
+- You can now drag the edges of a cut that sits inside a screen section on a plain backdrop to make it longer or shorter, and reject it without asking Scarlet: the backdrop stretches or shrinks with the footage instead of locking the cut.
+- Queued messages now keep their reword (pencil) and remove (×) buttons visible beside the play button instead of hiding them until hover.
+- On a project with nothing asked yet, a faint glow now drifts slowly round the message box instead of pulsing in place.
+- New `/clips` skill takes a finished video, finds its most clippable 15 to 90 second moments, and turns each one into its own version with burned-in captions while leaving your main edit untouched.
+- Versions is at the top right of the player as soon as a video has loaded in a project, before any edit: the video you brought in is the first version, and you can make a vertical Short or any other version from it right away.
+- Sending a revision while the video is paused now keeps the video paused when the card moves on to the next edit.
+- Safe edits and Done list every edit on its own row, each at its own time, so the count on Safe edits is the number of rows. Edits are no longer grouped into rows like "91 dialogue cuts".
+- Rejecting an edit now closes its card and shows the timeline without that edit instead of moving to the next one.
+- The "needs you" count on the Projects list now matches what’s waiting inside each edit’s active version, including flagged edits and to-do items you haven’t kept yet.
+- Hovering a cut in the edits column reads "Cut 5:13 – 6:17 · 1:04" again, with no dot between Cut and what it took out.
+- Settings › Models has a Custom endpoint: point Scarlet at any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM or your own router), with a key if it needs one, and its models appear in the model selector under their own name. Its runs aren’t limited to one at a time the way a model on your computer is.
+
 ## November 29, 2026
 
 - Previews, scrubbing and thumbnails now use your footage’s small preview copies even when a recording’s frame rate drifts slightly (as phone, OBS and screen recordings often do), instead of decoding the full-size original every time.

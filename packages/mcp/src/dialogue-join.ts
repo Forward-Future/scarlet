@@ -84,6 +84,7 @@ export {
   quietFrameNote,
   readResumeQuote,
   sameWordJoin,
+  snapLimit,
   soundBesideEdge,
   splitLeave,
   wordCutRange,
@@ -464,8 +465,13 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
     if (!left.note && !right.note && problems) return { ...range, status: "review", reason: problems,
       ...([left, right].every(e => !e.problem || e.unmeasured) && { unmeasured: true }), ...(inSound.length && { inSound }), ...(inWord.length && { inWord }) };
     if (!left.note && !right.note) return { start: left.at, end: right.at, status: "unchanged", reason: "The recording is quiet at both boundaries." };
-    if (right.at-left.at < Math.max(.10, 2/fps))
-      return { ...range, status: "review", reason: "Preserving the neighboring words leaves too little of this retake to trim." };
+    // The range as given then reaches into the words either side, which is why keeping them leaves so little: its edges
+    // are in sound, and a moved one was in a word. Held that way, it is never applied as given (unsureJoins cut).
+    if (right.at-left.at < Math.max(.10, 2/fps)) {
+      const moved = ([["start", left], ["end", right]] as const).filter(([, e]) => e.note).map(([side]) => side);
+      return { ...range, status: "review", reason: "Preserving the neighboring words leaves too little of this retake to trim.",
+        ...(moved.length && { inSound: moved, inWord: moved }) };
+    }
     const notes = [left.note, right.note].filter(Boolean);
     // One edge between words that run together leaves the other in silence, where the ear resets. With both there, a
     // short removal comes out of the middle of running speech, as with word references (wordCutRange).
@@ -537,7 +543,7 @@ export function joinAudio(tl: Timeline, project: Project, range: TimeRange, page
       const page = pageAt(pages, clip.mediaId, stream, t);
       if (!page) continue;
       const levels = page.levels && levelStrip(page.levels, t);
-      const confirmed = (q: TimeRange) => q.end - q.start >= 2 * quietMargin;
+      const confirmed = (q: TimeRange) => q.end - q.start >= 2 * quietMargin - 1e-6;
       const before = gaps(page).filter(q => confirmed(q) && q.start + quietMargin <= t).at(-1);
       const after = gaps(page).find(q => confirmed(q) && q.end - quietMargin >= t);
       // Measured quiet or room tone under the edge means the word is not sounding there (e.g. a scan timing

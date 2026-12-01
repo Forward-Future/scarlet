@@ -9,9 +9,14 @@ import {
 import {
   applyOps,
   clipById,
+  cutSliverLimit,
   describeDiff,
   diffTimelines,
   frameAligned,
+  onFrame,
+  pictureSyncOnly,
+  snapRangeToCutJoins,
+  timelineCutJoins,
   timelineDuration,
   unevenPictures,
   type Author,
@@ -22,22 +27,29 @@ import {
 } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import {
-  BRIEF_PICTURES_NEXT,
+  briefPicturesNext,
   edgesOntoRecordingCuts,
   flashesOntoCuts,
   MET_CUT_NEXT,
   MET_RECORDING_CUT_NEXT,
   newBriefPictures,
+  type BriefPicturesChoice,
   type MetCut,
   type MetRecordingCut,
 } from "./brief-pictures.js";
 import {
+  ADDED_SOUND_NEXT,
   BACKGROUND_NEXT,
+  BENEATH_NEXT,
   INSET_LOOK_NEXT,
   INSET_LOOK_WIDTH,
+  OUT_OF_STEP_NEXT,
   UNFRAMED_NEXT,
+  addedSounds,
   backgroundShows,
+  pictureBeneathShows,
   insetsToLook,
+  outOfStep,
   unframedBeside,
   type InsetToLook,
 } from "./clip-framing.js";
@@ -45,7 +57,7 @@ import { BESIDE_MAX, FRAMING_REPORT_NEXT, besideReach as besideReachOf, framingR
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
-import { showAreaFindings, showAreaRefusal, type RecordingAreas } from "./show-area.js";
+import { NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 
@@ -59,6 +71,13 @@ const PICTURE_FROM_SOUND_NEXT = "Each recording in pictureFromSound has pictures
   "`soundLeads` is the seconds a picture plays later in its recording than the sound beside it (0 is as recorded), on `clips` clips between `from` and `to` in seconds of the edit, " +
   "and `unmoved` is where most of the recording's other pictures play. Unless the recording drifts, a mouth keeps time at one distance all through it: " +
   "timeline_picture_sync sets that for every clip of the recording at once, replacing what each had.";
+
+/**
+ * Said when a save only put pictures in time with their own sound: the engine lists such a save as one edit, however
+ * its timelineEdits named its places (`pictureSyncOnly` in `apps/server/src/services/changes/propose.ts`).
+ */
+const ONE_EDIT_NEXT = "This save only puts pictures in time with their own sound, so the editor's list has it as one edit, named by `description`, " +
+  "over the stretch it moves, with the first reason, check and replaces you gave: timelineEdits above is that row, in place of the ones you listed.";
 
 
 /**
@@ -111,24 +130,41 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // the engine puts a task's removals on whole frames itself, by the base's end, and would make a move left out here
     // without reporting it.
     let ends = base, known = !taskId;
+    const pureGlobalRipples = !!before && ops.every(op => op.op === "rippleDelete" && !op.trackIds);
+    const sliver = cutSliverLimit(fps);
+    let cur: Timeline | undefined = pureGlobalRipples ? before : undefined;
     const drift = rippleDrift();
     return ops.map(op => {
       if (op.op !== "rippleDelete" || typeof op.start !== "number" || typeof op.end !== "number") {
         known = false;
         ends = base;
+        cur = undefined;
         return op;
       }
       const placed = drift.place(op);
+      const met = cur && placed.end > placed.start
+        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) })
+        : { range: placed, snapped: [] };
       // A removal that runs to the end of the edit keeps its end, which need not be on a frame.
-      const runsToEnd = placed.end >= ends - 1e-6;
-      const aligned = { start: frameAligned(placed, fps).start, end: runsToEnd ? (Math.abs(placed.end - ends) < 1e-6 ? ends : placed.end) : frameAligned(placed, fps).end };
+      const runsToEnd = met.range.end >= ends - 1e-6;
+      const raw = frameAligned(met.range, fps);
+      const startSnapped = met.snapped.some(s => s.side === "start");
+      const endSnapped = met.snapped.some(s => s.side === "end");
+      const aligned = {
+        start: startSnapped ? onFrame(met.range.start, fps) : raw.start,
+        end: runsToEnd ? (Math.abs(met.range.end - ends) < 1e-6 ? ends : met.range.end) : (endSnapped ? onFrame(met.range.end, fps) : raw.end),
+      };
       if (Math.abs(aligned.start - op.start) > 1e-6 || Math.abs(aligned.end - op.end) > 1e-6) {
         const movedBy = round3(placed.start - op.start);
         onWholeFrames.push({ asked: [op.start, op.end], removed: [round3(aligned.start), round3(aligned.end)], ...(movedBy && { movedBy }) });
       }
+      const nextOp = { ...op, ...aligned };
+      if (cur) {
+        try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+      }
       if (!op.trackIds) drift.removed(op, aligned);
       if (known && !op.trackIds && aligned.start < ends) ends = Math.max(aligned.start, ends - (aligned.end - aligned.start));
-      return { ...op, ...aligned };
+      return nextOp;
     });
   }
 
@@ -138,15 +174,17 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
 
   /**
    * Every save an agent makes goes through here: one that frames footage past the area viewers may see, or on part of a
-   * picture no area was given for, is refused with each place named. A pass framed 399 screen clips in one save and
+   * picture no area was given for, is refused with each place named. Where no frame can be looked at, because the
+   * request's model doesn't see pictures, the stretches with no area are saved as asked and returned to be reported. A pass framed 399 screen clips in one save and
    * showed another app beside the demo for a third of their time (2026-11-16); asked for the window on a frame, the
    * same model boxed it to a fifth of a percent.
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject) {
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<NoAreaSet[]> {
     const { project } = await readProject();
     const ids = new Set<string>();
     showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
-    if (!ids.size) return;
+    if (!ids.size) return [];
+    const cannotLook = new Set<string>();
     const known = new Map<string, RecordingAreas>();
     await Promise.all([...ids].map(async id => { const areas = await recordingAreas(id).catch(withoutOnce(`failed to read the areas viewers may see in ${id}`, undefined)); if (areas) known.set(id, areas); }));
     let found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
@@ -166,16 +204,19 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       if (!bySource.size) break;
       const wait = Math.round((deadline - Date.now()) / 1000);
       const answers = await Promise.all([...bySource].map(async ([id, seconds]) => {
-        const state = await client.post<RecordingAreas & { asked: number; answered: number }>(
+        const state = await client.post<RecordingAreas & { asked: number; answered: number; cannotLook?: true }>(
           `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}/show-area/ask?wait=${wait}`, { seconds, taskId }).catch(withoutOnce(`failed to ask where the areas of ${id} hold`, undefined));
         if (state) known.set(id, state);
+        if (state?.cannotLook) cannotLook.add(id);
         return state?.answered ?? 0;
       }));
       if (!answers.some(Boolean)) break;
       found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
     }
-    const refusal = showAreaRefusal(found);
+    const unchecked = found.noArea.filter(n => cannotLook.has(n.mediaId));
+    const refusal = showAreaRefusal({ ...found, noArea: found.noArea.filter(n => !cannotLook.has(n.mediaId)) });
     if (refusal) throw new Error(refusal);
+    return unchecked;
   }
 
   /**
@@ -265,7 +306,12 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     return { insets, content };
   }
 
-  async function propose(body: ProposeChangeRequest, before: Timeline | null, onWholeFrames: FrameAdjustment[] = []): Promise<ToolResult> {
+  /**
+   * `briefPictures` is the model's choice for the pictures the edit would show for a moment: moved onto the cut beside
+   * them (the default) or kept where it placed them.
+   */
+  async function propose(body: ProposeChangeRequest, before: Timeline | null, onWholeFrames: FrameAdjustment[] = [],
+    placing: { briefPictures?: BriefPicturesChoice } = {}): Promise<ToolResult> {
     // The project is read once for every check this save makes, before and after it: each used to read it again.
     let projectRead: ReturnType<typeof getProject> | undefined;
     const readProject: ProjectRead = () => projectRead ??= getProject();
@@ -278,14 +324,15 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         throw new Error("Give reason for the change so the editor can see why you made it.");
       }
     }
-    // A picture the edit leaves on screen for a flash between two others goes onto the cut beside it, reported as metCut.
+    // A picture the edit leaves on screen for a flash between two others goes onto the cut beside it, reported as
+    // metCut, unless the save keeps its edges as placed.
     let metCut: MetCut[] = [];
     let metRecordingCut: MetRecordingCut[] = [];
     let early: Awaited<ReturnType<typeof cutsRead>> | undefined;
     // The ops laid on the base for the checks below, and the request they were laid for: an edit that moved no edge
     // onto a cut is the same request after them, and laying its ops again cost as long as the checks on a long edit.
     let askedFor: typeof body | undefined, askedMade: Timeline | undefined;
-    if (author.type === "agent" && before && (body.timeline || body.ops)) {
+    if (author.type === "agent" && before && (body.timeline || body.ops) && placing.briefPictures !== "keep") {
       const asked = body.timeline ?? (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })();
       if (asked) {
         askedFor = body;
@@ -314,7 +361,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
     const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    if (author.type === "agent" && made) await insideShowAreas(before, made, readProject);
+    const noAreaUnchecked = author.type === "agent" && made ? await insideShowAreas(before, made, readProject) : [];
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
@@ -328,18 +375,56 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const action = change.state === "approved" ? "Applied" : "Proposed";
     const lines = diffDescription ?? (before && timeline ? describeDiff(diffTimelines(before, timeline), undefined, clipById) : []);
     const unframed = made && !notApplied ? unframedBeside(before, made) : [];
+    const loud = made && !notApplied ? await readProject().then(({ project }) => addedSounds(before, made, project.media)).catch(withoutOnce("failed to check the sound of the pictures this edit added", [])) : [];
     const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
+    const stepped = before && made && !notApplied ? await readProject().then(({ project }) => outOfStep(before, made, project.media, 0.5 / project.settings.fps))
+      .catch(withoutOnce("failed to check whether this edit keeps its recordings in step", [])) : [];
+    // The engine saves a picture-sync-only edit as one row, whatever rows the model listed: it is told so.
+    const asOneEdit = author.type === "agent" && before && made && body.timelineEdits?.length
+      ? await readProject().then(({ project }) => !!pictureSyncOnly(before, made, 0.5 / project.settings.fps)).catch(() => false) : false;
     // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;
     let framing: Promise<Awaited<ReturnType<typeof framedOn>> | undefined> = Promise.resolve(undefined);
-    const [bare, briefNow, framedNow, insetNow, eyesNow] = await together(
-      async () => checked ? await readProject().then(({ project }) => backgroundShows(before, checked, project.media, project.settings)).catch(withoutOnce("failed to check what this edit shows with nothing behind it", [])) : [],
+    /** Exact frame before and first frame at each cut Scarlet snapped automatically (metCut / metRecordingCut), so the agent checks that the snap makes sense. */
+    async function snapLooks(version: string, tl: Timeline): Promise<ToolResult["content"]> {
+      const snaps = [
+        ...metCut.map(m => ({ at: m.to, kind: "cut", from: m.from })),
+        ...metRecordingCut.map(m => ({ at: m.to, kind: "recording cut", from: m.from })),
+      ];
+      if (!snaps.length) return [];
+      const { project } = await readProject();
+      const fps = project.settings.fps > 0 ? project.settings.fps : 30;
+      const frameSec = 1 / fps;
+      const totalDur = timelineDuration(tl);
+      const seen = new Set<number>();
+      const slots: Array<{ time: number; label: string }> = [];
+      for (const s of snaps) {
+        const key = Math.round(s.at * 1000);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (seen.size > 6) break;
+        if (s.at >= frameSec) slots.push({ time: +Math.max(0, s.at - frameSec * 0.5).toFixed(4), label: `snapped ${s.kind} (${s.from} s -> ${s.at} s) — frame before cut:` });
+        if (s.at < totalDur - 1e-3) slots.push({ time: +Math.min(totalDur - 1e-4, s.at + frameSec * 0.25).toFixed(4), label: `snapped ${s.kind} — first frame at cut (${s.at} s):` });
+      }
+      if (!slots.length) return [];
+      const got = await client.timelinePictures(projectId, { version, times: slots.map(s => s.time) })
+        .catch(withoutOnce("pictures at the snapped cut", undefined));
+      if (!got) return [];
+      return got.pictures.flatMap((picture, n) => [
+        { type: "text" as const, text: slots[n]!.label },
+        { type: "image" as const, mimeType: "image/jpeg", data: picture.jpeg },
+      ]);
+    }
+    const [{ bare, beneath }, briefNow, framedNow, insetNow, eyesNow, snapNow] = await together(
+      async () => checked ? await readProject().then(({ project }) => ({ bare: backgroundShows(before, checked, project.media, project.settings), beneath: pictureBeneathShows(before, checked, project.media, project.settings) }))
+        .catch(withoutOnce("failed to check what this edit shows with nothing behind it", { bare: [], beneath: [] })) : { bare: [], beneath: [] },
       async () => checked ? await briefOn(before, checked, early, readProject).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined,
       () => framing = checked ? framedOn(before, checked, undefined, readProject).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : framing,
       async () => caps.images && checked ? await insetLooks(before, checked, readProject).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined,
       // The speaker's pictures follow from the framing, as soon as it is known.
       async () => { const framed = await framing; return caps.images && framed ? await eyeLooks(framed.framed) : []; },
+      async () => caps.images && checked && (metCut.length || metRecordingCut.length) ? await snapLooks(change.toVersion, checked) : [],
       () => postEvent({
         type: "change",
         text: `${action} change ${change.id}: ${change.description}`,
@@ -358,12 +443,17 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       duration: duration ?? (timeline ? timelineDuration(timeline) : undefined),
       diff: lines,
       ...(onWholeFrames.length && { onWholeFrames }),
+      ...(noAreaUnchecked.length && { noAreaUnchecked: noAreaUnchecked.slice(0, 20), noAreaUncheckedNext: NO_AREA_UNCHECKED_NEXT }),
       ...(notApplied && { notApplied: { ...notApplied, next: notApplied.editorAsked?.length ? `${NOT_APPLIED_NEXT} ${EDITOR_ASKED_NEXT}` : NOT_APPLIED_NEXT } }),
       ...(unframed.length && { unframedBeside: unframed, next: UNFRAMED_NEXT }),
+      ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
-      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: BRIEF_PICTURES_NEXT }),
+      ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
+      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
+      ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
+      ...(asOneEdit && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext: ONE_EDIT_NEXT }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
       ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.
@@ -374,7 +464,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         crop: i.crop.map(pct1), at: i.at })), insetLookNext: INSET_LOOK_NEXT }),
     };
     const saved = json(result);
-    const pictures = [...insetNow?.content ?? [], ...eyesNow];
+    const pictures = [...insetNow?.content ?? [], ...eyesNow, ...snapNow];
     return pictures.length ? { ...saved, content: [...saved.content, ...pictures] } : saved;
   }
 
@@ -400,7 +490,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const shown = `${area}, at scale ${f.scale}${f.cornerRadius ? ` with corners rounded ${f.cornerRadius}` : ""}`;
     return preset.whole
       ? `The inset isn't placed on the presenter: ${preset.whole}. It shows ${camera}'s ${shown}. Give framing to set it yourself.`
-      : `The inset holds the presenter (${want?.show ?? "shoulders"}): ${camera} shows ${shown}, around the face found in ${preset.presenter!.seconds} s of it. Change presenter, or give framing, to set it otherwise.`;
+      : `The inset holds the presenter (${want?.show ?? "shoulders"}) in the ${want?.corner ?? "bottom-right"} corner: ${camera} shows ${shown}, around the face found in ${preset.presenter!.seconds} s of it. Change presenter, or give framing, to set it otherwise.`;
   };
 
   return {

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { brollSectionForEdit, continuousBrollSections, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { EditVersion, RejectedMark, ThreadAction, ThreadEdits } from "../../components/review/ThreadEdits";
 import { asksEditor, listPlaces, revisionWord } from "../../components/review/threadEditState";
@@ -605,7 +605,7 @@ export function ThreadResult({ projectId, thread, edits, rejected, actions, asid
         places: members.length,
         continuousBroll,
         stretch,
-        maxVersion: Math.max(0, ...groupEdits.map(e => e.previous.length ? e.previous.length + 1 : 0)),
+        maxVersion: Math.max(0, ...groupEdits.map(editVersion)),
         needs: needsCount,
         allKept,
         unkeepRefs,
@@ -678,7 +678,7 @@ export function ThreadResult({ projectId, thread, edits, rejected, actions, asid
       const busy = !!revisingNow && isWorking(revisingNow.state);
       const statusWord = revisionWord(revisingNow, { rejecting: rejecting(edit), adding: adding(edit), nextQueuedId: actions.nextQueuedId });
       const asksNow = asksEditor(revisingNow);
-      const version = continuousBroll ? maxVersion : (edit.previous.length ? edit.previous.length + 1 : 0);
+      const version = continuousBroll ? maxVersion : editVersion(edit);
       const decided = isKept && !isRevising;
       const value = continuousBroll
         ? "B-roll"

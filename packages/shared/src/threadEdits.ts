@@ -17,6 +17,17 @@ export interface ThreadEdit extends EditRef {
   beforeCut?: { version: string; removed: TimeRange };
   /** Earlier links to an edit continue to select its latest revision. */
   previous: EditRef[];
+  /**
+   * Cuts that took footage out at this cut's join too and are one cut with it now, with their earlier versions: an edge
+   * dragged onto the cut beside it joins the two. A link to one of them, or a card open on it, finds this cut.
+   */
+  joined?: EditRef[];
+  /**
+   * Leading marker-only (e.g. to-do) entries in `previous` before this edit first changed the video.
+   * They stay in `previous` so links and row continuity follow the edit from its to-do, while version
+   * numbering counts only real versions of the edit (so approving/adding a to-do starts at v1, not v2).
+   */
+  priorMarkers?: number;
   /** What the editor should look or listen for before keeping this edit. */
   check?: string;
   /** Where to preview a localized review check in the version currently playing. */
@@ -92,7 +103,19 @@ export const REVISED_CHECK = "Revised";
 
 export function matchesEdit(edit: ThreadEdit, ref: EditRef) {
   return (edit.changeId === ref.changeId && edit.spot === ref.spot) ||
-    edit.previous.some(item => item.changeId === ref.changeId && item.spot === ref.spot);
+    edit.previous.some(item => item.changeId === ref.changeId && item.spot === ref.spot) ||
+    !!edit.joined?.some(item => item.changeId === ref.changeId && item.spot === ref.spot);
+}
+
+/** Number of prior versions in `edit.previous` that count toward version numbering (excluding leading to-do markers). */
+export function editRevisionCount(edit: Pick<ThreadEdit, "previous" | "priorMarkers">): number {
+  return Math.max(0, edit.previous.length - (edit.priorMarkers ?? 0));
+}
+
+/** Version number shown on an edit once revised (2 for v2, 3 for v3, …), or 0 for a first version. */
+export function editVersion(edit: Pick<ThreadEdit, "previous" | "priorMarkers">): number {
+  const revisions = editRevisionCount(edit);
+  return revisions > 0 ? revisions + 1 : 0;
 }
 
 export interface SavedEdit extends ThreadEdit {
@@ -318,6 +341,13 @@ function updatedMarkerText(change: Change, markerIds?: readonly string[]): strin
 /** Carry over prior identity, review check, and marker to-do state when `edit` replaces `replaced`. */
 function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, rejected = false, change?: Change) {
   edit.previous = [...replaced.previous, { changeId: replaced.changeId, spot: replaced.spot }];
+  if (edit.marker) {
+    delete edit.priorMarkers;
+  } else {
+    const priorMarkers = replaced.marker ? edit.previous.length : replaced.priorMarkers;
+    if (priorMarkers) edit.priorMarkers = priorMarkers;
+    else delete edit.priorMarkers;
+  }
   if (!rejected && replaced.check && !edit.check) edit.check = REVISED_CHECK;
   if (edit.marker && replaced.todo && (!edit.todo || edit.todo === edit.markerSays)) {
     const rewritten = change && !edit.todo ? updatedMarkerText(change, edit.markerIds) : undefined;
@@ -377,11 +407,41 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     edit.recheck = flag.at;
     edit.reviewLocation = flag.location;
   };
+  let projectById: Map<string, Change> | undefined;
+  const getById = () => {
+    if (!projectChanges) return undefined;
+    if (!projectById) projectById = new Map(projectChanges.map(c => [c.id, c]));
+    return projectById;
+  };
+  const markerSpots = new Map<string, boolean[] | null>();
+  const isMarkerRef = (ref: EditRef): boolean => {
+    const byId = getById();
+    const prev = byId?.get(ref.changeId);
+    if (!prev || prev.approvedSpots || prev.appliedReview || prev.restoredCuts?.length || !prev.ops?.length) return false;
+    let flags = markerSpots.get(prev.id);
+    if (flags === undefined) {
+      const named = prev.timelineEdits;
+      if (!named?.length) {
+        flags = null;
+      } else {
+        const ranges = named.map(e => e.range);
+        const appliedVersion = prev.appliedVersion ?? prev.toVersion;
+        const clocks = read
+          ? { before: read(prev.appliedOnto ?? prev.fromVersion), after: read(appliedVersion), media, fps }
+          : { media, fps };
+        const classified = classifyEdits(prev, ranges, clocks);
+        flags = classified.markers.map((m, spot) => m && classified.kinds[spot] === "other" &&
+          !prev.leftOut?.joins.some(j => j.at >= ranges[spot]!.start - NAMED_SLACK && j.at <= ranges[spot]!.end + NAMED_SLACK));
+      }
+      markerSpots.set(prev.id, flags);
+    }
+    return !!flags?.[ref.spot];
+  };
   // An edit another request made comes first, as it was in the video before this request's own: a revision this
   // request then makes of it takes its place. So does one its own request or any other made since (`replaces`): the
   // list shows the edit as it is now, never a version that has left the video.
   for (const change of thread.flagged ?? []) {
-    for (const edit of savedEdits({ changes: [change] }, visible, read, fps, media)) {
+    for (const edit of savedEdits({ changes: [change] }, visible, read, fps, media, projectChanges)) {
       const replaces = change.timelineEdits?.[edit.spot]?.replaces;
       const prior = replaces ? edits.findIndex(e => matchesEdit(e, replaces)) : -1;
       const flag = flagOn(change, edit.spot);
@@ -589,7 +649,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       } else {
         if (item.replaces) {
           // Cross-thread replacement: carry the replaced edit's lineage and review/to-do state when needed.
-          const byId = projectChanges ? new Map(projectChanges.map(c => [c.id, c])) : undefined;
+          const byId = getById();
           const chain: EditRef[] = [];
           const seen = new Set<string>();
           let cur: EditRef | undefined = item.replaces;
@@ -601,6 +661,11 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
             cur = byId?.get(cur.changeId)?.timelineEdits?.[cur.spot]?.replaces;
           }
           edit.previous = chain;
+          if (!edit.marker && byId) {
+            for (let i = chain.length - 1; i >= 0; i--) {
+              if (isMarkerRef(chain[i]!)) { edit.priorMarkers = i + 1; break; }
+            }
+          }
           const prevChange = byId?.get(item.replaces.changeId);
           const prevItem = prevChange?.timelineEdits?.[item.replaces.spot];
           const prevFlagged = !!prevItem?.check || (prevChange?.flags ?? []).some(f => f.spot === item.replaces!.spot);
@@ -659,14 +724,19 @@ export function filterSupersededEdits(
   for (const c of thread.changes) changeById.set(c.id, c);
   for (const c of thread.flagged ?? []) changeById.set(c.id, c);
   const activeChanges = allChanges.filter(c => c.state === "approved" && !c.revertsVersion && visible(c.appliedVersion ?? c.toVersion));
-  const replacedByOutside = new Set<string>();
+  const replacedByOutside = new Map<string, Change[]>();
   const markerTouches: Array<{ change: Change; ids: string[] }> = [];
   const mutationsByChange = new Map<string, ClipMutations>();
   let hasFullTimelineSaves = false;
   for (const other of activeChanges) {
     if (!ownChangeIds.has(other.id)) {
       for (const item of other.timelineEdits ?? []) {
-        if (item.replaces) replacedByOutside.add(`${item.replaces.changeId}:${item.replaces.spot}`);
+        if (item.replaces) {
+          const key = `${item.replaces.changeId}:${item.replaces.spot}`;
+          const list = replacedByOutside.get(key);
+          if (list) list.push(other);
+          else replacedByOutside.set(key, [other]);
+        }
       }
     }
     const ids = touchedMarkerIds(other);
@@ -756,9 +826,10 @@ export function filterSupersededEdits(
   const kept: SavedEdit[] = [];
   for (const edit of edits) {
     if (edit.rejected) { kept.push(edit); continue; }
-    if ([edit, ...edit.previous].some(ref => replacedByOutside.has(`${ref.changeId}:${ref.spot}`))) continue;
+    const origin = changeById.get(edit.changeId);
+    if ([edit, ...edit.previous].some(ref =>
+      replacedByOutside.get(`${ref.changeId}:${ref.spot}`)?.some(other => !origin || isAfter(other, origin)))) continue;
     if (edit.marker && edit.markerIds?.length) {
-      const origin = changeById.get(edit.changeId);
       if (origin) {
         const touchedAfter = new Set<string>();
         for (const { change: other, ids } of markerTouches) {
@@ -769,7 +840,6 @@ export function filterSupersededEdits(
       }
     }
     if (hasClipChecks && edit.placedClips?.length) {
-      const origin = changeById.get(edit.changeId);
       if (origin) {
         const live = survivingClips(edit, origin);
         if (!live?.length) continue;

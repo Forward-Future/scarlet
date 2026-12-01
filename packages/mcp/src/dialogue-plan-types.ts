@@ -3,7 +3,6 @@ import type { DialogueCutKind, Task } from "@scarlet/shared";
 import type { TimeRange, Timeline } from "@scarlet/timeline";
 import type { DialogueCutInput } from "./dialogue-cut-resolve.js";
 import type { JoinAir, JoinPace } from "./dialogue-join.js";
-import type { QuietKeptWord } from "./quiet-kept-word.js";
 
 export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWord" | "afterWord" | "leave"> & {
   start: number;
@@ -36,6 +35,8 @@ export interface PlannedDecision extends TimeRange {
   check?: string;
   /** Why Scarlet held a cut the agent sent to apply: what it measured at the edges. The agent's reason stays its own. */
   held?: string;
+  /** Held because an edge fell inside a word sounding there, so it cannot be cut or asked as placed. */
+  inWord?: true;
   /** Staged where Scarlet placed a same-word join, which nothing it measures can settle. A record only: the engine treats it as any staged cut. */
   unheard?: true;
   /** Held for how its join measured, applied as placed only because the agent sent unsureJoins cut. */
@@ -45,7 +46,7 @@ export type GateLine = Record<string, unknown> & { cut: number };
 
 export type DialoguePlan =
   | { outcome: "preserved"; kept?: TimeRange[] }
-  | { outcome: "needsRevision"; disputedEdges: Array<Partial<TimeRange> & { reason: string; quietKeptWord?: QuietKeptWord;
+  | { outcome: "needsRevision"; disputedEdges: Array<Partial<TimeRange> & { reason: string;
       /** The submitted cuts, by index, whose edges make this dispute: set them aside and the rest can be planned. */
       cuts: number[] }> }
   | { outcome: "ready"; removals: ResolvedCut[]; decisions: PlannedDecision[]; gate: Map<number, GateLine>;
@@ -56,7 +57,10 @@ export type DialoguePlan =
 export interface DialoguePlanRequest {
   tl: Timeline;
   cuts: DialogueCutInput[];
-  /** What the calling tool accepts to resolve a repeated phrase, when it takes keeps instead of removals. */
+  /**
+   * What the calling tool accepts to resolve a repeated phrase, when it takes keeps instead of removals: said after a
+   * repeat the plan reports. Such a caller's joins aren't read for words a restart cut runs on into.
+   */
   repeatHint?: string;
   range?: TimeRange;
   only?: DialogueCutKind;

@@ -127,8 +127,15 @@ export async function contactSheet(file: string, range: TimeRange, opts: SheetOp
 const onCpuForHdr = <O extends { hdr?: HdrTransfer; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
   (opts.hdr || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
 
+/**
+ * A sheet of evenly spaced frames over a window longer than this goes straight to each of its frames instead of
+ * decoding every frame between them. Read through, a 4K original's 218 s took 51 s on the CPU, and 120 s took 31 s.
+ */
+const READ_THROUGH_SHEET_SECONDS = 120;
+
 async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
   const duration = range.end - range.start;
+  if (opts.mode === "uniform" && duration > READ_THROUGH_SHEET_SECONDS + 1e-6) return seekSheet(file, range, opts);
   if ((opts.sourceWidth ?? 0) >= 1280 && opts.mode !== "uniform" && duration <= 12 && duration * opts.fps <= 540) {
     try { return await readSheet(file, range, opts, true); }
     catch (error) { // A dense VFR window or unsupported pixel format can use two source reads.
@@ -179,6 +186,34 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, graph),
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], { ...optsIO, stdin: pictures });
   return { ...sheetResult(stdout, stderr, times.length), changedFrames: changes?.length, ...!labels && { note: UNLABELLED_SHEET } };
+}
+
+/**
+ * Evenly spaced frames, each read on its own from the keyframe before it: the first displayed frame at or after each
+ * target, with its actual PTS, as `selectedSheet` picks them from a read-through.
+ */
+async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
+  const duration = range.end - range.start, start = opts.origin + range.start;
+  const picture = [sheetScale, ...await toneMapFilters(opts.hdr), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
+  const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
+  const frames: Buffer[] = [], timestamps: number[] = [];
+  for (const time of times) {
+    // The file's own timestamps, from its start (`-copyts -start_at_zero`): a time measured from each seek would carry
+    // that seek's rounding into the stream's time base, and label 145.6 s as 145.599974.
+    const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...input(file, { start: range.start + time, end: range.end }, opts.decoder),
+      "-copyts", "-start_at_zero", "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
+      "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, maxStdout: 2 * 1024 * 1024 });
+    const [at] = frameTimes(stderr);
+    if (!stdout.length || at === undefined) continue;
+    // Two targets can land on one displayed frame across a still stretch of a screen recording: it is kept once, as
+    // `selectedSheet` keeps it.
+    const shown = opts.origin + at;
+    if (timestamps.some(t => Math.abs(t - shown) < 1e-6)) continue;
+    frames.push(stdout);
+    timestamps.push(shown);
+  }
+  if (!frames.length) throw new Error("No video frame decoded in this window.");
+  return packSheet(frames, timestamps, false, opts.signal);
 }
 
 /** Select the first displayed frame crossing each target and report its actual PTS. */
@@ -361,7 +396,9 @@ function pcmOutputs(audio: HeardAudio | undefined, outputs: Array<{ filter: stri
 }
 
 export async function audition(file: string, range: TimeRange, signal?: AbortSignal, audio?: HeardAudio) {
-  const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout: 1024 * 1024 });
+  // 16 kHz mono 16-bit PCM is 32,000 bytes/s; allow headroom for up to SOURCE_AUDIO_MOST (60 s = ~1.92 MB).
+  const maxStdout = Math.max(2 * 1024 * 1024, Math.ceil((range.end - range.start + 2) * 32_000));
+  const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout });
   return wavFromPcm(stdout);
 }
 
@@ -381,6 +418,8 @@ export interface WatchClipOptions {
   picture?: { file: string; start: number };
   /** The file's HDR transfer: the picture is tone-mapped to SDR, so the model sees what a normal screen shows. */
   hdr?: HdrTransfer;
+  /** A camera Log file's conversion to ordinary colour, as its frames and sheets get: flat Log footage misreads as washed out. */
+  log?: LogConversion;
   /** A folder for the clip while it is encoded. */
   tempDir: string;
   signal?: AbortSignal;
@@ -402,8 +441,8 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
   const corner = await hasDrawtext()
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
-  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it.
-  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, `fps=${slow > 1 ? 2 * slow : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it (capped at 60 fps).
+  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   const silent = opts.audio === false || slow > 1;
   // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
   const copy = opts.picture;

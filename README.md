@@ -31,7 +31,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 
 ## How it works
 
-1. **Sign in—or try a sample first.** Connect your existing **Claude Code**, **Codex**, or **Gemini** plan right from the welcome screen (or use local/hosted models via **Ollama**, **LM Studio**, or **OpenRouter**). Not ready to import footage? Click **Try a sample project** on the sign-in screen to explore a real transcribed and edited clip right away.
+1. **Sign in—or try a sample first.** Connect your existing **Claude Code**, **Codex**, or **Gemini** plan right from the welcome screen (or use local/hosted models via **Ollama**, **LM Studio**, **OpenRouter**, or your own Anthropic-compatible endpoint). Not ready to import footage? Click **Try a sample project** on the sign-in screen to explore a real transcribed and edited clip right away.
 2. **Import your footage.** Create a project and drop in video, separate audio, still images, entire folders, or a media URL. Start asking for edits while transcripts and previews prepare in the background.
 3. **Ask for edits naturally.** Type a request, talk to Scarlet by voice, run a built-in `/` skill (such as `/dialogue-pass`), or point at a specific moment by pausing, dragging a range on the ruler, highlighting words in the transcript, or drawing directly on a frame.
 4. **Review and export.** Keep routine edits in one click, inspect judgment calls with instant Before/After playback, fine-tune edges on the timeline, then export MP4, captions, a handoff folder for your NLE, or publish straight to YouTube.
@@ -65,7 +65,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 ### Bring your own AI—and match models to tasks
 
 - **Use the subscription you already pay for:** Sign in to **Claude Code**, **Codex**, or **Gemini** in **Settings → General**. Scarlet runs your agent locally over MCP with no separate AI billing or terminal setup.
-- **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready.
+- **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready. A **Custom endpoint** takes any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM, a self-hosted router): give its address and, if it needs one, a key.
 - **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
 - **Listening model (`Settings → Models`):** When editing with a model that can't hear audio, let a hearing model (such as Gemini) automatically listen to cuts to catch stumbles and clipped words that transcripts miss.
 
@@ -74,7 +74,8 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 - **Reusable Style Guides (`Settings → Style guides`):** Define your visual and audio look once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default guide, or type `@name` in chat or skills.
 - **Automatic camera Log color & reusable LUTs:** Footage shot in camera Log profiles (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, and DJI D-Log) displays and exports in normal color automatically. Ask Scarlet in plain words for a color look (like *"warmer and softer"* or *"faded film"*) to generate and preview a `.cube` LUT on your footage, or drop any `.cube` or `.3dl` file into chat to save it across every project and apply it from `/`.
 - **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
-- **Alpha features (`Settings → Advanced`):** Opt into **Video versions** (spin off alternate edits inside one project—such as a 9:16 Short from a widescreen main video—each with its own shape, resolution, timeline, and chat, with Scarlet able to check your other versions on demand) and **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
+- **Mixes:** Spin off separate edits inside one project—such as a 9:16 Short or standalone social clips from a widescreen main video—each with its own shape, resolution, timeline, and chat, while footage, transcripts, and style guides stay shared and Scarlet can check your other mixes on demand.
+- **Alpha features (`Settings → Advanced`):** Opt into **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
 
 ### Local media perception & cut safety
 
@@ -103,6 +104,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/fit-length` | Trims the edit down to a target runtime, cutting the least essential passages first. |
 | `/hook` | Suggests the strongest later moment as a cold open at the start for you to keep or swap. |
 | `/short` | Turns a long video into one 60–120 second short with a hook up front, a payoff at the end, tight high-energy cuts, dynamic vertical layouts (split-screen, floating cards, full-screen), movement, B-roll and captions. |
+| `/clips` | Finds the most clippable 15–90 second moments in a finished video and turns each one into its own mix with burned-in captions, leaving your main edit untouched. |
 | `/multi-cam` | Syncs multiple cameras and mics, matches speakers to angles, and switches shots naturally. |
 | `/split-edits` | Adds J and L cuts so the next voice leads into its shot or a line carries over the listener. |
 | `/speed-through-waits` | Speeds through installs, builds, and loading screens while keeping tracks synced and speech at normal speed. |
@@ -135,8 +137,8 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 
 - **Direct MP4 export:** Export the full cut or a custom range at project size or standard smaller presets (including vertical, square, and 4:5 sizes) in **Compressed**, **High** (hardware-accelerated), or **Original quality**. Exports keep running in the background while you continue editing.
 - **Caption files:** Export captions on their own as SubRip (`.srt`) or WebVTT (`.vtt`) for the whole video or a custom range.
-- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Choose **For Resolve, Final Cut or Premiere…** in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
-- **Publish to YouTube:** Connect your channel in **Settings → General** (OAuth tokens stay encrypted locally on your machine), then open **Export → Publish to YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
+- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Open the **Timeline** tab in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
+- **Publish to YouTube:** Connect your channel in **Settings → General** (OAuth tokens stay encrypted locally on your machine), then open **Export → YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
 
 ---
 

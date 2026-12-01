@@ -198,15 +198,18 @@ it("shows a video's cache and its transcription the same way, at the right of it
     });
     expect(lines(first!)).toEqual([
       { text: "Caching | 4%", said: "first.mov: Caching · 4%", bar: ["activity-progress", "Caching first.mov", 0.04] },
-      { text: "Transcribing | 10% | Cancel", said: "first.mov: Transcribing · 10%", bar: ["activity-progress", "Transcribing first.mov", 0.1] },
+      { text: "Transcribing | 10%", said: "first.mov: Transcribing · 10%", bar: ["activity-progress", "Transcribing first.mov", 0.1] },
     ]);
+    expect(first!.querySelector('button[aria-label="Cancel transcription for first.mov"]')).not.toBeNull();
     expect(lines(second!)).toEqual([
       { text: "Waiting to cache", said: "second.mov: Waiting to cache", bar: null },
-      { text: "Waiting to transcribeCancel", said: "second.mov: Waiting to transcribe", bar: null },
+      { text: "Waiting to transcribe", said: "second.mov: Waiting to transcribe", bar: null },
     ]);
+    expect(second!.querySelector('button[aria-label="Cancel transcription for second.mov"]')).not.toBeNull();
     // The file leads with its name and length; active jobs sit right below with bars and percents, and no time left is given.
     expect(first!.querySelector(".media-name")?.textContent).toBe("first.mov");
     expect(first!.querySelector(".media-meta")?.textContent).toBe("0:20");
+    expect(first!.querySelector(".media-card-transcribed")).toBeNull();
     expect(first!.textContent).not.toMatch(/left|about/);
     expect(container.querySelector(".animate-spin")).toBeNull();
 
@@ -216,11 +219,16 @@ it("shows a video's cache and its transcription the same way, at the right of it
       tasks: [{ ...task("first", { stage: "aligning", fraction: 0.4, remainingSeconds: 300 }), state }, s.current!.tasks[1]!] } })));
     await aligning("running");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual(
-      { text: "Transcribing | 40% | Cancel", said: "first.mov: Transcribing · 40%", bar: ["activity-progress", "Transcribing first.mov", 0.4] });
-    // Once alignment finishes, the finished word stays tucked away quietly while Re-transcribe stays available on hover/focus.
+      { text: "Transcribing | 40%", said: "first.mov: Transcribing · 40%", bar: ["activity-progress", "Transcribing first.mov", 0.4] });
+    // Once alignment finishes, the finished word stays tucked away quietly while Re-transcribe stays on the poster on hover/focus.
     await aligning("done");
     expect(lines(container.querySelector(".media-row")!)[1]).toEqual({ text: "Transcribed", said: "first.mov: Transcribed", bar: null });
     expect(container.querySelector(".media-row .media-status:last-child")?.className).toContain("is-quiet-done");
+    // The card's poster wears a small captions mark beside its length, named Transcribed on hover; the other file has none.
+    const marks = [...container.querySelectorAll(".media-row")].map(row => row.querySelector(".media-card-dur .media-card-transcribed"));
+    expect(marks[0]?.getAttribute("title")).toBe("Transcribed");
+    expect(marks[0]?.getAttribute("aria-label")).toBe("Transcribed");
+    expect(marks[1]).toBeNull();
   } finally {
     await act(() => root.unmount());
     useProjectStore.setState(previous, true);
@@ -247,8 +255,8 @@ it("lets the editor cancel an in-progress or queued file transcription without m
   await showMedia({ media: [first, second], tasks: [activeTask, queuedTask] }, async container => {
     const firstCancel = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel transcription for first.mov"]')!;
     const secondCancel = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel transcription for second.mov"]')!;
-    expect(firstCancel.textContent).toBe("Cancel");
-    expect(secondCancel.textContent).toBe("Cancel");
+    expect(firstCancel.title).toBe("Cancel transcription");
+    expect(secondCancel.title).toBe("Cancel transcription");
 
     await act(async () => firstCancel.click());
     expect(cancel).toHaveBeenCalledWith("tr_active", undefined);
@@ -437,11 +445,14 @@ it("confirms a saved recording's replacement, shows its progress, and lets a fai
   await showMedia({ media: [video] }, async container => {
     const job = () => container.querySelector(".media-row .media-status:last-child")!;
     const action = () => job().querySelector<HTMLButtonElement>("button")!;
+    // A finished transcript's ↻ is on the poster, just before the Transcribed mark and the length.
+    const corner = () => container.querySelector<HTMLButtonElement>('.media-card-corner button[aria-label="Re-transcribe"]');
     const dialog = () => container.querySelector("dialog");
     const choose = (label: string) => act(async () => [...dialog()!.querySelectorAll("button")].find(b => b.textContent === label)!.click());
-    expect(action().getAttribute("aria-label")).toBe("Re-transcribe");
-    expect(action().textContent).toBe("");
-    await act(async () => action().click());
+    expect(corner()?.textContent).toBe("");
+    expect(corner()?.closest(".media-card-corner")?.querySelector(".media-card-transcribed")?.getAttribute("title")).toBe("Transcribed");
+    expect(job().querySelector("button")).toBeNull();
+    await act(async () => corner()!.click());
     expect(dialog()!.querySelector("h2")?.textContent).toBe("Re-transcribe “camera.mov”?");
     expect(dialog()!.textContent).toContain("replace this file’s saved words and timings");
     expect(dialog()!.textContent).toContain("Its audio will be sent to OpenAI.");
@@ -449,24 +460,26 @@ it("confirms a saved recording's replacement, shows its progress, and lets a fai
     expect(submit).not.toHaveBeenCalled();
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Transcribed");
 
-    await act(async () => action().click());
+    await act(async () => corner()!.click());
     const confirm = [...dialog()!.querySelectorAll("button")].find(b => b.textContent === "Re-transcribe")!;
     await act(async () => { confirm.click(); confirm.click(); });
     expect(submit).toHaveBeenCalledExactlyOnceWith(video.id);
     expect(dialog()).toBeNull();
     expect(job().textContent).toContain("Transcribing");
     expect(job().querySelector("button")).toBeNull();
+    expect(corner()).toBeNull();
     await act(async () => accept());
-    expect(job().querySelector("button")?.textContent).toBe("Cancel");
+    expect(job().querySelector("button")?.getAttribute("aria-label")).toBe("Cancel transcription for camera.mov");
     await act(() => useProjectStore.setState(s => ({ current: { ...s.current!, tasks: [{ ...task, state: "failed", error: "Model could not be opened." }] } })));
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Model could not be opened.");
     expect(action().textContent).toBe("Retry");
+    expect(corner()).toBeNull();
     await act(async () => action().click());
     await choose("Re-transcribe");
     expect(submit.mock.calls).toEqual([[video.id], [video.id]]);
     expect(job().querySelector('[role="status"]')?.textContent).toBe("Transcribed");
-    expect(action().getAttribute("aria-label")).toBe("Re-transcribe");
-    expect(action().textContent).toBe("");
+    expect(corner()?.textContent).toBe("");
+    expect(job().querySelector("button")).toBeNull();
   });
 });
 
@@ -650,9 +663,9 @@ it("asks before taking a file Scarlet couldn't read out of the project, from a s
     const pageLine = () => [...container.querySelectorAll('[role="alert"]')].filter(line => !dialog()?.contains(line)).map(line => line.textContent);
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".media-jobs button")].find(b => b.textContent === "Cache now")!.click());
     expect(pageLine()).toEqual(["The disk is full."]);
-    // Only the file that couldn't be read has the remove × at the row's end. It has no text: hovering names it.
+    // Only the file that couldn't be read has the remove × on its card. It has no text: hovering names it.
     expect(rows().map(row => Boolean(row.querySelector(".media-remove")))).toEqual([false, true]);
-    expect(rows()[1]!.lastElementChild!.className).toBe("edit-card-icon media-remove");
+    expect(rows()[1]!.querySelector(".media-remove")?.className).toContain("edit-card-icon");
     expect(rows()[1]!.querySelector(".media-meta")?.textContent).toBe("Couldn’t read this file: Moov atom not found.");
     expect([x().textContent, x().getAttribute("aria-label"), x().title]).toEqual(["", "Remove broken.mov", "Remove"]);
 
@@ -690,9 +703,9 @@ it("takes a still's thumbnail from its first frame and a short clip's from its m
   const media = [fixtureVideo({ id: "long", duration: 20 }), fixtureVideo({ id: "short", duration: 1.2 }), { ...still, id: "still" }];
   vi.spyOn(api, "frameUrl").mockImplementation((id, t, w) => `frame:${id}@${t}s/${w}`);
   await showMedia({ media }, async container => {
-    // A still has no frame a second in, and neither has a clip shorter than that.
+    // Video cards request sharper 640px frames; stills stay compact at 320px and take frame 0.
     expect([...container.querySelectorAll("img.media-thumb")].map(img => img.getAttribute("src")))
-      .toEqual(["frame:long@1s/320", "frame:short@0.6s/320", "frame:still@0s/320"]);
+      .toEqual(["frame:long@1s/640", "frame:short@0.6s/640", "frame:still@0s/320"]);
   });
 });
 
@@ -894,13 +907,29 @@ it("groups Raw files and Images, lets the whole row open Notes mode without stea
     expect(transcribe).toHaveBeenCalledExactlyOnceWith("a1");
     expect(onPlay).not.toHaveBeenCalled();
 
-    // Clicking anywhere else on the row opens it in Notes mode.
+    // Clicking anywhere else on the card opens it in Notes mode.
     await act(async () => clipRows[1]!.querySelector<HTMLElement>(".media-name")!.click());
     expect(onPlay).toHaveBeenCalledExactlyOnceWith("a1");
+
+    // Visual Grid structure: 2+ clips use the 2-column grid, audio gets a waveform poster, and Images use the compact tile grid.
+    expect(container.querySelector(".media-grid")?.classList.contains("is-single")).toBe(false);
+    expect(clipRows[1]!.querySelector(".media-poster-audio")).not.toBeNull();
+    expect(container.querySelectorAll(".media-images-grid .media-image-tile")).toHaveLength(1);
   } finally {
     await act(() => root.unmount());
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("spans a lone raw clip full width and places Preparing N files beside Pause in the Raw files header", async () => {
+  const only = fixtureVideo({ id: "solo", name: "solo.mp4" });
+  await showMedia({ media: [only], caches: [{ mediaId: "solo", state: "caching", progress: 0.35 }] }, async container => {
+    expect(container.querySelector(".media-grid")?.classList.contains("is-single")).toBe(true);
+    const head = container.querySelector(".media-section-head")!;
+    expect(head.textContent).toContain("Raw files1");
+    expect(head.textContent).toContain("Preparing 1 file");
+    expect(head.querySelector('button[title="Pause media processing"]')?.textContent).toBe("Pause");
+  });
 });

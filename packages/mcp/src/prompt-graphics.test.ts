@@ -12,12 +12,13 @@ it("names the files the editor attached and the project's style guide", () => {
     styleGuide: { name: "Brand guide.pdf", path: "/lib/projects/p/style-guide/Brand guide.pdf", mime: "application/pdf" },
   });
   expect(prompt).toContain(`- File the editor attached: "Inter-Bold.ttf" (font file, 293 KB), attachment att_1, at /lib/projects/p/attachments/att_1/Inter-Bold.ttf`);
-  expect(prompt).toContain(`# Style guide\n\nThe editor gave this project a style guide, "Brand guide.pdf". Follow it closely for captions, title cards, lower thirds, callout boxes, and end cards; for custom or illustrative motion graphics (diagrams, visual explainers, animated concepts), treat it loosely as inspiration — echo its mood, typography feel, or accent touches without forcing rigid templates, fixed margins, or color ratios.\n\nIt is in the PDF at /lib/projects/p/style-guide/Brand guide.pdf.`);
+  // How closely each part of a guide is followed is taste, in the skills that read it (2026-11-30).
+  expect(prompt).toContain(`# Style guide\n\nThe editor gave this project a style guide, "Brand guide.pdf".\n\nIt is in the PDF at /lib/projects/p/style-guide/Brand guide.pdf.`);
 });
 
 it("gives pasted guide text in full and says nothing of graphics a project doesn't have", () => {
   expect(buildSystemPrompt({ project: { project, timeline: null }, task, skills: [], styleGuide: { name: "House style", text: "White on red.\nNo drop shadows." } }))
-    .toContain(`"House style". Follow it closely for captions, title cards, lower thirds, callout boxes, and end cards; for custom or illustrative motion graphics (diagrams, visual explainers, animated concepts), treat it loosely as inspiration — echo its mood, typography feel, or accent touches without forcing rigid templates, fixed margins, or color ratios.\n\nWhite on red.\nNo drop shadows.`);
+    .toContain(`"House style".\n\nWhite on red.\nNo drop shadows.`);
   const plain = buildSystemPrompt({ project: { project, timeline: null }, task, skills: [] });
   expect(plain).not.toContain("# Style guide");
   expect(plain).not.toContain("File the editor attached");
@@ -39,7 +40,7 @@ it("says what the editor drew on the picture, where, and which attachment shows 
   expect(one).toContain("drew a mark on the picture at timeline 7.00 s (0:07.00) on version ver_1, in fractions of the frame from its top left: a box over 0.10–0.40 across and 0.20–0.60 down.");
 });
 
-it("includes structured captionStyle and covers captions, lower thirds, boxes, and graphics in library style guide prompts", () => {
+it("gives a library style guide's caption style and rules as saved, with no graphics taste of the prompt's own", () => {
   const prompt = buildSystemPrompt({
     project: { project, timeline: null },
     task,
@@ -63,17 +64,17 @@ it("includes structured captionStyle and covers captions, lower thirds, boxes, a
       },
     ],
   });
-  expect(prompt).toContain("Follow these rules closely for structured brand elements — captions, title cards, chapter titles, lower thirds, callout boxes, end cards");
-  expect(prompt).toContain("For custom or illustrative motion graphics (diagrams, visual explainers, animated concepts), treat the style guide loosely as inspiration");
-  expect(prompt).toContain("transparent overlay on A-cam");
-  expect(prompt).toContain("full-screen opaque graphic");
+  expect(prompt).toContain(`## @channel-brand\nThe editor's default style guide (@channel-brand), which applies automatically unless another @style is named. Its styleGuideId is "sg_brand".`);
+  expect(prompt).toContain("Use Inter Bold for captions and lower thirds.");
   expect(prompt).toContain("### Caption style");
   expect(prompt).toContain(`"fontWeight": "bold"`);
   expect(prompt).toContain(`"highlightColor": "#F59E0B"`);
-  expect(prompt).toContain("captions_generate");
+  expect(prompt).toContain(`- "Inter-Bold.ttf" (font file, 215 KB), styleGuideId="sg_brand", assetId="sga_1", at /lib/style-guides/sg_brand/assets/sga_1/Inter-Bold.ttf`);
+  // The skills say how closely graphics follow a guide, and each tool says how it uses the guide's data.
+  for (const said of ["loosely as inspiration", "transparent overlay on A-cam", "full-screen opaque graphic", "applies these caption defaults", "Link fonts and images"]) expect(prompt).not.toContain(said);
 });
 
-it("instructs style_guide_edit runs to design captions, lower thirds, callout boxes, and structured captionStyle", () => {
+it("tells a style_guide_edit run what a guide holds and what it has now, leaving field handling to the tools", () => {
   const prompt = buildSystemPrompt({
     project: { project, timeline: null },
     task: { instruction: "Set up my channel look", kind: "style_guide_edit", agent: "claude", context: { styleGuideId: "sg_brand" } },
@@ -93,14 +94,14 @@ it("instructs style_guide_edit runs to design captions, lower thirds, callout bo
     },
   });
   expect(prompt).toContain("captions, lower thirds, callout boxes, and motion graphics");
-  expect(prompt).toContain("loose inspiration for custom or illustrative motion graphics");
-  expect(prompt).toContain("captionStyle");
-  expect(prompt).toContain("Caption sample");
+  expect(prompt).toContain("a chapter title, a callout box, a lower third and a caption sample");
+  expect(prompt).toContain("This guide has no Graphics preview yet.");
   expect(prompt).toContain("Current caption style:");
   expect(prompt).toContain(`"fontWeight": "semibold"`);
+  for (const said of ["loose inspiration", "missingFonts", "volumeDb` (e.g.", "give each item a short stable"]) expect(prompt).not.toContain(said);
 });
 
-it("classifies audio and video attachments and instructs agents how to import them with asset_add", () => {
+it("classifies audio and video attachments, and leaves how to import them to the tools", () => {
   const prompt = buildSystemPrompt({
     project: { project, timeline: null },
     task,
@@ -113,5 +114,5 @@ it("classifies audio and video attachments and instructs agents how to import th
   });
   expect(prompt).toContain(`- File the editor attached: "whoosh.mp3" (audio file, 41 KB), attachment att_s, at /lib/projects/p/attachments/att_s/whoosh.mp3`);
   expect(prompt).toContain(`- File the editor attached: "clip.mov" (video file, 2.4 MB), attachment att_v, at /lib/projects/p/attachments/att_v/clip.mov`);
-  expect(prompt).toContain("import it into project media with `asset_add` using its `attachmentId`");
+  expect(prompt).not.toContain("asset_add");
 });

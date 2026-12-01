@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import type { Task } from "@scarlet/shared";
-import { transcriptionProgress } from "./transcription.js";
+import { rereadsTidiedWords, transcriptionProgress } from "./transcription.js";
 import { quietProgress } from "./progressSave.js";
 
 it("logs a progress figure that couldn't be saved and carries on, since the job itself is fine", () => {
@@ -36,4 +36,13 @@ it("keeps the last third of local Whisper's bar for reading an English recording
   once.aligning(1);
   expect(saved).toEqual([1]);
   spy.mockRestore();
+});
+
+it("skips the verbatim tidied-word reread for CrisperWhisper and non-English or cloud runs", () => {
+  expect(rereadsTidiedWords({ name: "whispercpp", localModel: "whispercpp" }, "en")).toBe(true);
+  expect(rereadsTidiedWords({ name: "whispercpp", localModel: "custom" }, undefined)).toBe(true);
+  expect(rereadsTidiedWords({ name: "whispercpp", localModel: "crisperwhisper" }, "en")).toBe(false);
+  expect(rereadsTidiedWords({ name: "whispercpp", localModel: "crisperwhisper" }, undefined)).toBe(false);
+  expect(rereadsTidiedWords({ name: "whispercpp", localModel: "whispercpp" }, "es")).toBe(false);
+  expect(rereadsTidiedWords({ name: "openai" }, "en")).toBe(false);
 });

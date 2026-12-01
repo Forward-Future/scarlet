@@ -29,6 +29,4 @@ Listen to each recording before touching it: a stretch of quiet speech, a few wo
 
 Listen again where it's easiest to over-clean: the quietest speech, the hard "s" sounds and the ends of words fading out. If they've gone thin, swirly or clipped, back off. Compare the room's level between words and the speech level before and after, so the cleanup takes the room down without taking the voice with it.
 
-Cleaning one recording is one edit.
-
-`media_profile` measures the room and the speech. `source_audio`, `listen` and `sound_picture` let you hear or see a stretch before and after. `timeline_propose` (`updateClip` or `updateTrack` with `denoise`, `deesser`, `declick`, `eq`, `expander` or `voiceCleanup` effects) applies it.
+`media_profile` measures the room and the speech. Hear the same stretch as recorded and in the edit, effects and all, to compare before and after; `sound_picture` shows it. `timeline_propose` (`updateClip` or `updateTrack` with `denoise`, `deesser`, `declick`, `eq`, `expander` or `voiceCleanup` effects) applies it.

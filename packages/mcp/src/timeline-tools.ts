@@ -37,6 +37,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { FULL_TIMELINE_DEFAULTS, fullTimelinePage, round3, summarizeTimelinePage } from "./analysis.js";
+import { BriefPicturesInput } from "./brief-pictures.js";
 import { joinAudio } from "./dialogue-join.js";
 import { editReasonInput, makeIntentInput, timelineEditsInput } from "./mcp-schema.js";
 import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-session.js";
@@ -45,7 +46,7 @@ import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
-import { DOUBLED_SOUND, doubledSoundText, OPS_DOC, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, layeredSoundFound, OPS_DOC, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -156,14 +157,13 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_propose",
-    `Propose an edit to the timeline: EITHER \`ops\`, operations on the base version, OR \`timeline\`, a full replacement. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the editor asked to hear it layered. Returns the change id, state, affected timeline ranges, the new version id and a diff.
+    `Propose an edit to the timeline: EITHER \`ops\`, operations on the base version, OR \`timeline\`, a full replacement. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
 
 ${OPS_DOC}`,
     {
       ops: z.array(z.record(z.unknown())).optional().describe("Operations to apply to the current head (see op types)"),
       timeline: z.record(z.unknown()).optional().describe("Full replacement Timeline JSON (use for initial assemblies); omit when using ops"),
       description: z.string().min(1).describe("One short sentence for the chat about what the editor will see or hear"),
-      batchTitle: z.string().trim().min(1).max(80).optional().describe("For several similar edits of one kind in this save: a short plain-English title for them together in the edits list, such as '3 model title cards'. Omit for one edit or unrelated ones."),
       reason: editReasonInput.describe("Why you proposed the whole change. Give this for an unnamed edit or when several edits share one suggestion card."),
       noteIds: z.array(z.string()).optional().describe("Review note ids this change responds to"),
       fromVersion: z.string().optional().describe("Version the ops apply to. Defaults to the version you last read with timeline_get or timeline_at; leave it out unless you mean another version."),
@@ -172,28 +172,31 @@ ${OPS_DOC}`,
         presenter: InsetPresenter.optional(),
         framing: InsetFraming.optional(),
       }), z.literal("asPlaced")]).optional()
-        .describe("A camera inset over the two clips' overlap, bottom right, placed on the presenter where `faces` finds one face: `presenter` sets how much of them shows, its shape, size and corners as the editor's skill asks (head and shoulders at a quarter size when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
+        .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       intent: intentInput,
       timelineEdits: timelineEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
       skipRender: z.boolean().optional().describe("Skip before/after renders (metadata-only changes like markers)"),
       withdraws: z.array(z.string()).max(20).optional().describe("Change ids of this request's own suggestions or alternatives, still waiting for the editor, that this one replaces, such as a draft; they leave the review when this one is saved."),
-      layeredSound: z.boolean().optional().describe("The editor asked to hear the same moment of a recording on two clips at once. Leave it out otherwise"),
+      layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
+      briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, batchTitle, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, withdraws, layeredSound }) => {
+    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
       // the first sound of the next word, and said the word now played in full (2026-11-12).
       // A second audible copy of the same moment of a recording doubles that sound in the mix. One edit asked to keep the
       // original audio and played it twice as loud, on the video clip and again on A1 (#18). A directly requested edit
-      // applies as it's saved, so the model hears of it first, and an editor who asked for the layering still gets it.
-      // It reads no audio, so it runs before any of the edit's edges are measured and refuses sooner.
+      // applies as it's saved, so the model hears of it first; a layering it means it says so with `layeredSound`, and
+      // the save keeps it and lists what plays louder. It reads no audio, so it runs before any of the edit's edges are
+      // measured and refuses sooner.
+      let layered: ReturnType<typeof layeredSoundFound> = [];
       const refuseDoubledSound = async (next: Timeline) => {
-        if (layeredSound) return;
         const doubled = await getProject()
           .then(({ project }) => introducedDoubledSound(before, next, project.media))
           .catch(without("failed to check the edit for sound it plays louder", [] as LouderDoubledSound[]));
+        if (layeredSound) { layered = layeredSoundFound(doubled); return; }
         if (doubled.length) throw new Error(doubled.slice(0, 6).map(d => doubledSoundText(d, next)).join("; ") +
           `${doubled.length > 6 ? `; and ${doubled.length - 6} more` : ""}. ${DOUBLED_SOUND}`);
       };
@@ -207,7 +210,7 @@ ${OPS_DOC}`,
       const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
       if (range && (typeof pictureLayout === "object" || !before || !ops || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
-      const body: ProposeChangeRequest = { description, ...(batchTitle && { batchTitle }), reason, noteIds, intent, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
+      const body: ProposeChangeRequest = { description, reason, noteIds, intent, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
         ...(withdraws?.length && { withdraws }) };
       const frameChanges: FrameAdjustment[] = [];
       let splitJoins: SplitJoinPlaced[] = [];
@@ -236,7 +239,7 @@ ${OPS_DOC}`,
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
         if (before && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
           body.range = cutScope(before, await cutAnchor(before), range);
-          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before));
+          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before), before);
           const drift = rippleDrift();
           for (const [i, op] of aligned.entries()) {
             const asked = v.ops[i]!;
@@ -316,8 +319,9 @@ ${OPS_DOC}`,
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
       }
-      const result = await propose(body, before, frameChanges);
-      const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined].filter((n): n is string => !!n);
+      const result = await propose(body, before, frameChanges, { briefPictures });
+      const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
+        layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.
       if (splitJoins.length && !result.isError) {
         const said = new Map<string, TranscriptWord[] | null>();
@@ -357,21 +361,20 @@ ${OPS_DOC}`,
 
   tool(
     "timeline_crossfade_audio",
-    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, from the skill; two project frames when omitted. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
+    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, two project frames when omitted; your skill says which. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
     {
       intent: intentInput,
       joins: z.array(z.object({ leftClipId: z.string(), rightClipId: z.string() })).min(1),
       duration: z.number().finite().positive().optional().describe("Total overlap in seconds"),
       description: z.string().min(1).default("Smooth the selected dialogue joins"),
-      batchTitle: z.string().trim().min(1).max(80).optional().describe("Short plain-English group title for the edits list when smoothing multiple joins (e.g. '6 smoothed dialogue joins')"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, joins, duration, description, batchTitle, reason, noteIds }) => {
+    async ({ intent, joins, duration, description, reason, noteIds }) => {
       const { project } = await getProject();
       const before = await baseTimeline();
       const ops = audioCrossfadeOps(before, project.media, joins, duration ?? 2 / project.settings.fps);
-      return propose({ intent, ops, description, ...(batchTitle && { batchTitle }), reason, noteIds }, before);
+      return propose({ intent, ops, description, reason, noteIds }, before);
     },
   );
 
@@ -382,19 +385,18 @@ ${OPS_DOC}`,
       intent: intentInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
-      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join"),
-      direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out"),
-      color: z.string().optional().describe("dip: the colour it passes through, default black"),
+      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join; each type's own length when omitted. Your skill says which."),
+      direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out. Left, or in for zoom, when omitted; your skill says which"),
+      color: z.string().optional().describe("dip: the colour it passes through, black when omitted; your skill says which"),
       packId: z.string().optional().describe("pack: id of an imported transition pack"),
       packName: z.string().optional().describe("pack: name of an imported transition pack (resolved automatically if packId is omitted)"),
       packMode: TransitionPackMode.optional().describe("pack: optional compositing override (alpha, luma, or screen)"),
       none: z.boolean().optional().describe("Take the transition off: the join is a straight cut again"),
       description: z.string().min(1).default("Transition between clips"),
-      batchTitle: z.string().trim().min(1).max(80).optional().describe("Short plain-English group title for the edits list when adding transitions to multiple joins (e.g. '4 cross dissolves between sections')"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, joins, type, duration, direction, color, packId, packName, packMode, none, description, batchTitle, reason, noteIds }) => {
+    async ({ intent, joins, type, duration, direction, color, packId, packName, packMode, none, description, reason, noteIds }) => {
       const { project } = await getProject();
       const before = await baseTimeline();
       let style: Transition | null = null;
@@ -445,7 +447,7 @@ ${OPS_DOC}`,
         });
       }
       const { ops, report } = transitionOps(before, project.media, project.settings.fps, joins, style);
-      const result = await propose({ intent, ops, description, ...(batchTitle && { batchTitle }), reason, noteIds }, before);
+      const result = await propose({ intent, ops, description, reason, noteIds }, before);
       return { ...result, content: [...result.content, { type: "text" as const, text: `Joins:\n${report.join("\n")}` }] };
     },
   );
@@ -474,6 +476,38 @@ ${OPS_DOC}`,
         ...report.shortened.map(s => `${s.clipId} lost ${s.seconds.toFixed(3)} s of picture at ${s.at.toFixed(3)} s: the recording's picture runs out there.`),
       ];
       return { ...result, content: [...result.content, { type: "text" as const, text: lines.join("\n") }] };
+    },
+  );
+
+  tool(
+    "version_create",
+    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix asynchronously (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). When `instruction` is passed, this tool returns immediately while the new mix is still being edited and NOT ready yet — even if its head changes mid-run, its run may still be checking audio/frames and polishing edits. Do not wait for, poll `project_get` for, or inspect the new mix from this run (its own run builds and verifies it), and never tell the editor it is ready or finished; say it is still being built in Mixes. Pass `skills` to load specific installed skills by name for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
+    {
+      name: z.string().trim().min(1).max(80).describe("Unique plain-English mix name shown in the Mixes menu (e.g. 'Clip 1 - Hot take on agents')"),
+      aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional().describe("Video shape for the new mix (e.g. '16:9' for horizontal or '9:16' for vertical). Defaults to the source mix's shape."),
+      fromVersion: z.string().min(1).optional().describe("Timeline version id to branch from; defaults to the current mix's head."),
+      instruction: z.string().trim().min(1).max(16000).optional().describe("Complete, self-contained edit brief to run automatically on the new mix. Include exact timestamps/words, framing guidance, and caption/style instructions; the new mix's run does not see this chat."),
+      message: z.string().trim().min(1).max(400).optional().describe("Short plain-English request heading shown in the new mix's chat (defaults to instruction)."),
+      skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("Optional skill names to activate on the new mix's run (from the available skills list)."),
+    },
+    async ({ name, aspect, fromVersion, instruction, message, skills }) => {
+      const res = await client.createBranch(projectId, {
+        name,
+        ...(fromVersion && { from: fromVersion }),
+        ...(aspect && { settings: { aspect } }),
+        ...(instruction && { task: { instruction, ...(message && { message }), ...(skills?.length && { skills }) } }),
+      });
+      return json({
+        version: res.branch.name,
+        head: res.branch.head,
+        settings: res.branch.settings,
+        ...(res.task && {
+          taskId: res.task.id,
+          taskState: res.task.state,
+          editing: true,
+          note: "Edit run started asynchronously on this mix — it is still being edited in the background and is not ready yet. Do not poll or inspect it from this run; tell the editor it is building in Mixes.",
+        }),
+      });
     },
   );
 

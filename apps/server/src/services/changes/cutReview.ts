@@ -383,8 +383,12 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
   for (const { amend, ...given } of body.assessments) {
     const span = review.cuts[given.index]?.removed;
     if (!span) throw badRequest("wrong_cut", `This pass has no cut ${given.index}. Its cuts are numbered 0 to ${review.cuts.length - 1}.`);
-    if (Math.abs(span.start - given.start) > slack || Math.abs(span.end - given.end) > slack) {
-      throw badRequest("wrong_cut", `Cut ${given.index} of this pass is ${span.start.toFixed(3)}–${span.end.toFixed(3)} s, not ${given.start.toFixed(3)}–${given.end.toFixed(3)} s. Give its range, or the index of the cut you mean.`);
+    // A cut moved on a newer version (cutEdits) is named by the range it has there too: dialogue_revise_cut hands that
+    // range back, and an agent that saved its call with it was refused and kept the retake (2026-11-30).
+    const edit = change.cutEdits?.find(e => e.index === given.index);
+    const near = (r: { start: number; end: number }) => Math.abs(r.start - given.start) <= slack && Math.abs(r.end - given.end) <= slack;
+    if (!near(span) && !(edit && near(edit.range))) {
+      throw badRequest("wrong_cut", `Cut ${given.index} of this pass is ${span.start.toFixed(3)}–${span.end.toFixed(3)} s${edit ? ` (moved to ${edit.range.start.toFixed(3)}–${edit.range.end.toFixed(3)} s on version ${edit.version})` : ""}, not ${given.start.toFixed(3)}–${given.end.toFixed(3)} s. Give its range, or the index of the cut you mean.`);
     }
     const item = { ...given, start: span.start, end: span.end };
     const suggestOnly = item.verdict === "cut" && change.cutReasons?.some(r => r.legacySuggest &&
@@ -416,8 +420,9 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
   // An ask's note is the one line the editor reads on that call, in the list and on its card. Asks that all carry
   // the same words can't be told apart there: a pass whose four calls each read "The restart should come out; the
   // measured edge needs a listening check." left the editor to open every one to learn what it was (2026-11-11).
-  // The save is refused with the cuts named, so each gets a note of its own. Cuts the editor has already been
-  // shown under one note aren't held against a save that doesn't touch them.
+  // The save goes in and names the calls that share a note (`sameNote`), so the model can amend them: how a note
+  // is written is the model's (AI-AGENTS rule 5), and until 2026-11-30 the whole save was refused. Cuts the editor has
+  // already been shown under one note aren't reported for a save that doesn't touch them.
   const newCall = (index: number) => {
     const before = previous.get(index);
     return !before || !isPublishedCall(before) || amended.includes(index);
@@ -428,12 +433,7 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
     const words = a.reason.toLowerCase().replace(/\s+/g, " ").trim();
     byNote.set(words, [...(byNote.get(words) ?? []), a.index]);
   }
-  const repeated = [...byNote.values()].find(cuts => cuts.length > 1 && cuts.some(newCall));
-  if (repeated) {
-    throw badRequest("same_note", `Cuts ${repeated.join(", ")} would reach the editor with the same note: “${byIndex.get(repeated[0]!)!.reason.slice(0, 120)}”. `
-      + "The note is the one line the editor reads on each call, so they couldn’t tell these apart. Nothing was saved. "
-      + "Give each its own: the words this cut takes out or keeps, and what to listen for at its join.");
-  }
+  const sameNote = [...byNote.values()].filter(cuts => cuts.length > 1 && cuts.some(newCall));
   // Each new ask is numbered after every ask before it: in the order Scarlet makes them, and within one save in
   // timeline order. The calls keep that order. A pass whose asks aren't numbered yet, as one saved
   // before the engine numbered them, numbers the asks it already has first, in timeline order, so none of the calls
@@ -484,6 +484,8 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
     ...(heldCalls.length ? { heldCalls, existingCalls: "These cuts already reached the editor as calls. Their original notes and the editor's choices stand. "
       + "To change the note of one still waiting on the editor, save it as an ask with amend:true." } : {}),
     ...(amended.length ? { amended, amendedCalls: "These calls show their new note to the editor." } : {}),
+    ...(sameNote.length ? { sameNote, sameNoteCalls: sameNote.map(cuts => `Cuts ${cuts.join(", ")} reach the editor with the same note: “${byIndex.get(cuts[0]!)!.reason.slice(0, 120)}”.`).join(" ")
+      + " The note is the one line the editor reads on each call, so they can't tell these apart. They were saved; to give each its own, save it again as an ask with amend:true." } : {}),
     ...(heldForEditor.length ? { heldForEditor, editorPreference: "These cuts were staged with the editor’s approval required." } : {}),
     ...(heldRevised.length ? { heldRevised, editorRequest: "The editor sent these cuts back, so each revised cut waits in Needs your call. Its revised note is preserved." } : {}) };
 }
@@ -561,7 +563,7 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
   // Only a run that finished applies it. One still going isn't done, and one that stopped early left staged cuts
   // unchecked: those are the editor's calls now, and applying on their next call would skip the rest unasked.
   if (task && task.state !== "done") return null;
-  if (task?.context.branch && task.context.branch !== ctx.repos.projects.header(change.projectId)?.branch) {
+  if (task?.context.branch && !task.context.spawnedFromTaskId && task.context.branch !== ctx.repos.projects.header(change.projectId)?.branch) {
     ctx.db.afterCommit(() => ctx.log(`[review] apply_deferred change=${logId(change.id)} project=${logId(change.projectId)} task=${logId(task.id)} reason=branch_changed`));
     return null;
   }
@@ -580,7 +582,7 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
       if (!task || task.id === change.taskId) ctx.db.afterCommit(() => ctx.log(`[review] apply_deferred change=${logId(change.id)} project=${logId(change.projectId)} reason=unsettled remaining=${remaining}`));
       return null;
     }
-    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, { restoredCuts: keptCuts(change, review) }).change;
+    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, { restoredCuts: keptCuts(change, review), branch: task?.context.branch }).change;
   } catch (error) {
     ctx.log(`[review] Could not apply ${change.id} when its pass finished: ${error}`);
     // Nobody asked for this one: it stays as it was, for the window to apply or to say why it can't.

@@ -9,8 +9,8 @@ import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
-import type { StorageCleanup, StorageProject } from "./storage.js";
-import type { AcousticWordsRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
+import type { StorageCleanup, StorageResponse } from "./storage.js";
+import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
@@ -18,6 +18,8 @@ import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProj
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { CompleteTaskRequest, CreateTaskRequest, EditorMarksState, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft, UpdateEditorMarksRequest } from "./tasks.js";
 import type { BatchSummariesRequest, BatchSummariesResponse, KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
+import type { CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
+import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
@@ -132,17 +134,6 @@ export class ScarletClient extends ClientTransport {
   recordEditReview(projectId: string, body: EditReviewRequest) {
     return this.post<void>(`/projects/${projectId}/edit-reviews`, body);
   }
-  /** Ask the engine for AI-generated short titles for collapsed edit batches. Gracefully returns empty on older engines. */
-  async summarizeBatches(projectId: string, body: BatchSummariesRequest): Promise<BatchSummariesResponse> {
-    try {
-      return await this.post<BatchSummariesResponse>(`/projects/${apiPathId(projectId)}/batch-summaries`, body);
-    } catch (error) {
-      if (isMissingRouteError(error, message => message.startsWith("no route for POST ") && message.endsWith("/batch-summaries"))) {
-        return { summaries: {}, pending: [] };
-      }
-      throw error;
-    }
-  }
   setThreadDone(projectId: string, threadId: string, done: boolean, revision: string) {
     return this.post<{ completedThreads: Record<string, string>; project?: Project }>(`/projects/${projectId}/threads/${encodeURIComponent(threadId)}/disposition`, { done, revision });
   }
@@ -196,16 +187,20 @@ export class ScarletClient extends ClientTransport {
   sourceAudio(projectId: string, request: z.input<typeof SourceAudioRequest>) {
     return this.post<{ wav: string }>(`/projects/${encodeURIComponent(projectId)}/source-audio`, request);
   }
+  /** The edit's own mixed audio over a stretch of timeline seconds, or the preview render it waits on. */
+  editAudio(projectId: string, request: z.input<typeof EditAudioRequest>) {
+    return this.post<EditAudioResult>(`/projects/${encodeURIComponent(projectId)}/edit-audio`, request);
+  }
   /** A small MP4 of a stretch of a recording or of the edit, for a model that watches video. */
   watchClip(projectId: string, request: z.input<typeof WatchClipRequest>, wait = 20) {
     return this.post<WatchClipResult>(`/projects/${encodeURIComponent(projectId)}/watch-clip?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Have a model that watches video watch a stretch for this run, and wait up to `wait` seconds for what it saw. */
-  watch(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string }, wait: number) {
+  watch(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string; again?: boolean }, wait: number) {
     return this.post<WatchResult>(`/projects/${encodeURIComponent(projectId)}/watch?wait=${Math.max(0, Math.round(wait))}`, request);
   }
-  /** Have a model that hears listen to a passage for this run, and wait up to `wait` seconds for what it heard. */
-  listen(projectId: string, request: { taskId: string; mediaId: string; from: number; to: number; voice?: "me" | "other voices"; question: string }, wait: number) {
+  /** Have a model that hears listen to a passage of a recording (`mediaId`) or of the edit (`version`) for this run. */
+  listen(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string; again?: boolean }, wait: number) {
     return this.post<ListenResult>(`/projects/${encodeURIComponent(projectId)}/listen?wait=${Math.max(0, Math.round(wait))}`, request);
   }
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
@@ -325,13 +320,38 @@ export class ScarletClient extends ClientTransport {
   diff(projectId: string, a: string, b: string, clipNames?: "id") {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
-  branches(projectId: string, opts?: { duration?: boolean }) {
-    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings; duration?: number }[] }>(
-      `/projects/${projectId}/branches${opts?.duration ? "?include=duration" : ""}`,
-    );
+  branches(projectId: string, opts?: { duration?: boolean; status?: boolean }) {
+    const include = [opts?.duration && "duration", opts?.status && "status"].filter(Boolean).join(",");
+    return this.get<{
+      branches: {
+        name: string;
+        head: string | null;
+        settings?: ProjectSettings;
+        duration?: number;
+        taskState?: "queued" | "claimed" | "running" | "waiting_for_user";
+      }[];
+    }>(`/projects/${projectId}/branches${include ? `?include=${include}` : ""}`);
   }
-  switchBranch(projectId: string, name: string, expectedHead: string, expectedBranch: string, from?: string, settings?: Partial<ProjectSettings>) {
+  /**
+   * Switch to a version, or make one when `from` is given. `from: null` makes it from the version open now, and with
+   * `expectedHead: null` that works before the project's first edit, from the footage that loaded.
+   */
+  switchBranch(projectId: string, name: string, expectedHead: string | null, expectedBranch: string, from?: string | null, settings?: Partial<ProjectSettings>) {
     return this.post<{ project: Project }>(`/projects/${projectId}/branches`, { name, from, expectedHead, expectedBranch, ...(settings && { settings }) });
+  }
+  createBranch(
+    projectId: string,
+    body: {
+      name: string;
+      from?: string;
+      settings?: Partial<ProjectSettings>;
+      task?: { instruction: string; message?: string; skills?: string[] };
+    },
+  ) {
+    return this.post<{
+      branch: { name: string; head: string | null; settings: ProjectSettings };
+      task?: Task;
+    }>(`/projects/${projectId}/branches`, { ...body, switch: false });
   }
   renameBranch(projectId: string, currentName: string, name: string) {
     return this.patch<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(currentName)}`, { name });
@@ -394,8 +414,10 @@ export class ScarletClient extends ClientTransport {
       onFrames?: { cuts: number; largestShift: number; why: string };
       /** Staged cuts of an earlier part that left the review because their footage changed. */
       droppedFromReview?: Array<{ changeId: string; version: string; start: number; end: number; why: string }>;
-      /** Cuts left out because they would have swapped a held staged cut for other edges Scarlet couldn't place either. */
-      heldCutsStay?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+      /** Cuts that took the place of a staged cut held for its join, with other edges, applied as placed by unsureJoins cut. */
+      replacedHeldCuts?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+      /** Cuts whose edges Scarlet moved a few frames to meet a cut or a join beside them, so no flash plays between. */
+      slivers?: Array<{ asked: TimeRange; saved: TimeRange; why: string }>;
       /** Earlier staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save. */
       settledApplied?: { cuts: number; why: string };
       /** The project head after this submission. Older engines omit it. */
@@ -453,7 +475,7 @@ export class ScarletClient extends ClientTransport {
     // A published or revised call keeps its note and decision with the editor, unless Scarlet amends the note of one still waiting.
     return this.withResource("changes", changeId, path => this.post<{ total: number; assessed: number; needsDecision: number;
       heldForEditor?: number[]; editorPreference?: string; heldRevised?: number[]; editorRequest?: string; heldCalls?: number[]; existingCalls?: string;
-      amended?: number[]; amendedCalls?: string }>(
+      amended?: number[]; amendedCalls?: string; sameNote?: number[][]; sameNoteCalls?: string }>(
       `${path}/cut-assessments`, { fromVersion, toVersion, assessments }));
   }
   saveCutChoices(changeId: string, body: CutChoicesRequest) {
@@ -666,9 +688,11 @@ export class ScarletClient extends ClientTransport {
    * The prompt a host gives its CLI. `fresh` skips resuming the CLI session that asked a question.
    * `timeLimitMinutes` is the cap the host puts on this run, so the prompt can say so. The engine takes a whole number from 1 to 1440.
    */
-  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number } = {}) {
+  /** `shell: false`: the prompt for a run its host relaunched without its harness's shell. */
+  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}) {
     return this.withResource("tasks", taskId, path => this.get<TaskPrompt>(withQuery(`${path}/prompt`, {
       workDir: opts.workDir || undefined, fresh: opts.fresh ? "1" : undefined, timeLimit: opts.timeLimitMinutes || undefined,
+      shell: opts.shell === false ? "0" : undefined,
     })));
   }
   completeTask(taskId: string, body: CompleteTaskRequest) {
@@ -794,6 +818,9 @@ export class ScarletClient extends ClientTransport {
   styleGuide(styleGuideId: string) {
     return this.get<{ styleGuide: StyleGuideRecord; edits?: Task[] }>(`/style-guides/${apiPathId(styleGuideId)}`);
   }
+  exportStyleGuide(styleGuideId: string) {
+    return this.get<{ definition: Record<string, unknown> }>(`/style-guides/${apiPathId(styleGuideId)}/export`);
+  }
   createStyleGuide(body: CreateStyleGuideRequest) {
     return this.post<{ styleGuide: StyleGuideRecord }>("/style-guides", body);
   }
@@ -877,7 +904,10 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ learnings: Learning[] }>(`/projects/${projectId}/learnings`);
   }
   suggestLearning(projectId: string, taskId: string, body: SuggestLearningRequest) {
-    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name"> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
+    // What the offer reports beside it: how many rules the request had already offered, and earlier rules for the skill
+    // that come from some of the same decisions (`shared` of the `of` this rule cites).
+    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name">; alsoOffered?: number;
+      overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
   }
   approveLearning(projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/approve`, body);
@@ -912,7 +942,7 @@ export class ScarletClient extends ClientTransport {
   }
 
   storage() {
-    return this.get<{ projects: StorageProject[] }>("/storage");
+    return this.get<StorageResponse>("/storage");
   }
   cleanStorage(selection: StorageCleanup) {
     return this.post<{ projects: number }>("/storage/cleanup", selection);

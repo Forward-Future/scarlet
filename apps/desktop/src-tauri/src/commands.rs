@@ -34,7 +34,7 @@ pub async fn host_refresh_quota(state: State<'_, AppState>, force: Option<bool>)
     Ok(state.host.refresh_quota(force.unwrap_or(false)).await)
 }
 
-/// Ollama, LM Studio and OpenRouter as Settings › Models shows them. Whether there is an OpenRouter key, never the key.
+/// Ollama, LM Studio, OpenRouter and a custom endpoint as Settings › Models shows them. Whether there is a key, never the key.
 #[tauri::command]
 pub async fn provider_settings(state: State<'_, AppState>) -> Result<crate::host::providers::SettingsView, String> {
     let home = state.paths.home.clone();
@@ -176,7 +176,8 @@ fn is_https(url: &str) -> bool {
 /// The window opens two folders and nothing else: the data folder and the log folder, by the names Scarlet gave it.
 /// Whatever else it sends is refused: the system would open a file in its app, run an app or a script, or follow a link.
 fn is_own_folder(path: &str, paths: &crate::config::Paths) -> bool {
-    [&paths.data_dir, &paths.log_dir].iter().any(|folder| folder.to_string_lossy() == path)
+    let data_dir = paths.data_dir();
+    [&data_dir, &paths.log_dir].iter().any(|folder| folder.to_string_lossy() == path)
 }
 
 #[tauri::command]
@@ -272,6 +273,24 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
+/// Native folder picker (used to choose a library drive/folder).
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<FilePath>>();
+    let mut picker = app.dialog().file();
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        picker = picker.set_title(t);
+    }
+    picker.pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    let path = rx.await.map_err(|e| e.to_string())?;
+    Ok(path.and_then(|p| match p {
+        FilePath::Path(p) => Some(p.to_string_lossy().to_string()),
+        FilePath::Url(u) => u.to_file_path().ok().map(|p| p.to_string_lossy().to_string()),
+    }))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 pub enum UiLogMessage {
@@ -314,6 +333,8 @@ pub struct DesktopInfo {
     pub arch: String,
     pub config_file: String,
     pub data_dir: String,
+    pub default_data_dir: String,
+    pub custom_data_dir: bool,
     pub work_dir: String,
     pub log_dir: String,
 }
@@ -330,7 +351,9 @@ pub fn desktop_info(app: AppHandle, state: State<'_, AppState>) -> DesktopInfo {
         platform: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         config_file: state.paths.config_file.to_string_lossy().to_string(),
-        data_dir: state.paths.data_dir.to_string_lossy().to_string(),
+        data_dir: state.paths.data_dir().to_string_lossy().to_string(),
+        default_data_dir: state.paths.default_data_dir.to_string_lossy().to_string(),
+        custom_data_dir: state.paths.is_custom_data_dir(),
         work_dir: state.paths.work_dir.to_string_lossy().to_string(),
         log_dir: state.paths.log_dir.to_string_lossy().to_string(),
     }
@@ -359,23 +382,25 @@ mod tests {
     #[test]
     fn opens_only_scarlets_own_data_and_log_folders() {
         let root = std::path::Path::new("/Users/me/Library/Application Support/com.forwardfuture.scarlet");
-        let paths = crate::config::Paths {
-            config_file: root.join("desktop.json"),
-            data_dir: root.join("data"),
-            work_dir: root.join("work"),
-            log_dir: "/Users/me/Library/Logs/com.forwardfuture.scarlet".into(),
-            resource_dir: None,
-            home: "/Users/me".into(),
-        };
+        let paths = crate::config::Paths::new(
+            root.join("desktop.json"),
+            root.join("data"),
+            root.join("data"),
+            root.join("work"),
+            "/Users/me/Library/Logs/com.forwardfuture.scarlet".into(),
+            None,
+            "/Users/me".into(),
+        );
         let named = |path: &std::path::Path| path.to_string_lossy().into_owned();
         // The two folders the window opens, by the names Scarlet gave it: Settings shows both, and the page for a
         // Scarlet that can't start offers the logs.
-        for folder in [&paths.data_dir, &paths.log_dir] {
+        let data_dir = paths.data_dir();
+        for folder in [&data_dir, &paths.log_dir] {
             assert!(is_own_folder(&named(folder), &paths), "{}", folder.display());
         }
         // Nothing else: a file inside one, a folder above or beside them, another way to spell one, an app, a
         // script, a link.
-        let data = named(&paths.data_dir);
+        let data = named(&data_dir);
         for other in [
             format!("{data}/scarlet.db"), named(root), named(&paths.work_dir), named(&paths.config_file), named(&paths.home),
             format!("{data}/"), format!("{data}/../data"), format!(" {data}"),

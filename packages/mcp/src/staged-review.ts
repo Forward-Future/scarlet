@@ -4,7 +4,6 @@ import type { Change } from "@scarlet/timeline";
 export interface StagedReview { changeId: string; total: number; unchecked: number }
 export interface StagedReviewState {
   stagedReview: Promise<StagedReview | undefined> | undefined;
-  stageWithoutAppliedCuts: string | undefined;
 }
 
 /** How many of a pass's cuts have a recommendation that isn't provisional. */

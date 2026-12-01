@@ -63,7 +63,7 @@ export function thousandthsText(text: string) {
 }
 
 /** The lists dialogue_check_repeats pages together with one offset; silences and short pieces are listed from the first each time. */
-const PAGED_TOGETHER = ["repeats", "fragments", "pictures"] as const;
+const PAGED_TOGETHER = ["repeats", "fragments", "readBack", "pictures"] as const;
 
 /**
  * A dialogue_check_repeats page that fits one result: when the 25 the engine pages at once don't, fewer of each paged

@@ -17,6 +17,9 @@ pub type EventSink = Arc<dyn Fn(RunnerEvent) + Send + Sync>;
 pub type UsageSink = Arc<dyn Fn(super::usage::AgentUsage) + Send + Sync>;
 /// Receives live subscription quota snapshots emitted by the CLI during a run.
 pub type QuotaSink = Arc<dyn Fn(super::types::SubscriptionQuota) + Send + Sync>;
+/// Fetches the engine's system prompt and first message for this run without its harness's shell, or None when the
+/// engine can't say.
+pub type PromptWithoutShell = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>> + Send + Sync>;
 
 pub struct RunOptions {
     pub agent: String,
@@ -37,6 +40,9 @@ pub struct RunOptions {
     /// The harness's own shell, file and web tools, beside Scarlet's, for a request. None for a side check or a skill's
     /// edit, whose runs have Scarlet's tools only.
     pub workspace: Option<super::types::Workspace>,
+    /// The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex
+    /// where Windows has no MXC sandbox): the prompt it was given says the run has one.
+    pub prompt_without_shell: Option<PromptWithoutShell>,
     pub mcp: McpSpec,
     pub on_event: EventSink,
     pub on_usage: Option<UsageSink>,
@@ -162,6 +168,9 @@ pub fn workspace_env(env: &HashMap<String, String>, workspace: Option<&super::ty
 /// Dispatch on `opts.agent`.
 pub async fn run_agent(mut opts: RunOptions) -> RunResult {
     let provider = super::providers::is_extra_provider(&opts.agent);
+    // A provider's environment is read before Scarlet's own variables leave: a custom endpoint's address and key are
+    // among them.
+    let provider_env = provider.then(|| super::providers::run_env(&opts.agent, opts.model.as_deref(), &opts.env));
     // An OpenRouter key saved in Settings is for OpenRouter's runs alone.
     if !provider {
         opts.env = super::providers::cli_env(&opts.env);
@@ -180,9 +189,9 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         "codex" => super::runner_codex::run_codex(opts).await,
         "gemini" => super::runner_gemini::run_gemini(opts).await,
         // Claude Code, pointed at the provider. It takes no effort or speed of Claude's.
-        _ if provider => match super::providers::run_env(&opts.agent, opts.model.as_deref(), &opts.env) {
+        _ if provider => match provider_env.unwrap_or_else(|| Err(format!("no runner for agent \"{}\"", opts.agent))) {
             Ok(env) => {
-                opts.env = env;
+                opts.env = workspace_env(&env, opts.workspace.as_ref());
                 (opts.effort, opts.service_tier) = (None, None);
                 super::runner_claude::run_claude(opts).await
             }
@@ -277,6 +286,7 @@ pub(crate) mod testing {
             // The engine always gives these words; a host writes none of its own.
             refused_tool: Some("Scarlet refused {tool}. Carry on.".into()),
             workspace: None,
+            prompt_without_shell: None,
         };
         (opts, events)
     }
@@ -365,10 +375,20 @@ mod tests {
         assert!(env.lines().any(|l| l == "ANTHROPIC_AUTH_TOKEN=sk-or-v1-secret") && env.lines().any(|l| l == "ANTHROPIC_BASE_URL=https://openrouter.ai/api"), "{env}");
         assert!(!args.contains("sk-or-v1-secret"), "{args}");
 
-        // Claude's own runs get none of it, nor a key saved for OpenRouter.
-        run("claude", Some("opus"), &base).await;
+        // A custom endpoint's address and key are Scarlet's own variables, read before those leave the environment: the
+        // key reaches Claude Code only as the token, and neither is left under its own name.
+        let custom = [("PATH", "/usr/bin:/bin"), ("SCARLET_CUSTOM_URL", "http://127.0.0.1:10100"), ("SCARLET_CUSTOM_API_KEY", "sk-gw-secret")];
+        run("custom", Some("claude-sonnet-4-5"), &custom).await;
+        let (args, env) = (read("args"), read("env"));
+        assert!(env.lines().any(|l| l == "ANTHROPIC_AUTH_TOKEN=sk-gw-secret") && env.lines().any(|l| l == "ANTHROPIC_BASE_URL=http://127.0.0.1:10100"), "{env}");
+        assert!(!env.contains("SCARLET_CUSTOM") && !args.contains("sk-gw-secret"), "{env}\n{args}");
+        assert_eq!(run("custom", Some("m"), &[("PATH", "/bin")]).await.error.as_deref(), Some(super::super::providers::NO_CUSTOM_URL));
+
+        // Claude's own runs get none of it, nor a key saved for OpenRouter or a custom endpoint.
+        run("claude", Some("opus"), &[&base[..], &custom[1..]].concat()).await;
         let (args, env) = (read("args"), read("env"));
         assert!(!env.contains("ANTHROPIC_BASE_URL") && !env.contains("sk-or-v1-secret") && env.contains("CLAUDE_CODE_OAUTH_TOKEN=oauth"), "{env}");
+        assert!(!env.contains("sk-gw-secret"), "{env}");
         let settings: Value = serde_json::from_str(args.lines().skip_while(|l| *l != "--settings").nth(1).unwrap()).unwrap();
         assert!(settings.get("env").is_none(), "{settings}");
 

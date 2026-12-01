@@ -170,10 +170,11 @@ export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", p
     created_at: n.createdAt ?? now(),
   }));
   const tasks = new TasksRepo(db);
+  const versions = new VersionsRepo(db);
   return {
     users: new UsersRepo(db),
-    projects: new ProjectsRepo(db, { changes, tasks, notes }),
-    versions: new VersionsRepo(db),
+    projects: new ProjectsRepo(db, { changes, tasks, notes, versions }),
+    versions,
     settings: new SettingsRepo(db, defaultProvider),
     transcripts: new JsonStore<StoredTranscript>(db, "transcripts", StoredTranscript, (t) => ({
       project_id: t.projectId,

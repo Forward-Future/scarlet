@@ -8,19 +8,28 @@ export function useMediaProcessing() {
   const projectId = useProjectStore(s => s.current?.id);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
   const media = useProjectStore(s => s.current?.media);
-  const transcribing = useProjectStore(s => !!s.current?.tasks.some(isRunningTranscriptionTask));
+  const tasks = useProjectStore(s => s.current?.tasks);
   const { caches } = useSourceCaches();
-  const preparing = !!media?.some(isPreparingMedia);
-  const caching = !!media?.some(m => {
-    if (m.kind !== "video") return false;
-    const cache = caches.get(m.id);
-    return cache?.state === "caching" || !!cache?.queued;
-  });
+  const activeIds = new Set<string>();
+  let hasAnonymousTranscription = false;
+  for (const m of media ?? []) {
+    if (isPreparingMedia(m)) activeIds.add(m.id);
+    if (m.kind === "video") {
+      const cache = caches.get(m.id);
+      if (cache?.state === "caching" || cache?.queued) activeIds.add(m.id);
+    }
+  }
+  for (const t of tasks ?? []) {
+    if (!isRunningTranscriptionTask(t)) continue;
+    if (t.context.mediaId) activeIds.add(t.context.mediaId);
+    else hasAnonymousTranscription = true;
+  }
+  const activeCount = activeIds.size;
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const label = paused ? "Resume" : "Pause";
-  const working = !paused && (preparing || caching || transcribing);
+  const working = !paused && (activeCount > 0 || hasAnonymousTranscription);
   const available = paused || working || busy;
 
   async function toggle(): Promise<boolean> {
@@ -41,5 +50,5 @@ export function useMediaProcessing() {
   }
 
   // `label` is the word inside Media, where the panel says what it is about; `description` says it whole, for a menu.
-  return { label, description: `${label} media processing`, icon: paused ? "play" as const : "pause" as const, available, busy, error, toggle };
+  return { label, description: `${label} media processing`, icon: paused ? "play" as const : "pause" as const, available, paused, working, activeCount, busy, error, toggle };
 }

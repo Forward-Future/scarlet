@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createStore, useStore } from "zustand";
 import type { TimeRange } from "@scarlet/timeline";
 import { useUiStore } from "../../stores/ui";
-import { blurOnPointerClick, ignorePageShortcut, useHotkeys } from "../../lib/hotkeys";
+import { ariaKeyShortcut, formatBinding, matchesZoomShortcut, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
+import { blurOnPointerClick, ignorePageShortcut, isModifiedWorkspaceShortcut, useHotkeys } from "../../lib/hotkeys";
 import { playbackLog } from "../../lib/playbackLog";
 import type { ScrubRelease } from "../../lib/player";
 import type { WaveformMedia } from "./TimelineWaveform";
@@ -301,22 +302,25 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", off); };
   }, [!!onAddTime]); // eslint-disable-line react-hooks/exhaustive-deps
   const addNote = shiftHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
-  // Skipped footage can be heard: a press hands it to the caller. On Before, clicking a dotted cut opens its edit.
+  // A click on another cut's footage opens its edit, whichever side plays (the editor asked for it on 2026-11-30: a press
+  // on a cut should pick it). Skipped footage no edit is known for can be heard: a press hands it to the caller.
   const [hotGap, setHotGap] = useState<string>();
   const pressedGap = useRef<TimelineGap | undefined>(undefined);
-  const interactiveGaps = useMemo(() => gaps?.filter(g => (g.skipped && !!onGap) || (!g.skipped && !!(g.open || onGap))) ?? [], [gaps, onGap]);
+  const interactiveGaps = useMemo(() => gaps?.filter(g => !!g.open || !!onGap) ?? [], [gaps, onGap]);
   const gapNodes = useMemo(() => <>{gaps?.map(gap => {
     const left = Math.max(0, percent(gap.start)), right = Math.min(100, percent(gap.end));
     if (right <= 0 || left >= 100) return null;
     const skipped = gap.skipped && !!onGap;
-    const clickable = !skipped && !!(gap.open || onGap);
+    // A waiting call's gap opens the call as soon as it's pressed: the caller does that.
+    const hears = skipped && (!gap.open || !!gap.call);
+    const clickable = !hears && !!(gap.open || onGap);
     const key = `${gap.start}/${gap.end}`;
     // Pointer only, like the band: the keyboard reaches Before with \.
     const label = gapLabel(gap, (right - left) * width / 100);
     return <span key={key} aria-hidden="true"
-      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable ? " is-clickable" : ""}${hotGap === key ? " is-hot" : ""}`}
+      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable && !skipped ? " is-clickable" : ""}${hotGap === key ? " is-hot" : ""}`}
       style={{ left: `${left}%`, width: `${right - left}%` }}
-      onPointerDown={skipped ? e => {
+      onPointerDown={hears ? e => {
         if (e.button !== 0 || !e.isPrimary || drag.current) return;
         // This side would land past the gap, so a click goes to the caller instead of starting a scrub.
         e.stopPropagation();
@@ -363,17 +367,28 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     setAimed(false);
     open();
   };
+  const zoomOutBinding = useShortcutsStore(s => s.bindings.zoomOut);
+  const zoomInBinding = useShortcutsStore(s => s.bindings.zoomIn);
+  const zoomFitBinding = useShortcutsStore(s => s.bindings.zoomFit);
+  const wheelZoom = useShortcutsStore(s => s.wheelZoom);
+  const zoomOutLabel = formatBinding(zoomOutBinding);
+  const zoomInLabel = formatBinding(zoomInBinding);
+  const zoomFitLabel = formatBinding(zoomFitBinding);
   // What is in view, in place of a zoom percentage that ran to six digits on a long video: "Fit" for the whole video,
   // otherwise the stretch shown ("12 s", "2:30").
   const zoomPercent = span ? Math.round(total / span * 100) : 100;
   const fitted = !total || !span || span >= total - 1e-6;
   const zoomShown = fitted ? "Fit" : lengthLabel(span);
-  const zoomSays = fitted ? "Showing the whole video" : `Showing ${lengthLabel(span)} of ${lengthLabel(total)} · 0 fits`;
+  const zoomSays = fitted
+    ? "Showing the whole video"
+    : zoomFitLabel
+      ? `Showing ${lengthLabel(span)} of ${lengthLabel(total)} · ${zoomFitLabel} fits`
+      : `Showing ${lengthLabel(span)} of ${lengthLabel(total)}`;
   const handleZoomKey = (e: KeyboardEvent) => {
-    if (!total || ignorePageShortcut(e, track.current)) return;
-    if (e.key === "+" || e.key === "=") zoomBy(2);
-    else if (e.key === "-" || e.key === "_") zoomBy(.5);
-    else if (e.key === "0") fitRange();
+    if (!total || (ignorePageShortcut(e, track.current) && !isModifiedWorkspaceShortcut(e, track.current))) return;
+    if (matchesZoomShortcut(e, "zoomIn")) zoomBy(2);
+    else if (matchesZoomShortcut(e, "zoomOut")) zoomBy(.5);
+    else if (matchesZoomShortcut(e, "zoomFit")) fitRange();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -453,7 +468,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
     onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
-    frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
+    waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
   const liveBandLabel = cutTrim.liveBand && cutAdjust?.bandPrefix
     ? cutTrim.liveBand.end - cutTrim.liveBand.start <= 0.5 / fps ? (cutAdjust.removeLabel ?? "Put back") : `${cutAdjust.bandPrefix} · ${lengthLabel(cutTrim.liveBand.end - cutTrim.liveBand.start)}`
@@ -466,10 +481,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const zoomFoot = <div className="timeline-foot">
     <TimelineClock playhead={playhead} start={start} end={end} total={total} />
     {foot}
-    <div className="timeline-zoom-row" role="group" aria-label="Timeline zoom" title="Scroll or pinch over the timeline to zoom">
-      <button type="button" className="timeline-zoom-step" aria-label="Zoom out" aria-keyshortcuts="-" title="Zoom out (−)"
+    <div className="timeline-zoom-row" role="group" aria-label="Timeline zoom" title={timelineZoomWheelHint(wheelZoom)}>
+      <button type="button" className="timeline-zoom-step" aria-label="Zoom out" aria-keyshortcuts={ariaKeyShortcut(zoomOutBinding)} title={zoomOutLabel ? `Zoom out (${zoomOutLabel})` : "Zoom out"}
         disabled={shownSpan >= total} onClick={e => { blurOnPointerClick(e); zoomBy(.5); }}>−</button>
-      <input type="range" className="timeline-zoom-slider" aria-label="Zoom" aria-keyshortcuts="0" title="Zoom (0 to fit)"
+      <input type="range" className="timeline-zoom-slider" aria-label="Zoom" aria-keyshortcuts={ariaKeyShortcut(zoomFitBinding)} title={zoomFitLabel ? `Zoom (${zoomFitLabel} to fit)` : "Zoom"}
         min={0} max={ZOOM_STEPS} step={1} value={zoomValue} disabled={!zoomRange} aria-valuetext={zoomSays}
         style={{ "--zoom-at": `${zoomValue / ZOOM_STEPS * 100}%` } as CSSProperties}
         onChange={e => {
@@ -478,13 +493,14 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         }}
         // Let go of after a drag, the slider gives Space and ← → back to the player. Reached by Tab, it keeps them.
         onPointerUp={e => e.currentTarget.blur()} />
-      <button type="button" className="timeline-zoom-step" aria-label="Zoom in" aria-keyshortcuts="plus =" title="Zoom in (+)"
+      <button type="button" className="timeline-zoom-step" aria-label="Zoom in" aria-keyshortcuts={zoomInBinding === "+" ? "plus =" : ariaKeyShortcut(zoomInBinding)} title={zoomInLabel ? `Zoom in (${zoomInLabel})` : "Zoom in"}
         disabled={shownSpan <= minSpan} onClick={e => { blurOnPointerClick(e); zoomBy(2); }}>+</button>
       <output className="timeline-zoom-level" data-zoom={zoomPercent} aria-label={zoomSays} title={zoomSays}>{zoomShown}</output>
     </div>
   </div>;
 
-  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise ?? cutTrim.precise;
+  // Cut/edit edge drags embed their zoomed audio strip inside the compact loupe above the timeline so the timeline waveform and cut edge stay uncovered.
+  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise;
   const waveZoomActive = !!waveform && !!waveLens
     && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
     && hasZoomableAudio(waveform, waveLens.time, start, end);
@@ -508,7 +524,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         if (onRange && (onRuler || (e.shiftKey && !!onAddTime)) && marking.begin(e)) return;
         const hitGap = !onRuler && interactiveGaps.length
           ? (box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined) ?? directGap : undefined;
-        if (hitGap?.skipped && onGap) {
+        if (hitGap?.skipped && onGap && (!hitGap.open || hitGap.call)) {
           onGap(hitGap, pressedTimeIn(e.clientX, hitGap));
           return;
         }

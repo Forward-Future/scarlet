@@ -84,8 +84,10 @@ let endedPassage = false;
  * The attached media waits under it, and its clock isn't read: a pause or a seek of its own that lands late would
  * put the playhead back where the media stopped.
  */
-let borrower: { pause(): void } | undefined;
+let borrower: { pause(): void; playing?(): boolean } | undefined;
 let pendingPlay: AbortController | undefined;
+/** Outgoing video paused by a version switch: its queued native `pause` event must not overwrite the new version's playhead. */
+let suppressPauseClock: HTMLVideoElement | null = null;
 /** Who hears the editor pause the video. */
 const editorPauses = new Set<() => void>();
 /**
@@ -210,7 +212,10 @@ function auditionStep(t: number) {
   const crossed = (at: number) => prev !== undefined && prev < at && reach >= at;
   // Playback just after a join can read a hair before the resume point. That is the join, not removed footage.
   // Under a join clock the removed footage isn't in the media at all, so playback runs through the join untouched.
-  const skip = stepped(a).find(s => s.removed ? !clock?.removed.some(r => r.start <= s.start + 1e-6 && r.end >= s.end - 1e-6)
+  // The cut and the rendered join can be rounded to frames apart by a fraction of one: that is still the same cut.
+  // Seeking the playing element there would flush its sound and say the start of the next word again.
+  const sameCut = 0.5 / a.fps;
+  const skip = stepped(a).find(s => s.removed ? !clock?.removed.some(r => r.start <= s.start + sameCut && r.end >= s.end - sameCut)
     && reach >= s.start && t < s.end - 0.5 / a.fps : !through && crossed(s.start));
   const last = through ? usePlayerStore.getState().duration || Infinity : a.end;
   if (skip && skip.end < last) {
@@ -268,6 +273,7 @@ export const player = {
     stream = controls;
     parkedFrame = preparedAt;
     clock = undefined;
+    suppressPauseClock = null;
     if (!el) return;
     playbackLog("transport attach", { el: logId(el), name: el.getAttribute("aria-label"), streamed: !!controls, at: usePlayerStore.getState().time });
     const st = usePlayerStore.getState();
@@ -286,6 +292,10 @@ export const player = {
       if (pendingPlay || reverseTimer !== null) return;
       if (usePlayerStore.getState().shuttleRate > 0) clearShuttle(true);
       st.setPlaying(false);
+      if (suppressPauseClock === el) {
+        suppressPauseClock = null;
+        return;
+      }
       readClock(el);
     };
     const onMeta = () => st.setDuration(mediaDuration(el));
@@ -343,6 +353,7 @@ export const player = {
     video = null;
     stream = undefined;
     clock = undefined;
+    suppressPauseClock = null;
     usePlayerStore.getState().setDuration(0);
     usePlayerStore.getState().setPlaying(false);
   },
@@ -379,11 +390,12 @@ export const player = {
   /**
    * Play one spot with its skips. The returned callback ends the audition. `again` takes up the listen the editor
    * is already on, after something around it changed: it stays where it is, and plays only if it was playing.
+   * `paused` seeks to the listen's start without starting playback (e.g. advancing after a revision while paused).
    */
-  audition(next: Audition, fps: number, again = false) {
-    const resume = again && (carry || isPlaying());
+  audition(next: Audition, fps: number, again = false, paused = false) {
+    const resume = again && !paused && (carry || isPlaying());
     playbackLog("transport listen", { start: next.start, end: next.end, from: next.from, skips: next.skips.map(s => [s.start, s.end, s.removed ? "removed" : "skip"]),
-      again, resume, joined: !!clock, at: usePlayerStore.getState().time, by: calledBy(2) });
+      again, resume, paused: paused || undefined, joined: !!clock, at: usePlayerStore.getState().time, by: calledBy(2) });
     this.pause();
     passage = undefined;
     ranOut = false;
@@ -397,7 +409,7 @@ export const player = {
     this.seek(again ? time : owned.from ?? owned.start, true);
     // A listen that had played to its end is still at its end: Play carries on from there.
     finished = again && Math.abs(time - owned.end) < 0.5 / fps;
-    if (again ? resume : true) this.play();
+    if (again ? resume : !paused) this.play();
     return () => {
       if (audition !== owned) return;
       letGo();
@@ -407,6 +419,7 @@ export const player = {
     };
   },
   seek(t: number, previewFrame = false) {
+    suppressPauseClock = null;
     if (!reverseSeekInFlight && reverseTimer !== null) {
       stopReverseTimer();
       usePlayerStore.setState({ shuttleRate: 0, playing: false });
@@ -452,6 +465,7 @@ export const player = {
   },
   prepare() { stream?.prepare(); },
   play() {
+    suppressPauseClock = null;
     // A passage played to the end of the video plays again from its top. Anywhere else, Play carries on.
     if (passage) {
       const st = usePlayerStore.getState();
@@ -544,6 +558,20 @@ export const player = {
     borrower?.pause();
     if (resetRate && was) this.resetRateOnPause();
   },
+  /**
+   * Pause the outgoing video and set the playhead for a version switch without seeking the outgoing element
+   * (whose duration may belong to a different version). Suppresses any queued `pause` event from writing the
+   * outgoing element's `currentTime` back over `time`.
+   */
+  pauseAndReset(time: number) {
+    const outgoing = video;
+    const wasMediaPlaying = !!outgoing && !outgoing.paused && !outgoing.ended;
+    suppressPauseClock = wasMediaPlaying ? outgoing : null;
+    this.pause();
+    const st = usePlayerStore.getState();
+    if (st.playing) st.setPlaying(false);
+    st.setTime(Math.max(0, time), true);
+  },
   /** Reset playback to 1× when the editor pauses, leaving the shortcut's chosen speed intact for the next speed-up. */
   resetRateOnPause() {
     if (!usePlayerStore.getState().resetRateForPause()) return;
@@ -556,7 +584,7 @@ export const player = {
    * Hand the playhead to a clip that plays over the monitor. The attached media pauses, and its clock isn't read
    * until the returned callback takes the playhead back, when the media goes to where the clip left it.
    */
-  lendPlayhead(to: { pause(): void }) {
+  lendPlayhead(to: { pause(): void; playing?(): boolean }) {
     this.pause();
     borrower = to;
     return () => {
@@ -658,6 +686,10 @@ export const player = {
   },
   element() {
     return video;
+  },
+  /** Whether playback is running on the attached player or a clip borrowing the playhead (Before). */
+  isPlaying() {
+    return isPlaying() || !!borrower?.playing?.() || (!video && !borrower && usePlayerStore.getState().playing);
   },
   /**
    * Map element `el`'s media clock onto the transport's, when the media is a version with footage removed and the

@@ -1,13 +1,11 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
-import { clipDuration, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
-import { audibleClipsByTrack, round2 as r2, round3 } from "./analysis.js";
+import { cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
+import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
 import { audibleSourcePoints, joinText, keptText, timelineWordsNear } from "./dialogue-reading.js";
 import type { DialoguePlanRequest, GateLine, PlannedDecision, ResolvedCut } from "./dialogue-plan-types.js";
 
-/** Footage shorter than this between two cuts plays as a flash, not as something seen or heard: about three frames. */
-const SLIVER_SECONDS = .1;
 const CROSSES_SCOPE = "The measured edge would cross the selected range or footage marked to keep. The requested edges are staged for review.";
 
 /** Phase 2: check every removal's edges against the audio, apply unsureJoins, clamp neighbor collisions, and snap slivers. */
@@ -135,8 +133,13 @@ export async function adjustDecisionEdges(
     const i = sorted.indexOf(c);
     if (join.status === "snapped" && (!i || sorted[i-1]!.end <= join.start) && (i === sorted.length - 1 || join.end <= sorted[i+1]!.start))
       return adjust({ ...base, start: join.start, end: join.end }, join.reason ?? "");
-    if (join.status === "snapped") return adjust({ ...base, review: true, held: "The nearest silence at an edge overlaps the neighboring range." },
-      "The nearest silence at an edge overlaps the neighboring range.");
+    if (join.status === "snapped") {
+      // Held where it was given, which the snap had moved out of a word: as given it cuts into that word, so it is never
+      // applied as placed (unsureJoins cut), and a clean replacement may take its place.
+      const held = "The nearest silence at an edge overlaps the neighboring range.";
+      if (/to preserve |trimming the remaining sound of /.test(join.reason ?? "")) inSound.set(c.input, { inWord: true, reason: `${held} As given, an edge is inside a word: ${join.reason}` });
+      return adjust({ ...base, review: true, held }, held);
+    }
     // A production aside keeps its verified quote range. Without measured silence at its edges it waits for audition.
     if (c.kind === "coaching") return adjust({ ...base, review: true, held: join.reason ?? "No measured silence at an edge of this production aside." }, join.reason ?? "");
     // The editor can restore the whole proposal. An edge may also move outward into a pause, so the range covers both.
@@ -156,6 +159,7 @@ export async function adjustDecisionEdges(
     const plays = joinText(heard, range), kept = keptText(heard, range);
     d.held = [found.reason, plays && `As placed the join plays “${plays}”.`, kept && `Kept, it plays “${kept}”.`]
       .filter(Boolean).join(" ").slice(0, 800);
+    if (found.inWord) d.inWord = true;
   }));
   // A cut the model decided that Scarlet held only for how its join measured applies as placed when the model said
   // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does an
@@ -196,42 +200,60 @@ export async function adjustDecisionEdges(
     decisions[i - 1] = held(before, asked.before, { start: before.start, end: Math.min(before.end, meet) });
     decisions[i] = held(after, asked.after, { start: Math.max(after.start, meet), end: after.end });
   }
-  // A removal that stops a few frames short of a join an earlier save made leaves those frames playing between the
-  // two, a flash of picture and a blip of sound: one pass left four of 1-3 frames, each where a cut given in seconds
-  // ended or began just beside an earlier one (2026-11-16). The edge goes on to the join, and the gate says so.
-  const joinsHere = versionJoins(tl);
+  const sliver = cutSliverLimit(project.settings.fps);
+  // Two cuts in the same batch that stop a few frames apart leave those frames playing as a flash between them,
+  // unless the agent explicitly marked footage between them to keep.
+  for (let i = 1; i < decisions.length; i++) {
+    const before = decisions[i - 1]!, after = decisions[i]!;
+    const gap = after.start - before.end;
+    if (gap <= 1e-6 || gap > sliver) continue;
+    if (kept.some(k => k.start < after.start - 1e-9 && k.end > before.end + 1e-9)) continue;
+    const gapMs = Math.round(gap * 1000);
+    // When one cut applies and the other waits for review, extend the review cut's edge onto the applied cut so
+    // rejecting the review cut keeps the footage intact while approving it meets the applied cut with no flash.
+    if (!before.review && after.review) {
+      after.start = before.end;
+      if (after.originalRange) after.originalRange = { start: Math.min(after.originalRange.start, before.end), end: after.originalRange.end };
+      const c = removals[i]!;
+      report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "review", range: [r2(after.start), r2(after.end)],
+        evidence: `The start met the neighboring cut at ${r2(before.end)} s: the ${gapMs} ms between would have played as a flash between two cuts.` });
+    } else {
+      before.end = after.start;
+      if (before.originalRange) before.originalRange = { start: before.originalRange.start, end: Math.max(before.originalRange.end, after.start) };
+      if (after.originalRange && after.originalRange.start < before.end) after.originalRange = { start: before.end, end: after.originalRange.end };
+      const c = removals[i - 1]!;
+      report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: before.review ? "review" : "cut", range: [r2(before.start), r2(before.end)],
+        evidence: `The end met the neighboring cut at ${r2(after.start)} s: the ${gapMs} ms between would have played as a flash between two cuts.` });
+    }
+  }
+  // A removal (applied or staged for review) that stops a few frames short of a join an earlier save made leaves
+  // those frames playing between the two, a flash of picture and a blip of sound: one pass left four of 1-3 frames,
+  // each where a cut given in seconds ended or began just beside an earlier one (2026-11-16), and staged review cuts
+  // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so.
+  const joinsHere = timelineCutJoins(tl);
+  const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });
   decisions.forEach((d, i) => {
-    if (d.review) return;
     const c = removals[i]!;
-    for (const side of ["start", "end"] as const) {
-      const at = d[side];
-      const join = joinsHere.find(t => side === "end" ? t > at + 1e-6 && t - at < SLIVER_SECONDS : t < at - 1e-6 && at - t < SLIVER_SECONDS);
-      if (join === undefined || join < scope.start - 1e-6 || join > scope.end + 1e-6) continue;
-      const reach = side === "end" ? { start: at, end: join } : { start: join, end: at };
-      if (kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)) continue;
-      if (decisions.some((o, k) => k !== i && o.start < reach.end - 1e-9 && o.end > reach.start + 1e-9)) continue;
-      d[side] = join;
-      report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "cut", range: [r2(d.start), r2(d.end)],
-        evidence: `The ${side} met the join at ${r2(join)} s: the ${Math.round(Math.abs(join - at) * 1000)} ms between would have played as a flash between two cuts.` });
+    const { range, snapped } = snapRangeToCutJoins(
+      d,
+      joinsHere,
+      sliver,
+      { min: scope.start, max: scope.end },
+      reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+        || decisions.some((o, k) => {
+          if (k === i) return false;
+          const other = decisionReach(o);
+          return other.start < reach.end - 1e-9 && other.end > reach.start + 1e-9;
+        }),
+    );
+    if (!snapped.length) return;
+    d.start = range.start;
+    d.end = range.end;
+    if (d.originalRange) d.originalRange = { start: Math.min(d.originalRange.start, d.start), end: Math.max(d.originalRange.end, d.end) };
+    for (const s of snapped) {
+      report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: d.review ? "review" : "cut", range: [r2(d.start), r2(d.end)],
+        evidence: `The ${s.side} met the join at ${r2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.` });
     }
   });
   return decisions;
-}
-
-/** Timeline seconds where the footage an audible track plays jumps: the joins earlier cuts left on this version. */
-function versionJoins(tl: Timeline) {
-  const joins = new Set<number>();
-  for (const track of audibleClipsByTrack(tl)) {
-    const clips = [...track].sort((a, b) => a.timelineIn - b.timelineIn);
-    for (let k = 1; k < clips.length; k++) {
-      const a = clips[k - 1]!, b = clips[k]!;
-      // An audio crossfade overlaps the two clips by a frame or two around the cut, which is the overlap's middle: a cut
-      // extended only to where the incoming clip's sound begins still left a frame of picture there (2026-11-16).
-      const aEnd = a.timelineIn + clipDuration(a);
-      if (Math.abs(aEnd - b.timelineIn) > .1) continue;
-      if (a.mediaId === b.mediaId && Math.abs(a.sourceOut - b.sourceIn) < .01) continue;
-      joins.add(round3(aEnd > b.timelineIn ? (aEnd + b.timelineIn) / 2 : b.timelineIn));
-    }
-  }
-  return [...joins].sort((a, b) => a - b);
 }

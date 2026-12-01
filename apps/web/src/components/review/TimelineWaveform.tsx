@@ -165,12 +165,15 @@ export async function readPeaks(spans: Span[], start: number, end: number, cance
 export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, WaveformResponse>, start: number, duration: number, count: number) {
   const peaks = new Float32Array(count);
   const energy = new Float32Array(count);
+  const bodyEnergy = new Float32Array(count);
+  const clipped = new Uint8Array(count);
   const cutEdges = new Map<number, { time: number; delta: number }[]>();
   const step = duration / count;
   for (const span of spans) {
     const wave = waves.get(span.id);
     if (!wave?.peaks.length || wave.to <= wave.from || step <= 0) continue;
     const samplesPerSecond = wave.peaks.length / (wave.to - wave.from);
+    const hasRms = !!wave.rms?.length;
     const first = Math.max(0, Math.floor((span.start - start) / step));
     const last = Math.min(count, Math.ceil((span.end - start) / step));
     for (let i = first; i < last; i++) {
@@ -181,22 +184,36 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, Wa
       const hi = Math.min(wave.peaks.length, Math.ceil(sampleAt(b)));
       let peak = 0;
       let sumSquares = 0;
+      let bodySquares = 0;
       for (let k = lo; k < hi; k++) {
-        peak = Math.max(peak, wave.peaks[k]!);
-        sumSquares += (wave.rms?.[k] ?? 0) ** 2;
+        const samplePeak = wave.peaks[k]!;
+        peak = Math.max(peak, samplePeak);
+        if (hasRms) {
+          const sampleRms = wave.rms![k] ?? 0;
+          sumSquares += sampleRms * sampleRms;
+          bodySquares += sampleRms * sampleRms;
+        } else {
+          const fallback = samplePeak / SPEECH_CREST;
+          bodySquares += fallback * fallback;
+        }
       }
       const mid = (a + b) / 2;
       const fade = Math.min(1, span.fadeIn ? (mid - span.start) / span.fadeIn : 1, span.fadeOut ? (span.end - mid) / span.fadeOut : 1);
       const keyed = span.levels ? Math.pow(10, volumeDbAt(span.levels, mid - span.start) / 20) : 1;
       const gain = span.gain * keyed * fade;
       const amplitude = peak * gain;
+      if (amplitude >= CLIP_THRESHOLD) clipped[i] = 1;
       if (a > start + i * step || b < start + (i + 1) * step) {
         // Two clips meeting inside one pixel are consecutive, not twice as loud.
         const edges = cutEdges.get(i) ?? [];
         edges.push({ time: a, delta: amplitude }, { time: b, delta: -amplitude });
         cutEdges.set(i, edges);
       } else peaks[i] = Math.min(1, peaks[i]! + amplitude);
-      if (hi > lo) energy[i] = energy[i]! + gain ** 2 * sumSquares / (hi - lo) * (b - a) / step;
+      if (hi > lo) {
+        const weight = gain ** 2 / (hi - lo) * (b - a) / step;
+        if (hasRms) energy[i] = energy[i]! + sumSquares * weight;
+        bodyEnergy[i] = bodyEnergy[i]! + bodySquares * weight;
+      }
     }
   }
   for (const [i, edges] of cutEdges) {
@@ -208,32 +225,65 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, Wa
     peaks[i] = Math.min(1, peaks[i]! + max);
   }
   const rms = energy.map((value, i) => Math.min(peaks[i]!, Math.sqrt(value)));
-  return { peaks, rms, body: rms.map((value, i) => Math.min(peaks[i]!, value * SPEECH_CREST)) };
+  const body = bodyEnergy.map((value, i) => Math.min(peaks[i]!, Math.sqrt(value) * SPEECH_CREST));
+  return { peaks, rms, body, clipped };
 }
 
 /**
- * How far above its RMS level speech peaks, typically: 10 dB. The solid body of each bar is its RMS lifted by this, so
- * it stands about where speech of that loudness peaks, and two sounds that play as loud draw as tall. Peaks alone don't:
- * a sponsor read that was mastered peaks some 3 dB under the raw camera sound it was matched to by loudness, and drew a
- * third shorter at the join although the two sounded the same (2026-11-23). The peaks stay, fainter, around the body.
+ * How far above its RMS level speech peaks, typically: 10 dB. Each bar draws its RMS lifted by this, so two sounds that
+ * play as loud draw as tall. Peaks alone don't: a mastered sponsor read peaks some 3 dB under the raw camera sound it
+ * was matched to by loudness, and drew a third shorter at the join although the two sounded the same (2026-11-23).
  */
 const SPEECH_CREST = Math.pow(10, 10 / 20);
 
 /**
- * Bar height per unit of level. Use the lane height for quiet recordings while leaving near-silence quiet.
- * With a reference (the other side of Before/After), both share the louder one's scale.
+ * True digital clipping threshold (~−0.13 dBFS). Cleanly limited audio (−1 to −0.5 dBFS) stays neutral; samples or gain
+ * boosts that actually hit digital full scale are flagged with red tips.
  */
-export function waveformScale(peaks: ArrayLike<number>, reference?: ArrayLike<number>) {
-  let loudest = 0.25;
-  for (const set of [peaks, reference ?? []]) for (let i = 0; i < set.length; i++) loudest = Math.max(loudest, set[i]!);
-  return 46 / loudest;
+export const CLIP_THRESHOLD = 0.985;
+
+/** Normal audio scales to at most 72% of half-height (36 / 50), leaving headroom so healthy recordings don't look clipped. */
+const TARGET_HEIGHT = 36;
+/** Clipping bars reach the lane ceiling (46 / 50) with their outer tips drawn in `--color-bad`. */
+const CLIP_HEIGHT = 46;
+const CLIP_TIP = 7;
+/** Floor for auto-scaling so quiet recordings stay legible while near-silence stays flat. */
+const SCALE_FLOOR = 0.25;
+
+/**
+ * Bar height per unit of loudness. Keeps ~28% headroom on healthy recordings, lifts quiet recordings without amplifying
+ * near-silence, and shares the louder side's scale across Before/After comparisons.
+ */
+export function waveformScale(levels: ArrayLike<number>, reference?: ArrayLike<number>) {
+  let loudest = SCALE_FLOOR;
+  for (const set of [levels, reference ?? []]) for (let i = 0; i < set.length; i++) loudest = Math.max(loudest, set[i]!);
+  return TARGET_HEIGHT / loudest;
 }
 
-export function barsPath(samples: Float32Array, scale: number) {
+export function barsPath(samples: Float32Array, scale: number, clipped?: Uint8Array) {
+  const clipStem = CLIP_HEIGHT - CLIP_TIP;
   return Array.from(samples, (sample, i) => {
-    const height = sample * scale;
+    if (clipped?.[i]) return `M${i + .5},${50 - clipStem}v${2 * clipStem}`;
+    const height = Math.min(CLIP_HEIGHT, sample * scale);
     return height > 0 ? `M${i + .5},${(50 - height).toFixed(2)}v${(2 * height).toFixed(2)}` : "";
   }).join("");
+}
+
+export function clipTipsPath(clipped: Uint8Array) {
+  const top = 50 - CLIP_HEIGHT;
+  const bottom = 50 + CLIP_HEIGHT - CLIP_TIP;
+  let d = "";
+  for (let i = 0; i < clipped.length; i++) {
+    if (clipped[i]) d += `M${i + .5},${top}v${CLIP_TIP}M${i + .5},${bottom}v${CLIP_TIP}`;
+  }
+  return d || undefined;
+}
+
+export function waveformPaths(samples: Float32Array, scale: number, clipped?: Uint8Array) {
+  return {
+    bars: barsPath(samples, scale, clipped),
+    clips: clipped ? clipTipsPath(clipped) : undefined,
+  };
 }
 
 export const NO_SPANS: Span[] = [];
@@ -286,10 +336,10 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   }, [spans, shown, preparing, start, duration, mediaPaused]);
   const paths = useMemo(() => {
     if (!count || loaded?.spans !== spans) return;
-    const { peaks, body } = waveformBars(shown, loaded.waves, start, duration, count);
-    const other = reference.length ? waveformBars(reference, loaded.waves, start, duration, count).peaks : undefined;
-    const scale = waveformScale(peaks, other);
-    return { peak: barsPath(peaks, scale), body: body.some(sample => sample > 0) ? barsPath(body, scale) : undefined };
+    const { body, clipped } = waveformBars(shown, loaded.waves, start, duration, count);
+    const other = reference.length ? waveformBars(reference, loaded.waves, start, duration, count).body : undefined;
+    const scale = waveformScale(body, other);
+    return waveformPaths(body, scale, clipped);
   }, [loaded, spans, shown, reference, count, start, duration]);
   const loading = duration > 0 && shown.length > 0 && loaded?.spans !== spans && !(preparing && mediaPaused);
   useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
@@ -297,7 +347,7 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   const arriving = useArrival(waiting);
   // Each ripple starts at the shared wave's current point, so it moves with the picture lane's glow.
   const phase = useMemo(() => waiting ? wavePhase() : undefined, [waiting]);
-  // Project the sampled peaks through the moving viewport while retaining their on-screen stroke width.
+  // Project the sampled bars through the moving viewport while retaining their on-screen stroke width.
   const scale = duration > 0 ? visibleSpan / duration : 1;
   const x = duration > 0 ? (visibleStart - start) / duration * count : 0;
   return <div ref={lane} className={`timeline-waveform${waiting ? " is-loading" : ""}`}
@@ -305,9 +355,9 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
     {waiting ? <div className="waveform-ripple" style={{ "--wave-phase": phase } as CSSProperties} /> :
       // After a wait the bars grow out of the line the ripple ran along.
       <svg className={arriving ? "is-arriving" : undefined} width="100%" height="100%" viewBox={`${x} 0 ${(count || 1) * scale} 100`} preserveAspectRatio="none">
-        <path d={paths?.peak} stroke="currentColor" strokeWidth={0.7 * scale} opacity={paths?.body ? ".38" : "1"} />
-        {paths?.body && <path d={paths.body} stroke="currentColor" strokeWidth={0.7 * scale} />}
-        <line x2={count} y1="50" y2="50" stroke="currentColor" opacity=".3" vectorEffect="non-scaling-stroke" />
+        <path d={paths?.bars} stroke="currentColor" strokeWidth={0.7 * scale} />
+        {paths?.clips && <path className="waveform-clip" d={paths.clips} stroke="var(--color-bad)" strokeWidth={0.7 * scale} />}
+        <line x2={count} y1="50" y2="50" stroke="currentColor" opacity=".25" vectorEffect="non-scaling-stroke" />
       </svg>}
   </div>;
 });

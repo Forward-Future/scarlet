@@ -36,6 +36,8 @@ pub(super) struct Prepared {
     pub(super) refused_tool: Option<String>,
     /// The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt).
     pub(super) workspace: Option<types::Workspace>,
+    /// The same prompt for the run relaunched without its harness's shell.
+    pub(super) prompt_without_shell: runner::PromptWithoutShell,
     pub(super) cwd: PathBuf,
     pub(super) mcp: McpSpec,
 }
@@ -291,6 +293,7 @@ impl HostRuntime {
             plan: p.plan,
             refused_tool: p.refused_tool,
             workspace: p.workspace,
+            prompt_without_shell: Some(p.prompt_without_shell),
             cwd: p.cwd,
             mcp: p.mcp,
             on_event: sink.clone(),
@@ -381,7 +384,20 @@ impl HostRuntime {
         } else {
             None
         };
-        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, cwd, mcp })
+        let (api, task_id, timeout) = (self.api.clone(), task.id.clone(), self.timeout);
+        let prompt_without_shell: runner::PromptWithoutShell = std::sync::Arc::new(move || {
+            let (api, task_id, work_dir) = (api.clone(), task_id.clone(), work_dir.clone());
+            Box::pin(async move {
+                match api.task_prompt_without_shell(&task_id, &work_dir, fresh, timeout).await {
+                    Ok(prompt) => Some((prompt.system_prompt, prompt.instruction)),
+                    Err(e) => {
+                        log::warn!("[host] prompt-without-shell task={task_id} outcome=unavailable reason={:?}", e.to_string());
+                        None
+                    }
+                }
+            })
+        });
+        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
     }
 }
 

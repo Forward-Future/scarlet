@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
@@ -116,17 +116,53 @@ function ReplaceTranscript({ asset, retry, cloud, start }: { asset: MediaAsset; 
 }
 
 /**
+ * A transcription being asked for, by file: the press that starts it may be on the card's poster or under its name,
+ * and both show the same thing until the engine has the job (the line says Transcribing…, a failure says why).
+ */
+type StartState = { starting: boolean; error: string };
+const IDLE: StartState = { starting: false, error: "" };
+const starts = new Map<string, StartState>();
+const startListeners = new Set<() => void>();
+function setStart(id: string, state: StartState) {
+  if (state === IDLE) starts.delete(id);
+  else starts.set(id, state);
+  startListeners.forEach(listener => listener());
+}
+function subscribeStarts(listener: () => void) {
+  startListeners.add(listener);
+  return () => { startListeners.delete(listener); };
+}
+function useStart(id: string) {
+  return useSyncExternalStore(subscribeStarts, () => starts.get(id) ?? IDLE);
+}
+async function startTranscription(id: string) {
+  if (starts.get(id)?.starting) return;
+  setStart(id, { starting: true, error: "" });
+  try {
+    await useProjectStore.getState().transcribe(id);
+    setStart(id, IDLE);
+  } catch (error) {
+    setStart(id, { starting: false, error: errorMessage(error) });
+  }
+}
+
+/** Why a saved transcript can't be replaced now, or nothing when it can: the card's ↻ shows it on hover, disabled. */
+function replaceBlocked(available: boolean | null | undefined, mediaPaused: boolean) {
+  if (mediaPaused) return "Resume media processing to re-transcribe this file.";
+  if (available === undefined) return "Checking transcription settings…";
+  return undefined;
+}
+
+/**
  * A Media row's transcript while it's being made or still to make, shown the way the row shows its cache: its state
  * in a few words with the one thing to do beside them, and a bar under them while it runs. A finished one says
- * Transcribed in gray, so the line that showed its progress doesn't just go.
+ * Transcribed in gray, so the line that showed its progress doesn't just go. With `quietDone`, a finished healthy one
+ * is tucked away and its ↻ is the card's (`RetranscribeCorner`), beside the Transcribed mark on the poster.
  */
 export function TranscriptLine({ asset, available, cloud = false, quietDone = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean; quietDone?: boolean }) {
-  const transcribe = useProjectStore((s) => s.transcribe);
   const cancelTask = useProjectStore((s) => s.cancelTask);
-  const [error, setError] = useState("");
-  const [starting, setStarting] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
-  const pending = useRef(false);
+  const { starting, error } = useStart(asset.id);
   const { running, latest, paused, mediaPaused } = useTranscriptionRun(asset);
   const { name, transcriptId } = asset;
   // The words are saved and linked partway through, while word alignment goes on: the job shows until it's done.
@@ -137,21 +173,22 @@ export function TranscriptLine({ asset, available, cloud = false, quietDone = fa
     const cancelling = Boolean(running && cancellingId === running.id);
     async function cancel() {
       if (!running || cancelling) return;
-      setError("");
+      setStart(asset.id, IDLE);
       setCancellingId(running.id);
       try {
         await cancelTask(running.id);
       } catch (err) {
-        setError(errorMessage(err));
+        setStart(asset.id, { starting: false, error: errorMessage(err) });
       } finally {
         setCancellingId(id => (id === running.id ? null : id));
       }
     }
     return <MediaStatusLine name={name} status={{ text, tone: "busy" }}
       bar={waiting ? undefined : { label: `Transcribing ${name}`, fraction: running?.progress?.fraction, percent: progress }}>
-      {running && <button type="button" className="simple-link" disabled={cancelling}
-        aria-label={`Cancel transcription for ${name}`} onClick={() => void cancel()}>
-        {cancelling ? "Cancelling…" : "Cancel"}
+      {running && <button type="button" className="media-cancel-x" disabled={cancelling}
+        aria-label={`Cancel transcription for ${name}`} title={cancelling ? "Cancelling…" : "Cancel transcription"}
+        onClick={() => void cancel()}>
+        <Icon name="x" size={11} />
       </button>}
     </MediaStatusLine>;
   }
@@ -164,30 +201,32 @@ export function TranscriptLine({ asset, available, cloud = false, quietDone = fa
   }
   // The pause stopped this run and resume starts it again. It reads like Caching paused, with nothing to retry.
   if (paused) return <MediaStatusLine name={name} status={{ text: "Transcription paused", tone: "idle" }} />;
-  async function start() {
-    if (pending.current) return;
-    pending.current = true;
-    setError("");
-    setStarting(true);
-    try {
-      await transcribe(asset.id);
-    } catch (error) {
-      setError(errorMessage(error));
-    } finally {
-      pending.current = false;
-      setStarting(false);
-    }
-  }
+  const start = () => startTranscription(asset.id);
   const failure = error || (latest?.state === "failed" ? failureReason(latest.error) ?? "Transcription failed." : "");
   const blocked = available === undefined || mediaPaused;
   const status = failure ? { text: failure, tone: "bad" as const } : savedStatus;
-  const quiet = quietDone && Boolean(transcriptId) && !failure && !mediaPaused;
-  return <MediaStatusLine name={name} quiet={quiet} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · paused" } : status}>
+  if (quietDone && transcriptId && !failure && !mediaPaused) return <MediaStatusLine name={name} quiet status={status} />;
+  return <MediaStatusLine name={name} status={mediaPaused && transcriptId && !failure ? { ...status, text: "Transcribed · paused" } : status}>
     {transcriptId && !blocked ? <ReplaceTranscript asset={asset} retry={!!failure} cloud={cloud} start={start} />
-      : transcriptId && !failure ? <RetranscribeIcon asset={asset} blockedReason={mediaPaused ? "Resume media processing to re-transcribe this file." : "Checking transcription settings…"} />
+      : transcriptId && !failure ? <RetranscribeIcon asset={asset} blockedReason={replaceBlocked(available, mediaPaused)} />
       : <button type="button" className="simple-link" disabled={blocked}
           title={mediaPaused ? "Resume media processing to transcribe this file." : undefined} onClick={() => void start()}>{failure ? "Retry" : "Transcribe"}</button>}
   </MediaStatusLine>;
+}
+
+/**
+ * A transcribed card's ↻ Re-transcribe, on its poster just before the Transcribed mark and the length, while the line
+ * under the name is tucked away (`TranscriptLine` with `quietDone`): it fades in as the card is pointed at or reached
+ * by the keyboard. A run, a pause, a failure or transcription that isn't set up take it off, and the line says so.
+ */
+export function RetranscribeCorner({ asset, available, cloud = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean }) {
+  const { starting, error } = useStart(asset.id);
+  const { running, latest, paused, mediaPaused } = useTranscriptionRun(asset);
+  if (!asset.transcriptId || asset.hasAudio === false || running || starting || paused || mediaPaused || available === false) return null;
+  if (isPreparingMedia(asset) || asset.status === "failed" || error || latest?.state === "failed") return null;
+  const blockedReason = replaceBlocked(available, mediaPaused);
+  return blockedReason ? <RetranscribeIcon asset={asset} blockedReason={blockedReason} />
+    : <ReplaceTranscript asset={asset} retry={false} cloud={cloud} start={() => startTranscription(asset.id)} />;
 }
 
 /**

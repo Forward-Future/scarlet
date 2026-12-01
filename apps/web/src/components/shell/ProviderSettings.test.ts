@@ -4,7 +4,8 @@ import type { AgentAvailability } from "@scarlet/shared";
 import type { ProviderSettingsView } from "../../lib/desktop";
 import { providerStatus } from "./ProviderSettings";
 
-const settings: ProviderSettingsView = { ollama: { url: null, disabled: false }, lmstudio: { url: null, disabled: true }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false } };
+const noCustom = { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false };
+const settings: ProviderSettingsView = { ollama: { url: null, disabled: false }, lmstudio: { url: null, disabled: true }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false }, custom: noCustom };
 const claude: AgentAvailability = { id: "claude", installed: true, loggedIn: true };
 
 it("says in a few words where each provider stands", () => {
@@ -19,6 +20,16 @@ it("says in a few words where each provider stands", () => {
   const keyed = { ...settings, openrouter: { hasKey: true, keyFromEnv: false, disabled: false } };
   expect(providerStatus("openrouter", { id: "openrouter", installed: true, loggedIn: false }, claude, keyed)).toBe("OpenRouter didn’t accept this key.");
   expect(providerStatus("openrouter", { id: "openrouter", installed: true, loggedIn: true, models: ["a/b", "c/d", "e/f"] }, claude, keyed)).toMatch(/^3 models\. Turn on/);
+  // A custom endpoint: its address first, then whether it answered, took the key and lists models.
+  expect(providerStatus("custom", { id: "custom", installed: false }, claude, settings)).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
+  const gateway = { ...settings, custom: { ...noCustom, url: "http://127.0.0.1:10100" } };
+  expect(providerStatus("custom", { id: "custom", installed: false }, claude, gateway)).toBe("Couldn’t reach http://127.0.0.1:10100.");
+  expect(providerStatus("custom", { id: "custom", installed: true, loggedIn: false, models: [] }, claude, gateway)).toBe("The server needs a key.");
+  const keyedGateway = { ...settings, custom: { ...gateway.custom, hasKey: true } };
+  expect(providerStatus("custom", { id: "custom", installed: true, loggedIn: false, models: [] }, claude, keyedGateway)).toBe("The server didn’t accept this key.");
+  expect(providerStatus("custom", { id: "custom", installed: true, loggedIn: true, models: [] }, claude, gateway)).toBe("Reached, but it lists no models.");
+  expect(providerStatus("custom", { id: "custom", installed: true, loggedIn: true, models: ["a", "b"] }, claude, keyedGateway)).toBe("2 models ready · http://127.0.0.1:10100");
+  expect(providerStatus("custom", undefined, claude, { ...settings, custom: { ...noCustom, disabled: true } })).toBe("Off");
   // Claude Code runs the edit, so without it nothing here can.
   expect(providerStatus("ollama", { id: "ollama", installed: false }, { id: "claude", installed: false }, settings)).toMatch(/^Needs Claude Code/);
 });

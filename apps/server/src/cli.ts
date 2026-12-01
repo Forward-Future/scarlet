@@ -51,7 +51,7 @@ const HELP = `scarlet-engine <command> [options]
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HOST (bind address, default 127.0.0.1),
-             OPENAI_API_KEY (transcription + note cleanup), ANTHROPIC_API_KEY / GEMINI_API_KEY (note cleanup),
+             OPENAI_API_KEY (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
              YT_DLP_PATH (a yt-dlp to read videos on the web with, in place of the one Scarlet fetches),
              SCARLET_TELEMETRY_ENABLED (false turns off anonymous usage reports; see docs/telemetry.md)`;
@@ -145,7 +145,6 @@ async function runServe(argv: string[]) {
     console.log(`Scarlet engine listening on ${hostname}:${info.port}`);
     console.log(`  data:          ${dataDir}`);
     console.log(`  transcription: ${settings.transcription.provider}`);
-    console.log(`  note cleanup:  ${settings.noteCleanup.enabled ? "on" : "off"}`);
     console.log(`  access token:  ${ctx.paths.accessToken} (agent host / MCP: --token-file)`);
     logReady(info.port);
   }) as Server;
@@ -212,10 +211,28 @@ if (command === "review-spots") {
     process.exit(1);
   });
 } else if (command === "diarize-audio") {
-  // A trailing "cpu" skips the GPU runtime, for the retry after it failed.
-  if (rest.length !== 3 && !(rest.length === 4 && rest[3] === "cpu")) process.exit(2);
+  // Optional trailing flags: "cpu" skips the GPU runtime; "--min-duration-on=<seconds>" raises the minimum turn length.
+  if (rest.length < 3 || rest.length > 5) process.exit(2);
+  let cpuOnly = false;
+  let minDurationOn = 0.25;
+  let hasMinDuration = false;
+  for (const flag of rest.slice(3)) {
+    if (flag === "cpu" && !cpuOnly) {
+      cpuOnly = true;
+    } else if (flag.startsWith("--min-duration-on=") && !hasMinDuration) {
+      const value = Number(flag.slice("--min-duration-on=".length));
+      if (!Number.isFinite(value) || value <= 0 || value > 10) process.exit(2);
+      minDurationOn = value;
+      hasMinDuration = true;
+    } else {
+      process.exit(2);
+    }
+  }
   import("./transcribe/speakerWorker.js").then(async ({ runSpeakerWorker }) => {
-    const turns = await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, progress => process.send?.(progress), rest[3] === "cpu");
+    const onProgress = (progress: unknown) => process.send?.(progress);
+    const turns = hasMinDuration
+      ? await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, onProgress, cpuOnly, minDurationOn)
+      : await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, onProgress, cpuOnly);
     process.stdout.write(JSON.stringify(turns));
   }).catch(err => {
     console.error(`[speakers] ${err instanceof Error ? err.message : err}`);
@@ -229,13 +246,15 @@ if (command === "review-spots") {
     .then((catalog) => console.log(JSON.stringify(catalog ?? null)))
     .catch(err => {
       console.error(`[models] ${agent}: ${err instanceof Error ? err.message : err}`);
+      const detail = err && typeof err === "object" && "detail" in err && typeof err.detail === "string" ? err.detail : "";
+      if (detail) console.error(`[models] ${agent} detail: ${detail}`);
       process.exitCode = 1;
     });
 } else if (command === "subscription-quota") {
   const [agent, file] = rest;
   if ((agent !== "claude" && agent !== "codex" && agent !== "gemini") || !file) process.exit(2);
   import("@scarlet/agent/dist/quota.js")
-    .then(({ probeSubscriptionQuota }) => probeSubscriptionQuota(agent, file, process.env))
+    .then(({ probeSubscriptionQuota }) => probeSubscriptionQuota(agent, file, process.env, msg => console.error(`[quota] ${agent}: ${msg}`)))
     .then((quota) => console.log(JSON.stringify(quota ?? null)))
     .catch(err => {
       console.error(`[quota] ${agent}: ${err instanceof Error ? err.message : err}`);

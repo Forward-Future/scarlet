@@ -122,7 +122,7 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
 
   // Delete Reels -> switches back to Main (16:9)
   await click(el.querySelector('button[aria-label="Delete Reels"]')!);
-  const confirmDelete = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete version")!;
+  const confirmDelete = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete mix")!;
   await click(confirmDelete);
   expect(useProjectStore.getState().current?.project).toMatchObject({
     branch: "main",
@@ -179,7 +179,7 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
   expect(el.querySelector(".version-row-editing")).toBeNull();
 });
 
-it("explains what a version is from the ? icon next to Versions in the dropdown", async () => {
+it("explains what a mix is from the ? icon next to Mixes in the dropdown", async () => {
   const db = buildDb();
   const baseProject = db.projects[0]!;
   const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
@@ -206,10 +206,10 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   await click(el.querySelector(".version-pill")!);
 
   const titleWrap = el.querySelector(".version-menu-head .version-menu-title")!;
-  expect(titleWrap.querySelector(".eyebrow")?.textContent).toBe("Versions");
+  expect(titleWrap.querySelector(".eyebrow")?.textContent).toBe("Mixes");
   const helpBtn = titleWrap.querySelector<HTMLButtonElement>(".version-help-btn")!;
   expect(helpBtn).not.toBeNull();
-  expect(helpBtn.getAttribute("aria-label")).toBe("What is a version?");
+  expect(helpBtn.getAttribute("aria-label")).toBe("What is a mix?");
   expect(helpBtn.getAttribute("title")).toBeNull();
   expect(el.querySelector(".version-help-tip")).toBeNull();
 
@@ -217,7 +217,7 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
   const hoverTip = el.querySelector<HTMLElement>('.version-help-tip[role="tooltip"]')!;
   expect(hoverTip).not.toBeNull();
-  expect(hoverTip.textContent).toContain("What is a version?");
+  expect(hoverTip.textContent).toContain("What is a mix?");
   expect(hoverTip.textContent).toContain("separate edit");
   await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
   expect(el.querySelector(".version-help-tip")).toBeNull();
@@ -237,4 +237,105 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   expect(el.querySelector(".version-menu")).not.toBeNull();
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(el.querySelector(".version-menu")).toBeNull();
+});
+
+it("is there from the start, before any edit, and makes a version from the footage that loaded", async () => {
+  const db = buildDb();
+  const baseProject = { ...db.projects[0]!, head: null };
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const shortsSettings: typeof baseProject.settings = { ...mainSettings, aspect: "9:16", width: 1080, height: 1920 };
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: [{ name: "main", head: null, settings: mainSettings }] });
+  const switchBranch = vi.spyOn(api, "switchBranch").mockImplementation(async (_id, name) =>
+    ({ project: { ...baseProject, branch: name, settings: shortsSettings } }));
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: undefined,
+      media: baseProject.media,
+      changes: [],
+      notes: [],
+      renders: [],
+      tasks: [],
+      taskEvents: [],
+      versions: [],
+      branches: undefined,
+    },
+  } as never);
+
+  await act(async () => { root.render(<VersionSwitcher />); });
+  const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
+  expect(pill).not.toBeNull();
+  expect(pill.textContent).toContain("Main");
+
+  await click(pill);
+  await click(el.querySelector<HTMLButtonElement>(".version-new-btn")!);
+  const input = document.querySelector<HTMLInputElement>("#new-version-name")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Shorts");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    document.querySelector<HTMLFormElement>("#new-version-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+
+  // With no saved edit, the new version starts from the one open now: the engine puts it on the project's first version.
+  expect(switchBranch).toHaveBeenCalledWith(baseProject.id, "Shorts", null, "main", null, { aspect: "9:16" });
+  expect(useProjectStore.getState().current?.project).toMatchObject({ branch: "Shorts", settings: { aspect: "9:16" } });
+});
+
+it("updates the version list live on branches.updated without switching away from Main", async () => {
+  const db = buildDb();
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  const clipSettings: typeof baseProject.settings = { ...mainSettings, aspect: "16:9", width: 1920, height: 1080 };
+  const initialBranches = [{ name: "main", head: baseProject.head, settings: mainSettings }];
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: initialBranches });
+
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [],
+      taskEvents: {},
+      versions: db.versions[baseProject.id]!,
+      branches: initialBranches,
+    },
+  });
+
+  await act(async () => { root.render(<VersionSwitcher />); });
+  await click(el.querySelector(".version-pill")!);
+  expect(el.querySelectorAll(".version-row")).toHaveLength(1);
+
+  const template = db.tasks.find(t => t.kind !== "transcribe")!;
+  await act(async () => {
+    useProjectStore.getState().applyEvent({
+      type: "branches.updated",
+      projectId: baseProject.id,
+      branches: [
+        { name: "main", head: baseProject.head, settings: mainSettings },
+        { name: "Clip 1 - Hot take", head: baseProject.head, settings: clipSettings },
+        { name: "Clip 2 - Big reveal", head: baseProject.head, settings: clipSettings },
+      ],
+    });
+    useProjectStore.getState().applyEvent({
+      type: "task.updated",
+      projectId: baseProject.id,
+      task: { ...template, id: "t_clip1", kind: "edit", state: "running", context: { ...template.context, branch: "Clip 1 - Hot take" } },
+    });
+  });
+
+  expect(el.querySelector(".version-pill")?.textContent).toContain("Main");
+  const rows = [...el.querySelectorAll(".version-row")];
+  expect(rows).toHaveLength(3);
+  const clip1 = rows.find(r => r.textContent?.includes("Clip 1 - Hot take"))!;
+  expect(clip1.textContent).toContain("16:9");
+  expect(clip1.querySelector(".version-row-editing")?.textContent).toBe("Editing");
 });

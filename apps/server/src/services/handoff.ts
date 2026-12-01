@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isLinkedMedia, resolveMediaFileAsync } from "@scarlet/render";
+import { isLinkedMedia, isStillAsset, resolveMediaFileAsync } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -109,7 +109,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       rate, width: asset.width, height: asset.height,
       hasVideo: asset.kind !== "audio", hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false),
       audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams,
-      duration: asset.duration ?? 0, still: asset.kind === "image" || (asset.kind === "graphic" && !asset.duration),
+      duration: asset.duration ?? 0, still: isStillAsset(asset) || (asset.kind === "graphic" && !asset.duration),
     });
     files.push({ path: `Media/${names[i]}`, source: file, size });
   }

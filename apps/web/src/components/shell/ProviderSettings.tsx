@@ -7,7 +7,17 @@ import { ProviderIcon } from "../agent/ModelProviders";
 import { useLocalHost } from "./AgentSignIn";
 import { ConfirmDialog, InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
-const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter"];
+const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter", "custom"];
+
+/** What a custom endpoint's row says: it lists whatever models its server does, so none are left out for tools. */
+function customStatus(agent: AgentAvailability | undefined, view: ProviderSettingsView["custom"] | undefined): string {
+  const url = view?.url;
+  if (!agent?.installed) return url ? `Couldn’t reach ${url}.` : "Add the address of a server or proxy that speaks Anthropic’s API.";
+  if (agent.loggedIn === false) return view?.hasKey ? "The server didn’t accept this key." : "The server needs a key.";
+  const n = agent.models?.length ?? 0;
+  if (!n) return "Reached, but it lists no models.";
+  return `${n} ${n === 1 ? "model" : "models"} ready${url ? ` · ${url}` : ""}`;
+}
 
 /** What one provider's row says about it, from what this computer's host found. */
 export function providerStatus(id: ExtraProvider, agent: AgentAvailability | undefined, claude: AgentAvailability | undefined,
@@ -15,6 +25,7 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
   const view = settings?.[id];
   if (view?.disabled) return "Off";
   if (claude && !claude.installed) return "Needs Claude Code, which runs the edit. Install it under General.";
+  if (id === "custom") return customStatus(agent, settings?.custom);
   if (id === "openrouter" && settings && !settings.openrouter.hasKey) return "Add your OpenRouter key to use its models.";
   const customUrl = id !== "openrouter" ? settings?.[id].url : null;
   if (!agent?.installed) {
@@ -30,9 +41,10 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
 }
 
 /**
- * Ollama, LM Studio and OpenRouter: models beside the three plans, set up here and nowhere else in the interface. Each
- * shows up in the model selector only once it has models ready, and Claude Code runs the edit with them. One row each:
- * what it found, a switch to leave it out, and its address or key behind a button.
+ * Ollama, LM Studio, OpenRouter and a custom endpoint: models beside the three plans, set up here and nowhere else in
+ * the interface. Each shows up in the model selector only once it has models ready, and Claude Code runs the edit with
+ * them. One row each: what it found, a switch to leave it out, and its address or key (both, for a custom endpoint)
+ * behind a button.
  */
 export function ProviderSettings() {
   const liveHost = useLocalHost();
@@ -41,10 +53,12 @@ export function ProviderSettings() {
   const [settings, setSettings] = useState<ProviderSettingsView | null>(null);
   const [editing, setEditing] = useState<ExtraProvider | null>(null);
   const [draft, setDraft] = useState("");
+  /** A custom endpoint's key, typed beside its address. Empty keeps the saved one. */
+  const [keyDraft, setKeyDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Remove key forgets the saved key, so it asks first.
-  const [removingKey, setRemovingKey] = useState(false);
+  const [removingKey, setRemovingKey] = useState<"openrouter" | "custom" | null>(null);
   useEffect(() => setSavedHost(null), [liveHost]);
   useEffect(() => {
     if (!isDesktop()) return;
@@ -61,6 +75,7 @@ export function ProviderSettings() {
       setSettings(await desktop.providerSettings());
       setEditing(null);
       setDraft("");
+      setKeyDraft("");
       void useHostsStore.getState().load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -87,6 +102,7 @@ export function ProviderSettings() {
     setEditing(editing === id ? null : id);
     setError(null);
     setDraft(id === "openrouter" ? "" : settings?.[id].url ?? "");
+    setKeyDraft("");
   };
   const cancel = () => {
     setEditing(null);
@@ -102,20 +118,32 @@ export function ProviderSettings() {
   const submit = (id: ExtraProvider) => (e: FormEvent) => {
     e.preventDefault();
     const value = draft.trim();
+    if (id === "custom") {
+      // The address as typed, unless it is the environment's left as it was; the key only when one was typed, so the
+      // saved one stays.
+      const key = keyDraft.trim();
+      const url = value || null;
+      const fromEnv = !!settings?.custom.urlFromEnv && url === settings.custom.url;
+      void save({ provider: id, ...(fromEnv ? {} : { url }), ...(key ? { apiKey: key } : {}) });
+      return;
+    }
     void save(id === "openrouter" ? { provider: id, apiKey: value || null } : { provider: id, url: value || null });
   };
 
   return (
     <section className="card p-5" aria-labelledby="providers-heading">
       <SectionTitle><span id="providers-heading">Other providers</span></SectionTitle>
-      <p className="text-[13px] text-muted mb-3">Models on this computer through Ollama or LM Studio, or hosted ones through OpenRouter. Each appears in the model selector once it’s ready.</p>
+      <p className="text-[13px] text-muted mb-3">Models on this computer through Ollama or LM Studio, hosted ones through OpenRouter, or any server or proxy that speaks Anthropic’s API. Each appears in the model selector once it’s ready.</p>
       <ul className="divide-y divide-line/60">
         {ROWS.map(id => {
           const view = settings?.[id];
           const on = !view?.disabled;
           const isKey = id === "openrouter";
-          const hasKey = !!settings?.openrouter.hasKey;
-          const customUrl = !isKey ? settings?.[id].url : null;
+          const isCustom = id === "custom";
+          const keyView = isCustom ? settings?.custom : settings?.openrouter;
+          const hasKey = !!keyView?.hasKey;
+          const customUrl = !isKey && !isCustom ? settings?.[id].url : null;
+          const opener = isCustom ? (settings?.custom.url ? "Change" : "Set up") : isKey ? (hasKey ? "Change key" : "Add key") : "Address";
           return (
             <li key={id} className="py-2.5" data-provider={id}>
               <div className="flex items-center gap-3">
@@ -125,7 +153,7 @@ export function ProviderSettings() {
                   <div className="text-[12px] text-muted">{providerStatus(id, agentOf(id), agentOf("claude"), settings)}</div>
                 </div>
                 {on && <button type="button" className="btn-quiet text-[12px]" aria-expanded={editing === id} onClick={() => open(id)}>
-                  {isKey ? (hasKey ? "Change key" : "Add key") : "Address"}
+                  {opener}
                 </button>}
                 <Toggle checked={on} disabled={busy || !settings} label={`Use ${AGENT_LABEL[id]}`} onChange={v => void setUse(id, v)} />
               </div>
@@ -134,17 +162,25 @@ export function ProviderSettings() {
                   <input className="field min-w-48 flex-1 text-[13px]" autoFocus value={draft} onChange={e => setDraft(e.target.value)}
                     type={isKey ? "password" : "text"} inputMode={isKey ? undefined : "url"} autoComplete="off" spellCheck={false}
                     aria-label={isKey ? "OpenRouter key" : `${AGENT_LABEL[id]} address`}
-                    placeholder={isKey ? "sk-or-…" : PROVIDER_DEFAULT_URL[id]} />
+                    placeholder={isKey ? "sk-or-…" : isCustom ? "http://127.0.0.1:4000" : PROVIDER_DEFAULT_URL[id]} />
+                  {isCustom && (
+                    <input className="field min-w-48 flex-1 text-[13px]" value={keyDraft} onChange={e => setKeyDraft(e.target.value)}
+                      type="password" autoComplete="off" spellCheck={false} aria-label="Custom endpoint key"
+                      placeholder={hasKey ? "Key saved · type to replace" : "Key (optional)"} />
+                  )}
                   <button type="submit" className="btn-quiet text-[12px]" disabled={busy || (isKey && !draft.trim())}>{busy ? "Checking…" : "Save"}</button>
-                  {isKey && hasKey && !settings?.openrouter.keyFromEnv && (
-                    <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => setRemovingKey(true)}>Remove key</button>
+                  {(isKey || isCustom) && hasKey && !keyView?.keyFromEnv && (
+                    <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => setRemovingKey(isCustom ? "custom" : "openrouter")}>Remove key</button>
                   )}
                   {!isKey && customUrl && (
                     <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={() => void save({ provider: id, url: null })}>Use default</button>
                   )}
                   <button type="button" className="btn-quiet text-[12px] text-muted" disabled={busy} onClick={cancel}>Cancel</button>
                   {isKey && settings?.openrouter.keyFromEnv && <p className="w-full text-[12px] text-dim">Using OPENROUTER_API_KEY from your environment until you save one here.</p>}
-                  {!isKey && <p className="w-full text-[12px] text-dim">Leave empty for {PROVIDER_DEFAULT_URL[id]}.</p>}
+                  {!isKey && !isCustom && <p className="w-full text-[12px] text-dim">Leave empty for {PROVIDER_DEFAULT_URL[id]}.</p>}
+                  {isCustom && settings?.custom.urlFromEnv && <p className="w-full text-[12px] text-dim">Using SCARLET_CUSTOM_URL from your environment until you save an address here.</p>}
+                  {isCustom && settings?.custom.keyFromEnv && <p className="w-full text-[12px] text-dim">Using SCARLET_CUSTOM_API_KEY from your environment until you save a key here.</p>}
+                  {isCustom && <p className="w-full text-[12px] text-dim">It needs Anthropic’s /v1/messages and a model list at /v1/models. The key is sent to it and nowhere else. Leave the address empty to stop using it.</p>}
                 </form>
               )}
             </li>
@@ -152,9 +188,12 @@ export function ProviderSettings() {
         })}
       </ul>
       {error && <InlineError>{error}</InlineError>}
-      <ConfirmDialog open={removingKey} onClose={() => setRemovingKey(false)} onConfirm={() => save({ provider: "openrouter", apiKey: null })}
+      <ConfirmDialog open={removingKey === "openrouter"} onClose={() => setRemovingKey(null)} onConfirm={() => save({ provider: "openrouter", apiKey: null })}
         title="Remove your OpenRouter key?" confirmLabel="Remove key" danger
         body="Scarlet forgets the key saved on this computer, and OpenRouter’s models leave the model selector until you add one again." />
+      <ConfirmDialog open={removingKey === "custom"} onClose={() => setRemovingKey(null)} onConfirm={() => save({ provider: "custom", apiKey: null })}
+        title="Remove your custom endpoint’s key?" confirmLabel="Remove key" danger
+        body="Scarlet forgets the key saved on this computer. A server that needs one stops offering its models until you add it again." />
     </section>
   );
 }

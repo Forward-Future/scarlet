@@ -296,6 +296,40 @@ describe("telling what an applied edit did", () => {
     // Framing keyframes on a video overlay (such as a screen recording zoom) still classify as zoom.
     expect(editKinds(change([{ op: "updateClip", clipId: "bv", patch: { keyframes: [{ time: 0, transform: { scale: 1.0 } }, { time: 4, transform: { scale: 1.5 } }] } }]), [{ start: 10, end: 14 }], { before: withBroll, after: withBroll, media })).toEqual(["zoom"]);
   });
+
+  it("classifies a shrunk base-camera inset (alone or paired with a screen recording) as an overlay, and resizing it as a reframe", () => {
+    const media = [
+      { id: "interview", kind: "video" as const },
+      { id: "screen", kind: "video" as const },
+    ];
+    const screenClip = makeMediaClip("screen", 0, 10, 10, { id: "scr" });
+    const insetClip = makeMediaClip("interview", 10, 20, 10, { id: "pip", transform: { scale: 0.22, x: 0.35, y: 0.32 } });
+    const pipTrack = makeTrack("video", "Camera inset", "v_inset");
+    const withInsetOnly = after(t => { t.tracks.push({ ...pipTrack, clips: [insetClip] }); });
+    const withScreenAndInset = after(t => {
+      t.tracks.push({ ...upper, clips: [screenClip] }, { ...pipTrack, clips: [insetClip] });
+    });
+
+    // Placing a shrunk camera inset alone or paired with a screen recording is an overlay, not B-roll.
+    expect(editKinds(change([{ op: "addClip", trackId: "v_inset", clip: insetClip }]), [one],
+      { before: base, after: withInsetOnly, media })).toEqual(["overlay"]);
+    expect(editKinds(change([
+      { op: "addClip", trackId: "v2", clip: screenClip },
+      { op: "addClip", trackId: "v_inset", clip: insetClip },
+    ]), [one], { before: base, after: withScreenAndInset, media })).toEqual(["overlay"]);
+
+    // Resizing that camera inset is a reframe both via ops and via a whole-timeline save.
+    const resized = after(t => {
+      t.tracks.push(
+        { ...upper, clips: [screenClip] },
+        { ...pipTrack, clips: [{ ...insetClip, transform: { scale: 0.2725, x: 0.35, y: 0.31 } }] },
+      );
+    });
+    expect(editKinds(change([{ op: "updateClip", clipId: "pip", patch: { transform: { scale: 0.2725, x: 0.35, y: 0.31 } } }]), [one],
+      { before: withScreenAndInset, after: resized, media })).toEqual(["reframe"]);
+    const wholeResize = { ...change([]), ops: undefined };
+    expect(editKinds(wholeResize, [one], { before: withScreenAndInset, after: resized, media })).toEqual(["reframe"]);
+  });
 });
 
 describe("telling an edit that only left a marker for the editor", () => {
@@ -349,6 +383,20 @@ describe("telling an edit that only left a marker for the editor", () => {
     const pass = change([{ op: "rippleDelete", start: 30, end: 31 }, todo(80)]);
     expect(classifyEdits(pass, [{ start: 30, end: 30 }, { start: 80, end: 80 }], {}, [{ range: { start: 30, end: 30 } }]))
       .toMatchObject({ kinds: ["cut", "other"], markers: [false, true] });
+  });
+
+  it("preserves ranged todo marker spans and keeps back-to-back ranged to-dos separate", () => {
+    const ranged = change([
+      { op: "addMarker", marker: { id: "part1", time: 10, end: 22, kind: "todo", text: "Show checking a solved Sudoku grid." } },
+      { op: "addMarker", marker: { id: "part2", time: 22, end: 38, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+    ]);
+    expect(classifyEdits(ranged, [{ start: 10, end: 22 }, { start: 22, end: 38 }])).toEqual({
+      kinds: ["other", "other"],
+      markers: [true, true],
+      asks: ["Show checking a solved Sudoku grid.", "Animate brute-forcing a blank Sudoku grid."],
+      restated: [true, true],
+      nothing: [false, false],
+    });
   });
 
   it("classifies engine upgrade effects, blendMode, reverse/freeze/speedKeyframes, track effects, and master audioEffects", () => {

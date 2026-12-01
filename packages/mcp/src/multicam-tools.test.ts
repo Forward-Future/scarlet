@@ -267,7 +267,6 @@ describe("multi-cam MCP tools (timeline_sync_multicam, multicam_analyze, timelin
           { from: 10, to: 20, mediaId: "cam_guest", label: "Guest", reason: "Guest replies." },
         ],
         description: "Cut between Wide, Host, and Guest",
-        batchTitle: "2 multi-cam angle switches",
         reason: "Follow each speaker on their close-up.",
       });
 

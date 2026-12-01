@@ -306,6 +306,10 @@ it("keeps a consistent type tag on every row, including cuts and v2 revisions", 
     { changeId: "chg_v2", spot: 1, label: "Re-timed intro", range: { start: 0, end: 3 }, kind: "other",
       previous: [{ changeId: "chg_v1", spot: 1 }] },
     { changeId: "chg_v2", spot: 2, label: "Quiet music bed", range: { start: 5, end: 10 }, kind: "audio", previous: [] },
+    { changeId: "chg_broll_1", spot: 0, label: "Online payment checkout", range: { start: 15, end: 20 }, kind: "broll",
+      previous: [{ changeId: "chg_todo", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+    { changeId: "chg_broll_2", spot: 0, label: "Revised payment checkout", range: { start: 22, end: 26 }, kind: "broll",
+      previous: [{ changeId: "chg_todo", spot: 1 }, { changeId: "chg_broll_prev", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
   ];
   useProjectStore.setState({ current: data, status: "ready" });
   await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} inRail onPlay={() => {}} />));
@@ -319,6 +323,8 @@ it("keeps a consistent type tag on every row, including cuts and v2 revisions", 
     ["v2", "Cut", null, true],
     ["v2", "Edit", null, false],
     [null, "Audio", null, false],
+    [null, "B-roll", null, true],
+    ["v2", "B-roll", null, true],
   ]);
 });
 

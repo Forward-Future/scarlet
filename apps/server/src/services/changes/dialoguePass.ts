@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { cutAnchorOn, cutScope, selectedRange, taskDialogueOperation, type DialogueCutsRequest, type JoinCrossfades, type Task, type User } from "@scarlet/shared";
 import {
+  cutSliverLimit,
   describeDialogueRemovals,
   frameAlignedRemoval,
   historyLineage,
   isPublishedCall,
   makeTimeMap,
   mergeRanges,
+  onFrame,
+  snapRangeToCutJoins,
   SUMMARY_MAX,
+  timelineCutJoins,
   timelineDuration,
   type Change,
   type CutAssessment,
@@ -21,6 +25,7 @@ import { errorMessage, round3 } from "../../util.js";
 import { runAttemptIds } from "../runAttempts.js";
 import { currentCutRanges } from "../stagedCutRecovery.js";
 import { editsDialogue, FINISHED_TASK, saveTask } from "../tasks.js";
+import { resolveBranchHeader } from "../branches.js";
 import { resolveTimeline } from "../timeline.js";
 import { CARRIED, EDITOR_ASKED_MEANWHILE, editorAskedSince, LEFT_OF_STAGED_CUT, putAway, saveChange } from "./common.js";
 import { prepareCutReview } from "./cutReview.js";
@@ -36,8 +41,10 @@ export interface DialogueCutsAdjustments {
   onFrames?: { cuts: number; largestShift: number; why: string };
   /** Staged cuts of an earlier part that left the review because their footage changed, on the version they were staged on. */
   droppedFromReview?: Array<{ changeId: string; version: string; start: number; end: number; why: string }>;
-  /** Cuts left out because they would have replaced a staged cut held for its join with other edges, applied only by unsureJoins cut. */
-  heldCutsStay?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+  /** Cuts that took the place of a staged cut held for its join, with other edges, and applied only because the model sent unsureJoins cut. */
+  replacedHeldCuts?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
+  /** Cuts whose edges Scarlet moved a few frames to meet a cut or a join beside them, so no flash of footage plays between. */
+  slivers?: Array<{ asked: TimeRange; saved: TimeRange; why: string }>;
   /** Staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save. */
   settledApplied?: { cuts: number; why: string };
 }
@@ -75,7 +82,7 @@ function whyConfidentCutsWait(sourceTask: Task | null | undefined, branch: strin
   if (sourceTask.context.reviewAllCuts) return "The editor asked to review every cut.";
   if (sourceTask.createdBy.type !== "human") return "Scarlet started this request, not the editor, so its cuts wait for them.";
   if (!editsDialogue(sourceTask.kind)) return `A ${sourceTask.kind} request stages its cuts for the editor.`;
-  if (sourceTask.context.branch !== branch) return "The editor moved to another version of the edit while this request ran.";
+  if (sourceTask.context.branch !== branch && !sourceTask.context.spawnedFromTaskId) return "The editor moved to another version of the edit while this request ran.";
   return undefined;
 }
 
@@ -208,8 +215,9 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       const savedFrames = old && old.joinFades ? Math.round(old.joinFades.duration * (ctx.repos.projects.header(projectId)?.settings.fps ?? 0)) : frames;
       return { changes: saved, joinCrossfades: joinCrossfadeReport(savedFrames, saved) };
     }
-    const project = ctx.repos.projects.header(projectId);
-    if (!project) throw notFound("project");
+    const activeHeader = ctx.repos.projects.header(projectId);
+    if (!activeHeader) throw notFound("project");
+    const project = resolveBranchHeader(ctx, projectId, sourceTask?.context.branch);
     if (!project.head) throw conflict("cut_changed", "Reread the current timeline and map the candidates again.");
     const head = project.head;
     const fps = project.settings.fps;
@@ -385,28 +393,30 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       }
     }
     const heldRanges = [...protectedCuts.keys()];
-    const stagedWhy = whyConfidentCutsWait(sourceTask, project.branch);
+    const stagedWhy = whyConfidentCutsWait(sourceTask, activeHeader.branch);
     const requested = !stagedWhy;
     const candidates = body.cuts.map(c => ({ ...c, crossfade: frames / fps, ...(current && { ...moveToHead(c), ...(c.originalRange && { originalRange: moveToHead(c.originalRange) }) }),
       asked: { start: c.start, end: c.end } }));
     const overruled = candidates.filter(c => decided.some(d => overlaps(outer(c), d)));
     const held = candidates.filter(c => !overruled.includes(c) && heldRanges.some(r => overlaps(outer(c), outer(r)) ||
       ((c.review || !requested) && (Math.abs(c.start - r.end) < 1e-5 || Math.abs(c.end - r.start) < 1e-5))));
-    // A staged cut Scarlet held for how its join measured is the model's to settle where it placed it: cut there, keep
-    // it, or ask. A cut that takes its place with other edges, and applies only because the model sent unsureJoins cut,
-    // swaps one join Scarlet couldn't place for another and changes what the line says, with no one hearing either:
-    // held at "thing. ‖ And so in this video", a closing save cut "And so" as well and applied it (2026-11-18). The
-    // staged cut stays, and the model is told.
-    const heldCutsStay: NonNullable<DialogueCutsAdjustments["heldCutsStay"]> = [];
-    const replacesHeld = candidates.filter(c => {
-      if (c.review || !c.appliedAsPlaced || overruled.includes(c) || held.includes(c)) return false;
-      const staged = earlier.flatMap(change => change.cutReasons!.filter(r => r.held && !editorChoice(change, r) &&
+    // A staged cut Scarlet held for how its join measured is the model's to settle: cut there, keep it, ask, or cut
+    // something else. A cut that takes its place with other edges, applied only because the model sent unsureJoins cut,
+    // swaps one join Scarlet couldn't place for another and can change what the line says: held at "thing. ‖ And so in
+    // this video", a closing save cut "And so" as well (2026-11-18). It applies as asked and the save names the held cut
+    // it replaced (`replacedHeldCuts`), so the model can check the line. Until 2026-11-30 the new cut was left out and the
+    // held one stayed (`heldCutsStay`), which decided for the model (AI-AGENTS rule 5). A cut held because an edge fell
+    // inside a sounding word can only be replaced, never cut or asked as placed, so replacing it isn't reported.
+    const heldInWord = (r: { held?: string; inWord?: true }) => !!r.inWord || !!r.held?.includes("A boundary falls inside ");
+    const replacedHeldCuts: NonNullable<DialogueCutsAdjustments["replacedHeldCuts"]> = [];
+    for (const c of candidates) {
+      if (c.review || !c.appliedAsPlaced || overruled.includes(c) || held.includes(c)) continue;
+      const staged = earlier.flatMap(change => change.cutReasons!.filter(r => r.held && !heldInWord(r) && !editorChoice(change, r) &&
         overlaps(outer(c), outer(r)) && (Math.abs(outer(c).start - outer(r).start) >= LEFT_OF_STAGED_CUT || Math.abs(outer(c).end - outer(r).end) >= LEFT_OF_STAGED_CUT)));
-      for (const r of staged) heldCutsStay.push({ asked: c.asked, staged: { start: r.start, end: r.end },
-        why: `This cut takes the place of the staged cut at ${r.start.toFixed(2)}–${r.end.toFixed(2)} s with other edges, and Scarlet couldn't place its join either, so it applied only as unsureJoins cut. Moving a held cut onto other words changes what the line says. The staged cut stays as you first placed it: cut it there with unsureJoins cut, record keep, or ask the editor.` });
-      return staged.length > 0;
-    });
-    const planned = candidates.filter(c => !overruled.includes(c) && !held.includes(c) && !replacesHeld.includes(c));
+      for (const r of staged) replacedHeldCuts.push({ asked: c.asked, staged: { start: r.start, end: r.end },
+        why: `This cut takes the place of the staged cut at ${r.start.toFixed(2)}–${r.end.toFixed(2)} s, which Scarlet held for its join, with other edges; Scarlet couldn't place this join either, and it applied as placed because you sent unsureJoins cut. The held cut left the review. Moving a cut onto other words can change what the line says: read what this join plays.` });
+    }
+    const planned = candidates.filter(c => !overruled.includes(c) && !held.includes(c));
     const carried: Planned[] = [];
     let settledCount = 0;
     // A cut Scarlet settled goes in under what it found when it checked it.
@@ -442,7 +452,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         continue;
       }
       if (settled) settledCount++;
-      carried.push({ start: r.start, end: r.end, review: !settled, ...(settled ? settledWords(r, assessment) : { reason: r.reason, summary: r.summary }), ...(r.held && { held: r.held }), ...(r.unheard && { unheard: true as const }), crossfade: r.crossfade ?? change.joinFades?.duration, ...(r.originalRange && !settled && { originalRange: r.originalRange }), ...(settled && { settled: true as const }),
+      carried.push({ start: r.start, end: r.end, review: !settled, ...(settled ? settledWords(r, assessment) : { reason: r.reason, summary: r.summary }), ...(r.held && { held: r.held }), ...(r.inWord && !settled && { inWord: true as const }), ...(r.unheard && { unheard: true as const }), crossfade: r.crossfade ?? change.joinFades?.duration, ...(r.originalRange && !settled && { originalRange: r.originalRange }), ...(settled && { settled: true as const }),
         ...(r.kind && { kind: r.kind }), ...(r.legacySuggest && { legacySuggest: true }), ...((current || protectedSlot) && { preserveEdges: true }), protectedSlot, ...(recoveredCuts.has(r) && { recovered: true }),
         ...(assessment && { assessment }), ...(choice && !lapsed ? { choice } : { asked: { start: r.start, end: r.end }, ...(lapsed && { lapsed }) }) });
     }
@@ -450,19 +460,132 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     let duration = timelineDuration(base);
     assertCutRanges(body.cuts, duration);
     // A pass that repeats only calls already on this version has nothing to save or announce.
-    if (!planned.length && !settledCount && (held.length || heldCutsStay.length) && waiting.length === 1 && !alreadyRemoved.length && waiting[0]!.fromVersion === head) {
-      return { changes: waiting, carriedForward: carried.length, ...(held.length && { heldForReview: held.map(c => c.asked) }),
-        ...(droppedFromReview.length && { droppedFromReview }), ...(heldCutsStay.length && { heldCutsStay }),
+    if (!planned.length && !settledCount && held.length && waiting.length === 1 && !alreadyRemoved.length && waiting[0]!.fromVersion === head) {
+      return { changes: waiting, carriedForward: carried.length, heldForReview: held.map(c => c.asked),
+        ...(droppedFromReview.length && { droppedFromReview }),
         ...(overruled.length && { editorDecided: overruled.map(c => c.asked) }) };
     }
+    const headTimeline = toHead ? resolveTimeline(ctx, project, head) : base;
     if (toHead) {
       if (!current) cuts = cuts.map(c => ({ ...c, ...moveToHead(c), ...(c.originalRange && { originalRange: moveToHead(c.originalRange) }) }));
-      duration = timelineDuration(resolveTimeline(ctx, project, head));
+      duration = timelineDuration(headTimeline);
     }
     const aligned = onWholeFrames(cuts, fps, duration, { range: body.range, kept, rebasing: !!toHead });
     cuts = aligned.cuts;
     const onFrames = aligned.onFrames;
-    const satisfied = { ...(alreadyRemoved.length && { alreadyRemoved }), ...(droppedFromReview.length && { droppedFromReview }), ...(heldCutsStay.length && { heldCutsStay }) };
+    // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
+    // and between submitted cuts and existing joins on the target version, without crossing scope, kept footage,
+    // or merging protected review slots.
+    const boundedRebase = !!toHead && (!!body.range || kept.length > 0);
+    // Each such move goes back to the model with why (`slivers`), as putting cuts on frames does (`onFrames`).
+    const unwidened = cuts.map(({ start, end }) => ({ start, end }));
+    const widenedWhy = new Map<number, string[]>();
+    const because = (i: number, why: string) => widenedWhy.set(i, [...(widenedWhy.get(i) ?? []), why]);
+    const ms = (seconds: number) => `${Math.round(seconds * 1000)} ms`;
+    const at = (r: TimeRange) => `${r.start.toFixed(2)}–${r.end.toFixed(2)} s`;
+    if (cuts.length && !boundedRebase) {
+      const sliver = cutSliverLimit(fps);
+      const isApplied = (c: Planned) => requested && !c.review;
+      const scopeMin = body.range ? body.range.start : 0;
+      const scopeMax = body.range ? body.range.end : duration;
+      const wouldMergeProtected = (list: readonly Planned[]) => {
+        if (!protectedCuts.size) return false;
+        let prior: Planned | undefined, removedBetween = 0;
+        for (const cut of list) {
+          if (isApplied(cut)) { removedBetween += cut.end - cut.start; continue; }
+          if (prior && prior.protectedSlot !== cut.protectedSlot && cut.start - removedBetween < prior.end + 1e-5) return true;
+          prior = cut;
+          removedBetween = 0;
+        }
+        return false;
+      };
+      const originalValid = (list: readonly Planned[]) => {
+        const appliedNow = list.filter(isApplied);
+        return !list.some(c => c.originalRange && (c.originalRange.start < scopeMin - 1e-6 || c.originalRange.end > Math.min(duration, scopeMax) + 1e-6
+          || appliedNow.some(other => overlaps(other, c.originalRange!))));
+      };
+      const widened = (c: Planned, start: number, end: number): Planned => ({
+        ...c,
+        start,
+        end,
+        ...(c.originalRange && { originalRange: { start: Math.min(c.originalRange.start, start), end: Math.max(c.originalRange.end, end) } }),
+      });
+      // Pass A: close slivers between neighboring cuts in the combined plan.
+      for (let i = 1; i < cuts.length; i++) {
+        const before = cuts[i - 1]!, after = cuts[i]!;
+        const gap = after.start - before.end;
+        if (gap <= 1e-6 || gap > sliver) continue;
+        if (!before.submitted && !after.submitted) continue;
+        if (kept.some(k => k.start < after.start - 1e-9 && k.end > before.end + 1e-9)) continue;
+        if (before.end < scopeMin - 1e-9 || after.start > scopeMax + 1e-9) continue;
+        const bApp = isApplied(before), aApp = isApplied(after);
+        const canMoveBefore = !before.preserveEdges && !before.protectedSlot;
+        const canMoveAfter = !after.preserveEdges && !after.protectedSlot;
+        const order: Array<"before" | "after"> = bApp && !aApp
+          ? [ ...(canMoveAfter ? ["after" as const] : []), ...(canMoveBefore ? ["before" as const] : []) ]
+          : !bApp && aApp
+            ? [ ...(canMoveBefore ? ["before" as const] : []), ...(canMoveAfter ? ["after" as const] : []) ]
+            : bApp && aApp
+              ? [ ...(canMoveBefore ? ["before" as const] : []), ...(canMoveAfter ? ["after" as const] : []) ]
+              : canMoveBefore && canMoveAfter ? ["before"] : [];
+        for (const move of order) {
+          const candidate = [...cuts];
+          if (move === "before") {
+            candidate[i - 1] = widened(before, before.start, after.start);
+            if (after.originalRange && after.originalRange.start < after.start)
+              candidate[i] = { ...after, originalRange: { start: after.start, end: after.originalRange.end } };
+          } else {
+            candidate[i] = widened(after, before.end, after.end);
+            if (before.originalRange && before.originalRange.end > before.end)
+              candidate[i - 1] = { ...before, originalRange: { start: before.originalRange.start, end: before.end } };
+          }
+          if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
+            cuts = candidate;
+            if (move === "before") because(i - 1, `Its end moved ${ms(gap)} later to meet the cut at ${at(after)}, so the ${ms(gap)} between them doesn't play as a flash.`);
+            else because(i, `Its start moved ${ms(gap)} earlier to meet the cut at ${at(before)}, so the ${ms(gap)} between them doesn't play as a flash.`);
+            break;
+          }
+        }
+      }
+      // Pass B: snap submitted cuts onto existing joins on the target timeline.
+      const joins = timelineCutJoins(headTimeline);
+      if (joins.length) {
+        const pad = 1 / fps;
+        for (let i = 0; i < cuts.length; i++) {
+          const c = cuts[i]!;
+          if (!c.submitted || c.preserveEdges || c.protectedSlot) continue;
+          const prev = cuts[i - 1], next = cuts[i + 1];
+          const prevReviewGuard = !isApplied(c) && prev && !isApplied(prev) && (prev.protectedSlot || prev.preserveEdges);
+          const nextReviewGuard = !isApplied(c) && next && !isApplied(next) && (next.protectedSlot || next.preserveEdges);
+          const min = Math.max(scopeMin, prev ? prev.end + (prevReviewGuard ? pad : 0) : 0);
+          const max = Math.min(scopeMax, next ? next.start - (nextReviewGuard ? pad : 0) : duration);
+          const { range, snapped } = snapRangeToCutJoins(
+            c,
+            joins,
+            sliver,
+            { min, max },
+            reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+              || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
+          );
+          if (!snapped.length) continue;
+          const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
+          const end = snapped.some(s => s.side === "end") ? Math.min(max, onFrame(range.end, fps)) : c.end;
+          const candidate = [...cuts];
+          candidate[i] = widened(c, start, end);
+          if (!wouldMergeProtected(candidate) && originalValid(candidate)) {
+            cuts = candidate;
+            for (const s of snapped) because(i, `Its ${s.side} moved ${s.gapMs} ms ${s.side === "start" ? "earlier" : "later"} onto the join at ${s.to.toFixed(2)} s, so the footage between doesn't play as a flash.`);
+          }
+        }
+      }
+    }
+    const slivers = [...widenedWhy].flatMap(([i, why]) => {
+      const c = cuts[i]!, was = unwidened[i]!;
+      if (Math.abs(c.start - was.start) < 1e-6 && Math.abs(c.end - was.end) < 1e-6) return [];
+      return [{ asked: c.asked ?? was, saved: { start: round3(c.start), end: round3(c.end) }, why: why.join(" ") }];
+    });
+    const satisfied = { ...(alreadyRemoved.length && { alreadyRemoved }), ...(droppedFromReview.length && { droppedFromReview }), ...(replacedHeldCuts.length && { replacedHeldCuts }),
+      ...(slivers.length && { slivers }) };
     if (!cuts.length) return { changes: [], ...satisfied };
     const applied = cuts.filter(c => requested && !c.review);
     const stagedConfident = stagedWhy ? cuts.filter(c => c.submitted && !c.review).length : 0;
@@ -518,7 +641,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     // Staged cuts the editor hasn't called that now sit against footage they chose to keep. Their call covers them.
     const joined: TimeRange[] = [];
     if (optional.length) {
-      const reasons = optional.map(({ start, end, reason, summary, originalRange, kind, crossfade, legacySuggest, held, unheard }) => ({ start, end, reason, summary, originalRange, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(legacySuggest && { legacySuggest }), ...(held && { held }), ...(unheard && { unheard }) }));
+      const reasons = optional.map(({ start, end, reason, summary, originalRange, kind, crossfade, legacySuggest, held, inWord, unheard }) => ({ start, end, reason, summary, originalRange, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(legacySuggest && { legacySuggest }), ...(held && { held }), ...(inWord && { inWord }), ...(unheard && { unheard }) }));
       const { change } = persistProposal(ctx, user, projectId, { fromVersion: version, intent: "suggestion", autoApprove: false,
         ops: ops(optional), description: whole && own ? own : `Review ${optional.length} optional dialogue ${optional.length === 1 ? "cut" : "cuts"}`,
         taskId, author, noteIds }, ids[1], reasons, { fold });
@@ -591,8 +714,10 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
 export function applySettledCuts(ctx: Ctx, change: Change): Change | undefined {
   if (!change.id.endsWith("_review") || !change.taskId || !hasSettledCut(change)) return;
   const task = ctx.repos.tasks.get(change.taskId);
-  const project = ctx.repos.projects.header(change.projectId);
-  if (!task || !project?.head || (task.context.branch && task.context.branch !== project.branch)) return;
+  const active = ctx.repos.projects.header(change.projectId);
+  if (!task || !active || (task.context.branch && !task.context.spawnedFromTaskId && task.context.branch !== active.branch)) return;
+  const project = resolveBranchHeader(ctx, change.projectId, task.context.branch);
+  if (!project.head) return;
   const attempts = runAttemptIds(project.id, task.resumeRootId ?? task.id);
   if (ctx.repos.tasks.select(`project_id = ? AND id IN (${attempts.sql})`, [project.id, ...attempts.params]).some(t => !FINISHED_TASK.has(t.state))) return;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary();

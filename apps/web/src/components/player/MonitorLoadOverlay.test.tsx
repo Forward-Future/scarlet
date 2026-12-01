@@ -157,7 +157,7 @@ it("bridges openingJoin into CutStream preroll without resetting timers and show
   expect(overlay()).toBeNull();
 });
 
-it("upgrades the lead-in still from fast scrub frame to sharp composite frame and marks ambient source", async () => {
+it("upgrades the lead-in still from fast scrub frame to sharp composite frame", async () => {
   const preloads: HTMLImageElement[] = [];
   const NativeImage = window.Image;
   vi.stubGlobal("Image", class extends NativeImage {
@@ -170,12 +170,10 @@ it("upgrades the lead-in still from fast scrub frame to sharp composite frame an
   await render({ openingJoin: true, showVideo: false });
   await after(MONITOR_LOAD_GRACE_MS);
   expect(still()?.getAttribute("src")).toBe("/frames/fast.jpg");
-  expect(still()?.hasAttribute("data-ambient-source")).toBe(false);
 
-  // Fast frame loads -> becomes ambient source immediately.
+  // Fast frame loads -> marks loaded immediately.
   await act(async () => { still()!.dispatchEvent(new Event("load")); });
   expect(still()?.dataset.loaded).toBe("true");
-  expect(still()?.dataset.ambientSource).toBe("true");
 
   // Sharp composite frame finishes preloading -> swaps in seamlessly.
   const sharpLoader = preloads.find(img => img.src.includes("/frames/sharp.jpg"));
@@ -251,7 +249,6 @@ it("captures and holds the outgoing video frame across openingJoin until the lea
   await render({ openingJoin: true, showVideo: false, transitionKey: "cut-2:after" });
   const heldCanvas = container.querySelector<HTMLCanvasElement>(".monitor-load-held canvas");
   expect(heldCanvas).not.toBeNull();
-  expect(heldCanvas?.dataset.ambientSource).toBe("true");
   expect(container.querySelector(".monitor-load-scrim")).toBeNull();
   expect(barFill()).toBeNull();
 

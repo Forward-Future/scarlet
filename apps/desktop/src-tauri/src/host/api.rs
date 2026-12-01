@@ -190,6 +190,12 @@ impl Api {
         self.get(&prompt_path(task_id, work_dir, fresh, time_limit)).await
     }
 
+    /// The same prompt for a run relaunched without its harness's shell (Codex where Windows has no MXC sandbox), which
+    /// mustn't say the run has one.
+    pub async fn task_prompt_without_shell(&self, task_id: &str, work_dir: &str, fresh: bool, time_limit: Option<Duration>) -> Result<TaskPrompt, ApiError> {
+        self.get(&format!("{}&shell=0", prompt_path(task_id, work_dir, fresh, time_limit))).await
+    }
+
     pub async fn post_task_usage(&self, task_id: &str, started_at: Option<&str>, usage: &AgentUsage) -> Result<(), ApiError> {
         let mut body = serde_json::to_value(usage).unwrap();
         if let Some(started_at) = started_at {

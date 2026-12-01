@@ -2,7 +2,7 @@
 import { act, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Task, type ThreadEdit } from "@scarlet/shared";
+import { REVISED_CHECK, Task, type ThreadEdit } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../../lib/mock/fixtures";
 import { buildThreads } from "../../../lib/threads";
 import { RailStore, ReviewRailContext } from "../railStore";
@@ -66,9 +66,46 @@ it("counts on Needs review a pass's edit Scarlet didn't flag while the request a
   const view = store.view();
   // Both rows are Needs review's: the flagged cut, and the one that says Needs your answer.
   expect(view.sections.you.map(r => [r.label, r.word])).toEqual([["Cut the false start", undefined], ["Cut the long pause", "Needs your answer"]]);
-  expect(view.sections.low.flatMap(r => r.batch ?? [r]).map(r => r.label)).toEqual(["Cut the repeat"]);
+  expect(view.sections.low.map(r => r.label)).toEqual(["Cut the repeat"]);
   // And Needs review counts them both.
   expect(view.sections.you.map(r => r.countsAsNeed)).toEqual([true, true]);
   expect([view.need, store.total("you")]).toEqual([2, 2]);
+  store.dispose();
+});
+
+it("does not mark a first-version B-roll or graphic fulfilled from a to-do as v2 in Needs review, and marks its later revision as v2", async () => {
+  const db = buildDb();
+  const base = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
+  const change = { ...base, id: "chg_broll_add", taskId: "task_broll_add", noteIds: [], description: "Added B-roll.", ops: [] };
+  const task = Task.parse({
+    id: "task_broll_add", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Suggest B-roll", state: "done",
+    createdBy: { type: "human", name: "Editor" }, changeIds: [change.id], createdAt: "2026-11-30T10:00:00.000Z",
+  });
+  const thread = buildThreads({ changes: [change], tasks: [task], notes: [] })[0]!;
+  const edits: Omit<ThreadEdit, "at">[] = [
+    { changeId: "chg_broll_1", spot: 0, label: "Online payment checkout", range: { start: 78, end: 84 }, kind: "overlay",
+      previous: [{ changeId: "chg_todos", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+    { changeId: "chg_broll_2", spot: 0, label: "Added a researcher testing a sample", range: { start: 837, end: 842 }, kind: "broll",
+      previous: [{ changeId: "chg_todos", spot: 1 }, { changeId: "chg_todo_v2", spot: 0 }], priorMarkers: 2, check: REVISED_CHECK },
+    { changeId: "chg_gfx_rev", spot: 0, label: "A completed Sudoku beside an unfinished one", range: { start: 246, end: 251 }, kind: "graphic",
+      previous: [{ changeId: "chg_todos", spot: 2 }, { changeId: "chg_gfx_1", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+  ];
+  const store = new RailStore();
+  function Block() {
+    const list = useState<OpenList>(undefined);
+    const listedNeed = useRef(new Set<string>());
+    return <ReviewRailContext.Provider value={store}>
+      <PassSummary projectId={PRJ} thread={thread} edits={edits} actions={actions} list={list} listedNeed={listedNeed} listLoaded />
+    </ReviewRailContext.Provider>;
+  }
+  await act(async () => root.render(<Block />));
+  await act(async () => {});
+
+  const view = store.view();
+  expect(view.sections.you.map(r => [r.label, r.version, r.value])).toEqual([
+    ["Online payment checkout", 0, "Overlay"],
+    ["A completed Sudoku beside an unfinished one", 2, "Graphic"],
+    ["Added a researcher testing a sample", 0, "B-roll"],
+  ]);
   store.dispose();
 });

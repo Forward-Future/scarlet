@@ -1,6 +1,7 @@
 import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
+import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { WorkspaceLayoutSettings } from "../components/shell/WorkspaceLayoutSettings";
@@ -326,7 +327,7 @@ export function SettingsPage() {
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
-      <div className="window-drag-strip" data-tauri-drag-region aria-hidden />
+      <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
       <div className="flex-1 overflow-y-auto">
       <div className="page-wrap settings-page space-y-5">
         <PageHeading title="Settings" back={
@@ -349,6 +350,7 @@ export function SettingsPage() {
             <YouTubeSettings />
             <ServerSettingsForm section="general" />
             <CheckInSettings />
+            <LearningSettings />
             <MediaStorageSettings />
             <TalkingToYouSettings />
             <WorkspaceLayoutSettings />

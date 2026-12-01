@@ -26,7 +26,8 @@ import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
 import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
-import { ensureProjectHead, resolveTimeline, storeVersion } from "../timeline.js";
+import { ensureBranchHead, publishBranches, updateBranchHead } from "../branches.js";
+import { resolveTimeline, storeVersion } from "../timeline.js";
 import { ACTIVE_TASK, authorsAgent, latestAttempt, saveChange, STALE_SAVE, threadOfChange } from "./common.js";
 import { keptCuts, prepareCutReview, recheckApprovedCut, recordPlayableDecision } from "./cutReview.js";
 import { fadeJoins, fadePlaced, noFades } from "./joinCrossfades.js";
@@ -195,7 +196,7 @@ function resolvePlanApplyTarget(
  * onto it through the footage; if they touch the same moments, the change goes
  * back to its agent to redo on the current cut instead of failing.
  */
-export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean }): ApproveResult {
+export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; branch?: string }): ApproveResult {
   if (change.state === "approved") {
     const projectRow = ctx.repos.projects.get(change.projectId);
     if (!projectRow) throw notFound("project");
@@ -209,7 +210,8 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
     throw conflict("invalid_state", change.state === "rejected" ? "This edit was already rejected."
       : "Scarlet couldn’t prepare this edit, so it can’t go in. Ask for it again.");
   }
-  const project = ensureProjectHead(ctx, change.projectId);
+  const targetBranch = opts.branch ?? (opts.automatic && change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined);
+  const project = ensureBranchHead(ctx, change.projectId, targetBranch);
   const head = project.head;
   const headTl = resolveTimeline(ctx, project);
   if (alternativeAlreadyChosen(ctx, change, head)) throw conflict("alternative_chosen", "Another version of this edit is already in the video. Reject that one first.");
@@ -268,7 +270,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
     const handle = ctx.settings().render.handleSeconds;
     appliedWindows = diff.spots.map(spot => ({ spot: spot.after, ...spotWindows(diff, spot, handle) }));
   }
-  const updated = ctx.repos.projects.update(project.id, { head: target });
+  const { project: updated, isActive } = updateBranchHead(ctx, project.id, project.branch, target);
   const saved = saveChange(ctx, {
     ...change,
     state: "approved",
@@ -302,7 +304,8 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
       ctx.bus.publish({ type: "note.updated", projectId: n.projectId, note: n });
     }
   }
-  ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
+  if (isActive) ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
+  publishBranches(ctx, updated.id);
   logActivity(ctx, {
     projectId: project.id,
     actor: actorFor(user),
@@ -354,7 +357,7 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
       `It was approved, but the timeline changed while you worked and the edit no longer fits: ${reason}.`,
       `Make the same edit on the current timeline.`,
     ].join(" "),
-    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, message: "Redo on the current edit" },
+    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, branch: project.branch, message: "Redo on the current edit" },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), error: `Sent back: ${reason}` });
@@ -395,6 +398,7 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change): { change:
     decidedBy: undefined,
   });
   ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
+  publishBranches(ctx, updated.id);
   logActivity(ctx, {
     projectId: project.id,
     actor: actorFor(user),

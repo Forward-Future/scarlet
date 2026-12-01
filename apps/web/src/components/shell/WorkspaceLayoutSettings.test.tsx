@@ -3,13 +3,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fullRenderContext, Task } from "@scarlet/shared";
+import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, Task } from "@scarlet/shared";
 import { makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
+import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../../pages/SimpleWorkspace";
 import { WORKING_HIGHLIGHT_MS } from "../../pages/simple/Workspace";
@@ -224,7 +225,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
     vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({ version: project.head!,
       edits: threadId === ownerThreadId ? [{ changeId: change.id, spot: 0, label: "Cut the false start", range: { start: 0, end: 2 }, previous: [], check: "Check the join." }] : [] }));
 
@@ -430,7 +430,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
@@ -566,7 +565,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       const row = rail.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
       expect(row.getAttribute("title")).toBeNull();
       expect(row.dataset.rowTip).toBe(longLabel);
-      expect(row.dataset.rowMeta).toBe("Cut · 0:04 – 0:05 · 1.8 s");
+      expect(row.dataset.rowMeta).toBe("Cut 0:04 – 0:05 · 1.8 s");
       vi.useFakeTimers();
       try {
         await act(async () => {
@@ -576,7 +575,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
         const tip = rail.querySelector<HTMLElement>('[role="tooltip"].review-rail-tip')!;
         expect(tip).not.toBeNull();
         expect(tip.querySelector(".review-rail-tip-title")?.textContent).toBe(longLabel);
-        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut · 0:04 – 0:05 · 1.8 s");
+        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut 0:04 – 0:05 · 1.8 s");
         expect(tip.querySelector(".review-rail-tip-detail")?.textContent).toBe("Needs graphic from Alex.");
         expect(row.getAttribute("aria-describedby")).toBe(tip.id);
 
@@ -913,7 +912,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     const unkeepSpy = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined as never);
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
@@ -935,19 +933,19 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // One unified <ol> inside Safe edits, ordered newest request first, combining add+move on Opus AND collapsing
-    // moveThread's 2 graphics (Opus + Fable) into one "2 graphics" batch row while addThread's Haiku stays its own row.
+    // One unified <ol> inside Safe edits, ordered newest request first, combining add+move on Opus into one row, and
+    // every other edit a row of its own.
     const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
     expect(lowBody.querySelectorAll("ol")).toHaveLength(1);
     const lowRows = [...lowBody.querySelectorAll<HTMLButtonElement>("ol > li > button")];
     expect(lowRows.map(r => [
       r.querySelector(".edit-row-time")?.textContent,
       r.querySelector(".simple-pass-words")?.textContent,
-      r.dataset.batchCount ?? null,
       r.querySelector(".simple-edit-value")?.textContent,
     ])).toEqual([
-      ["0:18", "2 graphics: Opus 5.5 title, Fable 5.2 title", "2", "Graphic"],
-      ["1:59", "Haiku 5.5 title", null, "Graphic"],
+      ["0:18", "Moved the Opus 5.5 title to the bottom left.", "Graphic"],
+      ["1:02", "Fable 5.2 title", "Graphic"],
+      ["1:59", "Haiku 5.5 title", "Graphic"],
     ]);
     expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
     expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
@@ -955,11 +953,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-tier-sep.is-first .review-tier-label")?.textContent).toBe("Safe edits (3)");
     expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
 
-    // Clicking the "2 graphics" batch row opens the card with a 1 of 2 stepper and "Keep all 2", keeping all underlying thread edits together.
+    // Keep on the combined Opus row keeps both requests' edits of it together.
     await act(async () => lowRows[0]!.click());
     await act(async () => {});
-    expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 2");
-    const keepBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].find(b => b.textContent?.trim() === "Keep all 2")!;
+    const keepBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].find(b => b.textContent?.trim().startsWith("Keep"))!;
     expect(keepBtn).toBeTruthy();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -967,17 +964,17 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       await act(async () => {});
       expect(keepSpy).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-      expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (1)");
+      expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (2)");
       const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
       // Lingers in Safe edits as Kept before moving cleanly to Done.
       expect(doneHead.textContent).toContain("0");
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      expect(doneHead.textContent).toContain("2");
+      expect(doneHead.textContent).toContain("1");
     } finally {
       vi.useRealTimers();
     }
 
-    // ⌘Z undoes BOTH threads' Keep together so the combined batch returns cleanly to Safe edits.
+    // ⌘Z undoes BOTH threads' Keep together so the combined row returns cleanly to Safe edits.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true }));
     });
@@ -987,165 +984,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (3)");
   });
 
-  it("groups repeated safe and kept Done edits inline with +N, lights all batch marks on the timeline, steps via card/hotkeys, and unkeeps Done batches together", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const baseTimeline = structuredClone(db.timelines[project.head!]!);
-    const leadClip = baseTimeline.tracks[0]!.clips[0]!;
-    if (leadClip.kind === "media") leadClip.sourceOut = leadClip.sourceIn + 180;
-    const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
-    const batchChange = {
-      ...baseApproved,
-      id: "chg_batch_gfx",
-      state: "approved" as const,
-      taskId: "task_batch_gfx",
-      appliedVersion: project.head!,
-      appliedReview: undefined,
-      approvedSpots: undefined,
-      cutChoices: undefined,
-      noteIds: [],
-      createdAt: "2026-11-24T10:00:00.000Z",
-      description: "Added model titles and audio cleanups.",
-      ops: [],
-    };
-    const batchTask = Task.parse({
-      id: "task_batch_gfx", projectId: PRJ, kind: "edit", agent: "claude",
-      instruction: "Add titles for every model", state: "done", createdBy: { type: "human", name: "Editor" },
-      changeIds: [batchChange.id], createdAt: "2026-11-24T10:00:00.000Z",
-    });
-    const threads = buildThreads({ changes: [batchChange], tasks: [batchTask], notes: [] });
-    const batchThread = threads[0]!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: baseTimeline,
-      media: project.media,
-      changes: [batchChange],
-      notes: [],
-      renders: db.renders,
-      tasks: [batchTask],
-      taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
-    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    const unkeepSpy = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined as never);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === batchThread.id ? [
-        { changeId: batchChange.id, spot: 0, label: "Flagged Opus title", range: { start: 5, end: 8 }, kind: "graphic", previous: [], check: "Check framing." },
-        { changeId: batchChange.id, spot: 1, label: "Flagged Fable title", range: { start: 12, end: 15 }, kind: "graphic", previous: [], check: "Check overlap." },
-        { changeId: batchChange.id, spot: 2, label: "Haiku 5.5 title", range: { start: 25, end: 28 }, kind: "graphic", previous: [] },
-        { changeId: batchChange.id, spot: 3, label: "Sonnet 5.5 title", range: { start: 60, end: 63 }, kind: "graphic", previous: [] },
-        { changeId: batchChange.id, spot: 4, label: "Hydrogen title", range: { start: 100, end: 103 }, kind: "graphic", previous: [] },
-        { changeId: batchChange.id, spot: 5, label: "Rejected Neon title", range: { start: 130, end: 133 }, kind: "graphic", previous: [], rejected: true },
-      ] : [],
-    }));
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    // The chat adds no line of counts under Scarlet's reply ("Made 5 graphics."): the column lists and counts the
-    // edits (the editor took it out on 2026-11-28).
-    expect(container.querySelector(".simple-made-line")).toBeNull();
-
-    // Needs you stays individual (2 rows, ungrouped); Safe edits (3 graphics) collapses to 1 "3 graphics" row.
-    const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
-    expect(needRows).toHaveLength(2);
-    expect(needRows.every(r => !r.dataset.batchCount)).toBe(true);
-
-    const safeRows = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
-    expect(safeRows).toHaveLength(1);
-    expect(safeRows[0]!.querySelector(".simple-pass-words")?.textContent).toBe("3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
-    expect(safeRows[0]!.dataset.batchCount).toBe("3");
-    expect(safeRows[0]!.querySelector(".edit-batch-plus")).toBeNull();
-    expect(safeRows[0]!.querySelector(".simple-edit-value")?.textContent).toBe("Graphic");
-    expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
-    expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
-
-    // Click the "3 graphics" row: opens card with stepper 1 of 3, Keep all 3, Reject just this edit, and shows all 3 batch marks on the timeline.
-    await act(async () => safeRows[0]!.click());
-    await act(async () => {});
-    expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 3");
-    const keepAllBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].find(b => b.textContent?.trim() === "Keep all 3")!;
-    expect(keepAllBtn).toBeTruthy();
-    const rejectBtn = container.querySelector<HTMLButtonElement>(".edit-card-reject")!;
-    expect(rejectBtn.getAttribute("aria-label")).toBe("Reject just this edit");
-    // The timeline zooms to the edit shown (#873); fitted again, every edit of the group still has its dot.
-    expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThanOrEqual(1);
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true, cancelable: true })); });
-    await act(async () => {});
-    expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThanOrEqual(3);
-
-    // Step forward with ] hotkey -> 2 of 3, and composer aim row follows edit #2.
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }));
-    });
-    await act(async () => {});
-    expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("2 of 3");
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Sonnet 5.5 title");
-
-    // Click Keep all 3 -> the "3 graphics" batch lingers in place marked Kept, then moves to Done as one collapsed Kept row beside the individual Rejected row.
-    const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await act(async () => keepAllBtn.click());
-      await act(async () => {});
-      const lingeringBatch = container.querySelector<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')!;
-      expect(lingeringBatch.dataset.batchCount).toBe("3");
-      expect(lingeringBatch.querySelector(".simple-edit-value")?.textContent).toBe("Kept");
-      expect(doneHead.textContent).toContain("1");
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      expect(doneHead.textContent).toContain("4");
-    } finally {
-      vi.useRealTimers();
-    }
-    await act(async () => doneHead.click());
-    await act(async () => {});
-
-    const doneRows = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
-    expect(doneRows.map(r => [
-      r.querySelector(".simple-pass-words")?.textContent,
-      r.dataset.batchCount ?? null,
-      r.querySelector(".simple-edit-value")?.textContent,
-    ])).toEqual([
-      ["3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title", "3", "Kept"],
-      ["Rejected Neon title", null, "Rejected"],
-    ]);
-
-    // Clicking the Done "3 graphics" row opens the stepped card (1 of 3) with "Keep" (not "Keep all 3").
-    await act(async () => doneRows[0]!.click());
-    await act(async () => {});
-    expect(container.querySelector(".edit-card-step-count")?.textContent).toBe("1 of 3");
-    expect([...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].some(b => b.textContent?.trim() === "Keep all 3")).toBe(false);
-    expect([...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].some(b => b.textContent?.trim() === "Keep")).toBe(true);
-
-    // Clicking Unkeep on the Done "3 graphics" row unkeeps all 3 at once and restores the "3 graphics" row to Safe edits.
-    const unkeepBtn = container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Done"] .simple-unkeep')!;
-    expect(unkeepBtn.getAttribute("title")).toBe("Unkeep all 3");
-    expect(unkeepBtn.getAttribute("aria-label")).toBe("Unkeep 3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
-    await act(async () => unkeepBtn.click());
-    await act(async () => {});
-    expect(unkeepSpy).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent).toBe("3 graphics: Haiku 5.5 title, Sonnet 5.5 title, Hydrogen title");
-    expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
-    expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
-  });
-
-  it("advances straight to the next edit in line when clicking Reject in the beta layout, including inside grouped batches, and closes on the last", async () => {
+  it("closes the card and shows the timeline without the rejected edit in the beta layout, also from a safe edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -1205,7 +1044,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
     vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
@@ -1230,115 +1068,60 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const rejectBtn = () => container.querySelector<HTMLButtonElement>(".edit-card-reject")!;
     const rejectedCardEl = () => container.querySelector('.edit-card[aria-label="Rejected edit"]');
 
-    // Open the first flagged edit and reject it -> moves straight to the second flagged edit.
+    // Open the first flagged edit (5–8 s), move playhead past its tail, and reject it ->
+    // closes the card, shows the timeline without it, and puts the playhead at its spot (5 s).
     const firstNeed = container.querySelector<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')!;
     await act(async () => firstNeed.click());
     await act(async () => {});
     expect(aimText()).toContain("Flagged Opus title");
+    usePlayerStore.setState({ time: 10 });
 
     await act(async () => rejectBtn().click());
     await act(async () => {});
-    expect([aimText().includes("Flagged Fable title"), rejectedCardEl()]).toEqual([true, null]);
+    expect([
+      container.querySelector(".edit-card"),
+      rejectedCardEl(),
+      aimText(),
+      container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
+      usePlayerStore.getState().time,
+    ]).toEqual([null, null, "", null, 5]);
+    // Neither row is opened; the rejected row lingers showing Rejected while only the remaining flagged edit keeps its timeline dot.
+    const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
+    expect(needRows.every(r => r.getAttribute("aria-current") === null)).toBe(true);
+    expect(needRows.find(r => r.textContent?.includes("Flagged Opus title"))?.textContent).toContain("Rejected");
+    expect(container.querySelectorAll('.simple-timeline-mark[data-state="check"]')).toHaveLength(1);
 
-    // Reject the second flagged edit -> flows straight into the safe-edit batch (1 of 3: Haiku 5.5 title).
+    // Open the first safe edit (Haiku 5.5 title, 25–28 s), keep playhead inside it (26.5 s), and reject ->
+    // closes the card instead of stepping to the next one, and leaves the playhead on that exact frame (26.5 s).
+    const safeToggle = container.querySelector<HTMLButtonElement>(".review-tier-sep button.review-low-toggle");
+    if (safeToggle?.getAttribute("aria-expanded") === "false") {
+      await act(async () => safeToggle.click());
+      await act(async () => {});
+    }
+    const safeRow = container.querySelector<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')!;
+    await act(async () => safeRow.click());
+    await act(async () => {});
+    expect(aimText()).toContain("Haiku 5.5 title");
+    usePlayerStore.setState({ time: 26.5 });
+
     await act(async () => rejectBtn().click());
     await act(async () => {});
-    expect([aimText().includes("Haiku 5.5 title"), container.querySelector(".edit-card-step-count")?.textContent, rejectedCardEl()]).toEqual([true, "1 of 3", null]);
-
-    // Reject edit 1 of 3 in the batch -> advances to edit 2 ("Sonnet 5.5 title", now 1 of 2).
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([aimText().includes("Sonnet 5.5 title"), container.querySelector(".edit-card-step-count")?.textContent, rejectedCardEl()]).toEqual([true, "1 of 2", null]);
-
-    // Reject edit 1 of 2 -> advances to the remaining individual safe edit ("Hydrogen title").
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([aimText().includes("Hydrogen title"), container.querySelector(".edit-card-step-count"), rejectedCardEl()]).toEqual([true, null, null]);
-
-    // Reject the last remaining edit -> card closes cleanly.
-    await act(async () => rejectBtn().click());
-    await act(async () => {});
-    expect([container.querySelector(".edit-card"), rejectedCardEl()]).toEqual([null, null]);
-  });
-
-  it("upgrades grouped edit rows live with AI-generated batch summaries from HTTP responses and WebSocket events", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const baseTimeline = structuredClone(db.timelines[project.head!]!);
-    const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
-    const batchChange = {
-      ...baseApproved,
-      id: "chg_ai_summary",
-      state: "approved" as const,
-      taskId: "task_ai_summary",
-      appliedVersion: project.head!,
-      appliedReview: undefined,
-      approvedSpots: undefined,
-      cutChoices: undefined,
-      noteIds: [],
-      createdAt: "2026-11-24T10:00:00.000Z",
-      description: "Added model titles.",
-      ops: [],
-    };
-    const batchTask = Task.parse({
-      id: "task_ai_summary", projectId: PRJ, kind: "edit", agent: "claude",
-      instruction: "Add titles for every model", state: "done", createdBy: { type: "human", name: "Editor" },
-      changeIds: [batchChange.id], createdAt: "2026-11-24T10:00:00.000Z",
-    });
-    const threads = buildThreads({ changes: [batchChange], tasks: [batchTask], notes: [] });
-    const batchThread = threads[0]!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: baseTimeline,
-      media: project.media,
-      changes: [batchChange],
-      notes: [],
-      renders: db.renders,
-      tasks: [batchTask],
-      taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    let requestedKey = "";
-    const sumSpy = vi.spyOn(api, "summarizeBatches").mockImplementation(async (_pid, body) => {
-      requestedKey = body.batches[0]!.key;
-      return { summaries: { [requestedKey]: "3 model title cards" }, pending: [] };
-    });
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === batchThread.id ? [
-        { changeId: batchChange.id, spot: 0, label: "Haiku 5.5 title", range: { start: 2, end: 5 }, kind: "graphic", previous: [] },
-        { changeId: batchChange.id, spot: 1, label: "Sonnet 5.5 title", range: { start: 6, end: 9 }, kind: "graphic", previous: [] },
-        { changeId: batchChange.id, spot: 2, label: "Hydrogen title", range: { start: 10, end: 13 }, kind: "graphic", previous: [] },
-      ] : [],
-    }));
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-    // Wait past the 120ms debounce so ReviewRail requests AI batch summaries.
-    await act(async () => { await new Promise(r => setTimeout(r, 180)); });
-    await act(async () => {});
-    expect(sumSpy).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent).toBe("3 model title cards");
-
-    // A later batch_summary.updated WebSocket event updates the title live too.
-    await act(async () => {
-      useProjectStore.getState().applyEvent({ type: "batch_summary.updated", projectId: PRJ, key: requestedKey, title: "Added 3 AI model titles" });
-    });
-    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] .simple-pass-words')?.textContent).toBe("Added 3 AI model titles");
+    expect([
+      container.querySelector(".edit-card"),
+      rejectedCardEl(),
+      aimText(),
+      container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
+      usePlayerStore.getState().time,
+    ]).toEqual([null, null, "", null, 26.5]);
+    // The rejected edit lingers showing Rejected while the other 2 stay in Safe edits, each its own row, with no row open.
+    const safeButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
+    expect(safeButtons.every(r => r.getAttribute("aria-current") === null)).toBe(true);
+    expect(safeButtons.map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual([
+      "Haiku 5.5 title",
+      "Sonnet 5.5 title",
+      "Hydrogen title",
+    ]);
+    expect(safeButtons[0]?.textContent).toContain("Rejected");
   });
 
   it("keeps the middle edits column visible on a newly opened project with no edits yet", async () => {
@@ -1550,7 +1333,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
@@ -1722,7 +1504,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "summarizeBatches").mockResolvedValue({ summaries: {}, pending: [] });
     const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
@@ -1921,6 +1702,203 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".composer-aim-badge")?.textContent).toContain("Revising");
     expect(container.querySelector(".composer-aim-words")?.textContent).toBe("From separate tools to a long chain");
     expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
+  });
+
+  it("shows no v2 badge after approving a B-roll to-do and labels its first revision as v2 in rail, aim bar, chat, and queue", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const ownerChange = db.changes.find(c => c.id === "chg_approved_2")!;
+    const ownerThread = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes }).find(t => t.changes.some(c => c.id === ownerChange.id))!;
+    const ownerThreadId = ownerThread.id;
+    const baseMs = Date.now();
+    const ago = (min: number) => new Date(baseMs - min * 60_000).toISOString();
+
+    const addBrollTask = Task.parse({
+      id: "task_add_broll",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "The editor asked you to add what this to-do asks for: “Online payment checkout”.",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll_v1"],
+      context: { changeId: ownerChange.id, editIndex: 0, threadId: ownerThreadId, message: ADD_MESSAGE },
+      createdAt: ago(10),
+      startedAt: ago(9.9),
+      finishedAt: ago(9),
+    });
+    const addBrollChange = {
+      ...ownerChange,
+      id: "chg_broll_v1",
+      taskId: "task_add_broll",
+      threadId: ownerThreadId,
+      description: "Added checkout B-roll",
+      createdAt: ago(9),
+      timelineEdits: [{ label: "Online payment checkout", range: { start: 78, end: 84 }, replaces: { changeId: ownerChange.id, spot: 0 } }],
+    };
+    const addSecondBrollTask = Task.parse({
+      id: "task_add_broll_2",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "The editor asked you to add what this to-do asks for: “Researcher testing a sample”.",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll2_v1"],
+      context: { changeId: ownerChange.id, editIndex: 1, threadId: ownerThreadId, message: ADD_MESSAGE },
+      createdAt: ago(8),
+      startedAt: ago(7.9),
+      finishedAt: ago(7),
+    });
+    const addSecondBrollChange = {
+      ...ownerChange,
+      id: "chg_broll2_v1",
+      taskId: "task_add_broll_2",
+      threadId: ownerThreadId,
+      description: "Added researcher B-roll",
+      createdAt: ago(7),
+      timelineEdits: [{ label: "Added a researcher testing a sample", range: { start: 120, end: 125 }, replaces: { changeId: ownerChange.id, spot: 1 } }],
+    };
+    const doneRevBroll2Task = Task.parse({
+      id: "task_rev_broll_2_done",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Use a tighter crop on the researcher clip",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll2_v2"],
+      context: { changeId: "chg_broll2_v1", editIndex: 0, threadId: ownerThreadId, message: "Use a tighter crop on the researcher clip" },
+      createdAt: ago(5),
+      startedAt: ago(4.9),
+      finishedAt: ago(4),
+    });
+    const doneRevBroll2Change = {
+      ...ownerChange,
+      id: "chg_broll2_v2",
+      taskId: "task_rev_broll_2_done",
+      threadId: ownerThreadId,
+      description: "Tighter crop on researcher clip",
+      createdAt: ago(4),
+      timelineEdits: [{ label: "Added a researcher testing a sample", range: { start: 120, end: 125 }, replaces: { changeId: "chg_broll2_v1", spot: 0 } }],
+    };
+    const queuedRevBroll1Task = Task.parse({
+      id: "task_rev_broll_1_queued",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Trim half a second off the checkout clip",
+      state: "queued",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: { changeId: "chg_broll_v1", editIndex: 0, threadId: ownerThreadId, message: "Trim half a second off the checkout clip" },
+      createdAt: ago(1),
+    });
+
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: [...db.changes, addBrollChange, addSecondBrollChange, doneRevBroll2Change],
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), addBrollTask, addSecondBrollTask, doneRevBroll2Task, queuedRevBroll1Task],
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: "chg_broll_v1", spot: 0, label: "Online payment checkout", kind: "broll" as const, range: { start: 78, end: 84 },
+          previous: [{ changeId: ownerChange.id, spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+        { changeId: "chg_broll2_v2", spot: 0, label: "Added a researcher testing a sample", kind: "broll" as const, range: { start: 120, end: 125 },
+          previous: [{ changeId: ownerChange.id, spot: 1 }, { changeId: "chg_broll2_v1", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    // First-version B-roll fulfilled from a to-do has NO v2 badge; the revised one shows v2 (not v3).
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".review-rail button.simple-edit")];
+    const checkoutRow = rows.find(r => r.textContent?.includes("Online payment checkout"))!;
+    const researcherRow = rows.find(r => r.textContent?.includes("Added a researcher testing a sample"))!;
+    expect(checkoutRow).toBeTruthy();
+    expect(checkoutRow.querySelector(".edit-version")).toBeNull();
+    expect(researcherRow.querySelector(".edit-version")?.textContent).toBe("v2");
+
+    // Clicking the first-version B-roll shows no v2 pill in the composer aim bar.
+    await act(async () => checkoutRow.click());
+    await act(async () => {});
+    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("Online payment checkout");
+    expect(container.querySelector(".composer-aim-rowcopy .edit-version")).toBeNull();
+
+    // First revision of the second B-roll shows (v2) and "Updated to v2" (not v3) in the chat.
+    const revDoneUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_broll_2_done"]')!;
+    expect(revDoneUnit.querySelector(".unit-msg > .rev-target")?.getAttribute("title")).toContain("(v2)");
+    expect(revDoneUnit.textContent).toContain("Updated to v2");
+
+    // Queued revision of the first-version B-roll shows (v2) (not v3).
+    const queuedTarget = container.querySelector<HTMLElement>(".queue-row > .rev-target")!;
+    expect(queuedTarget.getAttribute("title")).toContain("(v2)");
+  });
+
+  it("puts a whole-video request's Stop on its working line in the beta chat, as a revision bubble's is", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const cancelTask = vi.fn().mockResolvedValue(undefined);
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const unit = container.querySelector<HTMLElement>('.simple-chat .unit[data-run="task_running"]')!;
+    expect(unit.querySelector(".unit-msg > .rev-target")).toBeNull();
+    // No square under the bubble: the word Stop ends the line of what Scarlet is on, and the time keeps counting there.
+    expect(unit.querySelector(".unit-msg .unit-stop-edit")).toBeNull();
+    expect(unit.querySelector(".unit-msg .unit-tokens:not(.is-quiet) .run-work-time")).not.toBeNull();
+    const stop = unit.querySelector<HTMLButtonElement>(".req-now .req-right .run-stop")!;
+    expect(stop.textContent).toBe("Stop");
+    await act(async () => stop.click());
+    expect(cancelTask).toHaveBeenCalledWith("task_running");
   });
 
   it("auto-clears the Working row highlight after a few seconds when an edit is sent there, unless clicked or being typed", async () => {
@@ -2450,6 +2428,286 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       expect(workingCount().dataset.prev).toBe("1");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps Safe edits folded after finishing Needs review via Keep, Revise, or ArrowDown, and steps into Safe edits on ArrowDown only when unfolded", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    let currentData: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useHostsStore.setState({ hosts: db.hosts });
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: currentData.project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Flagged cut A", range: { start: 1, end: 2 }, previous: [], check: "Check join A." },
+        { changeId: change.id, spot: 1, label: "Flagged zoom B", range: { start: 4, end: 6 }, previous: [], check: "Check framing B." },
+        { changeId: change.id, spot: 2, label: "Safe music bed", range: { start: 0, end: 10 }, previous: [] },
+        { changeId: change.id, spot: 3, label: "Safe captions", range: { start: 2, end: 5 }, previous: [] },
+      ] : [],
+    }));
+    const createTask = vi.spyOn(api, "createTask").mockImplementation(async (projectId, body) => {
+      const task = Task.parse({
+        id: "task_revise_last_flagged", projectId, kind: "edit", agent: "claude", instruction: body.instruction, state: "queued",
+        createdBy: { type: "human", name: "Editor" }, changeIds: [], createdAt: "2026-11-30T16:30:00.000Z", context: body.context,
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, task] };
+      useProjectStore.setState({ current: currentData });
+      return { task };
+    });
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      const safeToggle = () => container.querySelector<HTMLButtonElement>(".review-tier-toggle")!;
+      const safeBody = () => container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
+      const openRowTitle = () => container.querySelector('#simple-review-rail [aria-current="true"] .simple-pass-words')?.textContent;
+      const flaggedRows = () => [...container.querySelectorAll<HTMLButtonElement>('#simple-review-rail [role="group"][aria-label="Needs review"] > ol > li > button')];
+      const pressKey = (key: string, init: KeyboardEventInit = {}) => act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+      });
+
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Stepping with ArrowDown past the last flagged edit while Safe edits is folded stays on the last flagged edit.
+      await act(async () => flaggedRows()[0]!.click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged cut A");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Once Safe edits is manually unfolded, ArrowDown steps into Safe edits and ArrowUp returns to Needs review.
+      await act(async () => safeToggle().click());
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("true");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Safe music bed");
+      await pressKey("ArrowUp");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+
+      // Refold Safe edits, then Keep through all remaining Needs review items: card closes and Safe edits stays folded.
+      await act(async () => safeToggle().click());
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+      await act(async () => flaggedRows()[0]!.click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged cut A");
+
+      const keepBtn = () => [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
+        .find(b => b.textContent?.trim() === "Keep")!;
+      await act(async () => keepBtn().click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+      await act(async () => keepBtn().click());
+      await act(async () => {});
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(openRowTitle()).toBeUndefined();
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Undo Keep on the last flagged edit (⌘Z reopens it), then Revise it: card closes and Safe edits still stays folded.
+      await pressKey("z", { metaKey: true });
+      await act(async () => {});
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+      await act(async () => { useUiStore.getState().setAgentDraft("Zoom a little less"); });
+      await act(async () => {});
+      const send = container.querySelector<HTMLButtonElement>(".composer-send")!;
+      expect(send.disabled).toBe(false);
+      await act(async () => send.click());
+      await act(async () => {});
+      await act(async () => {});
+      expect(createTask).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(openRowTitle()).toBeUndefined();
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
+
+  it("keeps card-triggered Add progress purely in the Edits column's auto-opened Working section with Stop all, handed-off models, and live hover steps", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
+    const brollChange = {
+      ...baseApproved, id: "chg_broll_opt2", state: "approved" as const, taskId: "task_broll_opt2", appliedVersion: project.head!,
+      appliedReview: undefined, approvedSpots: undefined, cutChoices: undefined, noteIds: [],
+      createdAt: "2026-11-30T10:00:00.000Z", description: "Left B-roll ideas on the timeline.", ops: [],
+    };
+    const rootTask = Task.parse({
+      id: "task_broll_opt2", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", instruction: "/b-roll", state: "done",
+      createdBy: { type: "human", name: "Editor" }, changeIds: [brollChange.id],
+      summary: "I left three B-roll ideas on the timeline for review.",
+      createdAt: "2026-11-30T10:00:00.000Z", startedAt: "2026-11-30T10:00:01.000Z", finishedAt: "2026-11-30T10:01:00.000Z",
+    });
+    const threadId = buildThreads({ changes: [brollChange], tasks: [rootTask], notes: [] })[0]!.id;
+    const add0 = Task.parse({
+      id: "task_broll_add_0", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "running",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 0, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:00.000Z", startedAt: "2026-11-30T10:02:01.000Z",
+    });
+    const add1 = Task.parse({
+      id: "task_broll_add_1", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "running",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 1, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:02.000Z", startedAt: "2026-11-30T10:02:03.000Z",
+    });
+    const add2 = Task.parse({
+      id: "task_broll_add_2", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "queued",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 2, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:04.000Z",
+    });
+    const handOff = Task.parse({
+      id: "task_broll_handoff_1", projectId: PRJ, kind: "hand_off", agent: "claude", model: "opus", state: "running",
+      instruction: "Build motion graphic", createdBy: { type: "agent", id: "claude", name: "Claude Code", model: "opus" }, changeIds: [],
+      context: { checksTaskId: add1.id, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief: "Build motion graphic" } },
+      createdAt: "2026-11-30T10:02:05.000Z", startedAt: "2026-11-30T10:02:06.000Z",
+    });
+    const cancelTask = vi.fn().mockResolvedValue(undefined);
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media,
+      changes: [brollChange], notes: [], renders: db.renders,
+      tasks: [rootTask, add0, add1, add2],
+      handOffs: [handOff],
+      taskEvents: {
+        [add0.id]: [{ id: "ev_add0", taskId: add0.id, at: "2026-11-30T10:02:05.000Z", type: "tool", text: "change_list" }],
+        [add1.id]: [{ id: "ev_add1", taskId: add1.id, at: "2026-11-30T10:02:06.000Z", type: "log", data: { kind: "editor_progress" }, text: "Handed motion graphics to Claude Opus 5.5." }],
+      },
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
+      version: project.head!,
+      edits: id === threadId ? [
+        { changeId: brollChange.id, spot: 0, label: "Online payment checkout", range: { start: 1.2, end: 3.4 }, previous: [], marker: true, check: "Add B-roll" },
+        { changeId: brollChange.id, spot: 1, label: "A plain message and its scrambled text", range: { start: 6.8, end: 8.9 }, previous: [], marker: true, check: "Add B-roll" },
+        { changeId: brollChange.id, spot: 2, label: "Public key exchange diagram", range: { start: 11.4, end: 13.4 }, previous: [], marker: true, check: "Add B-roll" },
+      ] : [],
+    }));
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      // Chat stays completely clean: only the /b-roll turn, zero "Add it" bubbles, zero "Adding to do" headers, zero queue pills.
+      const chat = container.querySelector<HTMLElement>(".simple-chat")!;
+      expect(chat.textContent).toContain("/b-roll");
+      expect(chat.textContent).not.toContain(ADD_MESSAGE);
+      expect(chat.textContent).not.toContain("Adding to do");
+      expect(chat.querySelector(".queue-chat")).toBeNull();
+      expect([...chat.querySelectorAll<HTMLElement>("[data-run]")].map(el => el.dataset.run)).toEqual(["task_broll_opt2"]);
+
+      // Working auto-opens in the Edits column with Stop all and all three rows (timestamps, spinners, Opus 5.5 handoff, live step detail).
+      const workingBody = container.querySelector<HTMLElement>('.review-sec-body[aria-label="Working"]')!;
+      expect(workingBody.hidden).toBe(false);
+      const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
+      expect(stopAll?.textContent).toBe("Stop all");
+      const workingRows = [...workingBody.querySelectorAll<HTMLLIElement>("ol > li")];
+      expect(workingRows.map(li => [
+        li.dataset.run,
+        li.querySelector(".simple-pass-time")?.textContent,
+        li.querySelector(".simple-pass-words")?.textContent,
+        li.querySelector(".simple-edit-check")?.textContent,
+        !!li.querySelector(".review-work-spin"),
+      ])).toEqual([
+        [add0.id, "0:01", "Online payment checkout", "Adding…", true],
+        [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true],
+        [add2.id, "0:11", "Public key exchange diagram", "Up next", false],
+      ]);
+      expect(workingRows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
+
+      // Clicking "Scarlet is editing" under the timeline highlights the active Working row inside the Edits column.
+      const timelineBtn = container.querySelector<HTMLButtonElement>(".timeline-working")!;
+      expect(timelineBtn).not.toBeNull();
+      await act(async () => timelineBtn.click());
+      expect(workingRows[0]!.hasAttribute("data-flash")).toBe(true);
+
+      // Stop all cancels every running and queued task in Working.
+      await act(async () => stopAll.click());
+      await act(async () => {});
+      expect(cancelTask).toHaveBeenCalledWith(add0.id, false);
+      expect(cancelTask).toHaveBeenCalledWith(add1.id, false);
+      expect(cancelTask).toHaveBeenCalledWith(add2.id, false);
+
+      // Manually collapsing Working stays collapsed and is respected until Working clears.
+      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+        .find(b => b.textContent?.startsWith("Working"))!;
+      await act(async () => workingToggle.click());
+      expect(workingBody.hidden).toBe(true);
+
+      // Once finished with an applied edit, Add it never pops back into chat.
+      const addedChange = { ...brollChange, id: "chg_broll_added", taskId: add0.id, threadId, createdAt: "2026-11-30T10:03:00.000Z" };
+      data = {
+        ...data,
+        changes: [...data.changes, addedChange],
+        tasks: [rootTask, Task.parse({ ...add0, state: "done", changeIds: [addedChange.id], finishedAt: "2026-11-30T10:03:00.000Z" }), add1, add2],
+      };
+      await act(async () => { useProjectStore.setState({ current: data }); });
+      await act(async () => {});
+      expect(chat.textContent).not.toContain(ADD_MESSAGE);
+      expect(workingBody.hidden).toBe(true);
+    } finally {
+      useHostsStore.setState(prevHosts, true);
     }
   });
 });

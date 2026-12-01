@@ -66,6 +66,11 @@ export interface RunAgentOptions {
    * edit, whose runs have Scarlet's tools only.
    */
   workspace?: Workspace;
+  /**
+   * The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex where
+   * Windows has no MXC sandbox): the prompt it was given says the run has one.
+   */
+  promptWithoutShell?: () => Promise<{ systemPrompt: string; instruction: string }>;
   mcp: McpSpec;
   onEvent: (ev: RunnerEvent) => void;
   onCodexFallback?: (reason: CodexFallbackReason) => void;
@@ -81,7 +86,7 @@ export interface RunAgentOptions {
   /** Override the CLI executable (tests, or a non-PATH install). */
   bin?: string;
   env?: NodeJS.ProcessEnv;
-  /** The extra providers' addresses and key from agent.json, for an Ollama, LM Studio or OpenRouter run. */
+  /** The extra providers' addresses and keys from agent.json, for an Ollama, LM Studio, OpenRouter or custom endpoint run. */
   providers?: ProvidersConfig;
   /**
    * Variables Claude Code takes from its `--settings` flag, which outranks the user's own settings files: a provider

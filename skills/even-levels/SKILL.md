@@ -17,7 +17,7 @@ A viewer should never reach for the volume. Every speaker and every recording si
 
 ## Then the whole mix
 
-- Music and sound effects sit under the voice. Where music plays under speech, `/music-under-speech` sets how it dips.
+- Music and sound effects sit under the voice. Music under speech dips while someone talks and comes back up where nobody does.
 - The finished video's loudness is what the platform hears, so measure the mix, not the sources. Unless the editor or the brief names another, aim for:
   - online video, such as YouTube, Instagram or TikTok: about -14 LUFS integrated;
   - podcasts: about -16 LUFS;
@@ -26,8 +26,6 @@ A viewer should never reach for the volume. Every speaker and every recording si
 
 ## Check it
 
-Listen at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness and peak, and say in your reply what it measured and what it was aiming for.
-
-Evening out the voices is one edit; bringing the mix to its target is another.
+Hear the edit itself at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness and peak, and say in your reply what it measured and what it was aiming for.
 
 `media_profile` measures each recording's speech level and loudness, and `render_status` with `inspectFile` measures a render of the finished mix. `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.

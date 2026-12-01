@@ -8,7 +8,7 @@ import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStill
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
-import { flattenWords } from "@scarlet/shared";
+import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -558,7 +558,7 @@ export function mediaRoutes(ctx: Ctx) {
     void ctx.speakers.ensure(ctx, media.projectId, media, transcript, undefined, transcriptionHeld(ctx, media.projectId));
     const search = c.req.query("search");
     if (search !== undefined) {
-      const contextWords = z.coerce.number().int().min(0).max(30).parse(c.req.query("contextWords") ?? 6);
+      const contextWords = z.coerce.number().int().min(0).max(SEARCH_CONTEXT_WORDS_MOST).parse(c.req.query("contextWords") ?? 6);
       return c.json(transcripts.search(transcript, search, contextWords, c.req.query("wordSnapshot")));
     }
     return c.json(c.req.query("audioSources") === "1" && from !== null && to !== null && !omitWords

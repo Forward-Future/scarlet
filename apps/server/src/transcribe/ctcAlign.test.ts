@@ -482,6 +482,25 @@ describe("transcript alignment", () => {
     other();
   });
 
+  it("keeps the audio lane past the last alignment turn when more work follows, unless a pass shares the recording", async () => {
+    const segments = [segment(0, 2, [["hello", 0, 1]])];
+    const lane = new AudioLane();
+    const runSpy = vi.spyOn(lane, "run");
+    vi.spyOn(audioWorker, "request").mockImplementation(async message => {
+      const request: AlignRequest = JSON.parse(readFileSync((message as { request: string }).request, "utf8"));
+      return request.groups.map(g => g.words.map(() => null)) as never;
+    });
+    const aligner = new WordAligner(join(dir, "models"));
+    const work = { mediaId: "media-1", kind: "alignment" as const };
+    await aligner.align(join(dir, "decoded.wav"), segments, { language: "en", signal, lane: { lane, work }, more: true });
+    expect(runSpy).toHaveBeenLastCalledWith(work, signal, expect.any(Function), { more: true });
+    lane.finish(work);
+    const release = lane.focus("media-1");
+    await aligner.align(join(dir, "decoded.wav"), segments, { language: "en", signal, lane: { lane, work }, more: true });
+    expect(runSpy).toHaveBeenLastCalledWith(work, signal, expect.any(Function), { more: false });
+    release();
+  });
+
   it("asks nothing of the aligner for words it can't spell, and stops before a turn once cancelled", async () => {
     const worker = vi.spyOn(audioWorker, "request").mockImplementation(async message => {
       const request: AlignRequest = JSON.parse(readFileSync((message as { request: string }).request, "utf8"));

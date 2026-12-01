@@ -23,7 +23,7 @@ export function providerRunner(agent: ExtraProvider): RunAgentFn {
     }
     // The address's host only: a URL typed into agent.json could carry a password.
     let at = "";
-    try { at = ` at ${new URL(providers[agent].url).host}`; } catch { /* not an address: said without one */ }
+    try { at = ` at ${new URL(providers[agent].url ?? "").host}`; } catch { /* not an address: said without one */ }
     runLog(`runs through Claude Code${at}`);
     return runClaude({ ...opts, effort: undefined, fast: undefined, serviceTier: undefined, env: built.env, settingsEnv: built.settingsEnv });
   };
@@ -36,6 +36,7 @@ export const RUNNERS: Record<Exclude<AgentId, "api">, RunAgentFn> = {
   ollama: providerRunner("ollama"),
   lmstudio: providerRunner("lmstudio"),
   openrouter: providerRunner("openrouter"),
+  custom: providerRunner("custom"),
 };
 
 export function runnerFor(agent: AgentId): RunAgentFn {

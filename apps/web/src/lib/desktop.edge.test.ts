@@ -30,6 +30,8 @@ it("names each command and passes its arguments as the desktop expects them", as
   const pick = { agent: "codex", model: "gpt-5", effort: "high" } as const;
   const calls: [Promise<unknown>, string, Record<string, unknown> | undefined][] = [
     [desktop.measureProjectStorage([{ id: "prj_1", segments: [] } as never]), "measure_project_storage", { projects: [{ id: "prj_1", segments: [] }] }],
+    [desktop.inspectLibraryTarget("/Volumes/SSD"), "inspect_library_target", { folder: "/Volumes/SSD" }],
+    [desktop.changeLibraryLocation("/Volumes/SSD/Scarlet Library", "move"), "change_library_location", { target: "/Volumes/SSD/Scarlet Library", mode: "move" }],
     [desktop.developerStorage(), "developer_storage", undefined],
     [desktop.engineStatus(), "engine_status", undefined],
     [desktop.hostStatus(), "host_status", undefined],

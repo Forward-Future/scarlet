@@ -35,8 +35,26 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
+import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
+
+/** Wait for background prep work unless the render is cancelled or preempted first. */
+async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  let onAbort!: () => void;
+  try {
+    await Promise.race([
+      work.catch(() => undefined),
+      new Promise<void>(resolve => {
+        onAbort = resolve;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 enum Priority { Playback, Requested, Preparation, FullCache }
 
 /**
@@ -171,16 +189,19 @@ export class RenderQueue {
     return spanningSections(renderVersionSections(this.version({ id: project.id, head: null }, version), project), range) ?? range;
   }
 
-  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "version"> & { projectSettings?: Project["settings"] }) {
-    if ((input.kind !== "playback" && input.kind !== "segment") || !input.range) return this.ctx.repos.projects.get(input.projectId);
+  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "version" | "projectSettings">) {
+    const withSettings = (project: Project | null): Project | null =>
+      project && input.projectSettings ? { ...project, settings: input.projectSettings } : project;
+    if ((input.kind !== "playback" && input.kind !== "segment") || !input.range) return withSettings(this.ctx.repos.projects.get(input.projectId));
     const header = this.ctx.repos.projects.header(input.projectId);
     if (!header) return null;
-    const entry = this.version(header, input.version);
-    if (entry.hasTransitions) return this.ctx.repos.projects.get(input.projectId);
+    const effective = input.projectSettings ? { ...header, settings: input.projectSettings } : header;
+    const entry = this.version(effective, input.version);
+    if (entry.hasTransitions) return withSettings(this.ctx.repos.projects.get(input.projectId));
     // A section's sound mixed from the whole timeline reads all of the timeline's sources (`hearsWholeTimeline`).
     const { sourceIds } = hearsWholeTimeline(entry) ? entry
-      : windowRenderVersion(entry, playbackCoverage(input.range, (input.projectSettings ?? header.settings).fps));
-    return { ...header, media: this.ctx.repos.projects.assets(header.id, sourceIds) };
+      : windowRenderVersion(entry, playbackCoverage(input.range, effective.settings.fps));
+    return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
   private renderContentKey(project: Project, input: RenderInput, output?: Pick<Render, "height" | "hwaccel">, mode?: "local" | "export", legacyTransitions = false): string | undefined {
@@ -233,7 +254,7 @@ export class RenderQueue {
     return candidates.find(render => {
       if (!this.available(render)) return false;
       inputs ??= this.ctx.repos.projects.get(project.id);
-      return !!inputs && this.isCurrent(render, inputs);
+      return !!inputs && this.isCurrent(render, { ...inputs, settings: project.settings });
     });
   }
 
@@ -628,6 +649,11 @@ export class RenderQueue {
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
       if (render.kind === "full" || render.kind === "export") {
+        // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
+        if (isLibraryDiskCritical(this.ctx)) {
+          await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
+          if (signal.aborted) return;
+        }
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,

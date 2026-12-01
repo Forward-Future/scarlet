@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -20,7 +20,7 @@ import { RecordingSpeakers } from "./services/recordingSpeakers.js";
 import { CLASSES, SAMPLE_RATE, SEPARATOR, CTC_LETTERS } from "./transcribe/ctcAlign.js";
 import { EmissionFile } from "./transcribe/emissions.js";
 import { AnalysisCache } from "./services/analysisCache.js";
-import { heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
 import { continueReadyRuns, continueWhenReady, recoverTasks } from "./services/taskRecovery.js";
@@ -33,9 +33,11 @@ import { alignmentVersion } from "./transcribe/wordAlign.js";
 import { LocalWhisperModel } from "./transcribe/localModel.js";
 import { audioWorker } from "./transcribe/audioWorker.js";
 import { recoverIngest } from "./services/ingest.js";
+import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
+import { waveformBase } from "./services/waveforms.js";
 import { scarletRenderAdapter } from "./render/scarletRender.js";
 import { fallbackAdapter, type RenderAdapter } from "./render/adapter.js";
 import * as ffmpeg from "./render/ffmpeg.js";
@@ -697,6 +699,11 @@ it.each(["custom", "whispercpp", "crisperwhisper"] as const)("saves the transcri
   }, "Interview ASR 1.2");
   try {
     const transcript = await transcribeMedia(t.ctx, project.id, t.media);
+    // CrisperWhisper already reads Pass 1 in verbatim mode and ignores Whisper prompts, so transcription skips the
+    // Pass 2 reread; standard Whisper and custom models still run it. Check before pending scan-ahead pages run.
+    const rereads = t.reader.mock.calls.filter(call => call[4] === VERBATIM_PROMPT).length;
+    if (localModel === "crisperwhisper") expect(rereads).toBe(0);
+    else expect(rereads).toBeGreaterThan(0);
     // A pass can read the words while the first turn runs. After it, the first word is final and the second still Whisper's.
     expect(seen).toEqual([{ through: 0, state: "running", localModel, words: [10, 400] }, { through: 10.5, state: "running", localModel, words: [10.1, 400] }]);
     expect(transcript).toMatchObject({ provider: "whispercpp", localModel, segments: [{ words: [{ start: 10.1 }] }, { words: [{ start: 400.1 }] }] });
@@ -712,6 +719,52 @@ it.each(["custom", "whispercpp", "crisperwhisper"] as const)("saves the transcri
       media: [{ id: t.media.id, lastTranscription: { completedAt: t.task().finishedAt, model } }],
     });
   } finally { t.restore(); }
+});
+
+it("finishes one background recording through alignment and post-align before starting the next on a shared lane", async () => {
+  const { ctx } = workspace;
+  ctx.whisperCli = process.execPath;
+  // A custom executable shares the engine's audio lane with alignment (just like CrisperWhisper or CPU Whisper).
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", localModel: "custom", whisperCppPath: process.execPath, whisperModelPath: "fixture" } });
+  ctx.paths.ensureProject(project.id);
+  // 130 s gives restoreTidiedWords three minute-long pages per recording, exposing page-by-page interleaving.
+  const first = ctx.repos.projects.putMedia(project.id, { id: "clip-a", name: "Clip A", path: "a.wav", kind: "audio", duration: 130 }, "ready");
+  const second = ctx.repos.projects.putMedia(project.id, { id: "clip-b", name: "Clip B", path: "b.wav", kind: "audio", duration: 130 }, "ready");
+  writeFileSync(join(ctx.paths.media(project.id), first.path), "a");
+  writeFileSync(join(ctx.paths.media(project.id), second.path), "b");
+  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { writeFileSync(wav, silentWav(130)); });
+  const lane = audioLane(ctx);
+  const realRun = lane.run.bind(lane);
+  const turns: string[] = [];
+  const laneSpy = vi.spyOn(lane, "run").mockImplementation((work, sig, job, opts) =>
+    realRun(work, sig, async () => {
+      if (work.kind === "transcript" || work.kind === "alignment") turns.push(`${work.mediaId}:${work.kind}`);
+      return job();
+    }, opts));
+  const reader = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async () => {
+    // Yield a macrotask so a competing queued transcription would jump in if the lane were released early.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return { language: "en", segments: [{ id: "s1", start: 1, end: 2, text: "hello", words: [{ text: "hello", start: 1, end: 1.5 }] }] };
+  });
+  const models = vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
+  const speakers = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.from("[]"));
+  const worker = vi.spyOn(audioWorker, "request").mockImplementation(async message => {
+    if (message.kind !== "align") return [] as never;
+    const request = JSON.parse(readFileSync(message.request, "utf8")) as { groups: Array<{ words: Array<{ start: number; end: number }> }> };
+    return request.groups.map(g => g.words.map(w => ({ start: w.start, end: w.end, score: 1 }))) as never;
+  });
+  try {
+    const a = transcribeMedia(ctx, project.id, first);
+    const b = transcribeMedia(ctx, project.id, second);
+    await Promise.all([a, b]);
+    const bStart = turns.indexOf("clip-b:transcript");
+    expect(bStart).toBeGreaterThan(0);
+    // Clip A ran Pass 1, alignment, and all three reread pages continuously before Clip B started Pass 1.
+    expect(turns.slice(0, bStart)).toEqual(["clip-a:transcript", "clip-a:alignment", "clip-a:transcript", "clip-a:transcript", "clip-a:transcript"]);
+    expect(turns.slice(bStart)).toEqual(["clip-b:transcript", "clip-b:alignment", "clip-b:transcript", "clip-b:transcript", "clip-b:transcript"]);
+  } finally {
+    laneSpy.mockRestore(); worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore();
+  }
 });
 
 it("resumes the remaining alignment turn when the library reopens", async () => {
@@ -3930,6 +3983,70 @@ it("lists a piece under a second left between two cuts until the pass changes it
   expect(kept.remaining).toBe(found.remaining - 1);
 });
 
+it("lists muttered dialogue left on the edit until it is cut out or kept with a reason", async () => {
+  const { ctx } = workspace;
+  const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  await api("POST", `/hosts/${host.id}/claim`, { taskId: pass.id });
+  await micSpeech();
+  const words = [
+    ["keeping", 1.0, 1.5], ["your", 1.5, 1.8], ["data", 1.8, 2.2], ["safe.", 2.2, 2.8],
+    ["and", 5.0, 5.3], ["so", 5.3, 5.5], ["much", 5.5, 5.8], ["more.", 5.8, 6.2],
+    ["Now", 9.0, 9.5], ["what", 9.5, 10.0], ["is", 10.0, 10.3], ["crazy", 10.3, 11.2],
+  ].map(([text, start, end]) => ({ text: text as string, start: start as number, end: end as number }));
+  const transcript = ctx.repos.transcripts.put({ id: "mic-quiet", projectId: project.id, mediaId: "mic", language: "en", provider: "whispercpp",
+    segments: [{ id: "seg", start: 1, end: 11.2, text: words.map(w => w.text).join(" "), words }], createdAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", hasAudio: true, duration: 20, transcriptId: transcript.id }, "ready");
+  // Cached 100 pps waveform: normal speech at -28 dBFS (0.04), muttered "and so much more." at -43 dBFS (0.007).
+  const pps = 100;
+  const rms = Float32Array.from({ length: 20 * pps }, (_, i) => {
+    const t = (i + 0.5) / pps;
+    return t >= 4.9 && t <= 6.3 ? 0.007 : 0.04;
+  });
+  writeFileSync(waveformBase(ctx, project.id, "mic") + ".waveform", encodeWaveformCache({ pointsPerSecond: pps, duration: 20, peaks: rms, rms }));
+  // Lay in the three clips with tight cuts around the muttered middle clip (duration 1.4 s, so NOT a shortPiece).
+  const version = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Tighten the take", ops: [
+    { op: "addClip", trackId: "a1", clip: { id: "one", kind: "media", mediaId: "mic", sourceIn: 0.9, sourceOut: 2.9, timelineIn: 0 } },
+    { op: "addClip", trackId: "a1", clip: { id: "muttered", kind: "media", mediaId: "mic", sourceIn: 4.9, sourceOut: 6.3, timelineIn: 2.0 } },
+    { op: "addClip", trackId: "a1", clip: { id: "three", kind: "media", mediaId: "mic", sourceIn: 8.9, sourceOut: 11.5, timelineIn: 3.4 } },
+  ] }).change.toVersion;
+  const check = async (body: Record<string, unknown>) => (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, ...body })).json();
+  const found = await check({});
+  expect(found.shortPieces).toBeUndefined();
+  expect(found.quietPhrases).toEqual([{
+    id: expect.any(String),
+    start: 2.1,
+    end: 3.3,
+    seconds: 1.2,
+    mediaId: "mic",
+    source: { start: 5, end: 6.2 },
+    text: "and so much more.",
+    before: "keeping your data safe.",
+    after: "Now what is crazy",
+    levelDbfs: -43,
+    beforeDbfs: -28,
+    afterDbfs: -28,
+    atJoin: true,
+  }]);
+  expect(found.remaining).toBe(1);
+  // Keeping it with a reason settles it.
+  const kept = await check({ keep: [{ id: found.quietPhrases[0].id, reason: "Deliberate aside." }] });
+  expect(kept.quietPhrases).toBeUndefined();
+  expect(kept.remaining).toBe(0);
+  // On a fresh pass, cutting the muttered clip out clears the finding too.
+  await api("POST", `/tasks/${pass.id}/complete`, { state: "done" });
+  const pass2 = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  expect((await api("POST", `/hosts/${host.id}/claim`, { taskId: pass2.id })).status).toBe(200);
+  const cleaned = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass2.id, description: "Cut muttered line", ops: [
+    { op: "rippleDelete", start: 2.0, end: 3.4 },
+  ] }).change.toVersion;
+  const afterCutRes = await api("POST", projectsPath() + `/tasks/${pass2.id}/repeat-audit`, { version: cleaned });
+  expect(afterCutRes.status).toBe(200);
+  const afterCut = await afterCutRes.json();
+  expect(afterCut.quietPhrases).toBeUndefined();
+  expect(afterCut.remaining).toBe(0);
+});
+
 it("lists each join that divides a sentence until it is repaired or kept with its reason, and finishes a pass that says done over one", async () => {
   const { ctx } = workspace;
   const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
@@ -4860,22 +4977,47 @@ it("lets the pass move a cut staged on a same-word join, and the moved cut drops
   expect(moved.cutReasons!.find(r => r.start === 9)).not.toHaveProperty("unheard");
 });
 
-it("keeps a cut held for its join where the model placed it when a later cut would move it onto other words by unsureJoins cut", async () => {
+it("applies a later cut that moves a held cut onto other words by unsureJoins cut, and names the held cut it replaced", async () => {
   const { ctx } = workspace;
-  const { task, base, staged, submit, listed } = dialoguePassInParts();
+  const { task, base, staged, submit } = dialoguePassInParts();
   // "… really good. ‖ And so in this video": the join runs on, so Scarlet held the cut where the model placed it.
-  const { review } = await submit(base, [{ ...staged(8, 10), held: "The words named run on into the ones beside them at the end." }]);
+  await submit(base, [{ ...staged(8, 10), held: "The words named run on into the ones beside them at the end." }]);
   // The closing save cuts "And so" as well, at another join Scarlet couldn't place, applied only as unsureJoins cut.
-  const moved = await submit(base, [{ ...staged(8, 10.3), review: false, appliedAsPlaced: true }]) as Awaited<ReturnType<typeof submit>> & { heldCutsStay?: unknown };
-  expect(moved.heldCutsStay).toEqual([{ asked: { start: 8, end: 10.3 }, staged: { start: 8, end: 10 }, why: expect.stringMatching(/staged cut at 8\.00–10\.00 s.*cut it there with unsureJoins cut, record keep, or ask/) }]);
-  expect(ctx.repos.projects.header(project.id)!.head).toBe(base);
-  expect(await listed(moved.review)).toEqual([[8, 10]]);
-  expect(moved.review.id).toBe(review.id);
-  // Cut where it was placed, it applies.
+  // Which cut the line needs is the model's call (rule 5): the new cut applies, and the save names the held cut it
+  // replaced so the model reads what the join plays. Until 2026-11-30 it was left out and the held cut stayed.
+  const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Part",
+    cuts: [{ ...staged(8, 10.3), review: false, appliedAsPlaced: true }] });
+  expect(res.status).toBe(201);
+  const moved = await res.json() as { changes: Change[]; replacedHeldCuts?: unknown };
+  expect(moved.replacedHeldCuts).toEqual([{ asked: { start: 8, end: 10.3 }, staged: { start: 8, end: 10 },
+    why: expect.stringMatching(/staged cut at 8\.00–10\.00 s, which Scarlet held for its join.*held cut left the review.*read what this join plays/) }]);
+  expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
+  expect(moved.changes.map(c => c.intent)).toEqual(["requested"]);
+});
+
+it("doesn't name a held cut replaced by a cut where it was placed", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit } = dialoguePassInParts();
+  await submit(base, [{ ...staged(8, 10), held: "The words named run on into the ones beside them at the end." }]);
   const placed = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Part",
     cuts: [{ start: 8, end: 10, review: false, reason: "Retake.", appliedAsPlaced: true }] });
   expect(placed.status).toBe(201);
-  expect(await placed.json()).not.toHaveProperty("heldCutsStay");
+  expect(await placed.json()).not.toHaveProperty("replacedHeldCuts");
+  expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
+});
+
+it("lets a clean replacement cut take the place of a staged cut held inside a word so retakes aren't trapped into keep", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit } = dialoguePassInParts();
+  // Staged cut held because its start fell inside a word: unsureJoins cut and dialogue_review_save(cut/ask) both refuse it as placed.
+  await submit(base, [{ ...staged(8, 10), held: "A boundary falls inside “do”. The start is in sound at -34 dBFS.", inWord: true }]);
+  // Moving the cut cleanly off the word (appliedAsPlaced is never set on an inWord cut) replaces the broken staged cut instead of deadlocking.
+  const replaced = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Moved off word",
+    cuts: [{ start: 8.2, end: 10.2, review: false, reason: "Retake.", appliedAsPlaced: true }] });
+  expect(replaced.status).toBe(201);
+  const body = await replaced.json() as { replacedHeldCuts?: unknown; changes: Change[] };
+  expect(body).not.toHaveProperty("replacedHeldCuts");
+  expect(body.changes.some(c => c.intent === "suggestion")).toBe(false);
   expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
 });
 
@@ -4886,7 +5028,7 @@ it("lets a cut sent with unsureJoins cut take the place of a staged cut that was
   const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Part",
     cuts: [{ start: 8, end: 10.5, review: false, reason: "Retake.", appliedAsPlaced: true }] });
   expect(res.status).toBe(201);
-  expect(await res.json()).not.toHaveProperty("heldCutsStay");
+  expect(await res.json()).not.toHaveProperty("replacedHeldCuts");
   expect(ctx.repos.projects.header(project.id)!.head).not.toBe(base);
 });
 
@@ -4939,7 +5081,10 @@ it("puts the editor's words on the part of a cut they marked, and tells Scarlet 
   const { note, task } = await res.json() as { note: Note; task: Task };
   expect(note).toMatchObject({ time: 8, end: 8.3 });
   expect(task.context).toMatchObject({ time: 8, end: 9, cutIndex: 1 });
-  expect(task.instruction).toContain("The editor marked 8.00–8.30 s with these words: its first 0.30 s of the cut's 1.00 s.");
+  // Their words are kept as said; the prompt says which part of the cut they marked.
+  expect(task.instruction).toBe("leave this part in");
+  const { instruction } = await (await api("GET", `/tasks/${task.id}/prompt`)).json() as TaskPrompt;
+  expect(instruction).toContain("The editor marked 8.00–8.30 s with these words: its first 0.30 s of the cut's 1.00 s.");
 });
 
 it("keeps a call with the editor, and its number, after their revision leaves its footage in", async () => {
@@ -6170,6 +6315,8 @@ it("carries a run's CLI session to the attempt that resumes it after a quit, and
   const prompt = await (await api("GET", `/tasks/${resumed!.id}/prompt`)).json();
   expect(prompt.resumeSession).toBe("session-1");
   expect(prompt.instruction).toMatch(/^Scarlet closed while you were working/);
+  // The session holds the request, its plan and its progress: it is told only what changed since it stopped.
+  for (const held of ["Tighten the intro", "Your plan when it stopped", "Resume this interrupted request."]) expect(prompt.instruction).not.toContain(held);
   // The host found no such session: the full recap goes to a fresh one.
   const fresh = await (await api("GET", `/tasks/${resumed!.id}/prompt?fresh=1`)).json();
   expect(fresh.resumeSession).toBeUndefined();
@@ -6329,31 +6476,57 @@ it("saves a removal that meets a staged cut between two frames, holding the stag
   expect(refused.status).toBe(400);
 });
 
-it("preserves picture between a new cut and the join made by an earlier part", async () => {
+it("closes a 1–3 frame sliver against an earlier join unless kept, while preserving wider picture between cuts, and says so", async () => {
   const { ctx } = workspace;
   const { base, task } = dialoguePassInParts();
   const fps = ctx.repos.projects.get(project.id)!.settings.fps;
-  /** Apply one cut and return the version it made, with that version's clips as [timeline start, source start, source end]. */
-  const cut = async (fromVersion: string, start: number, end: number) => {
+  /** Apply cuts and return the version they made, with that version's clips as [timeline start, source start, source end]. */
+  const cuts = async (fromVersion: string, ranges: Array<{ start: number; end: number }>, kept?: Array<{ start: number; end: number }>) => {
     const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion, description: "Part",
-      cuts: [{ start, end, review: false, reason: "Stray word." }] });
+      ...(kept && { kept }),
+      cuts: ranges.map(r => ({ ...r, review: false, reason: "Stray word." })) });
     expect(res.status).toBe(201);
-    const version = ((await res.json()).changes as Change[])[0]!.toVersion;
+    const body = await res.json() as { changes: Change[]; slivers?: Array<{ asked: { start: number; end: number }; saved: { start: number; end: number }; why: string }> };
+    const version = body.changes[0]!.toVersion;
     const { timeline } = await (await api("GET", projectsPath() + "/timeline?version=" + version)).json();
     const clips = (timeline.tracks as Array<{ clips: Clip[] }>)
       .flatMap(t => straightCuts(t.clips).map(c => [c.timelineIn, c.kind === "media" ? c.sourceIn : 0, c.kind === "media" ? c.sourceOut : 0]));
-    return { version, clips };
+    return { version, clips, slivers: body.slivers };
   };
+  const cut = (fromVersion: string, start: number, end: number, kept?: Array<{ start: number; end: number }>) => cuts(fromVersion, [{ start, end }], kept);
   // The first part removes 5 to 8 s, which leaves a join at 5 s.
   const one = await cut(base, 5, 8);
   expect(one.clips).toEqual([[0, 0, 5], [5, 8, 20]]);
-  // A stray word starts 10 ms past that join. The next whole frame starts the new removal.
-  const two = await cut(one.version, 5.01, 5.5);
-  expect(two.clips).toHaveLength(3);
-  expect(two.clips[0]).toEqual([0, 0, 5]);
-  expect(two.clips[1]![1]).toBeCloseTo(8, 9);
-  expect(two.clips[1]![2]).toBeCloseTo(8 + 1 / fps, 9);
-  expect(two.clips[2]![1]).toBeCloseTo(8.5, 9);
+  // When the 10 ms past that join is explicitly marked kept, the next whole frame starts the removal and preserves 1 frame.
+  const preserved = await cut(one.version, 5.01, 5.5, [{ start: 5, end: 5.01 }]);
+  expect(preserved.clips).toHaveLength(3);
+  expect(preserved.clips[0]).toEqual([0, 0, 5]);
+  expect(preserved.clips[1]![1]).toBeCloseTo(8, 9);
+  expect(preserved.clips[1]![2]).toBeCloseTo(8 + 1 / fps, 9);
+  expect(preserved.clips[2]![1]).toBeCloseTo(8.5, 9);
+  expect(preserved.slivers).toBeUndefined();
+
+  // A second cut further along creates a join at 10 s (total prior cuts: 3 + (0.5 - 1/fps) + 1 = 4.5 - 1/fps).
+  const two = await cut(preserved.version, 10, 11);
+  // A cut starting 10 ms past that join with nothing marked kept meets the join instead of leaving a 1-frame flash.
+  const snapped = await cut(two.version, 10.01, 10.5);
+  expect(snapped.clips).toHaveLength(two.clips.length);
+  const afterJoin = snapped.clips.find(c => Math.abs(c[0]! - 10) < 1e-6);
+  expect(afterJoin?.[1]).toBeCloseTo(15 - 1 / fps, 9);
+  // The move is the engine's, for safety, and the save says what it moved and why (rule 6).
+  expect(snapped.slivers).toEqual([{ asked: { start: 10.01, end: 10.5 }, saved: { start: 10, end: expect.closeTo(10.5, 1) },
+    why: expect.stringMatching(/^Its start moved \d+ ms earlier onto the join at 10\.00 s/) }]);
+
+  // A cut starting 4+ frames (5.14 -> 5 frames after 5) past an earlier join preserves the picture between them.
+  const three = await cut(snapped.version, 12, 13);
+  const wider = await cut(three.version, 12.14, 12.5);
+  const gapClip = wider.clips.find(c => Math.abs(c[0]! - 12) < 1e-6);
+  expect(gapClip).toBeDefined();
+  expect(gapClip![2]! - gapClip![1]!).toBeCloseTo(5 / fps, 9);
+  expect(wider.slivers).toBeUndefined();
+  // Two cuts of one save two frames apart meet as well, and the save says which moved to meet which.
+  const pair = await cuts(wider.version, [{ start: 2, end: 2.5 }, { start: 2.5 + 2 / fps, end: 3 }]);
+  expect(pair.slivers).toEqual([expect.objectContaining({ asked: { start: 2, end: 2.5 }, why: expect.stringMatching(/^Its end moved \d+ ms later to meet the cut at /) })]);
 });
 
 it("keeps selected and protected sub-frame boundaries intact in persisted dialogue removals", async () => {
@@ -7232,7 +7405,7 @@ it("announces a revised pass once, with its notes and the editor's calls on it, 
   expect(told).toEqual([{ id: change.id, state: "ready", notes: 2, calls: 1 }, { id: review.id, state: "rejected", notes: 2, calls: 1 }]);
 });
 
-it("keeps a pass's own later save from changing footage under a cut that waits for the editor, and refuses several calls under one note", async () => {
+it("keeps a pass's own later save from changing footage under a cut that waits for the editor, and names calls that share one note", async () => {
   const { ctx } = workspace;
   vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
   const { host } = await (await api("POST", "/hosts/register", { name: "Editor", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
@@ -7247,17 +7420,20 @@ it("keeps a pass's own later save from changing footage under a cut that waits f
   const versions = { fromVersion: staged.fromVersion, toVersion: staged.toVersion };
 
   // Four calls that each read "The restart should come out; the measured edge needs a listening check." told the
-  // editor nothing apart (2026-11-11). The save is refused with the cuts named, and nothing of it is kept.
+  // editor nothing apart (2026-11-11). The save goes in and names the calls that share a note, so the model can give
+  // each its own: how a note is written is the model's (rule 5). Until 2026-11-30 the whole save was refused.
   const same = "The restart should come out; the measured edge needs a listening check.";
-  const refused = await api("POST", `/changes/${staged.id}/cut-assessments`, { ...versions, assessments: [
+  const shared = await api("POST", `/changes/${staged.id}/cut-assessments`, { ...versions, assessments: [
     { index: 0, start: 12, end: 13, verdict: "ask", reason: same }, { index: 1, start: 30, end: 32, verdict: "ask", reason: ` ${same.toUpperCase()}` }] });
-  expect(refused.status).toBe(400);
-  expect((await refused.json()).error).toMatchObject({ code: "same_note", message: expect.stringContaining("Cuts 0, 1") });
-  expect(ctx.repos.changes.get(staged.id)!.cutAssessments).toBeUndefined();
-  // A note of its own on each goes in, and so does the same verdict in the same words on cuts Scarlet settles itself.
-  expect((await api("POST", `/changes/${staged.id}/cut-assessments`, { ...versions, assessments: [
-    { index: 0, start: 12, end: 13, verdict: "ask", reason: "Repeats “this letter”; the cut ends inside “now”." },
-    { index: 1, start: 30, end: 32, verdict: "ask", reason: "Restarts the description; no quiet point before “it”." }] })).status).toBe(200);
+  expect(shared.status).toBe(200);
+  expect(await shared.json()).toMatchObject({ sameNote: [[0, 1]], sameNoteCalls: expect.stringContaining("Cuts 0, 1 reach the editor with the same note") });
+  expect(ctx.repos.changes.get(staged.id)!.cutAssessments?.map(a => a.verdict)).toEqual(["ask", "ask"]);
+  // A note of its own on each goes in as an amendment, and isn't named again.
+  const own = await api("POST", `/changes/${staged.id}/cut-assessments`, { ...versions, assessments: [
+    { index: 0, start: 12, end: 13, verdict: "ask", amend: true, reason: "Repeats “this letter”; the cut ends inside “now”." },
+    { index: 1, start: 30, end: 32, verdict: "ask", amend: true, reason: "Restarts the description; no quiet point before “it”." }] });
+  expect(own.status).toBe(200);
+  expect(await own.json()).not.toHaveProperty("sameNote");
   // A later ask can't take the words of a call already waiting either.
   const repeat = await api("POST", `/changes/${staged.id}/cut-assessments`, { ...versions, assessments: [
     { index: 1, start: 30, end: 32, verdict: "ask", reason: "Repeats “this letter”; the cut ends inside “now”." }] });

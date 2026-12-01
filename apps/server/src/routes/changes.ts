@@ -1,16 +1,16 @@
 import { appliedReviewChange, CutAssessment, type Change } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { namedTimelineEdits, ApproveRequest, BatchSummariesRequest, FlagEditRequest, KeepEditsRequest, UnkeepEditsRequest, CutChoicesRequest, ChangeState, DialogueCutsRequest, ProposeChangeRequest, ReviseRequest, StagedCutRevision } from "@scarlet/shared";
+import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, UnkeepEditsRequest, CutChoicesRequest, ChangeState, DialogueCutsRequest, ProposeChangeRequest, ReviseRequest, StagedCutRevision } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { approveChange, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, unapproveChange, withSpotCapability } from "../services/changes.js";
-import { summarizeBatches } from "../services/batchSummaries.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
 import { requestOf, saveAsRequest } from "../services/taskModels.js";
+import { branchForTask, branchHead } from "../services/branches.js";
 
 export function changeRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -81,17 +81,12 @@ export function changeRoutes(ctx: Ctx) {
   });
 
   // AI-generated short titles for collapsed edit batches in the beta edits column (cached per batch key).
-  r.post("/projects/:id/batch-summaries", async c => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const body = await jsonBody(c, BatchSummariesRequest);
-    return c.json(await summarizeBatches(ctx, project.id, body.batches));
-  });
 
   r.post("/projects/:id/dialogue-cuts", async c => {
     const body = await jsonBody(c, DialogueCutsRequest);
     const attempt = requestAttempt(c.req.raw), projectId = c.req.param("id");
     const saver = body.taskId ?? attempt?.taskId;
-    const { changes, carriedForward, editorDecided, heldForReview, alreadyRemoved, joinCrossfades, stagedForEditor, onFrames, droppedFromReview, heldCutsStay, settledApplied } =
+    const { changes, carriedForward, editorDecided, heldForReview, alreadyRemoved, joinCrossfades, stagedForEditor, onFrames, droppedFromReview, replacedHeldCuts, slivers, settledApplied } =
       saveAsRequest(ctx, saver, owner => submitDialogueCuts(ctx, c.var.user, projectId, { ...body, taskId: owner },
         { checkAttempt: () => requireProjectEditAttempt(ctx, attempt, projectId, saver) }));
     return c.json({ changes: changes.map(change => {
@@ -103,14 +98,15 @@ export function changeRoutes(ctx: Ctx) {
       ...(editorDecided && { editorDecided }), ...(heldForReview && { heldForReview }), ...(alreadyRemoved && { alreadyRemoved }),
       // The requested crossfade on the joins these cuts made: how many got it, and each join left a straight cut with why.
       ...(joinCrossfades && { joinCrossfades }),
-      // What Scarlet changed on its own: confident cuts it staged, edges it put on frames, earlier staged cuts it let go.
-      ...(stagedForEditor && { stagedForEditor }), ...(onFrames && { onFrames }), ...(droppedFromReview && { droppedFromReview }),
-      // Cuts left out because they would have swapped a held staged cut for other edges Scarlet couldn't place either.
-      ...(heldCutsStay && { heldCutsStay }),
+      // What Scarlet changed on its own: confident cuts it staged, edges it put on frames or moved to close a flash
+      // beside a cut or a join, earlier staged cuts it let go.
+      ...(stagedForEditor && { stagedForEditor }), ...(onFrames && { onFrames }), ...(slivers && { slivers }), ...(droppedFromReview && { droppedFromReview }),
+      // Held staged cuts that a cut applied as placed (unsureJoins cut) replaced with other edges.
+      ...(replacedHeldCuts && { replacedHeldCuts }),
       // Staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save.
       ...(settledApplied && { settledApplied }),
       // The version to build on next: where the confident cuts left the edit.
-      head: ctx.repos.projects.header(c.req.param("id"))?.head }, 201);
+      head: branchHead(ctx, projectId, branchForTask(ctx, projectId, saver)) }, 201);
   });
 
   r.get("/projects/:id/changes", (c) => {

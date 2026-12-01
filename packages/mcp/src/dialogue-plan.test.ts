@@ -36,6 +36,14 @@ function laidOut(takes: Take[]) {
   return f;
 }
 
+type Planned = Awaited<ReturnType<typeof planDialogueCuts>>;
+/** A plan that saves, and the gate line of one of its cuts by its index in the submitted list. */
+async function whenSaved(planned: Planned | Promise<Planned>, cut = 0) {
+  const plan = await planned;
+  if (plan.outcome !== "ready") throw new Error(`Not saved: ${JSON.stringify(plan)}`);
+  return { plan, line: plan.gate.get(cut) };
+}
+
 function partialWordFixture() {
   const { sources, tl } = fixture();
   const scan = [{ start: 1.4, end: 1.88, text: "set" }, { start: 2.008, end: 2.2, text: "it" },
@@ -76,6 +84,30 @@ describe("dialogue plan", () => {
     expect(dispute!.reason).toContain("give the range in timeline seconds as the kind of cut it is");
   });
 
+  it("saves a pause trim whose unwritten words sit beside the quiet it takes, and says what they are", async () => {
+    // Said: “And it feel, uh, ... It just feels like”. The words the transcript lacks end before the quiet the trim takes
+    // out, so they play whatever it does: the trim saves, and its gate line says what the scan read (rule 5). Only
+    // words inside the trimmed quiet still keep a trim out.
+    const stored = [{ text: "And", start: .5, end: .75 }, { text: "it", start: 1.1, end: 1.5 }, { text: "just", start: 5.3, end: 5.6 },
+      { text: "feels", start: 5.6, end: 5.9 }, { text: "like", start: 5.9, end: 6.1 }];
+    const read = [{ text: "And", start: .5, end: .75 }, { text: "it", start: 1.1, end: 1.5 }, { text: "feel,", start: 1.55, end: 1.9 }, { text: "uh,", start: 1.9, end: 2.3 },
+      { text: "just", start: 5.3, end: 5.6 }, { text: "feels", start: 5.6, end: 5.9 }, { text: "like", start: 5.9, end: 6.1 }];
+    const loud = [{ start: .5, end: 2.3 }, { start: 5.3, end: 6.1 }];
+    const rms = Array.from({ length: 400 }, (_, i) => loud.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+    const { tl, sources } = laidOut([take(0, 8, 0)]);
+    const scanned: JoinPage = { mediaId: "mic", start: 0, end: 8, edges: joinEvidence(read, { from: 0, to: 8, peaks: rms, rms, speechActivity: loud }) };
+    sources.pages = () => [scanned];
+    sources.words = async () => stored;
+    sources.evidence.scans.push({ ...scanned, segments: [{ id: "s", start: .5, end: 6.1, text: read.map(w => w.text).join(" "), words: read }] });
+    const { plan, line } = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 1, leave: .1 })] }, sources));
+    expect(plan.decisions).toMatchObject([{ review: false }]);
+    expect(plan.decisions[0]!.start).toBeGreaterThanOrEqual(2.3);
+    expect(line).toMatchObject({ cut: 0, outcome: "cut" });
+    expect(line!.evidence).toContain("but the scan read “feel, uh,” at 1.55–2.30 s in mic");
+    expect(line!.evidence).toContain("The trim takes out only the quiet beside them, and they play on.");
+    expect(line!.evidence).toContain("Saved as you placed it");
+  });
+
   it("reads a pause given in seconds for words and holds one whose edge stays in a word, as it does a pause named by its word", async () => {
     // The fixture's quiet runs 2.26–3.4 s between “first” and “next”.
     const { tl, sources } = fixture();
@@ -106,6 +138,31 @@ describe("dialogue plan", () => {
     sources.words = async () => said;
     const inWords = await plan(1.3, 1.7);
     expect(inWords).toMatchObject({ outcome: "ready", decisions: [{ start: 1.3, end: 1.7, review: true }] });
+  });
+
+  it("refuses a seconds-based pause cut that starts on an internal dip inside a long word and cuts through its remaining syllable", async () => {
+    // "CIRG.org." spans 1.0–3.27 s with a brief dip around 2.55–2.70 s between "dot" and "org" (loud at 2.75–3.15 s),
+    // followed by "It" at 3.96 s. A pause cut starting at 2.58 s falls in the quiet dip, past the word's midpoint,
+    // and would chop "org" unless secondsPauseHolds inspects sound inside the straddling word.
+    const { tl, sources } = fixture();
+    const said = [{ start: 1.0, end: 3.27, text: "CIRG.org." }, { start: 3.96, end: 4.15, text: "It" }];
+    const talk = [{ start: 1.0, end: 2.50 }, { start: 2.75, end: 3.15 }, { start: 3.96, end: 4.15 }];
+    const rms = Array.from({ length: 250 }, (_, i) => talk.some(v => v.start <= i / 50 && i / 50 < v.end) ? .12 : .001);
+    sources.pages = () => [{ ...page, edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }) }];
+    sources.words = async () => said;
+    sources.sound = async (_mediaId, range) => {
+      const runs = talk
+        .map(v => ({ start: Math.max(v.start, range.start), end: Math.min(v.end, range.end) }))
+        .filter(r => r.end - r.start > .01);
+      return { seconds: runs.reduce((n, r) => n + (r.end - r.start), 0), runs };
+    };
+    const plan = (start: number, end: number) => planDialogueCuts({ tl, localPauses: false, cuts: [cut({ kind: "pause", start, end, reason: "Trim pause." })] }, sources);
+    const chopped = await plan(2.58, 3.88);
+    expect(chopped.outcome).toBe("needsRevision");
+    expect(chopped.outcome === "needsRevision" && chopped.disputedEdges[0]!.reason).toContain("It holds 0.40 s of sound at speaking level inside “CIRG.org.”, at 2.75–3.15 s on version");
+    // A pause starting after "org" (touching only the tiny onset of "It" within snapLimit) still snaps cleanly.
+    const clean = await plan(3.30, 4.02);
+    expect(clean).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
   });
 
   it("starts a word cut before the breath after the kept word unless breath keep asks, and names the breath in the gate either way", async () => {
@@ -254,6 +311,13 @@ describe("dialogue plan", () => {
     const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.3, end: 2.45, kind: "pause" })] }, sources);
     expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: 2.3, end: 2.5, review: false }] });
     if (plan.outcome === "ready") expect(dialogueGate(plan).decisions[0]!.evidence).toContain("The end met the join at 2.5 s: the 50 ms between would have played as a flash");
+    // A staged review cut stopping a few frames short of an earlier join also meets it, keeping outcome "review".
+    const reviewPlan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.3, end: 2.45, kind: "retake", decision: "review" })] }, sources);
+    expect(reviewPlan).toMatchObject({ outcome: "ready", decisions: [{ start: 2.3, end: 2.5, review: true }] });
+    if (reviewPlan.outcome === "ready") expect(dialogueGate(reviewPlan).decisions[0]).toMatchObject({
+      outcome: "review",
+      evidence: expect.stringContaining("The end met the join at 2.5 s: the 50 ms between would have played as a flash"),
+    });
     // With a crossfade the two sounds overlap around the cut; the join is the middle of the overlap.
     const faded = laidOut([take(0, 2.5, 0), take(3, 5, 2.5), { track: 1, clip: makeMediaClip("mic", 0, 2.533, 0) }, { track: 1, clip: makeMediaClip("mic", 2.967, 5, 2.467) }]);
     faded.tl.tracks[1]!.clips = faded.tl.tracks[1]!.clips.slice(-2);
@@ -264,7 +328,41 @@ describe("dialogue plan", () => {
     expect(apart).toMatchObject({ outcome: "ready", decisions: [{ start: 2.27, end: 2.35 }] });
   });
 
-  it("returns a pause trim whose words either side are the same, the gap of a restart", async () => {
+  it("closes 1–3 frame slivers between consecutive cuts in the same batch while respecting kept footage", async () => {
+    const { tl, sources } = fixture();
+    // Two applied cuts 2 frames (67 ms) apart close the sliver so no flash plays between them.
+    const bothCut = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause" }), cut({ start: 2.8667, end: 3.1, kind: "pause" })] }, sources);
+    if (bothCut.outcome !== "ready") throw new Error(bothCut.outcome);
+    expect(bothCut.decisions[0]!.end).toBeCloseTo(2.8667, 6);
+    expect(bothCut.decisions[1]!.start).toBeCloseTo(2.8667, 6);
+    expect(dialogueGate(bothCut).decisions[0]!.evidence).toContain("The end met the neighboring cut");
+
+    // Applied cut followed by a staged review cut 2 frames later: the review cut's start meets the applied cut so
+    // rejecting the review cut preserves the footage while approving it leaves no flash.
+    const cutThenReview = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause", decision: "cut" }), cut({ start: 2.8667, end: 3.1, kind: "pause", decision: "review" })] }, sources);
+    if (cutThenReview.outcome !== "ready") throw new Error(cutThenReview.outcome);
+    expect(cutThenReview.decisions[0]).toMatchObject({ start: 2.5, end: 2.8, review: false });
+    expect(cutThenReview.decisions[1]).toMatchObject({ start: 2.8, end: 3.1, review: true });
+
+    // Staged review cut followed by an applied cut 2 frames later: the review cut's end meets the applied cut.
+    const reviewThenCut = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause", decision: "review" }), cut({ start: 2.8667, end: 3.1, kind: "pause", decision: "cut" })] }, sources);
+    if (reviewThenCut.outcome !== "ready") throw new Error(reviewThenCut.outcome);
+    expect(reviewThenCut.decisions[0]).toMatchObject({ start: 2.5, end: 2.8667, review: true });
+    expect(reviewThenCut.decisions[1]).toMatchObject({ start: 2.8667, end: 3.1, review: false });
+
+    // An explicit keep between the two cuts stops the sliver from closing.
+    const keptBetween = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause" }),
+      cut({ start: 2.8, end: 2.8667, kind: "pause", decision: "keep" }),
+      cut({ start: 2.8667, end: 3.1, kind: "pause" })] }, sources);
+    if (keptBetween.outcome !== "ready") throw new Error(keptBetween.outcome);
+    expect(keptBetween.decisions.map(d => [d.start, d.end])).toEqual([[2.5, 2.8], [2.8667, 3.1]]);
+  });
+
+  it("returns a pause trim whose words either side are the same, the gap of a restart, as evidence on the saved trim", async () => {
     const { tl, sources } = fixture();
     // “count every single”, 1.5 s, “single pastry”: the trim leaves a quarter second and plays “single” twice.
     const said = [{ text: "count", start: .5, end: .8 }, { text: "every", start: .8, end: 1.1 }, { text: "single", start: 1.1, end: 1.5 },
@@ -274,21 +372,26 @@ describe("dialogue plan", () => {
     sources.words = async () => said;
     const trim = (keepRepeat?: string) => planDialogueCuts({ tl, localPauses: false,
       cuts: [cut({ kind: "pause", mediaId: "mic", afterWord: 2, leave: .25, keepRepeat })] }, sources);
-    expect(await trim()).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ cuts: [0], repeat: { words: "single" },
-      reason: expect.stringContaining("The pause trim plays “single” twice") }] });
-    expect(await trim("single")).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
+    // Saved as asked, with the repeat on its gate line: whether the pause was a restart's is the model's call (rule 5).
+    const { plan, line } = await whenSaved(trim());
+    expect(plan.decisions).toMatchObject([{ review: false }]);
+    expect(line).toMatchObject({ cut: 0, outcome: "cut", repeatAtJoin: { words: "single" },
+      evidence: expect.stringContaining("The pause trim plays “single” twice") });
+    // Named as meant, it isn't reported.
+    expect((await whenSaved(trim("single"))).line?.repeatAtJoin).toBeUndefined();
   });
 
-  it("returns an edit that leaves a single word doubled immediately after the cut", async () => {
+  it("saves an edit that leaves a single word doubled immediately after the cut, and says so", async () => {
     const { tl, sources } = fixture();
     const heard = ["Okay.", "Take", "two.", "the", "the", "answer."].map((text, i) => ({ text, start: .5 * i, end: .5 * i + .15 }));
     const rms = Array.from({ length: 250 }, (_, i) => heard.some(w => w.start <= i / 50 && i / 50 < w.end) ? .1 : .0005);
     sources.pages = () => [{ ...page, edges: joinEvidence(heard, { from: 0, to: 5, rms, peaks: rms, speechActivity: heard }) }];
     const plan = (end: number, keepRepeat?: string) => planDialogueCuts({ tl, localPauses: false,
       cuts: [cut({ start: .3, end, kind: "coaching", keepRepeat })] }, sources);
-    expect(await plan(1.3)).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ pickup: { words: "the", side: "end" } }] });
-    expect(await plan(1.8)).toMatchObject({ outcome: "ready" });
-    expect(await plan(1.3, "the")).toMatchObject({ outcome: "ready" });
+    expect((await whenSaved(plan(1.3))).line).toMatchObject({ outcome: "cut", pickupRepeat: { words: "the", side: "end" },
+      evidence: expect.stringContaining("starts with “the” twice") });
+    expect((await whenSaved(plan(1.8))).line?.pickupRepeat).toBeUndefined();
+    expect((await whenSaved(plan(1.3, "the"))).line?.pickupRepeat).toBeUndefined();
   });
 
   it("checks the surviving audio before saving even if both existing transcripts omit the extra word", async () => {
@@ -307,15 +410,15 @@ describe("dialogue plan", () => {
     sources.pages = sounding;
     const plan = (start: number, keepRepeat?: string) => planDialogueCuts({ tl, localPauses: false,
       cuts: [cut({ start, end: 3.2, keepRepeat })] }, sources);
-    expect(await plan(1.7)).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ repeat: { words: "next",
-      before: { start: 1.48, end: 1.64 }, after: { start: 3.4, end: 3.86 } } }] });
+    expect((await whenSaved(plan(1.7))).line).toMatchObject({ outcome: "cut", repeatAtJoin: { words: "next",
+      before: { start: 1.48, end: 1.64 }, after: { start: 3.4, end: 3.86 } } });
     // The end went to the pace's place before the second “next”, and the audio that survives is read from there.
     expect(windows).toEqual([[0, 1.7], [100 / 30, 5]]);
     // A cut from before the extra word takes it out (levels that miss it too, so the start has quiet to sit in).
     sources.pages = () => [page];
-    expect(await plan(1.45)).toMatchObject({ outcome: "ready" });
+    expect((await whenSaved(plan(1.45))).line?.repeatAtJoin).toBeUndefined();
     sources.pages = sounding;
-    expect(await plan(1.7, "next")).toMatchObject({ outcome: "ready" });
+    expect((await whenSaved(plan(1.7, "next"))).line?.repeatAtJoin).toBeUndefined();
   });
 
   it("uses the measured occurrence in its chosen clip when the transcript misses a saying", async () => {
@@ -470,17 +573,18 @@ describe("dialogue plan", () => {
     expect([await resolveCutRange(f.tl, refs.word, "cut", f.sources), await resolveCutRange(f.tl, refs.range, "cut", f.sources)]).toEqual(alone);
   });
 
-  it("returns the fragment audible inside a real crossfade to the author of a cut that applies, and reports it on one held for the editor", async () => {
+  it("reports the fragment audible inside a real crossfade on a cut that applies, as on one held for the editor", async () => {
     const { tl, sources, scan } = partialWordFixture();
     (await sources.project()).media[0]!.duration = 5;
     const rms = Array<number>(250).fill(.2);
     sources.pages = () => [{ ...page, edges: joinEvidence(scan, { from: 0, to: 5, rms, peaks: rms, speechActivity: [{ start: 0, end: 5 }] }) }];
     const plan = (options: Partial<DialogueCutInput> = {}, others: DialogueCutInput[] = [], unsureJoins?: "cut") => planDialogueCuts({
       tl, localPauses: false, unsureJoins, cuts: [...others, cut({ start: 2, end: 3.2, ...options })] }, sources);
-    // Applied as placed, the join would play the fragment with no one hearing it first: back to the author.
-    const conflict = { outcome: "needsRevision", disputedEdges: [{ partialWordRepeat: { side: "start", word: "it", heard: "i" } }] };
-    expect(await plan({}, [], "cut")).toMatchObject(conflict);
-    expect(await plan({ kind: "coaching" }, [cut({ start: .3, end: .7, kind: "coaching" })], "cut")).toMatchObject(conflict);
+    // Applied as placed, the join plays the fragment: saved as asked, with what it plays on the cut's gate line.
+    const found = { outcome: "cut", partialWordRepeat: { side: "start", word: "it", heard: "i" },
+      evidence: expect.stringContaining("The outgoing audio plays “i” from a cut-off “it” beside another “it”. Saved as you placed it") };
+    expect((await whenSaved(plan({}, [], "cut"))).line).toMatchObject(found);
+    expect((await whenSaved(plan({ kind: "coaching" }, [cut({ start: .3, end: .7, kind: "coaching" })], "cut"), 1)).line).toMatchObject(found);
     // Held for the editor, it plays only once they have heard it: evidence on the held cut, which still reaches them.
     // Refused, a held retake left the line playing twice with no one asked (reimann 2, 2026-11-23).
     const fragment = "As staged, the outgoing audio plays “i” from a cut-off “it” beside another “it”.";
@@ -551,8 +655,8 @@ describe("dialogue plan", () => {
     // 2 s and 3.2 s fall between the scan's words; 1.6 s is inside “set”.
     const plan = (start: number) => planDialogueCuts({ tl, localPauses: false, unsureJoins: "cut", cuts: [cut({ start, end: 3.2 })] }, sources);
     expect(await plan(1.95)).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
-    // An edge inside “set” stays held for the agent to settle, with what Scarlet measured.
-    expect(await plan(1.6)).toMatchObject({ outcome: "ready", decisions: [{ review: true, held: expect.stringContaining("inside “set”") }] });
+    // An edge inside “set” stays held for the agent to settle, with what Scarlet measured, marked inWord so a clean replacement isn't blocked.
+    expect(await plan(1.6)).toMatchObject({ outcome: "ready", decisions: [{ review: true, inWord: true, held: expect.stringContaining("inside “set”") }] });
   });
 
   it("checks an automatically staged cut with unrelated words without decoding new audio", async () => {
@@ -576,18 +680,18 @@ describe("dialogue plan", () => {
     const coaching = cut({ start: .3, end: 1.3, kind: "coaching" });
     const plan = (...cuts: DialogueCutInput[]) => planDialogueCuts({ tl, cuts, localPauses: false }, sources);
     const pickup = { words: "Let's go", side: "end", first: { start: 1.5, end: 2.15 }, second: { start: 2.5, end: 3.15 } };
-    expect(await plan(coaching)).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ cut: 0, pickup }] });
-    expect(await plan({ ...coaching, end: 2.3 })).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
-    expect(await plan({ ...coaching, keepRepeat: ["Let's go"] })).toMatchObject({ outcome: "ready" });
-    expect(await plan(coaching, cut({ start: 1.45, end: 2.2, decision: "keep" }))).toMatchObject({ outcome: "ready" });
-    expect(await plan(coaching, cut({ start: 2.3, end: 3.3 }))).toMatchObject({ outcome: "ready" });
+    const reported = async (...cuts: DialogueCutInput[]) => (await whenSaved(plan(...cuts))).line?.pickupRepeat;
+    expect(await reported(coaching)).toMatchObject(pickup);
+    expect(await reported({ ...coaching, end: 2.3 })).toBeUndefined();
+    expect(await reported({ ...coaching, keepRepeat: ["Let's go"] })).toBeUndefined();
+    expect(await reported(coaching, cut({ start: 1.45, end: 2.2, decision: "keep" }))).toBeUndefined();
+    expect(await reported(coaching, cut({ start: 2.3, end: 3.3 }))).toBeUndefined();
     // The same restart ending before an outgoing edge.
-    expect(await plan({ ...coaching, start: 3.3, end: 4.6 })).toMatchObject({ outcome: "needsRevision",
-      disputedEdges: [{ pickup: { ...pickup, side: "start" } }] });
-    expect(await plan({ ...coaching, decision: "review" })).toMatchObject({ outcome: "ready" });
+    expect(await reported({ ...coaching, start: 3.3, end: 4.6 })).toMatchObject({ ...pickup, side: "start" });
+    expect(await reported({ ...coaching, decision: "review" })).toBeUndefined();
   });
 
-  it("returns a retake that would double its opening word to the agent, with both timings from the scan", async () => {
+  it("saves a retake that doubles its opening word and returns it to the agent, with both timings from the scan", async () => {
     const { tl, sources } = fixture();
     const heard = [
       { start: .2, end: .6, text: "done." }, { start: .8, end: 1, text: "Next," },
@@ -601,16 +705,17 @@ describe("dialogue plan", () => {
     sources.words = async () => saved;
     const plan = (...cuts: DialogueCutInput[]) => planDialogueCuts({ tl, cuts, localPauses: false }, sources);
     const retake = cut({ start: 1.2, end: 3.3 });
-    const conflict = { outcome: "needsRevision", disputedEdges: [{ cut: 0, repeat: { words: "Next",
-      before: { start: .8, end: 1 }, after: { start: 3.5, end: 3.75 } } }] };
-    expect(await plan(retake)).toMatchObject(conflict);
-    expect(await plan({ ...retake, keepRepeat: "attempt" })).toMatchObject(conflict);
-    expect(await plan({ ...retake, keepRepeat: "next!" })).toMatchObject({ outcome: "ready", decisions: [{ review: false }] });
+    const twice = { words: "Next", before: { start: .8, end: 1 }, after: { start: 3.5, end: 3.75 } };
+    const reported = async (cuts: DialogueCutInput[], at = 0) => (await whenSaved(plan(...cuts), at)).line?.repeatAtJoin;
+    expect(await whenSaved(plan(retake))).toMatchObject({ plan: { decisions: [{ review: false }] },
+      line: { outcome: "cut", repeatAtJoin: twice, evidence: expect.stringContaining("The join plays “Next” twice") } });
+    expect(await reported([{ ...retake, keepRepeat: "attempt" }])).toMatchObject(twice);
+    expect(await reported([{ ...retake, keepRepeat: "next!" }])).toBeUndefined();
     // A staged cut has not made this join.
-    expect(await plan({ ...retake, decision: "review" })).toMatchObject({ outcome: "ready" });
-    // Two touching cuts make one join; removing the first saying as well resolves it.
-    expect(await plan({ ...retake, end: 2.7 }, cut({ kind: "coaching", start: 2.7, end: 3.3 }))).toMatchObject(conflict);
-    expect(await plan(cut({ kind: "coaching", start: .7, end: 1.2 }), retake)).toMatchObject({ outcome: "ready" });
+    expect(await reported([{ ...retake, decision: "review" }])).toBeUndefined();
+    // Two touching cuts make one join, reported on the first; removing the first saying as well resolves it.
+    expect(await reported([{ ...retake, end: 2.7 }, cut({ kind: "coaching", start: 2.7, end: 3.3 })])).toMatchObject(twice);
+    expect(await reported([cut({ kind: "coaching", start: .7, end: 1.2 }), retake], 1)).toBeUndefined();
   });
 
   it("reports on a cut held for the editor that its join would play a phrase twice", async () => {
@@ -1153,11 +1258,13 @@ describe("dialogue plan", () => {
     expect(protectedPicture).toEqual({ start: 4.5, end: 4.9 });
   });
 
-  it("preserves keeps, returns unverified quotes before saving and rejects invalid plans", async () => {
+  it("preserves keeps, saves a cut whose quote can't be verified with why, and rejects invalid plans", async () => {
     const { tl, sources } = fixture();
     expect(await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 1, end: 2, decision: "keep" })] }, sources)).toEqual({ outcome: "preserved", kept: [{ start: 1, end: 2 }] });
-    const quoted = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 1.44, end: 1.78, kind: "coaching", productionQuote: "first" })] }, sources);
-    expect(quoted).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ start: 1.44, end: 1.78 }] });
+    // The quote is the agent's own check; one the scan can't confirm is evidence on the cut, which saves as placed.
+    const quoted = await whenSaved(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 1.44, end: 1.78, kind: "coaching", productionQuote: "first" })] }, sources));
+    expect(quoted.plan.decisions).toMatchObject([{ end: 1.78, review: false }]);
+    expect(quoted.line).toMatchObject({ outcome: "cut", evidence: expect.stringContaining("Your productionQuote couldn't be checked against the scan") });
     await expect(planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 1, end: 3 }), cut({ start: 2, end: 4 })] }, sources)).rejects.toThrow("cut 1 (2–4 s) overlaps cut 0 (1–3 s)");
     await expect(planDialogueCuts({ tl, localPauses: false, only: "pause", cuts: [cut({ start: 1, end: 2 })] }, sources)).rejects.toThrow(/only is "pause"/);
     await expect(planDialogueCuts({ tl, localPauses: true, range: { start: 0, end: 5 }, cuts: [cut({ start: 1, end: 2 })] }, sources)).rejects.toThrow(/only pauses/);
@@ -1258,21 +1365,24 @@ describe("restart cuts that run past the restart", () => {
       planDialogueCuts({ tl, localPauses: false, cuts: [cut({ mediaId: "mic", fromWord, toWord, ...more })] }, sources);
   }
 
-  it("hands back a cut that takes the end of the kept phrase with the restart, with the join as it would play", async () => {
+  it("saves a cut that takes the end of the kept phrase with the restart, and reports the join as it plays", async () => {
+    // Whether “beautiful.” goes is the model's call: the cut saves as placed and its gate line says what the join plays.
     const plan = sentence();
-    expect(await plan(3, 7)).toMatchObject({ outcome: "needsRevision", disputedEdges: [{ cuts: [0],
-      takenWords: { side: "out", words: "beautiful." }, joinPlays: "…this is absolutely ‖ detail, the spatial awareness…" }] });
+    const { plan: planned, line } = await whenSaved(plan(3, 7));
+    expect(planned.decisions).toMatchObject([{ review: false }]);
+    expect(line).toMatchObject({ outcome: "cut", takenWords: { side: "out", words: "beautiful." }, joinPlays: "…this is absolutely ‖ detail, the spatial awareness…",
+      evidence: expect.stringContaining("the cut takes “beautiful.” from the end of what plays before it") });
   });
 
-  it("saves it once the model says the words go on purpose, and saves the restart alone", async () => {
+  it("doesn't report words the model says go on purpose, or a restart cut alone", async () => {
     const plan = sentence();
-    expect(await plan(3, 7, { dropWords: "beautiful" })).toMatchObject({ outcome: "ready" });
-    expect(await plan(4, 6)).toMatchObject({ outcome: "ready" });
+    expect((await whenSaved(plan(3, 7, { dropWords: "beautiful" }))).line?.takenWords).toBeUndefined();
+    expect((await whenSaved(plan(4, 6))).line?.takenWords).toBeUndefined();
   });
 
   it("leaves a cut the editor will review to them", async () => {
     const plan = sentence();
-    expect(await plan(3, 7, { decision: "review" })).toMatchObject({ outcome: "ready" });
+    expect((await whenSaved(plan(3, 7, { decision: "review" }))).line?.takenWords).toBeUndefined();
   });
 
   it("accepts a word-addressed cut with resumeWith when the scan stretches the resuming word across a room-tone dip", async () => {

@@ -820,3 +820,30 @@ it("lets the editor start a blank project from New project without giving a name
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps a fixed top window drag strip above the scrolling projects list and welcome view", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const populated = [{ ...db.summaries[PRJ]!, poster: null }];
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: populated });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: populated, listStatus: "ready" });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    const strip = container.querySelector(".window-drag-strip");
+    expect(strip?.getAttribute("data-tauri-drag-region")).toBe("deep");
+    expect(strip?.nextElementSibling?.querySelector("main.library-page")).not.toBeNull();
+    expect(container.querySelector("header.library-heading")?.getAttribute("data-tauri-drag-region")).toBe("deep");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

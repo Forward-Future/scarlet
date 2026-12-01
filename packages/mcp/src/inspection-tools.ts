@@ -4,6 +4,7 @@ import {
   CutReviewOptions,
   isHandOff,
   isProjectEditTask,
+  SCENE_SHEET_SECONDS,
   ScarletApiError,
   SheetOptions,
   SheetRequest,
@@ -13,6 +14,7 @@ import {
   SourceAudioOptions,
   toolWait,
   WATCH_SECONDS,
+  WATCH_SLOWEST,
   WATCH_TOKENS_A_SECOND,
   WatchOptions,
   watchPlays,
@@ -27,6 +29,8 @@ import {
 } from "@scarlet/shared";
 import { formatTimecode, timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
 import { addedAfterRequest, colorEvidence, pct1 } from "./analysis.js";
+import { timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
+import { addedAfterRequest, colorEvidence, pct1, round3 as r3 } from "./analysis.js";
 import { createAudioOption, percentBox } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
 import { eachRecording, RecordingList, recordingsAsked, requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
@@ -125,7 +129,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several (name, shape, duration, version id for timeline_transcript/timeline_get), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id for timeline_transcript/timeline_get, plus editing: true and taskState while an edit run is still queued, running, or waiting for the editor — never treat or report an editing mix as finished or ready), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();
@@ -133,6 +137,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         client.workspace(projectId),
         client.branches(projectId, { duration: true }).catch(() => null),
         getEditorMarks(),
+        client.branches(projectId, { duration: true, status: true }).catch(() => null),
       ]);
       const media = detail.project.media.map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
@@ -152,6 +157,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
           width: b.settings?.width ?? detail.project.settings.width,
           height: b.settings?.height ?? detail.project.settings.height,
           ...(b.duration !== undefined && { duration: b.duration }),
+          ...(b.taskState && { editing: true, taskState: b.taskState }),
         }));
 
       const projectFps = detail.project.settings?.fps || 30;
@@ -294,33 +300,39 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   }
 
   // A sheet holds 12 frames. A call asking for more gets 12 and is told so: refused, 44 calls in the editor's runs each
-  // cost a turn that re-read the whole run to ask again (2026-11-24).
-  const sheetOptions = { ...SheetOptions, count: z.number().int().min(2).default(9).describe(`Frames in the sheet, up to ${SHEET_MOST}; more are answered with ${SHEET_MOST}`) };
+  // cost a turn that re-read the whole run to ask again (2026-11-24). Scene mode reads every frame of its window, so a
+  // longer one is answered with evenly spaced frames across all of it, and told so: six surveys of 102–320 s were
+  // refused at two minutes (2026-11-30).
+  const sheetOptions = { ...SheetOptions, count: z.number().int().min(1).default(9).describe(`Frames in the sheet, up to ${SHEET_MOST}; more are answered with ${SHEET_MOST}. One is the frame at \`from\``) };
   const SheetInput = z.object({ ...sheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional() });
-  const sheetRequest = (args: z.infer<typeof SheetInput>) => SheetRequest.parse({ ...args, count: Math.min(args.count, SHEET_MOST) });
-  const fewerFrames = (asked: number[]): ToolResult["content"] => asked.some(n => n > SHEET_MOST)
-    ? [{ type: "text", text: `A sheet holds ${SHEET_MOST} frames, so each asked for more has ${SHEET_MOST}. For more, split the window.` }] : [];
+  const longScene = (args: z.infer<typeof SheetInput>) => args.mode === "scene" && args.to - args.from > SCENE_SHEET_SECONDS + 1e-6;
+  const sheetRequest = (args: z.infer<typeof SheetInput>) =>
+    SheetRequest.parse({ ...args, count: Math.min(args.count, SHEET_MOST), ...(longScene(args) && { mode: "uniform" }) });
+  const answeredWith = (asked: z.infer<typeof SheetInput>[]): ToolResult["content"] => [
+    ...asked.some(a => a.count > SHEET_MOST) ? [`A sheet holds ${SHEET_MOST} frames, so each asked for more has ${SHEET_MOST}. For more, split the window.`] : [],
+    ...asked.some(longScene) ? [`Scene mode reads every frame to find the shot changes, so it covers up to ${SCENE_SHEET_SECONDS} s: each longer window asked in scene mode has evenly spaced frames across all of it. For its shot changes, split it into windows of up to ${SCENE_SHEET_SECONDS} s.`] : [],
+  ].map(text => ({ type: "text", text }));
 
   tool("frame_contact_sheet",
-    "See timestamped frames from one source or timeline window of up to 120 s. Use activity mode (up to 12 s) for pause checks, scene mode for shots, or focus for a cut boundary. For two or more windows use frame_contact_sheet_batch, which returns all of them in one result.",
+    `See timestamped frames from one source or timeline window, evenly spaced across it however long it is. Use activity mode (up to 12 s) for pause checks, scene mode (up to ${SCENE_SHEET_SECONDS} s) for shots, or focus for a cut boundary. For two or more windows use frame_contact_sheet_batch, which returns all of them in one result.`,
     { ...sheetOptions, mediaId: z.string().optional(), version: z.string().optional() },
     async args => {
       const [request] = await pinPictures([sheetRequest(args)]);
       const result = await deliverPictures(await preparePictures(request!));
-      return { ...result, content: [...fewerFrames([args.count]), ...result.content] };
+      return { ...result, content: [...answeredWith([args]), ...result.content] };
     });
 
   // One call waits for the whole batch, a margin under the harness's tool deadline (toolWaitSeconds): 25 s for a
   // client Scarlet didn't launch, as before.
   const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
   tool("frame_contact_sheet_batch",
-    "Inspect 1–8 independent picture windows together, each up to 120 s. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
+    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
     { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0) },
     async ({ windows, batchId, cursor }) => {
       if (!!windows === !!batchId || (windows && cursor)) throw new Error("Submit windows or collect a batchId with its cursor.");
       const id = batchId ?? batches.start(await pinPictures(windows!.map(sheetRequest)));
       const page = await batches.collect(id, cursor);
-      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...fewerFrames(windows?.map(w => w.count) ?? [])];
+      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...answeredWith(windows ?? [])];
       for (const item of page.items) {
         content.push({ type: "text", text: JSON.stringify({ index: item.index, ...("error" in item && { error: item.error }) }) });
         if ("pictures" in item) content.push(...(await deliverPictures(item.pictures)).content);
@@ -341,13 +353,52 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       how: "Open this WAV file with your own file viewer to hear the passage. Its start is the recording's second `from`." }) }];
   }
 
+  const watches = watching(caps, !!writeArtifact);
+  const canWatchTool = watches ? "watch_video"
+    : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
+  const overAudioLimit = (limit: number, what: string, from: number, to: number) =>
+    `Choose a passage of up to ${limit} s: ${what} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
+    `Split a longer passage into consecutive windows of up to ${limit} s${canWatchTool ? `, or use ${canWatchTool} for a longer stretch` : ""}.`;
+
+  /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
+  async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
+    const ask = { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined, from, to };
+    let res = await client.editAudio(projectId, ask);
+    while (res.state === "preparing" && waitLeft(15) > 0) {
+      if (await rendersDone(res.renderIds)) res = await client.editAudio(projectId, ask);
+      else await delay(500);
+    }
+    if (res.state === "preparing") {
+      notePreparing();
+      return `Scarlet is preparing the edit's sound for ${from}–${to} s (version ${res.version}). Call again with the same stretch and version ${res.version} to hear it.`;
+    }
+    const meta = { clock: "edit", version: res.version, from: res.from, to: res.to };
+    if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
+    const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
+    return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, seconds: +(res.to - res.from).toFixed(2),
+      how: "Open this WAV file with your own file viewer to hear the edit as the viewer will: every cut, crossfade, level, effect and music bed. Its start is the edit's timeline second `from`." }) }];
+  }
+
+  // Either clock: a recording in its own seconds (mediaId), or the edit as the viewer hears it (version, default head).
+  const HearOptions = {
+    ...SourceAudioOptions,
+    mediaId: z.string().min(1).optional().describe("A recording to hear, in its own seconds. Omit to hear the edit"),
+    version: z.string().min(1).optional().describe("The edit's version to hear, in timeline seconds; default head. Only without mediaId"),
+  };
+
   // Offered only to a model that can hear (see agentCapabilities).
   tool("source_audio",
-    `Listen to up to ${listen?.most ?? SOURCE_AUDIO_IN_RESULT} seconds of an original microphone or video, in source seconds: hear where a restart's abandoned attempt starts and ends, compare takes, or hear an edge before deciding a cut.` +
+    `Listen to up to ${listen?.most ?? SOURCE_AUDIO_IN_RESULT} seconds of an original microphone or video, in source seconds (mediaId), or of the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). ` +
+      "A recording: hear where a restart's abandoned attempt starts and ends, compare takes, or hear an edge before deciding a cut. The edit: hear a join after you cut it, an audio effect or cleanup, a music bed under speech, levels across a cut." +
       (listen?.by === "file" ? " Scarlet writes the passage as a WAV file to your task folder and says where: open it with your own file viewer to hear it." : ""),
-    SourceAudioOptions, async ({ mediaId, from, to, voice }) => {
+    HearOptions, async ({ mediaId, version, from, to, voice }) => {
       const most = listen?.most ?? SOURCE_AUDIO_IN_RESULT;
-      if (to - from > most + 1e-6) return text(`Choose a passage of up to ${most} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s.`);
+      if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
+      if (to - from > most + 1e-6) return text(overAudioLimit(most, mediaId ?? "the edit", from, to));
+      if (!mediaId) {
+        const got = await editHeard(version, from, to);
+        return typeof got === "string" ? text(got) : { content: got };
+      }
       return { content: await heard(mediaId, from, to, voice) };
     });
 
@@ -362,20 +413,27 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   // A request whose model can't hear has another model listen for it, when one that can is signed in.
   const listenerName = listener && modelDisplayName(listener);
   if (!listen && listener && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("listen",
-    `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds of an original microphone or video for you, in source seconds, and answer your question about it in words. You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum or a click. Ask what you need to decide, such as where a restart's abandoned attempt ends and the kept line begins, or whether a word sounds whole; for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine. It answers from the sound, with times in source seconds, and says what it is unsure of. A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given.`,
-    { ...SourceAudioOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words") },
-    async ({ mediaId, from, to, voice, question }) => {
-      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(`Choose a passage of up to ${SOURCE_AUDIO_MOST} s: ${mediaId} ${from}–${to} is ${(to - from).toFixed(2)} s.`);
-      const heard = await client.listen(projectId, { taskId, mediaId, from, to, ...(voice && { voice }), question }, waitLeft(10));
+    `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds for you and answer your question about it in words: an original microphone or video in its own seconds (mediaId), or the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a hum or a click. ` +
+      "Hear a recording to decide where a restart's abandoned attempt ends and the kept line begins; for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine. Hear the edit to check what you did: a join after a cut, an audio effect or cleanup, a music bed under speech. " +
+      "Ask an open question, such as what is said there and whether any point sounds like a rough edit, and don't name the flaw you expect: a listener told what to find tends to find it. It answers from the sound, with times on the clock you gave, and says what it is unsure of. " +
+      "A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given. When that answer doesn't hold up (it contradicts what you measured, or misses what you asked), ask with `again` for a fresh listen.",
+    { ...HearOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words"),
+      again: z.literal(true).optional().describe("Listen afresh instead of returning the answer already given") },
+    async ({ mediaId, version, from, to, voice, question, again }) => {
+      if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
+      const what = mediaId ?? "the edit";
+      if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(overAudioLimit(SOURCE_AUDIO_MOST, what, from, to));
+      const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
+      const heard = await client.listen(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(voice && { voice }), question, ...(again && { again }) }, waitLeft(10));
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
-      if (heard.state === "heard") return json({ mediaId, from, to, heardBy: by, heard: heard.answer });
-      if (heard.state === "listening") return text(`${by} is still listening to ${mediaId} ${from}–${to} s. Call listen again with the same passage and question for its answer.`);
-      if (heard.state === "failed") return text(`${by} couldn't listen to ${mediaId} ${from}–${to} s: ${heard.error}`);
+      const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
+      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, heardBy: by, heard: heard.answer });
+      if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
+      if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
       return text(`No model that can hear is available now: ${heard.reason}`);
     });
 
-  const watches = watching(caps, !!writeArtifact);
   /** Where a stretch is: a recording's own seconds, or the edit's, as the tools take them. */
   const watchTarget = (mediaId: string | undefined, version: string | undefined, from: number, to: number) =>
     `${mediaId ? `${mediaId} ${from}–${to} s` : `the edit${version ? ` (version ${version})` : ""} ${from}–${to} s`}`;
@@ -395,7 +453,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       "Watch a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest and costs least, and several can be watched in turn. Play the whole edit through only when the editor asks to see all of it. " +
       "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
       `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second with its sound, ${watchCost}, and what you watch stays in your context. ` +
-      "Something on screen for under a second can fall between two pictures: `slow` plays a short stretch that many times slower, without sound, for that many pictures of each second. For one exact frame, or small text, use media_frame or frame_contact_sheet.",
+      `Something on screen for under a second can fall between two pictures: \`slow\` (up to ${WATCH_SLOWEST}×) plays a short stretch that many times slower, without sound, for that many pictures of each second (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut). For one exact frame, or small text, use media_frame or frame_contact_sheet.`,
     WatchOptions,
     async ({ mediaId, version, from, to, slow }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
@@ -434,21 +492,22 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. "
         : "You can't see pictures or watch video, so ask it whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. ") +
-      "It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound." +
+      `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).` +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
-      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given.",
-    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words") },
-    async ({ mediaId, version, from, to, slow, question }) => {
+      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch.",
+    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words"),
+      again: z.literal(true).optional().describe("Watch afresh instead of returning the answer already given") },
+    async ({ mediaId, version, from, to, slow, question, again }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
       const pinned = mediaId ? undefined : version ?? (await getHeader()).project.head ?? undefined;
-      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question }, waitLeft(10));
+      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question, ...(again && { again }) }, waitLeft(10));
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
       if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
       if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
-      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error}`);
+      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.`);
       return text(`No model that watches video is available now: ${seen.reason}`);
     });
 
@@ -483,30 +542,43 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     { ...cutReviewShape, ...audioOption(listen?.by === "file" ? "Write a short WAV file of each side to your task folder to open with your file viewer and hear" : "Attach a short WAV of each side") },
     args => inspect(() => client.reviewCut(projectId, { ...args, includeAudio: !!listen && (args.includeAudio ?? defaultAudio) })));
 
-  // Only the run that looks at one frame gives an area. A pass given the same power answered for a whole recording at
-  // once, from scripts and small frames: 230 areas in ten calls, one inside the editor's box of eleven (2026-11-16).
-  const givesAreas = !taskId || task?.kind === "area_check";
+  /**
+   * The frames of each recording this run has seen, whole or in part (media_frame, screen_area's pictures), for the
+   * evidence an area given here comes with: which frame it was read on.
+   */
+  const framesSeen = new Map<string, Array<{ at: number; width: number; area?: number[] }>>();
+  const sawFrame = (mediaId: string, at: number, width: number, area?: readonly number[]) =>
+    framesSeen.set(mediaId, [...framesSeen.get(mediaId) ?? [], { at, width, ...(area && { area: [...area] }) }]);
+
+  // Any run may give or correct an area; a request run can also have frames looked at for it (`ask`). Until 2026-11-30
+  // only the run that looks at one frame could give one: a pass given the power answered for a whole recording at once,
+  // from scripts and small frames, 230 areas in ten calls, one inside the editor's box of eleven (2026-11-16). Who gives
+  // an area is not safety under rule 5, so what such an answer looks like is reported with it instead (`given`): the
+  // frame it was read on, if any, sides with no line under them, and how many came at once. Keeping a framing inside the
+  // area on record stays a check on every save.
+  const asksAreas = !!taskId && task?.kind !== "area_check";
+  /** Pictures of unset stretches by default: a look at one frame sees them; a request run reads the areas, and asks for them. */
+  const picturesByDefault = asksAreas ? 0 : 4;
   tool(
     "screen_area",
     "What of a recording's picture viewers may see. A screen recording usually holds more than the window being presented: the desktop, a taskbar, a recording app, a call beside it. An area is a box given on the frame at a SOURCE second, as [left, top, right, bottom] in percent of the picture: everything outside it stays out of the video. Scarlet finds the straight edges under the box on that frame and holds the area for every stretch of the recording where those edges are still in place, so one area serves a window for as long as it stays where it is, and comes back when the window does. A box with only one edge inside the picture, such as the whole screen but its menu bar, holds for as long as that line is there and the picture doesn't change at once, as it does at a switch to another app. The result lists each area with the source seconds it holds for (`holds`) and any side with no line under it on its frame (`noLine`: that side is not needed for the area to hold), and `unset`: the stretches no area holds for, with the seconds of each the current edit plays (`onPicture`) and a second to look at (`look`)." +
-      (givesAreas
-        ? " `set` gives an area for the frame at `at`; one given again at the same second replaces the one there, and `remove` takes areas out by their `at`. A side given within a percent of a line in the picture is put on that line. The whole picture, [0, 0, 100, 100], is an area like any other, for a recording where all of it may show."
-        : " Areas come from a look at one full-size frame at a time, which Scarlet starts itself: where an edit frames part of a picture that has no area yet, it has that frame looked at before it checks the save, so a save can take longer the first time a recording is framed. `ask` has the frames at those source seconds looked at now, for a stretch you are about to frame or an area that is wrong for its footage (a frame is given to the area looked at nearest to it in time); it waits for the answers. A recording whose area is the whole picture, as a camera's is, needs no ask: all of it may show.") +
-      (caps.images && givesAreas ? " With the result come pictures of the first few unset stretches the edit plays, at `look`, with percent lines drawn over them. `pictures` sets how many (default 4, 0 for none)." : "") +
+      " `set` gives an area for the frame at `at`; one given again at the same second replaces the one there, and `remove` takes areas out by their `at`. A side given within a percent of a line in the picture is put on that line. The whole picture, [0, 0, 100, 100], is an area like any other, for a recording where all of it may show. " +
+      "The result of a `set` lists what it gave (`given`): each area with the seconds it holds for, any `noLine` side, and the frame of the recording this run saw nearest to its `at` (`seen`: its source second and width in pixels), or `unseen` when this run saw none." +
+      (asksAreas
+        ? " `ask` instead has the frames at those source seconds looked at, one full-size frame each, by a short run of their own, and waits for the answers; a frame is given to the area looked at nearest to it in time. Scarlet asks this itself where an edit frames part of a picture that has no area yet, before it checks the save, so a save can take longer the first time a recording is framed. A recording whose area is the whole picture, as a camera's is, needs neither: all of it may show."
+        : "") +
+      (caps.images ? ` \`pictures\` adds pictures of the first few unset stretches the edit plays, at \`look\`, with percent lines drawn over them (${picturesByDefault} when omitted).` : "") +
       " Every save is checked against these: an edit that frames footage past its area is not saved, and its refusal names each place. timeline_framing keeps its frames inside the area on record when no `within` is given. A recording is read once for its edges; until that is done the result says so and `holds` are empty: call again.",
     {
       mediaId: z.string().describe("Media asset id"),
-      ...(givesAreas ? {
-        set: z.array(z.object({ at: z.number().min(0).describe("Source second of the frame the area was read on"), area: percentBox })).max(60).optional(),
-        remove: z.array(z.number().min(0)).max(60).optional().describe("The `at` of each area to take out"),
-        ...(caps.images && { pictures: z.number().int().min(0).max(6).optional() }),
-      } : {
-        ask: z.array(z.number().min(0)).max(12).optional().describe("Source seconds of frames to have looked at"),
-      }),
+      set: z.array(z.object({ at: z.number().min(0).describe("Source second of the frame the area was read on"), area: percentBox })).max(60).optional(),
+      remove: z.array(z.number().min(0)).max(60).optional().describe("The `at` of each area to take out"),
+      ...(caps.images && { pictures: z.number().int().min(0).max(6).optional() }),
+      ...(asksAreas && { ask: z.array(z.number().min(0)).max(12).optional().describe("Source seconds of frames to have looked at") }),
     },
-    async ({ mediaId, ...rest }) => {
-      const { set, remove, ask } = rest as { set?: Array<{ at: number; area: number[] }>; remove?: number[]; ask?: number[] };
-      const pictures = caps.images && givesAreas ? (rest as { pictures?: number }).pictures ?? 4 : 0;
+    async ({ mediaId, set, remove, ...rest }) => {
+      const { ask } = rest as { ask?: number[] };
+      const pictures = caps.images ? (rest as { pictures?: number }).pictures ?? picturesByDefault : 0;
       const { project } = await getProject();
       const asset = requireMediaAsset(project, mediaId);
       if (asset.kind !== "video") throw new Error(`Media ${mediaId} is ${asset.kind}: only a video has a picture to show.`);
@@ -523,8 +595,17 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const r1 = (n: number) => Math.round(n * 10) / 10;
       const areas = state.areas.map(a => ({ at: a.at, area: a.area.map(pct1), holds: a.holds.map(([from, to]) => [r1(from), r1(to)]),
         heldSeconds: Math.round(a.holds.reduce((n, [from, to]) => n + to - from, 0)), ...(a.noLine.length && { noLine: a.noLine }) }));
+      // What this call gave, each with the frame of the recording this run saw nearest to it: the evidence of how it was read.
+      const looked = framesSeen.get(mediaId) ?? [];
+      const given = (set ?? []).map(({ at }) => {
+        const placed = areas.find(a => Math.abs(a.at - at) < 6e-4);
+        const near = [...looked].sort((x, y) => Math.abs(x.at - at) - Math.abs(y.at - at))[0];
+        return { at, ...(placed ? { area: placed.area, heldSeconds: placed.heldSeconds, ...(placed.noLine && { noLine: placed.noLine }) } : {}),
+          ...(near ? { seen: { at: r3(near.at), width: near.width, ...(near.area && { area: near.area }) } } : { unseen: true as const }) };
+      });
       if (!state.done) {
-        return json({ mediaId, reading: state.error ? `The recording's edges could not be read: ${state.error}` : "The recording's edges are still being read: call again for where each area holds and what is unset.", areas });
+        return json({ mediaId, reading: state.error ? `The recording's edges could not be read: ${state.error}` : "The recording's edges are still being read: call again for where each area holds and what is unset.", areas,
+          ...(given.length && { given }) });
       }
       // What the edit as it stands plays of each unset stretch: those are the ones a save will ask about.
       const timeline = await baseTimeline().catch(withoutOnce("failed to read the timeline for the unset areas it plays", null));
@@ -539,14 +620,36 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const shown = [...unset].sort((a, b) => b.onPicture - a.onPicture || (b.to - b.from) - (a.to - a.from)).slice(0, pictures);
       const images = await Promise.all(shown.map(async u => {
         try {
-          return { look: u.look, ...await sourceFrame(mediaId, u.look, 1280, undefined, true) };
+          const frame = await sourceFrame(mediaId, u.look, 1280, undefined, true);
+          sawFrame(mediaId, u.look, 1280);
+          return { look: u.look, ...frame };
         } catch (err) { return withoutOnce(`failed to read a picture of ${mediaId} where its areas are unset`, undefined)(err); }
       }));
       const seen = images.filter((i): i is NonNullable<typeof i> => !!i);
-      const body = { mediaId, ...(stillLooking && { stillLooking: `${stillLooking} frame${stillLooking === 1 ? " is" : "s are"} still being looked at: call again for their areas` }), areas, unset: unset.slice(0, 60), ...(unset.length > 60 && { moreUnset: unset.length - 60 }),
+      const body = { mediaId, ...(stillLooking && { stillLooking: `${stillLooking} frame${stillLooking === 1 ? " is" : "s are"} still being looked at: call again for their areas` }),
+        ...(given.length && { given }), areas, unset: unset.slice(0, 60), ...(unset.length > 60 && { moreUnset: unset.length - 60 }),
         ...(seen.length && { pictures: seen.map(i => `source ${i.look} s`) }) };
       if (!seen.length) return json(body);
       return { content: [{ type: "text" as const, text: JSON.stringify(body) }, ...seen.map(i => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
+    },
+  );
+
+  // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
+  if (caps.images) tool(
+    "timeline_frame",
+    "Look at the edit itself as the viewer will see it, sharp: frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
+      "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour, after you save it. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
+    {
+      version: z.string().min(1).optional().describe("The edit's version; default head"),
+      times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
+      width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
+    },
+    async ({ version, times, width }) => {
+      const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
+      if (!pinned) throw new Error("The timeline has no footage yet.");
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280 });
+      return { content: [{ type: "text" as const, text: `The edit (version ${pinned}) at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
+        ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );
 
@@ -565,6 +668,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const w = width ?? 640;
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       const { data, mimeType } = await sourceFrame(mediaId, t, w, area, grid);
+      sawFrame(mediaId, t, w, area);
       return {
         content: [
           { type: "text", text: `Frame of ${mediaId} on screen at ${t.toFixed(3)} s (${w}px wide${area ? `, ${area[0]}–${area[2]}% across and ${area[1]}–${area[3]}% down` : ""}${grid ? ", lines in percent of the whole picture" : ""}).` },

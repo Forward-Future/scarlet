@@ -142,6 +142,42 @@ describe("extended StyleGuideRecord schemas", () => {
     expect(parseStyleGuideDefinitionJson(JSON.stringify({ tokens: { brand: "#ff0000" } }))).toBeNull();
     expect(parseStyleGuideDefinitionJson("not json")).toBeNull();
   });
+
+  it("parses bundled preview data and resolves custom sounds and LUTs against bundled assets", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      name: "portable-kit",
+      description: "Kit with preview and bundled files",
+      instructions: "# Portable Kit",
+      assets: [
+        { id: "sga_hit", name: "hit.wav", mime: "audio/wav", dataBase64: "UklGRg==" },
+        { id: "sga_lut", name: "Warm.cube", mime: "text/plain", dataBase64: "TFVU" },
+      ],
+      sounds: [{ name: "Custom hit", source: "asset", assetId: "sga_hit", volumeDb: -12 }],
+      transitions: [{ name: "Snap", type: "push", sound: "Custom hit" }],
+      colorLook: { name: "Film", lutAssetId: "sga_lut", lutName: "Warm.cube", adjustments: { warmth: 0.2 } },
+      preview: {
+        width: 1920,
+        height: 1080,
+        html: "<div>Preview</div>",
+        pngBase64: "iVBORw0KGgo=",
+        linked: [{ path: "abc-logo.png", dataBase64: "iVBORw0KGgo=" }],
+      },
+    });
+    const parsed = parseStyleGuideDefinitionJson(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.assets).toHaveLength(2);
+    expect(parsed!.sounds).toEqual([expect.objectContaining({ source: "asset", assetId: "sga_hit" })]);
+    expect(parsed!.transitions![0]!.soundId).toBe(parsed!.sounds![0]!.id);
+    expect(parsed!.colorLook).toMatchObject({ lutAssetId: "sga_lut", lutName: "Warm.cube" });
+    expect(parsed!.preview).toMatchObject({
+      width: 1920,
+      height: 1080,
+      html: "<div>Preview</div>",
+      pngBase64: "iVBORw0KGgo=",
+      linked: [{ path: "abc-logo.png", dataBase64: "iVBORw0KGgo=" }],
+    });
+  });
 });
 
 describe("styleGuideMentions", () => {

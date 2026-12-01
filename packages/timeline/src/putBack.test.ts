@@ -95,6 +95,16 @@ it("takes off the marker a to-do left, wherever later edits moved it, and leaves
   expect(putBackMarkers({ ...head, markers: [] }, before, after, { start: 4, end: 6 }, FPS)).toBeUndefined();
 });
 
+it("takes off only the rejected ranged to-do when two ranged markers sit back to back", () => {
+  const { faded: before } = cutTwice();
+  const after = applyOps(before, [
+    { op: "addMarker", marker: { id: "sudoku_check", time: 10, end: 22, kind: "todo", text: "Show checking a solved Sudoku grid." } },
+    { op: "addMarker", marker: { id: "sudoku_solve", time: 22, end: 38, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+  ]);
+  expect(putBackMarkers(after, before, after, { start: 10, end: 22 }, FPS)!.markers.map(m => m.id)).toEqual(["sudoku_solve"]);
+  expect(putBackMarkers(after, before, after, { start: 22, end: 38 }, FPS)!.markers.map(m => m.id)).toEqual(["sudoku_check"]);
+});
+
 it("adjusts an applied cut's left and right edges locally, preserves crossfades, and refuses spanned joins", () => {
   const { faded } = cutTwice();
   const bounds = cutAdjustBounds(faded, 10, 2, FPS)!;
@@ -349,4 +359,113 @@ it("straightens centered and asymmetric audio join fades without altering real J
     expect.closeTo(20, 5), expect.closeTo(34, 5), expect.closeTo(30.5, 5), expect.closeTo(44.5, 5),
   ]);
   expect(a3.kind === "media" && [a3.timelineIn, a3.sourceIn]).toEqual([expect.closeTo(30, 5), expect.closeTo(50, 5)]);
+});
+
+/** One 60 s take cut at 10–12 s and at 13–20 s, leaving a second of footage between the joins, each with a crossfade. */
+function cutsASecondApart() {
+  const first = emptyTimeline("project");
+  first.tracks[0]!.clips = [makeMediaClip("take", 0, 60, 0, { id: "picture", volume: 0 })];
+  first.tracks[1]!.clips = [makeMediaClip("take", 0, 60, 0, { id: "sound" })];
+  const cut = applyOps(first, [{ op: "rippleDelete", start: 13, end: 20 }, { op: "rippleDelete", start: 10, end: 12 }]);
+  return replayJoinFades(cut, [{ at: 10, trackId: "a1" }, { at: 11, trackId: "a1" }], 0.04);
+}
+const rounded = (timeline: Timeline) => JSON.parse(JSON.stringify(played(timeline), (_k, v) => typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v));
+const pieces = (timeline: Timeline) => timeline.tracks.map(t => t.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut].map(v => Math.round(v * 1e3) / 1e3)));
+
+it("connects a cut to the one before it when its start is dragged onto that cut, the second between them going too", () => {
+  const faded = cutsASecondApart();
+  // The second's start can go back a little under a second while a clip is left there (a frame, and the length the
+  // sound's fade needs), and back to the first cut's join at 10 s, where the two meet.
+  const bounds = cutAdjustBounds(faded, 11, 7, FPS)!;
+  expect(bounds.connectStart!.delta).toBeCloseTo(-1);
+  expect(bounds.connectStart!.short).toBeCloseTo(-(1.02 - 0.04 - 1 / FPS));
+  expect(bounds.minStartDelta).toBeCloseTo(-1);
+  const met = adjustCut(faded, 11, 7, -1, 0, FPS)!;
+  expect(timelineDuration(met)).toBeCloseTo(50);
+  expect(pieces(met)[0]).toEqual([[0, 0, 10], [10, 20, 60]]);
+  // One join, crossfaded as both were.
+  expect(met.tracks[1]!.clips.map(c => [c.timelineIn, clipEnd(c)].map(t => Math.round(t * 1e3) / 1e3))).toEqual([[0, 10.02], [9.98, 50]]);
+  // Dragged short of it, where too little would be left for a clip, it connects all the same; past it, it doesn't move.
+  // Where a clip can be left, it is, however short.
+  expect(pieces(adjustCut(faded, 11, 7, -0.94, 0, FPS)!)[0]).toEqual([[0, 0, 10], [10, 12, 12.06], [10.06, 20, 60]]);
+  expect(rounded(adjustCut(faded, 11, 7, -0.95, 0, FPS)!)).toEqual(rounded(met));
+  expect(adjustCut(faded, 11, 7, -1.2, 0, FPS)).toBeUndefined();
+  // The first cut's end dragged onto the second's join meets it the same way.
+  expect(cutAdjustBounds(faded, 10, 2, FPS)!.connectEnd!.delta).toBeCloseTo(1);
+  expect(rounded(adjustCut(faded, 10, 2, 0, 1, FPS)!)).toEqual(rounded(met));
+});
+
+it("moves the free edge of two cuts that meet, and keeps the edge they share where it is", () => {
+  const met = adjustCut(cutsASecondApart(), 11, 7, -1, 0, FPS)!;
+  // Their join is missing both cuts' footage, so neither alone matches it any more.
+  expect(cutAdjustBounds(met, 10, 8, FPS)).toBeUndefined();
+  // The second (now 12–20 s of the take) with the first's 2 s before it: its end moves, its start is the first's.
+  const second = cutAdjustBounds(met, 10, 8, FPS, undefined, { lead: 2 })!;
+  expect([second.minStartDelta, second.maxStartDelta, second.minEndDelta]).toEqual([0, 0, -8]);
+  expect(second.connectStart).toBeUndefined();
+  expect(pieces(adjustCut(met, 10, 8, 0, -1, FPS, undefined, { lead: 2 })!)[0]).toEqual([[0, 0, 10], [10, 19, 60]]);
+  // Pulled to nothing it goes, and the first cut is left as it was, crossfade and all.
+  const alone = adjustCut(met, 10, 8, 0, -8, FPS, undefined, { lead: 2 })!;
+  expect(pieces(alone)[0]).toEqual([[0, 0, 10], [10, 12, 60]]);
+  expect(alone.tracks[1]!.clips.map(c => [c.timelineIn, clipEnd(c)].map(t => Math.round(t * 1e3) / 1e3))).toEqual([[0, 10.02], [9.98, 58]]);
+  // The first, with the second's 8 s after it: its start moves, its end is the second's.
+  const first = cutAdjustBounds(met, 10, 2, FPS, undefined, { trail: 8 })!;
+  expect([first.minEndDelta, first.maxEndDelta, first.maxStartDelta]).toEqual([0, 0, 2]);
+  expect(first.minStartDelta).toBeLessThan(-9);
+  expect(pieces(adjustCut(met, 10, 2, 0.5, 0, FPS, undefined, { trail: 8 })!)[0]).toEqual([[0, 0, 10.5], [10.5, 20, 60]]);
+});
+
+it("doesn't connect a cut to footage that runs to the video's start, or across another recording", () => {
+  // The only cut: dragged back, its start stops a frame short of 0:00.
+  const one = emptyTimeline("project");
+  one.tracks[0]!.clips = [makeMediaClip("take", 0, 10, 0, { id: "l", volume: 0 }), makeMediaClip("take", 12, 30, 10, { id: "r", volume: 0 })];
+  expect(cutAdjustBounds(one, 10, 2, FPS)!.connectStart).toBeUndefined();
+  // Before the footage is another recording: that isn't a cut to meet.
+  const other = emptyTimeline("project");
+  other.tracks[0]!.clips = [makeMediaClip("intro", 0, 5, 0, { id: "i", volume: 0 }), makeMediaClip("take", 3, 10, 5, { id: "l", volume: 0 }),
+    makeMediaClip("take", 12, 30, 12, { id: "r", volume: 0 })];
+  expect(cutAdjustBounds(other, 12, 2, FPS)!.connectStart).toBeUndefined();
+});
+
+/** The take cut at 10–12 s and at 30–31 s, sitting on a black backdrop laid across the join at 10 s from 4 s to 20 s. */
+function cutOnBackdrop() {
+  const { faded } = cutTwice();
+  const backdrop = makeTrack("video", "Screen background", "v_screen");
+  backdrop.clips = [{ id: "bg", kind: "color", timelineIn: 4, timelineOut: 20, color: "#000000", opacity: 1, enabled: true }];
+  return { ...faded, tracks: [...faded.tracks, backdrop] };
+}
+const backdropOf = (timeline: Timeline) => spans(timeline, "v_screen")[0];
+
+it("moves a cut's edges under a colour laid across its join, which runs on and ends as much later or earlier", () => {
+  const tl = cutOnBackdrop();
+  // The backdrop doesn't hold the edges: they reach as far as they would without it, keeping the join inside it.
+  const bounds = cutAdjustBounds(tl, 10, 2, FPS)!;
+  expect(bounds).toBeDefined();
+  expect(bounds.maxStartDelta).toBeCloseTo(2);
+  expect(bounds.minEndDelta).toBeCloseTo(-2);
+  expect(bounds.minStartDelta).toBeCloseTo(-6 + 2 / FPS);
+  // The cut's start 1 s earlier takes out a second more; the backdrop ends a second earlier.
+  const more = adjustCut(tl, 10, 2, -1, 0, FPS)!;
+  expect(timelineDuration(more)).toBeCloseTo(timelineDuration(tl) - 1);
+  expect(backdropOf(more)).toEqual(["bg", 4, 19]);
+  // Its end 0.5 s earlier puts half a second back; the backdrop ends half a second later.
+  const back = adjustCut(tl, 10, 2, 0, -0.5, FPS)!;
+  expect(backdropOf(back)).toEqual(["bg", 4, 20.5]);
+  expect(spans(back, "v1").map(s => s.slice(1))).toEqual([[0, 10], [10, 28.5], [28.5, 57.5]]);
+  // Put back whole, the backdrop runs on over all of it.
+  expect(backdropOf(putBackCut(tl, 10, 2, FPS)!)).toEqual(["bg", 4, 22]);
+});
+
+it("keeps a cut's join inside a colour laid across it, and still holds it for any other clip laid across", () => {
+  const tl = cutOnBackdrop();
+  tl.tracks.at(-1)!.clips[0] = { ...tl.tracks.at(-1)!.clips[0]!, timelineIn: 9.5 } as (typeof tl.tracks)[number]["clips"][number];
+  const bounds = cutAdjustBounds(tl, 10, 2, FPS)!;
+  expect(bounds.minStartDelta).toBeCloseTo(-0.5 + 2 / FPS);
+  expect(adjustCut(tl, 10, 2, -1, 0, FPS)).toBeUndefined();
+  // A caption across the join still holds it.
+  const captions = makeTrack("caption", "Captions", "c1");
+  captions.clips = [{ id: "c", kind: "caption", timelineIn: 9, timelineOut: 11, text: "words", enabled: true }];
+  const captioned = { ...tl, tracks: [...tl.tracks, captions] };
+  expect(cutAdjustBounds(captioned, 10, 2, FPS)).toBeUndefined();
+  expect(putBackCut(captioned, 10, 2, FPS)).toBeUndefined();
 });

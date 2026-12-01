@@ -67,7 +67,7 @@ export { doubledSoundText, validateOps } from "./timeline-validation.js";
 export { transcriptionNote } from "./media-state.js";
 
 const SKILL_FROM_CHANGE_TOOLS: ReadonlySet<string> = new Set(["task_log", "task_question", "change_get", "timeline_get", "skill_save_from_change"]);
-const IMAGE_TOOLS: ReadonlySet<string> = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "sound_picture"]);
+const IMAGE_TOOLS: ReadonlySet<string> = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "timeline_frame", "sound_picture"]);
 const SKILL_EDIT_TOOLS: ReadonlySet<string> = new Set(["task_log", "task_question", "skills_list", "skill_save_edit"]);
 const STYLE_GUIDE_EDIT_TOOLS: ReadonlySet<string> = new Set([
   "task_log",
@@ -96,10 +96,10 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
  * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
-const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "batch_summary", "skill_edit", "style_guide_edit", "skill_from_change"]);
+const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "skill_edit", "style_guide_edit", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
-const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats"]);
-const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save"]);
+const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats"]);
+const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save"]);
 
 /** When the tool call under way has to have answered by, in ms since the epoch: its harness's tool wait from when it began. */
 const callDeadline = new AsyncLocalStorage<number>();
@@ -208,23 +208,24 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const server = new McpServer(
     { name: "scarlet", version: "0.1.4" },
     {
+      // What the server exposes, and no more: what a task is to do is in its prompt, the one source (docs/AI-AGENTS.md rule 1).
       instructions: authoring
-        ? "Scarlet exposes the approved change and timeline version, communication with the editor, and saving the requested skill."
+        ? "Scarlet exposes the approved change, its timeline and saving the requested skill as tools; an empty MCP resource list is normal."
         : ctx.task?.kind === "skill_edit"
         ? "Scarlet exposes the tools for revising one of the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "style_guide_edit"
-        ? "Scarlet exposes the tools for designing a style guide and rendering its live 16:9 preview; an empty MCP resource list is normal."
+        ? "Scarlet exposes the tools for designing a style guide and its preview; an empty MCP resource list is normal."
         : ctx.task?.kind === "learning_check"
         ? "Scarlet exposes the tools for reading the editor’s skills and offering a rule for one; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
-        ? "Scarlet exposes the tools for looking at one frame of a recording and saving what of it viewers may see; an empty MCP resource list is normal."
+        ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
         ? `Scarlet exposes the tool for ${ctx.task.context.watchCheck ? "watching one stretch of video" : "playing one passage of a recording"}; an empty MCP resource list is normal.`
-        : ctx.task?.kind === "batch_summary"
-        ? "Reply with one short plain-English title summarizing the batch of edits in your prompt. Call no tools."
         : allowProjectSwitch
         ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, active editor marks (markedFrame, editorPosition, selectedRange), and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
         : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, the editor’s selection, and any active markedFrame, editorPosition, and selectedRange. Transcript and waveform tools prepare missing data on demand.",
+        ? "Scarlet exposes its projects, their context and editing operations as tools; an empty MCP resource list is normal."
+        : "Scarlet exposes a project's context and editing operations as tools; an empty MCP resource list is normal.",
     },
   );
   let diagnosticSessionClosed = false;
@@ -267,10 +268,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "listen_check" && !(ctx.task.context.watchCheck ? WATCH_CHECK_TOOLS : LISTEN_CHECK_TOOLS).has(name)) return false;
-    if (ctx.task?.kind === "batch_summary") return false;
     // A hand-off does one piece of a request's work for the model running it. Nobody waits on its questions: what it
-    // can't settle goes back in its closing words.
-    if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off")) return false;
+    // can't settle goes back in its closing words. Neither a hand-off nor a version spawned by another request creates more versions.
+    if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off" || name === "version_create")) return false;
+    if (name === "version_create" && ctx.task?.context.spawnedFromTaskId) return false;
     return true;
   }
 
@@ -300,7 +301,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     const revision = createRevisionTracker(client, ctx.task);
     const scanScopes = new Map<string, number>();
-    const stagedState: StagedReviewState = { stagedReview: undefined, stageWithoutAppliedCuts: undefined };
+    const stagedState: StagedReviewState = { stagedReview: undefined };
     const errors = createSessionErrorHelpers();
 
     /** Posts an event to this session's task. `error` is why one didn't arrive; a session without a task has nowhere to post. */

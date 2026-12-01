@@ -240,11 +240,12 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     const projectTasks = (await (await api("GET", `/projects/${project.id}/tasks`)).json() as { tasks: Task[] }).tasks;
     expect(projectTasks.some(t => t.id === task.id)).toBe(false);
 
-    // Prompt describes style guide authoring mode and tools.
+    // Prompt describes style guide authoring mode and its goal; the tools describe themselves.
     const text = await prompt(task);
     expect(text).toContain("@editorial-look");
-    expect(text).toContain("style_guide_preview_render");
-    expect(text).toContain("style_guide_update");
+    // The prompt states the goal; how to draw the preview is the tool's description.
+    expect(text).toContain("its Graphics preview shows the new look in action");
+    expect(text).toContain("Make the guide say what the editor asks");
 
     // Claim and mark task running so active attempt checks pass.
     const startedAt = "2026-11-24T12:00:00.000Z";
@@ -707,5 +708,72 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     expect(readRes.status).toBe(200);
     const readDoc = await readRes.json() as { text?: string };
     expect(readDoc.text).toContain("type: push");
+  });
+
+  it("exports a full .style.json via GET /style-guides/:id/export and restores preview and assets on import", async () => {
+    const createRes = await api("POST", "/style-guides", {
+      name: "exportable-kit",
+      description: "Bold orange editorial",
+      instructions: "# Exportable Kit\nUse #FF5033.",
+    });
+    expect(createRes.status).toBe(201);
+    const { styleGuide: created } = await createRes.json() as { styleGuide: StyleGuideRecord };
+
+    const lutForm = new FormData();
+    lutForm.append("file", new Blob(["TITLE TestLUT\n"], { type: "text/plain" }), "Test.cube");
+    const lutUp = await api("POST", `/style-guides/${created.id}/assets`, lutForm);
+    expect(lutUp.status).toBe(201);
+    const { asset: lutAsset } = await lutUp.json() as { asset: StyleGuideAsset };
+
+    const putRes = await api("PUT", `/style-guides/${created.id}`, {
+      colorLook: { name: "Test LUT", lutAssetId: lutAsset.id, lutName: "Test.cube", adjustments: { warmth: 0.1 } },
+    });
+    expect(putRes.status).toBe(200);
+
+    // Seed a valid PNG preview on disk and in the style guide record.
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x02, 0xd0,
+      0x08, 0x02, 0x00, 0x00, 0x00,
+    ]);
+    const previewDir = workspace.ctx.paths.styleGuidePreview(created.id);
+    mkdirSync(previewDir, { recursive: true });
+    writeFileSync(join(previewDir, "preview.png"), pngBytes);
+    writeFileSync(join(previewDir, "index.html"), "<html><body>Preview</body></html>", "utf8");
+    const current = workspace.ctx.repos.styleGuides.get(created.id)!;
+    workspace.ctx.repos.styleGuides.put({
+      ...current,
+      preview: { updatedAt: new Date().toISOString(), width: 1280, height: 720 },
+    });
+
+    const expRes = await api("GET", `/style-guides/${created.id}/export`);
+    expect(expRes.status).toBe(200);
+    const { definition } = await expRes.json() as { definition: Record<string, unknown> };
+    expect(definition.name).toBe("exportable-kit");
+    expect(definition.preview).toMatchObject({ width: 1280, height: 720, pngBase64: pngBytes.toString("base64") });
+    expect(definition.assets).toEqual([expect.objectContaining({ id: lutAsset.id, name: "Test.cube" })]);
+
+    const impForm = new FormData();
+    impForm.append("file", new Blob([JSON.stringify(definition)], { type: "application/json" }), "exportable-kit.style.json");
+    const impRes = await api("POST", "/style-guides/import-file", impForm);
+    expect(impRes.status).toBe(201);
+    const { styleGuide: imported } = await impRes.json() as { imported: true; styleGuide: StyleGuideRecord };
+    expect(imported.name).toBe("exportable-kit-2");
+    expect(imported.preview).toMatchObject({ width: 1280, height: 720 });
+    expect(imported.colorLook?.lutName).toBe("Test.cube");
+    expect(imported.colorLook?.lutAssetId).toBeTruthy();
+
+    const previewRes = await api("GET", `/style-guides/${imported.id}/preview`);
+    expect(previewRes.status).toBe(200);
+    expect(Buffer.from(await previewRes.arrayBuffer())).toEqual(pngBytes);
+
+    const sourceRes = await api("GET", `/style-guides/${imported.id}/preview/source`);
+    expect(sourceRes.status).toBe(200);
+    expect(await sourceRes.json()).toMatchObject({ html: "<html><body>Preview</body></html>", width: 1280, height: 720 });
+
+    const assetRes = await api("GET", `/style-guides/${imported.id}/assets/${imported.colorLook!.lutAssetId}`);
+    expect(assetRes.status).toBe(200);
+    expect(await assetRes.text()).toBe("TITLE TestLUT\n");
   });
 });

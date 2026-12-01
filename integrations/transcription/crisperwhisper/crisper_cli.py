@@ -178,12 +178,24 @@ def whisper_json(language, words):
 # model, and it costs. On a gated microphone track (digital silence whenever its speaker was quiet, 2026-11-23) every
 # thirty seconds of silence came back as the last sentence said, again and again: "I'm using the one that you're
 # using." a hundred times over, each window decoding to its token limit, and the next window carrying it on as context.
+# Ungated microphones often sit at -52 to -57 dBFS of room tone, so when speech sits clearly above a steady room floor
+# (at least ADAPTIVE_MIN_SNR_DB above the 2nd percentile), the quiet ceiling lifts conservatively above the room while
+# staying at least ADAPTIVE_BELOW_SPEECH_DB under the 95th-percentile speech level and never above ADAPTIVE_QUIET_MAX_DBFS.
 QUIET_DBFS = -60
 QUIET_STEP = 0.02
 # Shorter quiet is a pause between words and is read as it is.
 LONG_QUIET = 2.0
 # A long quiet keeps this much at each end beside sound, so a word's soft edge stays and the model hears a pause.
 QUIET_KEPT = 0.5
+ADAPTIVE_QUIET_MAX_DBFS = -45.0
+ADAPTIVE_MIN_ROOM_DBFS = -70.0
+ADAPTIVE_MIN_SNR_DB = 20.0
+ADAPTIVE_BELOW_SPEECH_DB = 24.0
+ADAPTIVE_HEADROOM_MIN_DB = 4.0
+ADAPTIVE_HEADROOM_MAX_DB = 10.0
+# Brief room-noise fluctuations (up to 60 ms) within 6 dB of the quiet ceiling do not break a long silence.
+QUIET_BRIDGE_STEPS = 3
+QUIET_BRIDGE_HEADROOM_DB = 6.0
 
 
 @dataclass
@@ -194,8 +206,23 @@ class Piece:
     length: float
 
 
+def quiet_threshold_db(levels_db):
+    """Quiet ceiling in dBFS: at least QUIET_DBFS, lifting conservatively above an ungated mic's room floor."""
+    import numpy as np
+
+    if not len(levels_db):
+        return float(QUIET_DBFS)
+    room_db, p10_db, speech_db = np.percentile(levels_db, [2, 10, 95])
+    if room_db <= ADAPTIVE_MIN_ROOM_DBFS or speech_db - room_db < ADAPTIVE_MIN_SNR_DB:
+        return float(QUIET_DBFS)
+    spread = max(0.0, float(p10_db - room_db))
+    headroom = min(ADAPTIVE_HEADROOM_MAX_DB, max(ADAPTIVE_HEADROOM_MIN_DB, 3.0 + 2.0 * spread))
+    threshold = min(float(room_db) + headroom, float(speech_db) - ADAPTIVE_BELOW_SPEECH_DB, ADAPTIVE_QUIET_MAX_DBFS)
+    return max(float(QUIET_DBFS), threshold)
+
+
 def quiet_steps(pcm, rate=16000):
-    """Whether each 20 ms of the audio is under QUIET_DBFS."""
+    """Whether each 20 ms of the audio is quiet (below the adaptive room floor, bridging brief room-noise jitter)."""
     import numpy as np
 
     size = round(QUIET_STEP * rate)
@@ -204,7 +231,25 @@ def quiet_steps(pcm, rate=16000):
     padded = np.zeros(count * size, dtype=np.float32)
     padded[:len(samples)] = samples
     power = np.square(padded.reshape(count, size), dtype=np.float64).mean(axis=1)
-    return (power < (10 ** (QUIET_DBFS / 20)) ** 2).tolist()
+    levels_db = 10.0 * np.log10(np.maximum(power, 1e-20))
+    threshold = quiet_threshold_db(levels_db)
+    quiet = levels_db < threshold
+    # Bridge isolated 1..3-step (20..60 ms) room-tone spikes just above the ceiling so stationary noise cannot split
+    # a silent pause; louder sounds (> threshold + 6 dB) or edge steps stay sounding.
+    cap = threshold + QUIET_BRIDGE_HEADROOM_DB
+    n = len(quiet)
+    i = 0
+    while i < n:
+        if quiet[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not quiet[j]:
+            j += 1
+        if i > 0 and j < n and (j - i) <= QUIET_BRIDGE_STEPS and float(levels_db[i:j].max()) < cap:
+            quiet[i:j] = True
+        i = j
+    return quiet.tolist()
 
 
 def sounding_pieces(quiet, duration):
@@ -354,18 +399,247 @@ def wait_for_local_asr_slot():
 _recognizer = {}
 
 
+def accelerate_engine(engine):
+    """Speed up CrisperWhisper's HuggingFace Transformers engine (~3x on MPS, ~1.8x on CPU, half the GPU memory).
+
+    Upstream TransformersEngine loads Whisper with eager attention and passes `output_attentions=True` to `generate()`,
+    materializing every layer's self- and cross-attention tensors on every autoregressive step. Running the encoder and
+    autoregressive decode with PyTorch SDPA (reusing the chunk's encoder output across decode, cross-attention, repair
+    and early-EOT checks) and capturing cross-attention in a single parallel teacher-forced decoder pass produces
+    identical tokens and word timestamps at a fraction of the time and memory.
+    """
+    if engine is None:
+        return False
+    model = getattr(engine, "model", None)
+    inner = getattr(model, "model", None)
+    encoder = getattr(inner, "encoder", None)
+    decoder = getattr(inner, "decoder", None)
+    config = getattr(model, "config", None)
+    required = ("_resolve_suppress", "_resolved_alignment_heads", "_run_generate", "_run_generate_with_attention",
+                "_cross_attention_rows", "eot_probability", "greedy_stops_and_decode", "device", "eot_id")
+    if (encoder is None or decoder is None or not hasattr(model, "proj_out")
+            or not hasattr(config, "_attn_implementation")
+            or not all(hasattr(engine, name) for name in required)):
+        return False
+    try:
+        import numpy as np
+        import torch
+        from transformers import LogitsProcessorList
+        from transformers.modeling_outputs import BaseModelOutput
+        from crisperwhisper.transformers_engine import _EotGate, _FirstStepBan
+    except ImportError:
+        return False
+    if not hasattr(torch.nn.functional, "scaled_dot_product_attention"):
+        return False
+
+    enc_cache = {"features": None, "hidden": None}
+
+    def set_attn(impl):
+        config._attn_implementation = impl
+        for module in (inner, encoder, decoder):
+            mod_cfg = getattr(module, "config", None)
+            if mod_cfg is not None and hasattr(mod_cfg, "_attn_implementation"):
+                mod_cfg._attn_implementation = impl
+
+    def encode_once(features):
+        if enc_cache["features"] is features and enc_cache["hidden"] is not None:
+            return BaseModelOutput(last_hidden_state=enc_cache["hidden"])
+        set_attn("sdpa")
+        with torch.no_grad():
+            hidden = encoder(features).last_hidden_state
+        enc_cache["features"] = features
+        enc_cache["hidden"] = hidden
+        return BaseModelOutput(last_hidden_state=hidden)
+
+    def clear_cache():
+        enc_cache["features"] = None
+        enc_cache["hidden"] = None
+
+    def fast_run_generate(features, prefix, max_new, *, ban_first=None, suppress_tokens=None,
+                          num_beams=1, do_sample=False, temperature=1.0, top_k=0):
+        if max_new <= 0:
+            return []
+        enc_out = encode_once(features)
+        dec = torch.tensor([list(prefix)], device=engine.device, dtype=torch.long)
+        sup = engine._resolve_suppress(suppress_tokens)
+        kwargs = dict(
+            encoder_outputs=enc_out,
+            decoder_input_ids=dec,
+            max_new_tokens=int(max_new),
+            num_beams=int(num_beams),
+            do_sample=bool(do_sample),
+            use_cache=True,
+            suppress_tokens=list(sup),
+        )
+        if do_sample:
+            kwargs["temperature"] = float(temperature)
+            kwargs["top_k"] = int(top_k)
+        if ban_first:
+            procs = LogitsProcessorList()
+            procs.append(_FirstStepBan(len(prefix), list(ban_first)))
+            kwargs["logits_processor"] = procs
+        set_attn("sdpa")
+        with torch.no_grad():
+            out = model.generate(**kwargs)
+        seq = [int(t) for t in out[0].tolist()]
+        if seq[:len(prefix)] == list(prefix):
+            seq = seq[len(prefix):]
+        return seq
+
+    def fast_cross_attention(features, prefix, gen_ids, *, return_logprobs=False):
+        if not gen_ids:
+            empty = np.zeros((0, 0), dtype=np.float32)
+            return (empty, np.zeros((0,), dtype=np.float32)) if return_logprobs else empty
+        heads = engine._resolved_alignment_heads()
+        enc_out = encode_once(features)
+        # Position len(prefix) + k - 1 predicts gen_ids[k]; omitting gen_ids[-1] avoids overflowing
+        # Whisper's max_target_positions when a chunk decodes up to the token limit.
+        full = list(prefix) + list(gen_ids[:-1])
+        dec = torch.tensor([full], device=engine.device, dtype=torch.long)
+        set_attn("eager")
+        try:
+            with torch.no_grad():
+                dec_out = decoder(
+                    input_ids=dec,
+                    encoder_hidden_states=enc_out.last_hidden_state,
+                    output_attentions=True,
+                    use_cache=False,
+                )
+        finally:
+            set_attn("sdpa")
+        cross = dec_out.cross_attentions
+        t_len = len(gen_ids)
+        start = len(prefix) - 1
+        f_enc = cross[0].shape[-1]
+        acc = torch.zeros((t_len, f_enc), dtype=torch.float32, device=engine.device)
+        for layer, head in heads:
+            acc += cross[layer][0, head, start:start + t_len].to(torch.float32)
+        acc /= max(len(heads), 1)
+        attn = acc.detach().cpu().numpy().astype(np.float32)
+        if not return_logprobs:
+            return attn
+        with torch.no_grad():
+            logits = model.proj_out(dec_out.last_hidden_state[:, start:start + t_len])[0].float()
+            ids_t = torch.tensor(gen_ids, device=logits.device, dtype=torch.long)
+            lps = torch.log_softmax(logits, dim=-1).gather(1, ids_t[:, None])[:, 0].cpu().numpy().astype(np.float32)
+        return attn, lps
+
+    def fast_run_generate_with_attention(features, prefix, max_new, *, ban_first=None, suppress_tokens=None,
+                                         return_logprobs=False):
+        if max_new <= 0:
+            empty = np.zeros((0, 0), dtype=np.float32)
+            return ([], empty, np.zeros((0,), dtype=np.float32)) if return_logprobs else ([], empty)
+        enc_out = encode_once(features)
+        dec = torch.tensor([list(prefix)], device=engine.device, dtype=torch.long)
+        sup = engine._resolve_suppress(suppress_tokens)
+        kwargs = dict(
+            encoder_outputs=enc_out,
+            decoder_input_ids=dec,
+            max_new_tokens=int(max_new),
+            num_beams=1,
+            do_sample=False,
+            return_dict_in_generate=True,
+            use_cache=True,
+            suppress_tokens=list(sup),
+        )
+        if ban_first:
+            procs = LogitsProcessorList()
+            procs.append(_FirstStepBan(len(prefix), list(ban_first)))
+            kwargs["logits_processor"] = procs
+        set_attn("sdpa")
+        with torch.no_grad():
+            out = model.generate(**kwargs)
+        seq = [int(t) for t in out.sequences[0].tolist()]
+        gen_ids = seq[len(prefix):] if seq[:len(prefix)] == list(prefix) else seq
+        if return_logprobs:
+            attn, lps = fast_cross_attention(features, prefix, gen_ids, return_logprobs=True)
+            return gen_ids, attn, lps
+        return gen_ids, fast_cross_attention(features, prefix, gen_ids, return_logprobs=False)
+
+    def fast_eot_probability(features, prompt_tokens, gen_ids, *, suppress_tokens=None):
+        if engine.eot_id is None:
+            return None
+        content = list(gen_ids)
+        while content and content[-1] == engine.eot_id:
+            content.pop()
+        if not content:
+            return None
+        enc_out = encode_once(features)
+        sup = engine._resolve_suppress(suppress_tokens)
+        dec = torch.tensor([list(prompt_tokens) + content], device=engine.device, dtype=torch.long)
+        set_attn("sdpa")
+        with torch.no_grad():
+            dec_out = decoder(input_ids=dec, encoder_hidden_states=enc_out.last_hidden_state, use_cache=False)
+            logits = model.proj_out(dec_out.last_hidden_state[:, -1:])[0, 0].float()
+            if sup:
+                logits[torch.tensor(sup, device=logits.device, dtype=torch.long)] = float("-inf")
+            return float(torch.softmax(logits, dim=-1)[engine.eot_id])
+
+    def fast_greedy_stops_and_decode(features, prompt_tokens, *, max_length=256, suppress_tokens=None,
+                                     min_new_tokens=0):
+        if max_length <= 0:
+            return [], None
+        enc_out = encode_once(features)
+        dec = torch.tensor([list(prompt_tokens)], device=engine.device, dtype=torch.long)
+        sup = engine._resolve_suppress(suppress_tokens)
+        gate = _EotGate(prefix_len=len(prompt_tokens), eot_id=engine.eot_id, suppress_ids=sup,
+                        min_new_tokens=int(min_new_tokens))
+        set_attn("sdpa")
+        with torch.no_grad():
+            out = model.generate(encoder_outputs=enc_out, decoder_input_ids=dec, max_new_tokens=int(max_length),
+                                 num_beams=1, do_sample=False, use_cache=True, suppress_tokens=list(sup),
+                                 logits_processor=LogitsProcessorList([gate]))
+        seq = [int(t) for t in out[0].tolist()]
+        gen = seq[len(prompt_tokens):] if seq[:len(prompt_tokens)] == list(prompt_tokens) else seq
+        if gen and engine.eot_id is not None and gen[-1] == engine.eot_id:
+            gen = gen[:-1]
+        return gen, gate.stop_prob
+
+    def fast_token_logprobs_for_tokens(features, prompt_tokens, gen_ids):
+        gen_ids = [int(t) for t in gen_ids]
+        if not gen_ids:
+            return np.zeros((0,), dtype=np.float32)
+        enc_out = encode_once(features)
+        dec = torch.tensor([list(prompt_tokens) + gen_ids[:-1]], device=engine.device, dtype=torch.long)
+        start = len(prompt_tokens) - 1
+        set_attn("sdpa")
+        with torch.no_grad():
+            dec_out = decoder(input_ids=dec, encoder_hidden_states=enc_out.last_hidden_state, use_cache=False)
+            logits = model.proj_out(dec_out.last_hidden_state[:, start:start + len(gen_ids)])[0].float()
+            ids_t = torch.tensor(gen_ids, device=logits.device, dtype=torch.long)
+            return torch.log_softmax(logits, dim=-1).gather(1, ids_t[:, None])[:, 0].cpu().numpy().astype(np.float32)
+
+    engine._run_generate = fast_run_generate
+    engine._run_generate_with_attention = fast_run_generate_with_attention
+    engine._cross_attention_rows = lambda features, prompt_tokens, gen_ids: fast_cross_attention(
+        features, prompt_tokens, gen_ids, return_logprobs=False)
+    engine.eot_probability = fast_eot_probability
+    engine.greedy_stops_and_decode = fast_greedy_stops_and_decode
+    if hasattr(engine, "token_logprobs_for_tokens"):
+        engine.token_logprobs_for_tokens = fast_token_logprobs_for_tokens
+    engine._clear_encoder_cache = clear_cache
+    set_attn("sdpa")
+    return True
+
+
 def recognizer_on(model, cache, device):
     from crisperwhisper import CrisperWhisperModel
 
     if device not in _recognizer:
         forget_recognizer()
-        _recognizer[device] = CrisperWhisperModel(str(model.parent), backend="transformers", device=device,
-                                                  compute_type="float32" if device == "cpu" else "float16",
-                                                  cache_dir=str(cache))
+        recognizer = CrisperWhisperModel(str(model.parent), backend="transformers", device=device,
+                                         compute_type="float32" if device == "cpu" else "float16",
+                                         cache_dir=str(cache))
+        accelerate_engine(getattr(recognizer, "_engine", None))
+        _recognizer[device] = recognizer
     return _recognizer[device]
 
 
 def forget_recognizer():
+    for recognizer in _recognizer.values():
+        clear = getattr(getattr(recognizer, "_engine", None), "_clear_encoder_cache", None)
+        if clear is not None:
+            clear()
     _recognizer.clear()
 
 
@@ -375,13 +649,18 @@ def recognize(pcm, model, cache, language, device):
     recognizer = recognizer_on(model, cache, device)
     engine = recognizer._engine
     print(f"crisperwhisper device = {engine.device.type}", file=sys.stderr, flush=True)
-    if language == "auto":
-        with torch.inference_mode():
-            detected = engine.model.detect_language(input_features=engine.extract_features(pcm[:480_000]))
-        language = engine.tokenizer.convert_ids_to_tokens(int(detected.item()))[2:-2]
-    if engine.get_language_id(language) is None:
-        raise ValueError(f"Unsupported CrisperWhisper language code: {language}")
-    return recognizer.transcribe(pcm, sr=16000, language=language, mode="verbatim", word_timestamps=True)
+    try:
+        if language == "auto":
+            with torch.inference_mode():
+                detected = engine.model.detect_language(input_features=engine.extract_features(pcm[:480_000]))
+            language = engine.tokenizer.convert_ids_to_tokens(int(detected.item()))[2:-2]
+        if engine.get_language_id(language) is None:
+            raise ValueError(f"Unsupported CrisperWhisper language code: {language}")
+        return recognizer.transcribe(pcm, sr=16000, language=language, mode="verbatim", word_timestamps=True)
+    finally:
+        clear = getattr(engine, "_clear_encoder_cache", None)
+        if clear is not None:
+            clear()
 
 
 def release_device_cache(torch, device):

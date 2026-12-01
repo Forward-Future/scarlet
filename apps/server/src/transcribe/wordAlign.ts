@@ -142,6 +142,8 @@ export class WordAligner {
   /** `wav` supplies 16 kHz mono PCM on the segments' clock. A recording store supplies its own inference
    * audio for missing windows. Unplaced words still use the segments' audio to measure sound in their gaps. */
   async align(wav: string | (() => Promise<string>), segments: TranscriptSegment[], opts: { language?: string; signal: AbortSignal; lane?: { lane: AudioLane; work: AudioWork };
+    /** Another step of the same recording follows on `lane`, so the last turn keeps the lane for it while unfocused. */
+    more?: boolean;
     emissions?: EmissionSource; resume?: AlignmentCheckpoint;
     /** Asked before each turn: something this alignment should let finish first, or nothing. */
     hold?: () => Promise<unknown> | undefined;
@@ -234,7 +236,7 @@ export class WordAligner {
         } finally { await rm(request, { force: true }); }
       };
       const response = lane
-        ? await lane.lane.run(lane.work, opts.signal, () => turn(opts.signal), { more: !shared && last < groups.length })
+        ? await lane.lane.run(lane.work, opts.signal, () => turn(opts.signal), { more: !shared && (last < groups.length || !!opts.more) })
         : await this.turns.get(randomUUID(), turn, { signal: opts.signal });
       batch.forEach((group, g) => group.index.forEach((flat, i) => {
         const timing = timings[flat] = response[g]?.[i] ?? undefined;
@@ -267,9 +269,9 @@ export function measureRecordingWords(ctx: { paths: { root: string } }, mediaId:
 }
 
 /** Fill missing windows of a recording's emissions, in the turn of the audio lane `work` holds, or at once without one. */
-export function measureInTurn(ctx: { paths: { root: string } }, source: EmissionSource, ranges: TimeRange[], signal: AbortSignal, work?: AudioWork) {
+export function measureInTurn(ctx: { paths: { root: string } }, source: EmissionSource, ranges: TimeRange[], signal: AbortSignal, work?: AudioWork, more?: boolean) {
   const measure = () => recordingAligner(ctx).measure(source, ranges, signal);
-  return work ? audioLane(ctx).run(work, signal, measure) : measure();
+  return work ? audioLane(ctx).run(work, signal, measure, { more }) : measure();
 }
 
 /**
@@ -278,7 +280,7 @@ export function measureInTurn(ctx: { paths: { root: string } }, source: Emission
  * aligner model cannot be prepared or the worker fails; callers may keep the original segments.
  */
 export function alignWords(ctx: { paths: { root: string } }, wav: string | (() => Promise<string>), segments: TranscriptSegment[],
-  opts: { language?: string; signal: AbortSignal; work?: AudioWork; emissions?: EmissionSource; resume?: AlignmentCheckpoint; hold?: () => Promise<unknown> | undefined;
+  opts: { language?: string; signal: AbortSignal; work?: AudioWork; more?: boolean; emissions?: EmissionSource; resume?: AlignmentCheckpoint; hold?: () => Promise<unknown> | undefined;
     onProgress?: (fraction: number) => void; onTurn?: AlignmentTurn;
     onPlaced?: (placed: number, words: number) => void; log?: (message: string) => void }): Promise<TranscriptSegment[]> {
   const { work, ...rest } = opts;
@@ -291,13 +293,13 @@ export function alignWords(ctx: { paths: { root: string } }, wav: string | (() =
  * Keeps the provider's times when the aligner cannot run, and the words it had placed when it fails part way.
  */
 export async function alignTranscript(ctx: { paths: { root: string; tmp: string }; log(message: string): void },
-  input: { source: string; wav?: string; audio?: HeardAudio; language?: string; segments: TranscriptSegment[]; signal: AbortSignal; work?: AudioWork;
+  input: { source: string; wav?: string; audio?: HeardAudio; language?: string; segments: TranscriptSegment[]; signal: AbortSignal; work?: AudioWork; more?: boolean;
     /** Where this recording's emissions are kept, so its scan pages and a later transcript reuse them. */
     emissions?: string; resume?: AlignmentCheckpoint;
     /** Asked before each turn: something this alignment should let finish first, or nothing. */
     hold?: () => Promise<unknown> | undefined;
     onProgress?: (fraction: number) => void; onTurn?: AlignmentTurn; onFailure?: () => void }) {
-  const { source, language, segments, signal, work, onProgress, hold } = input;
+  const { source, language, segments, signal, work, more, onProgress, hold } = input;
   if (!alignsLanguage(language) || !segments.some(s => s.words.length)) return segments;
   let placed = segments;
   const onTurn: AlignmentTurn | undefined = input.onTurn && ((soFar, through, checkpoint) => {
@@ -318,7 +320,7 @@ export async function alignTranscript(ctx: { paths: { root: string; tmp: string 
     ctx.log(`[align] ${basename(source)}: placed ${count} of ${words} words in ${humanDuration(Date.now() - started)}`);
   try {
     const emissions = input.emissions === undefined ? undefined : { file: input.emissions, wav: audio };
-    return await alignWords(ctx, audio, segments, { language, signal, work, emissions, resume: input.resume, hold, onProgress, onTurn, onPlaced,
+    return await alignWords(ctx, audio, segments, { language, signal, work, more, emissions, resume: input.resume, hold, onProgress, onTurn, onPlaced,
       log: message => ctx.log(`[align] ${basename(source)}: ${message}`) });
   } catch (error) {
     signal.throwIfAborted();

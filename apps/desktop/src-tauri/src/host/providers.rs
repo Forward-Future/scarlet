@@ -1,6 +1,7 @@
-//! Ollama, LM Studio and OpenRouter: model servers the editor's runs reach through Claude Code, pointed at each one's
-//! Anthropic-compatible address. Their settings (Settings › Models, kept in `providers.json`), finding them and their
-//! models, and the environment a run on one of them gets.
+//! Ollama, LM Studio, OpenRouter and a custom endpoint (any server or proxy the editor names that speaks Anthropic's
+//! API): model servers the editor's runs reach through Claude Code, pointed at each one's Anthropic-compatible address.
+//! Their settings (Settings › Models, kept in `providers.json`), finding them and their models, and the environment a
+//! run on one of them gets.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex as StdMutex;
@@ -25,11 +26,18 @@ const LMSTUDIO_PORT: u16 = 1234;
 const OLLAMA_OFF: &str = "SCARLET_OLLAMA_DISABLED";
 const LMSTUDIO_OFF: &str = "SCARLET_LMSTUDIO_DISABLED";
 const OPENROUTER_OFF: &str = "SCARLET_OPENROUTER_DISABLED";
+const CUSTOM_OFF: &str = "SCARLET_CUSTOM_DISABLED";
+/// A custom endpoint's address and key: from Settings, else the editor's own environment. Scarlet's own names, so
+/// every CLI's environment leaves them out (`workspace_env`), and the key reaches Claude Code only as a custom
+/// endpoint run's token.
+const CUSTOM_URL: &str = "SCARLET_CUSTOM_URL";
+const CUSTOM_KEY: &str = "SCARLET_CUSTOM_API_KEY";
 /// Set when OPENROUTER_API_KEY came from Settings rather than the editor's own environment: only an OpenRouter run
 /// gets it then.
 const KEY_SAVED: &str = "SCARLET_OPENROUTER_KEY_SAVED";
 
 pub const NO_OPENROUTER_KEY: &str = "Add an OpenRouter key in Settings › Models to use OpenRouter.";
+pub const NO_CUSTOM_URL: &str = "Add the custom endpoint's address in Settings › Models to use it.";
 
 /// A Claude Code login or cloud setting that would send a provider's run somewhere else.
 const ELSEWHERE: [&str; 6] = [
@@ -50,12 +58,13 @@ const MODEL_VARS: [&str; 6] = [
     "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
 
-/// Ollama, LM Studio or OpenRouter.
+/// Ollama, LM Studio, OpenRouter or a custom endpoint.
 pub fn is_extra_provider(id: &str) -> bool {
     EXTRA_PROVIDERS.contains(&id)
 }
 
-/// A server on this computer, sharing its one GPU.
+/// A server on this computer, sharing its one GPU. A custom endpoint is usually a gateway in front of hosted models, so
+/// it takes as many runs as the CLIs.
 pub fn is_local(id: &str) -> bool {
     matches!(id, "ollama" | "lmstudio")
 }
@@ -69,6 +78,7 @@ pub fn label(id: &str) -> &str {
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
         "openrouter" => "OpenRouter",
+        "custom" => "Custom endpoint",
         other => other,
     }
 }
@@ -84,6 +94,7 @@ pub struct ProviderSettings {
     pub ollama: LocalSettings,
     pub lmstudio: LocalSettings,
     pub openrouter: KeySettings,
+    pub custom: CustomSettings,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -111,6 +122,29 @@ impl std::fmt::Debug for KeySettings {
     }
 }
 
+/// A custom endpoint: its address, and a key when it needs one.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+}
+
+/// The key is never printed.
+impl std::fmt::Debug for CustomSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomSettings")
+            .field("url", &self.url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[saved]"))
+            .field("disabled", &self.disabled)
+            .finish()
+    }
+}
+
 /// One save at a time, so two quick changes in Settings don't undo each other.
 pub static SAVING: StdMutex<()> = StdMutex::new(());
 
@@ -121,6 +155,7 @@ pub struct SettingsView {
     pub ollama: LocalView,
     pub lmstudio: LocalView,
     pub openrouter: KeyView,
+    pub custom: CustomView,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -138,15 +173,38 @@ pub struct KeyView {
     pub disabled: bool,
 }
 
+/// A custom endpoint as Settings shows it: its address (saved, else the environment's) and whether it has a key.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomView {
+    pub url: Option<String>,
+    pub url_from_env: bool,
+    pub has_key: bool,
+    pub key_from_env: bool,
+    pub disabled: bool,
+}
+
 /// What Settings shows, from the saved settings and the editor's own environment (`child_env`).
 pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView {
+    let filled = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     let saved_key = s.openrouter.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
     let env_key = env_get(env, "OPENROUTER_API_KEY").is_some_and(|k| !k.trim().is_empty());
     let local = |l: &LocalSettings| LocalView { url: l.url.clone(), disabled: l.disabled };
+    let custom_url = filled(s.custom.url.as_deref());
+    let env_url = env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0));
+    let custom_key = filled(s.custom.api_key.as_deref()).is_some();
+    let env_custom_key = filled(env_get(env, CUSTOM_KEY)).is_some();
     SettingsView {
         ollama: local(&s.ollama),
         lmstudio: local(&s.lmstudio),
         openrouter: KeyView { has_key: saved_key || env_key, key_from_env: !saved_key && env_key, disabled: s.openrouter.disabled },
+        custom: CustomView {
+            url_from_env: custom_url.is_none() && env_url.is_some(),
+            url: custom_url.or(env_url),
+            has_key: custom_key || env_custom_key,
+            key_from_env: !custom_key && env_custom_key,
+            disabled: s.custom.disabled,
+        },
     }
 }
 
@@ -183,7 +241,11 @@ impl SettingsPatch {
         };
         let url = match text("url")? {
             Change::Set(raw) => {
-                let default_port = if provider == "ollama" { OLLAMA_PORT } else { LMSTUDIO_PORT };
+                let default_port = match provider {
+                    "ollama" => OLLAMA_PORT,
+                    "lmstudio" => LMSTUDIO_PORT,
+                    _ => 0,
+                };
                 Change::Set(normalize_host(&raw, default_port).ok_or("Enter an address with http:// or https://, or host:port.")?)
             }
             other => other,
@@ -197,7 +259,7 @@ impl SettingsPatch {
         if provider == "openrouter" && url != Change::Keep {
             return Err("OpenRouter's address can't be changed.".into());
         }
-        if provider != "openrouter" && api_key != Change::Keep {
+        if !matches!(provider, "openrouter" | "custom") && api_key != Change::Keep {
             return Err(format!("{} takes no key.", label(provider)));
         }
         Ok(SettingsPatch { provider: provider.to_string(), url, api_key, disabled })
@@ -225,6 +287,13 @@ impl SettingsPatch {
                     s.openrouter.disabled = d;
                 }
             }
+            "custom" => {
+                change(&mut s.custom.url, &self.url);
+                change(&mut s.custom.api_key, &self.api_key);
+                if let Some(d) = self.disabled {
+                    s.custom.disabled = d;
+                }
+            }
             _ => {}
         }
     }
@@ -235,7 +304,7 @@ impl SettingsPatch {
 // ---------------------------------------------------------------------------
 
 /// A server address as Ollama reads OLLAMA_HOST: `host:port`, a bare host, `0.0.0.0` (which means this computer) or a
-/// full address. Without a scheme it is http, on `default_port` unless it names one. A trailing `/v1` is dropped:
+/// full address. Without a scheme it is http, on `default_port` (none for 0) unless it names one. A trailing `/v1` is dropped:
 /// Claude Code adds it. So are a user name and password: the address goes on Claude Code's command line
 /// (`settings_env`), which other programs can read. None for an address that isn't http(s).
 pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
@@ -292,24 +361,38 @@ impl std::fmt::Debug for Remote {
     }
 }
 
+/// A custom endpoint: no address means it isn't set up.
+#[derive(Clone, PartialEq)]
+pub struct Custom {
+    pub url: Option<String>,
+    pub key: Option<String>,
+    pub disabled: bool,
+}
+
+impl std::fmt::Debug for Custom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Custom").field("url", &self.url).field("key", &self.key.as_ref().map(|_| "[set]")).field("disabled", &self.disabled).finish()
+    }
+}
+
 /// Where each provider is and whether it is on, as the host's environment (`with_settings`) says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub ollama: Local,
     pub lmstudio: Local,
     pub openrouter: Remote,
+    pub custom: Custom,
 }
 
 pub fn resolve(env: &HashMap<String, String>) -> Resolved {
     let off = |k: &str| env_get(env, k).is_some_and(|v| !v.is_empty() && v != "0");
     let host = |var: &str, port: u16, default: &str| env_get(env, var).and_then(|v| normalize_host(v, port)).unwrap_or_else(|| default.to_string());
+    let key = |var: &str| env_get(env, var).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
     Resolved {
         ollama: Local { url: host("OLLAMA_HOST", OLLAMA_PORT, OLLAMA_DEFAULT_URL), disabled: off(OLLAMA_OFF) },
         lmstudio: Local { url: host("LMSTUDIO_HOST", LMSTUDIO_PORT, LMSTUDIO_DEFAULT_URL), disabled: off(LMSTUDIO_OFF) },
-        openrouter: Remote {
-            key: env_get(env, "OPENROUTER_API_KEY").map(str::trim).filter(|k| !k.is_empty()).map(str::to_string),
-            disabled: off(OPENROUTER_OFF),
-        },
+        openrouter: Remote { key: key("OPENROUTER_API_KEY"), disabled: off(OPENROUTER_OFF) },
+        custom: Custom { url: env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0)), key: key(CUSTOM_KEY), disabled: off(CUSTOM_OFF) },
     }
 }
 
@@ -335,15 +418,26 @@ pub fn with_settings(mut env: HashMap<String, String>, s: &ProviderSettings) -> 
     if s.openrouter.disabled {
         set_var(&mut env, OPENROUTER_OFF, "1");
     }
+    if let Some(url) = s.custom.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        set_var(&mut env, CUSTOM_URL, url);
+    }
+    if let Some(key) = s.custom.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        set_var(&mut env, CUSTOM_KEY, key);
+    }
+    if s.custom.disabled {
+        set_var(&mut env, CUSTOM_OFF, "1");
+    }
     env
 }
 
-/// The environment for the three CLIs: a key saved in Settings is OpenRouter's alone.
+/// The environment for the three CLIs: a key saved in Settings is OpenRouter's alone, and a custom endpoint's key is
+/// its own wherever it came from.
 pub fn cli_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     let mut out = env.clone();
     if env_get(&out, KEY_SAVED).is_some() {
         env_remove_ci(&mut out, &["OPENROUTER_API_KEY", KEY_SAVED]);
     }
+    env_remove_ci(&mut out, &[CUSTOM_KEY]);
     out
 }
 
@@ -364,20 +458,22 @@ impl HostRuntime {
 // ---------------------------------------------------------------------------
 
 /// Claude Code's environment for a run on `agent`: pointed at the provider, with its token and the chosen model for
-/// everything Claude Code does.
+/// everything Claude Code does. A custom endpoint without a key gets a placeholder token, as a local server does.
+/// `env` still has Scarlet's own variables: a custom endpoint's address and key are among them.
 pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) -> Result<HashMap<String, String>, String> {
     let r = resolve(env);
     let (base, token) = match agent {
         "ollama" => (r.ollama.url, "ollama".to_string()),
         "lmstudio" => (r.lmstudio.url, "lmstudio".to_string()),
         "openrouter" => (OPENROUTER_URL.to_string(), r.openrouter.key.ok_or(NO_OPENROUTER_KEY)?),
+        "custom" => (r.custom.url.ok_or(NO_CUSTOM_URL)?, r.custom.key.unwrap_or_else(|| "custom".to_string())),
         other => return Err(format!("no runner for agent \"{other}\"")),
     };
     let model = model.filter(|m| !m.is_empty()).ok_or_else(|| format!("Choose a model for {} first.", label(agent)))?;
     let mut out = env.clone();
     env_remove_ci(&mut out, &ELSEWHERE);
     env_remove_ci(&mut out, &MODEL_VARS);
-    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED]);
+    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
     out.insert("ANTHROPIC_BASE_URL".into(), base);
     out.insert("ANTHROPIC_AUTH_TOKEN".into(), token);
     // There but empty, so Claude Code takes the token and no key of the editor's.
@@ -418,12 +514,14 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
 // Finding them
 // ---------------------------------------------------------------------------
 
-/// What a server answered: its models (id and name), its version, and whether it took the key.
+/// What a server answered: its models (id and name), its version, whether it took the key, and (a custom endpoint)
+/// whether it was sent one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
     pub models: Vec<(String, String)>,
     pub version: Option<String>,
     pub signed_in: bool,
+    pub keyed: bool,
 }
 
 /// The same check a run makes on its model (`run_agent`).
@@ -484,6 +582,22 @@ pub fn openai_models(v1: &Value) -> Vec<String> {
     list.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).filter(|id| !id.to_ascii_lowercase().contains("embed")).map(str::to_string).collect()
 }
 
+/// A custom endpoint's `/v1/models`, Anthropic's shape or OpenAI's: each model's id and name (`display_name` or
+/// `name`), without embedding models.
+pub fn custom_models(v: &Value) -> Vec<(String, String)> {
+    let list = v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    list.iter()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?;
+            if id.to_ascii_lowercase().contains("embed") {
+                return None;
+            }
+            let name = ["display_name", "name"].iter().find_map(|k| m.get(*k).and_then(Value::as_str).filter(|n| !n.trim().is_empty())).unwrap_or(id);
+            Some((id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
 /// OpenRouter's `/v1/models`: each model's id and name.
 pub fn openrouter_models(v: &Value) -> Vec<(String, String)> {
     let list = v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -516,7 +630,7 @@ pub fn availability(id: &str, found: Option<Found>, model: Option<&String>) -> A
         id: id.into(),
         installed: true,
         logged_in: Some(found.signed_in),
-        auth: (id == "openrouter").then(|| super::detect::API_KEY.to_string()),
+        auth: (id == "openrouter" || found.keyed).then(|| super::detect::API_KEY.to_string()),
         version: found.version,
         model: model.cloned(),
         models: Some(ids),
@@ -560,7 +674,7 @@ pub async fn probe_ollama(url: &str) -> Option<Found> {
     let shows = futures_util::future::join_all(names.iter().map(|name| show_answer(client.post(format!("{url}/api/show")).json(&json!({ "model": name }))))).await;
     let models = names.into_iter().zip(shows).filter(|(name, show)| ollama_offers(url, name, show.as_ref().map(Option::as_ref))).map(|(name, _)| (name.clone(), name)).collect();
     let version = version.ok().and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
-    Some(Found { models, version, signed_in: true })
+    Some(Found { models, version, signed_in: true, keyed: false })
 }
 
 pub async fn probe_lmstudio(url: &str) -> Option<Found> {
@@ -570,7 +684,38 @@ pub async fn probe_lmstudio(url: &str) -> Option<Found> {
         Some(ids) => ids,
         None => openai_models(&fetch(client.get(format!("{url}/v1/models"))).await.ok()?),
     };
-    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), version: None, signed_in: true })
+    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), version: None, signed_in: true, keyed: false })
+}
+
+/// Whether an address is this computer, where a proxy set for the internet doesn't apply.
+fn is_loopback(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else { return false };
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// A custom endpoint's models, from `GET {url}/v1/models` with the key as a bearer token, as Claude Code will send it.
+/// A refusal (401 or 403) is reachable but signed out, so Settings can say the key wasn't accepted. The key goes only
+/// in the header. Its address may be this computer, the local network or the internet, so plain http is allowed, and a
+/// proxy applies to all but this computer.
+pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).connect_timeout(Duration::from_secs(2));
+    let client = if is_loopback(url) { client.no_proxy() } else { client }.build().ok()?;
+    let request = client.get(format!("{url}/v1/models"));
+    let request = match key {
+        Some(key) => request.bearer_auth(key),
+        None => request,
+    };
+    let keyed = key.is_some();
+    match fetch(request).await {
+        Ok(v) => Some(Found { models: custom_models(&v), version: None, signed_in: true, keyed }),
+        Err(Some(401 | 403)) => Some(Found { models: Vec::new(), version: None, signed_in: false, keyed }),
+        Err(_) => None,
+    }
 }
 
 /// `base` is OPENROUTER_URL outside tests.
@@ -581,11 +726,11 @@ pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
         fetch(client.get(format!("{base}/v1/key")).bearer_auth(key)),
     );
     let models = openrouter_models(&models.ok()?);
-    Some(Found { models, version: None, signed_in: !matches!(account, Err(Some(401 | 403))) })
+    Some(Found { models, version: None, signed_in: !matches!(account, Err(Some(401 | 403))), keyed: true })
 }
 
-/// One entry per provider, in the order Ollama, LM Studio, OpenRouter. Each asks its server at once, briefly, and one
-/// that doesn't answer is just not installed.
+/// One entry per provider, in the order Ollama, LM Studio, OpenRouter, custom endpoint. Each asks its server at once,
+/// briefly, and one that doesn't answer (or a custom endpoint with no address) is just not installed.
 pub async fn detect(env: &HashMap<String, String>, models: &HashMap<String, String>) -> Vec<AgentAvailability> {
     let r = resolve(env);
     let ollama = async { if r.ollama.disabled { None } else { probe_ollama(&r.ollama.url).await } };
@@ -596,8 +741,14 @@ pub async fn detect(env: &HashMap<String, String>, models: &HashMap<String, Stri
             _ => None,
         }
     };
-    let (o, l, x) = tokio::join!(ollama, lmstudio, openrouter);
-    [("ollama", o), ("lmstudio", l), ("openrouter", x)].into_iter().map(|(id, found)| availability(id, found, models.get(id))).collect()
+    let custom = async {
+        match (&r.custom.url, r.custom.disabled) {
+            (Some(url), false) => probe_custom(url, r.custom.key.as_deref()).await,
+            _ => None,
+        }
+    };
+    let (o, l, x, c) = tokio::join!(ollama, lmstudio, openrouter, custom);
+    [("ollama", o), ("lmstudio", l), ("openrouter", x), ("custom", c)].into_iter().map(|(id, found)| availability(id, found, models.get(id))).collect()
 }
 
 /// Their runs go through Claude Code: without it none of them can run.
@@ -665,6 +816,7 @@ mod tests {
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-saved".into()), disabled: true },
+            custom: CustomSettings::default(),
         };
         let merged = with_settings(base, &saved);
         let r = resolve(&merged);
@@ -687,10 +839,58 @@ mod tests {
             "ollama": { "url": null, "disabled": false },
             "lmstudio": { "url": null, "disabled": false },
             "openrouter": { "hasKey": true, "keyFromEnv": false, "disabled": false },
+            "custom": { "url": null, "urlFromEnv": false, "hasKey": false, "keyFromEnv": false, "disabled": false },
         }));
         let from_env = view(&ProviderSettings::default(), &env(&[("OPENROUTER_API_KEY", "sk-or-env")]));
         assert_eq!(from_env.openrouter, KeyView { has_key: true, key_from_env: true, disabled: false });
         assert_eq!(view(&ProviderSettings::default(), &HashMap::new()).openrouter, KeyView { has_key: false, key_from_env: false, disabled: false });
+        // A custom endpoint: saved first, else the environment's, and never its key.
+        let gateway = ProviderSettings { custom: CustomSettings { url: Some("https://gw.example".into()), api_key: Some("sk-gw-saved".into()), disabled: false }, ..Default::default() };
+        let env_gateway = env(&[(CUSTOM_URL, "127.0.0.1:10100/v1"), (CUSTOM_KEY, "sk-gw-env")]);
+        let shown = view(&gateway, &env_gateway).custom;
+        assert_eq!(shown, CustomView { url: Some("https://gw.example".into()), url_from_env: false, has_key: true, key_from_env: false, disabled: false });
+        assert!(!serde_json::to_string(&view(&gateway, &env_gateway)).unwrap().contains("sk-gw"));
+        assert_eq!(view(&ProviderSettings::default(), &env_gateway).custom,
+            CustomView { url: Some("http://127.0.0.1:10100".into()), url_from_env: true, has_key: true, key_from_env: true, disabled: false });
+    }
+
+    #[test]
+    fn a_custom_endpoint_is_an_address_and_maybe_a_key() {
+        let mut s = ProviderSettings::default();
+        // An address is read like the others, with no port of its own; a key is kept as typed.
+        SettingsPatch::from_args(&json!({ "provider": "custom", "url": " http://ana:pw@127.0.0.1:10100/v1/ ", "apiKey": " sk-gw-1 " })).unwrap().apply(&mut s);
+        assert_eq!(s.custom, CustomSettings { url: Some("http://127.0.0.1:10100".into()), api_key: Some("sk-gw-1".into()), disabled: false });
+        SettingsPatch::from_args(&json!({ "provider": "custom", "url": "gateway.example/anthropic" })).unwrap().apply(&mut s);
+        assert_eq!((s.custom.url.as_deref(), s.custom.api_key.as_deref()), (Some("http://gateway.example/anthropic"), Some("sk-gw-1")));
+        // The key cleared alone, and the switch.
+        SettingsPatch::from_args(&json!({ "provider": "custom", "apiKey": null, "disabled": true })).unwrap().apply(&mut s);
+        assert_eq!(s.custom, CustomSettings { url: Some("http://gateway.example/anthropic".into()), api_key: None, disabled: true });
+        assert!(SettingsPatch::from_args(&json!({ "provider": "custom", "url": "ftp://box" })).is_err());
+        assert!(!format!("{:?}", CustomSettings { api_key: Some("sk-gw-1".into()), ..Default::default() }).contains("sk-gw-1"));
+
+        // Saved, it is in the host's environment; its key stays out of the three CLIs wherever it came from.
+        let saved = ProviderSettings { custom: CustomSettings { url: Some("http://127.0.0.1:10100".into()), api_key: Some("sk-gw-1".into()), disabled: false }, ..Default::default() };
+        let merged = with_settings(env(&[(CUSTOM_URL, "http://elsewhere:1"), ("PATH", "/bin")]), &saved);
+        let r = resolve(&merged);
+        assert_eq!((r.custom.url.as_deref(), r.custom.key.as_deref(), r.custom.disabled), (Some("http://127.0.0.1:10100"), Some("sk-gw-1"), false));
+        assert!(!format!("{r:?}").contains("sk-gw-1"));
+        assert!(!cli_env(&merged).contains_key(CUSTOM_KEY) && cli_env(&merged).contains_key("PATH"));
+        assert!(!cli_env(&env(&[(CUSTOM_KEY, "sk-gw-env")])).contains_key(CUSTOM_KEY));
+        assert_eq!(resolve(&HashMap::new()).custom, Custom { url: None, key: None, disabled: false });
+
+        // A run: its key as the token, or a placeholder when it needs none, and never under the key's own name.
+        let run = run_env("custom", Some("claude-sonnet-4-5"), &merged).unwrap();
+        assert_eq!((run["ANTHROPIC_BASE_URL"].as_str(), run["ANTHROPIC_AUTH_TOKEN"].as_str()), ("http://127.0.0.1:10100", "sk-gw-1"));
+        assert!(!run.contains_key(CUSTOM_KEY));
+        assert!(!format!("{:?}", settings_env("custom", &run).unwrap()).contains("sk-gw-1"));
+        let keyless = run_env("custom", Some("qwen3-coder"), &env(&[(CUSTOM_URL, "http://127.0.0.1:10100")])).unwrap();
+        assert_eq!(keyless["ANTHROPIC_AUTH_TOKEN"], "custom");
+        assert_eq!(run_env("custom", Some("m"), &HashMap::new()).unwrap_err(), NO_CUSTOM_URL);
+        assert_eq!(run_env("custom", None, &merged).unwrap_err(), "Choose a model for Custom endpoint first.");
+        // Another provider's run doesn't carry it.
+        assert!(!run_env("ollama", Some("qwen3"), &merged).unwrap().values().any(|v| v.contains("sk-gw-1")));
+        // A gateway takes as many runs as the CLIs.
+        assert!(!is_local("custom"));
     }
 
     #[test]
@@ -787,6 +987,13 @@ mod tests {
         assert_eq!(lmstudio_models(&json!({ "error": "nope" })), None);
         assert_eq!(openai_models(&json!({ "data": [{ "id": "qwen/qwen3-8b" }, { "id": "text-embedding-nomic" }] })), ["qwen/qwen3-8b"]);
 
+        let gateway = json!({ "data": [
+            { "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5", "type": "model" }, { "id": "qwen3-coder", "object": "model" },
+            { "id": "text-embedding-3-small" }, { "id": "glm-4.6", "name": "" },
+        ] });
+        assert_eq!(custom_models(&gateway), [
+            ("claude-sonnet-4-5".to_string(), "Claude Sonnet 4.5".to_string()), ("qwen3-coder".to_string(), "qwen3-coder".to_string()), ("glm-4.6".to_string(), "glm-4.6".to_string()),
+        ]);
         let routed = json!({ "data": [{ "id": "anthropic/claude-sonnet-4", "name": "Anthropic: Claude Sonnet 4" }, { "id": "x-ai/grok-4" }] });
         assert_eq!(openrouter_models(&routed), [("anthropic/claude-sonnet-4".to_string(), "Anthropic: Claude Sonnet 4".to_string()), ("x-ai/grok-4".to_string(), "x-ai/grok-4".to_string())]);
     }
@@ -798,6 +1005,7 @@ mod tests {
                 .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
             version: Some("0.12.3".into()),
             signed_in: true,
+            keyed: false,
         };
         let entry = availability("ollama", Some(found), None);
         assert_eq!(entry.models.as_deref(), Some(&["zeta:1b".to_string(), "alpha:7b".to_string()][..]));
@@ -934,10 +1142,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn asks_a_custom_endpoint_for_its_models_with_the_key_as_a_bearer_token() {
+        let server = super::super::api::fake::engine(|route, _| match route {
+            "GET /v1/models" => (200, json!({ "data": [{ "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5" }, { "id": "nomic-embed" }] }).to_string()),
+            _ => (404, "{}".into()),
+        }).await;
+        let found = probe_custom(&server.url, Some("sk-gw-1")).await.unwrap();
+        assert_eq!((found.models, found.signed_in, found.keyed), (vec![("claude-sonnet-4-5".to_string(), "Claude Sonnet 4.5".to_string())], true, true));
+        let entry = availability("custom", probe_custom(&server.url, None).await, None);
+        assert_eq!((entry.installed, entry.logged_in, entry.auth.as_deref()), (true, Some(true), None));
+        // A refusal: reachable, signed out, so Settings can say the key wasn't accepted.
+        let refusing = super::super::api::fake::engine(|route, _| match route {
+            "GET /v1/models" => (401, r#"{"error":{"type":"authentication_error"}}"#.into()),
+            _ => (404, "{}".into()),
+        }).await;
+        let refused = availability("custom", probe_custom(&refusing.url, Some("sk-gw-bad")).await, None);
+        assert_eq!((refused.installed, refused.logged_in, refused.auth.as_deref(), refused.models), (true, Some(false), Some("api_key"), Some(vec![])));
+        // Nothing there, or an answer that isn't a model list's: not installed.
+        assert_eq!(probe_custom("http://127.0.0.1:1", None).await, None);
+        let broken = super::super::api::fake::engine(|_, _| (500, "{}".into())).await;
+        assert_eq!(probe_custom(&broken.url, None).await, None);
+        assert!(is_loopback("http://127.0.0.1:10100") && is_loopback("http://localhost:1") && is_loopback("http://[::1]:2"));
+        assert!(!is_loopback("https://gw.example") && !is_loopback("http://10.0.0.5:4000"));
+    }
+
+    #[tokio::test]
     async fn detection_skips_a_provider_that_is_off_or_has_no_key() {
-        let off = env(&[(OLLAMA_OFF, "1"), (LMSTUDIO_OFF, "1"), ("OPENROUTER_API_KEY", "sk-or-x"), (OPENROUTER_OFF, "1")]);
+        let off = env(&[(OLLAMA_OFF, "1"), (LMSTUDIO_OFF, "1"), ("OPENROUTER_API_KEY", "sk-or-x"), (OPENROUTER_OFF, "1"), (CUSTOM_URL, "http://127.0.0.1:1"), (CUSTOM_OFF, "1")]);
         let found = detect(&off, &HashMap::new()).await;
-        assert_eq!(found.iter().map(|a| (a.id.as_str(), a.installed)).collect::<Vec<_>>(), [("ollama", false), ("lmstudio", false), ("openrouter", false)]);
+        assert_eq!(found.iter().map(|a| (a.id.as_str(), a.installed)).collect::<Vec<_>>(), [("ollama", false), ("lmstudio", false), ("openrouter", false), ("custom", false)]);
         // Nowhere to reach and no key: none installed, and none of it is an error.
         let nowhere = env(&[("OLLAMA_HOST", "127.0.0.1:1"), ("LMSTUDIO_HOST", "127.0.0.1:1")]);
         assert!(detect(&nowhere, &HashMap::new()).await.iter().all(|a| !a.installed));

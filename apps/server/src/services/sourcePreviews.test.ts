@@ -217,7 +217,7 @@ it("says which video couldn't be cached and why, and shows it as failed", () => 
   engine.app().ctx.log = line => lines.push(line);
   prepareSourceProxies(engine.app().ctx, ["first"], true);
   await engine.settle();
-  expect(lines).toEqual([
+  expect(lines.filter(line => line.startsWith("[media]"))).toEqual([
     "[media] proxy_queued media=unknown",
     expect.stringContaining("[media] proxy_started media=unknown"),
     expect.stringContaining("outcome=failed elapsed_ms="),
@@ -234,7 +234,7 @@ it("logs a GPU that can't be asked about, and a video whose turn to cache couldn
     engine.app().ctx.log = line => lines.push(line);
     prepareSourceProxies(engine.app().ctx, ["first", "second"]);
     await engine.settle();
-    expect(lines).toEqual(["[media] couldn’t check for a GPU to prepare 2 source proxies: Error: no driver"]);
+    expect(lines.filter(line => line.startsWith("[media]"))).toEqual(["[media] couldn’t check for a GPU to prepare 2 source proxies: Error: no driver"]);
     expect(engine.encode).not.toHaveBeenCalled();
   });
   await withVideos({}, {}, async engine => {
@@ -244,7 +244,7 @@ it("logs a GPU that can't be asked about, and a video whose turn to cache couldn
     const proxies = vi.spyOn(ctx.paths, "proxies").mockImplementation(() => { throw new Error("EACCES: permission denied"); });
     prepareSourceProxies(ctx, ["first"], true);
     await engine.settle();
-    expect(lines).toEqual(["[media] proxy_queued media=unknown", "[media] first couldn’t prepare its source proxy: Error: EACCES: permission denied"]);
+    expect(lines.filter(line => line.startsWith("[media]"))).toEqual(["[media] proxy_queued media=unknown", "[media] first couldn’t prepare its source proxy: Error: EACCES: permission denied"]);
     proxies.mockRestore();
   });
 });

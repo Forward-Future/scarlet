@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adjustCut, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
-import { changeRemovals, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
+import { changeRemovals, editRevisionCount, editVersion, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
 import { threadTimeline } from "./threadTimeline.js";
 
 const head = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 3468 }]), version: "v2" };
@@ -1492,6 +1492,160 @@ describe("a doubt a later request raises about an edit already in the video", ()
       ["Opening hook", undefined, { start: 0, end: 25 }],
       ["Payoff reveal", undefined, { start: 25, end: 55 }],
     ]);
+  });
+
+  it("starts version numbering at v1 when a to-do marker is fulfilled into an actual edit, and counts revisions from there", () => {
+    const media = [
+      { id: "broll_clip", kind: "video" as const },
+      { id: "broll_clip_2", kind: "video" as const },
+      { id: "broll_clip_3", kind: "video" as const },
+      { id: "gfx_1", kind: "graphic" as const },
+      { id: "gfx_2", kind: "graphic" as const },
+    ];
+    const brollMarker = { id: "m_broll", time: 80, kind: "todo" as const, text: "Show researcher testing a sample", resolved: false };
+    const gfxMarker = { id: "m_gfx", time: 246, kind: "todo" as const, text: "Show completed Sudoku beside unfinished", resolved: false };
+    const resolveMarker = { id: "m_resolve", time: 659, kind: "todo" as const, text: "AI math example", resolved: false };
+    const brollClip1 = makeMediaClip("broll_clip", 0, 5, 80, { id: "clip_broll_1", volume: 0 });
+    const brollClip2 = makeMediaClip("broll_clip_2", 0, 5, 80, { id: "clip_broll_1", volume: 0 });
+    const brollClip3 = makeMediaClip("broll_clip_3", 0, 5, 80, { id: "clip_broll_1", volume: 0 });
+    const gfxClip1 = makeMediaClip("gfx_1", 0, 4, 246, { id: "clip_gfx_1" });
+    const gfxClip2 = makeMediaClip("gfx_2", 0, 4, 246, { id: "clip_gfx_1" });
+    const v1 = { ...earlier, version: "v1" };
+    const v2 = { ...head, version: "v2", markers: [brollMarker, gfxMarker, resolveMarker] };
+    const v3 = { ...v2, version: "v3", tracks: [...v2.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [brollClip1] }],
+      markers: [{ ...brollMarker, resolved: true }, gfxMarker, resolveMarker] };
+    const v4 = { ...v3, version: "v4", tracks: [...v2.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [brollClip2] }] };
+    const v5 = { ...v4, version: "v5", tracks: [...v2.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [brollClip3] }] };
+    const v6 = { ...v5, version: "v6", markers: [{ ...brollMarker, resolved: true }, { ...gfxMarker, text: "Show Sudoku side by side" }, resolveMarker] };
+    const v7 = { ...v6, version: "v7", tracks: [...v5.tracks, { ...makeTrack("video", "Graphics", "v3_gfx"), clips: [gfxClip1] }],
+      markers: [{ ...brollMarker, resolved: true }, { ...gfxMarker, text: "Show Sudoku side by side", resolved: true }, resolveMarker] };
+    const v8 = { ...v7, version: "v8", tracks: [...v5.tracks, { ...makeTrack("video", "Graphics", "v3_gfx"), clips: [gfxClip2] }] };
+    const v9 = { ...v8, version: "v9", markers: [{ ...brollMarker, resolved: true }, { ...gfxMarker, text: "Show Sudoku side by side", resolved: true }, { ...resolveMarker, resolved: true }] };
+    const versions: Record<string, typeof head> = { v1, v2, v3, v4, v5, v6, v7, v8, v9 };
+    const read = (version: string) => versions[version];
+    const tree = [
+      { version: "v1", parent: null },
+      { version: "v2", parent: "v1" },
+      { version: "v3", parent: "v2" },
+      { version: "v4", parent: "v3" },
+      { version: "v5", parent: "v4" },
+      { version: "v6", parent: "v5" },
+      { version: "v7", parent: "v6" },
+      { version: "v8", parent: "v7" },
+      { version: "v9", parent: "v8" },
+    ];
+
+    const todos = { ...change, id: "chg_todos", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-01T00:00:00Z",
+      ops: [{ op: "addMarker", marker: brollMarker }, { op: "addMarker", marker: gfxMarker }, { op: "addMarker", marker: resolveMarker }],
+      timelineEdits: [
+        { label: "Researcher testing a sample", range: { start: 80, end: 80 } },
+        { label: "Completed Sudoku beside unfinished", range: { start: 246, end: 246 } },
+        { label: "AI math example", range: { start: 659, end: 659 } },
+      ] };
+    const addBroll = { ...change, id: "chg_broll_1", fromVersion: "v2", toVersion: "v3", createdAt: "2026-01-02T00:00:00Z",
+      ops: [
+        { op: "addTrack", track: { id: "v2_broll", kind: "video", name: "B-roll", clips: [] } },
+        { op: "addClip", trackId: "v2_broll", clip: brollClip1 },
+        { op: "updateMarker", markerId: "m_broll", patch: { resolved: true } },
+      ],
+      timelineEdits: [{ label: "Added a researcher testing a sample", range: { start: 80, end: 85 }, replaces: { changeId: "chg_todos", spot: 0 } }] };
+    const reviseBroll1 = { ...change, id: "chg_broll_2", fromVersion: "v3", toVersion: "v4", createdAt: "2026-01-03T00:00:00Z",
+      ops: [{ op: "updateClip", clipId: "clip_broll_1", patch: { mediaId: "broll_clip_2" } }],
+      timelineEdits: [{ label: "Tighter researcher clip", range: { start: 80, end: 85 }, replaces: { changeId: "chg_broll_1", spot: 0 } }] };
+    const reviseBroll2 = { ...change, id: "chg_broll_3", fromVersion: "v4", toVersion: "v5", createdAt: "2026-01-04T00:00:00Z",
+      ops: [{ op: "updateClip", clipId: "clip_broll_1", patch: { mediaId: "broll_clip_3" } }],
+      timelineEdits: [{ label: "Third researcher clip", range: { start: 80, end: 85 }, replaces: { changeId: "chg_broll_2", spot: 0 } }] };
+    const reviseTodo = { ...change, id: "chg_todo_v2", fromVersion: "v5", toVersion: "v6", createdAt: "2026-01-05T00:00:00Z",
+      ops: [{ op: "updateMarker", markerId: "m_gfx", patch: { text: "Show Sudoku side by side" } }],
+      timelineEdits: [{ label: "Sudoku side by side", range: { start: 246, end: 246 }, replaces: { changeId: "chg_todos", spot: 1 } }] };
+    const addGfx = { ...change, id: "chg_gfx_1", fromVersion: "v6", toVersion: "v7", createdAt: "2026-01-06T00:00:00Z",
+      ops: [
+        { op: "addTrack", track: { id: "v3_gfx", kind: "video", name: "Graphics", clips: [] } },
+        { op: "addClip", trackId: "v3_gfx", clip: gfxClip1 },
+        { op: "updateMarker", markerId: "m_gfx", patch: { resolved: true } },
+      ],
+      timelineEdits: [{ label: "A completed Sudoku beside an unfinished one", range: { start: 246, end: 250 }, replaces: { changeId: "chg_todo_v2", spot: 0 } }] };
+    const reviseGfx = { ...change, id: "chg_gfx_2", fromVersion: "v7", toVersion: "v8", createdAt: "2026-01-07T00:00:00Z",
+      ops: [{ op: "updateClip", clipId: "clip_gfx_1", patch: { mediaId: "gfx_2" } }],
+      timelineEdits: [{ label: "Cleaner Sudoku graphic", range: { start: 246, end: 250 }, replaces: { changeId: "chg_gfx_1", spot: 0 } }] };
+    const resolveOnly = { ...change, id: "chg_resolve", fromVersion: "v8", toVersion: "v9", createdAt: "2026-01-08T00:00:00Z",
+      ops: [{ op: "updateMarker", markerId: "m_resolve", patch: { resolved: true } }],
+      timelineEdits: [{ label: "AI math example to-do resolved", range: { start: 659, end: 659 }, replaces: { changeId: "chg_todos", spot: 2 } }] };
+
+    // Approving/adding a to-do produces the first version of the actual B-roll (no v2), while preserving the to-do in `previous`.
+    const afterAdd = threadTimeline(thread([todos, addBroll]), v3, tree.slice(0, 3), read, 30, media);
+    const addedBroll = afterAdd.find(e => e.changeId === "chg_broll_1")!;
+    expect(addedBroll).toMatchObject({ kind: "broll", check: REVISED_CHECK, previous: [{ changeId: "chg_todos", spot: 0 }], priorMarkers: 1 });
+    expect(matchesEdit(addedBroll, { changeId: "chg_todos", spot: 0 })).toBe(true);
+    expect([editRevisionCount(addedBroll), editVersion(addedBroll)]).toEqual([0, 0]);
+    expect(editVersion(threadEditList(thread([todos, addBroll]), media).find(e => e.changeId === "chg_broll_1")!)).toBe(0);
+
+    // Revising the added B-roll makes it v2 (not v3), and revising it again makes it v3 (not v4).
+    const afterRev1 = threadTimeline(thread([todos, addBroll, reviseBroll1]), v4, tree.slice(0, 4), read, 30, media);
+    const rev1 = afterRev1.find(e => e.changeId === "chg_broll_2")!;
+    expect(rev1).toMatchObject({ previous: [{ changeId: "chg_todos", spot: 0 }, { changeId: "chg_broll_1", spot: 0 }], priorMarkers: 1 });
+    expect([editRevisionCount(rev1), editVersion(rev1)]).toEqual([1, 2]);
+    const afterRev2 = threadTimeline(thread([todos, addBroll, reviseBroll1, reviseBroll2]), v5, tree.slice(0, 5), read, 30, media);
+    expect(editVersion(afterRev2.find(e => e.changeId === "chg_broll_3")!)).toBe(3);
+
+    // Revising a to-do while it is still a to-do is v2 of the to-do; fulfilling it resets the actual graphic to v1, and revising that graphic is v2.
+    const afterTodoRev = threadTimeline(thread([todos, addBroll, reviseBroll1, reviseBroll2, reviseTodo]), v6, tree.slice(0, 6), read, 30, media);
+    const todoV2 = afterTodoRev.find(e => e.changeId === "chg_todo_v2")!;
+    expect(todoV2.marker).toBe(true);
+    expect(todoV2.priorMarkers).toBeUndefined();
+    expect(editVersion(todoV2)).toBe(2);
+
+    const afterAddGfx = threadTimeline(thread([todos, addBroll, reviseBroll1, reviseBroll2, reviseTodo, addGfx]), v7, tree.slice(0, 7), read, 30, media);
+    const gfx1 = afterAddGfx.find(e => e.changeId === "chg_gfx_1")!;
+    expect(gfx1).toMatchObject({ kind: "graphic", previous: [{ changeId: "chg_todos", spot: 1 }, { changeId: "chg_todo_v2", spot: 0 }], priorMarkers: 2 });
+    expect(editVersion(gfx1)).toBe(0);
+
+    const afterAll = threadTimeline(thread([todos, addBroll, reviseBroll1, reviseBroll2, reviseTodo, addGfx, reviseGfx, resolveOnly]), v9, tree, read, 30, media);
+    expect(editVersion(afterAll.find(e => e.changeId === "chg_gfx_2")!)).toBe(2);
+    expect(editVersion(afterAll.find(e => e.changeId === "chg_resolve")!)).toBe(0);
+  });
+
+  it("starts version numbering at v1 when a follow-up request in another thread fulfills an earlier to-do via replaces", () => {
+    const media = [{ id: "broll_clip", kind: "video" as const }, { id: "broll_clip_2", kind: "video" as const }];
+    const marker = { id: "m_broll", time: 80, kind: "todo" as const, text: "Show online payment checkout", resolved: false };
+    const clip1 = makeMediaClip("broll_clip", 0, 5, 80, { id: "clip_broll_1", volume: 0 });
+    const clip2 = makeMediaClip("broll_clip_2", 0, 5, 80, { id: "clip_broll_1", volume: 0 });
+    const v1 = { ...earlier, version: "v1" };
+    const v2 = { ...head, version: "v2", markers: [marker] };
+    const v3 = { ...v2, version: "v3", tracks: [...v2.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [clip1] }],
+      markers: [{ ...marker, resolved: true }] };
+    const v4 = { ...v3, version: "v4", tracks: [...v2.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [clip2] }] };
+    const versions: Record<string, typeof head> = { v1, v2, v3, v4 };
+    const read = (version: string) => versions[version];
+    const tree = [{ version: "v1", parent: null }, { version: "v2", parent: "v1" }, { version: "v3", parent: "v2" }, { version: "v4", parent: "v3" }];
+
+    const todos = { ...change, id: "chg_todos", threadId: "thr_todos", taskId: "tsk_todos", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-01T00:00:00Z",
+      ops: [{ op: "addMarker", marker }],
+      timelineEdits: [{ label: "Online payment checkout", range: { start: 80, end: 80 } }] };
+    const add = { ...change, id: "chg_add", threadId: "thr_add", taskId: "tsk_add", fromVersion: "v2", toVersion: "v3", createdAt: "2026-01-02T00:00:00Z",
+      ops: [
+        { op: "addTrack", track: { id: "v2_broll", kind: "video", name: "B-roll", clips: [] } },
+        { op: "addClip", trackId: "v2_broll", clip: clip1 },
+        { op: "updateMarker", markerId: "m_broll", patch: { resolved: true } },
+      ],
+      timelineEdits: [{ label: "Online payment checkout", range: { start: 80, end: 85 }, replaces: { changeId: "chg_todos", spot: 0 } }] };
+    const revise = { ...change, id: "chg_rev", threadId: "thr_rev", taskId: "tsk_rev", fromVersion: "v3", toVersion: "v4", createdAt: "2026-01-03T00:00:00Z",
+      ops: [{ op: "updateClip", clipId: "clip_broll_1", patch: { mediaId: "broll_clip_2" } }],
+      timelineEdits: [{ label: "Updated payment checkout", range: { start: 80, end: 85 }, replaces: { changeId: "chg_add", spot: 0 } }] };
+
+    const allChanges = [todos, add, revise];
+    const addThread = { ...thread([add]), id: "thr_add" };
+    const revThread = { ...thread([revise]), id: "thr_rev" };
+
+    const [addedEdit] = threadTimeline(addThread, v3, tree.slice(0, 3), read, 30, media, [todos, add]);
+    expect(addedEdit).toMatchObject({ changeId: "chg_add", previous: [{ changeId: "chg_todos", spot: 0 }], priorMarkers: 1 });
+    expect(editVersion(addedEdit!)).toBe(0);
+    expect(editVersion(threadEditList(addThread, media, [todos, add])[0]!)).toBe(0);
+
+    const [revisedEdit] = threadTimeline(revThread, v4, tree, read, 30, media, allChanges);
+    expect(revisedEdit).toMatchObject({ changeId: "chg_rev", previous: [{ changeId: "chg_todos", spot: 0 }, { changeId: "chg_add", spot: 0 }], priorMarkers: 1 });
+    expect(editVersion(revisedEdit!)).toBe(2);
+    expect(editVersion(threadEditList(revThread, media, allChanges)[0]!)).toBe(2);
   });
 });
 

@@ -10,7 +10,7 @@ import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
 import { useProjectStore } from "../stores/project";
-import { ImportTranscriptionNotice, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
+import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
@@ -20,15 +20,44 @@ import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { ConfirmDialog, EmptyState, Icon, InlineError } from "../components/ui/primitives";
 import { ReportLink } from "../components/shell/ReportLink";
 
-function Thumb({ m }: { m: MediaAsset }) {
+const AUDIO_WAVE_HEIGHTS = [10, 22, 14, 30, 24, 12, 28, 34, 18, 26, 15, 20, 11];
+
+function Thumb({ m, variant = "card" }: { m: MediaAsset; variant?: "card" | "still" }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => { setFailed(false); }, [m.path, m.missing]);
-  if (m.missing || m.kind === "audio" || failed) {
+  if (m.missing) {
     return (
-      <div className={`media-thumb media-glyph ${m.kind}${m.missing ? " opacity-50" : ""}`}><Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={20} /></div>
+      <div className={`media-thumb media-glyph is-missing ${m.kind}`}>
+        <Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={variant === "still" ? 16 : 22} />
+      </div>
     );
   }
-  return <img src={api.frameUrl(m.id, thumbTime(m), 320)} alt="" className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
+  if (m.status === "failed") {
+    return (
+      <div className={`media-thumb media-glyph is-failed ${m.kind}`}>
+        <Icon name={m.kind === "audio" ? "audio" : m.kind === "video" ? "film" : "image"} size={variant === "still" ? 16 : 22} />
+      </div>
+    );
+  }
+  if (m.kind === "audio") {
+    return (
+      <div className="media-thumb media-glyph media-poster-audio audio" aria-hidden="true">
+        <div className="media-audio-bars">
+          {AUDIO_WAVE_HEIGHTS.map((h, i) => <span key={i} style={{ height: `${h}px` }} />)}
+        </div>
+      </div>
+    );
+  }
+  if (failed) {
+    return (
+      <div className={`media-thumb media-glyph ${m.kind}${isPreparingMedia(m) ? " is-reading" : ""}`}>
+        <Icon name={m.kind === "video" ? "film" : "image"} size={variant === "still" ? 16 : 20} />
+        {variant === "card" && isPreparingMedia(m) && <span className="media-reading-caption">Reading clip…</span>}
+      </div>
+    );
+  }
+  const width = variant === "still" ? 320 : 640;
+  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
 }
 
 /** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
@@ -195,88 +224,176 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
   const watchingEdit = !openId;
   const editSummary = hasCut ? clock(cutDuration) : "Nothing edited yet";
 
-  const headerControls = (processing.available || media.length > 0) ? (
+  const processingControl = processing.available ? (
+    <div className="media-proc-inline">
+      <span className={`media-proc-dot${processing.paused ? " is-paused" : ""}`} aria-hidden="true" />
+      <span>{processing.paused ? "Processing paused" : processing.activeCount > 0 ? `Preparing ${plural(processing.activeCount, "file")}` : "Preparing"}</span>
+      <button type="button" className={`media-proc-toggle${processing.paused ? " is-resume" : ""} aria-disabled:opacity-60`}
+        aria-disabled={processing.busy} title={processing.description} onClick={() => void processing.toggle()}>
+        <Icon name={processing.icon} size={11} />{processing.label}
+      </button>
+    </div>
+  ) : null;
+
+  const headerControls = (media.length > 0 || (clips.length === 0 && processing.available)) ? (
     <>
-      {processing.available && <button type="button" className="btn-quiet aria-disabled:opacity-60" aria-disabled={processing.busy}
-        title={processing.description} onClick={() => void processing.toggle()}>
-        <Icon name={processing.icon} size={12} />{processing.label}
-      </button>}
+      {clips.length === 0 && processing.available && (
+        <button type="button" className="btn-quiet aria-disabled:opacity-60" aria-disabled={processing.busy}
+          title={processing.description} onClick={() => void processing.toggle()}>
+          <Icon name={processing.icon} size={12} />{processing.label}
+        </button>
+      )}
       {media.length > 0 && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
         <Icon name="upload" size={12} /> Add files
       </button>}
     </>
   ) : null;
 
-  const renderRow = (m: MediaAsset) => {
+  const renderClipCard = (m: MediaAsset) => {
     const isOpen = m.id === openId;
     const noteCount = notes?.get(m.id)?.length ?? 0;
     const canOpen = canPreviewMedia(m);
     const canTakeNotes = notable(m);
     const rowClickable = canOpen && !isOpen;
+    const failedMessage = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}`;
+    const failedAbout = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`;
+    const durationText = m.duration ? clock(m.duration) : KIND_LABEL[m.kind];
     return (
-      <li key={m.id} className={`media-row${rowClickable ? " is-clickable" : ""}${isOpen ? " is-watching" : ""}`}
+      <li key={m.id}
+        className={`media-row media-card${rowClickable ? " is-clickable" : ""}${isOpen ? " is-watching" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}`}
         onClick={e => { if (rowClickable && !isInteractiveTarget(e.target)) onPlay(m.id); }}>
-        {canOpen ? (
-          <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`}
-            title={canTakeNotes ? "Watch and take notes" : "Preview source"} onClick={() => { if (!isOpen) onPlay(m.id); }}>
-            <Thumb m={m} />
-            {!isOpen && <span className="media-thumb-play"><Icon name="play" size={13} /></span>}
-          </button>
-        ) : <Thumb m={m} />}
-        <div className="media-file">
+        <div className={`media-card-media${m.kind === "video" && !m.missing && m.status !== "failed" ? " has-frame" : ""}`}>
+          {canOpen ? (
+            <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`}
+              title={canTakeNotes ? "Watch and take notes" : "Preview source"} onClick={() => { if (!isOpen) onPlay(m.id); }}>
+              <Thumb m={m} variant="card" />
+              {!isOpen && <span className="media-thumb-play"><Icon name="play" size={16} /></span>}
+            </button>
+          ) : <Thumb m={m} variant="card" />}
+
+          {m.status === "failed" ? (
+            <button type="button" className="edit-card-icon media-remove media-card-remove" aria-label={`Remove ${m.name}`} title="Remove"
+              onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
+          ) : canTakeNotes ? (
+            isOpen ? (
+              <span className="media-pill-watching media-card-pill" aria-current="true"><Icon name="note" size={11} />Watching</span>
+            ) : (
+              <button type="button" className="media-open media-card-pill" aria-label={`Take notes on ${m.name}`} title="Watch this file and take notes for Scarlet"
+                onClick={e => { e.stopPropagation(); onPlay(m.id); }}><Icon name="note" size={11} />Take notes</button>
+            )
+          ) : canOpen ? (
+            <span className="media-quiet-hint media-card-pill" aria-hidden="true">Preview</span>
+          ) : null}
+
+          {m.storage === "linked" && (
+            <span className="media-card-linked" title={m.path}>Linked</span>
+          )}
+          {!m.missing && m.status !== "failed" && (
+            <div className="media-card-corner">
+              {/* ↻ Re-transcribe sits just before the Transcribed mark, fading in as the card is pointed at or focused. */}
+              {/* Its confirmation is drawn inside the card, so a press there mustn't open the file as the card's own does. */}
+              <span className="contents" onClick={e => e.stopPropagation()}>
+                <RetranscribeCorner asset={m} available={transcriptionAvailable} cloud={local === false} />
+              </span>
+              <div className="media-meta media-card-dur">
+                {/* A file with saved words wears a small captions mark beside its length, named Transcribed on hover. */}
+                {m.transcriptId && (
+                  <span className="media-card-transcribed" role="img" aria-label="Transcribed" title="Transcribed"><Icon name="captions" size={11} /></span>
+                )}
+                <span className="media-time">{durationText}</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="media-file media-card-body">
           <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
-          <div className="media-subrow">
-            <div className="media-meta">
-              {m.missing ? (
-                <span className="text-warn" title={m.path}>File missing</span>
-              ) : m.status === "failed" ? (
-                <><span className="text-bad">{m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}{failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}</span>
-                <ReportLink className="simple-link ml-2" about={`${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`} /></>
-              ) : (
-                // A length reads as the player and History write it: 0:20, 1:02:07.
-                <>
-                  <span className="media-time">{m.duration ? clock(m.duration) : m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}</span>
-                  {m.storage === "linked" && <><span className="media-dot-sep">·</span><span className="text-dim" title={m.path}>Linked</span></>}
-                  {noteCount > 0 && <><span className="media-dot-sep">·</span><span className="media-note-count">{plural(noteCount, "note")}</span></>}
-                </>
+          {m.missing ? (
+            <div className="media-card-foot">
+              <span className="media-meta text-warn" title={m.path}>File missing</span>
+              {IS_DESKTOP && (
+                <button type="button" className="media-locate-btn" disabled={relinkingId === m.id}
+                  onClick={e => { e.stopPropagation(); void locateFile(m); }}>
+                  {relinkingId === m.id ? "Locating…" : "Locate file…"}
+                </button>
               )}
             </div>
-            {!m.missing && (
+          ) : m.status === "failed" ? (
+            <div className="media-card-foot">
+              <span className="media-meta text-bad truncate" title={failedMessage}>
+                <span className="text-bad">{failedMessage}</span>
+              </span>
+              <ReportLink className="simple-link shrink-0" about={failedAbout} />
+            </div>
+          ) : (
+            <>
+              {noteCount > 0 && (
+                <div className="media-card-notes">
+                  <span className="media-note-count">{plural(noteCount, "note")}</span>
+                </div>
+              )}
               <div className="media-jobs" onClick={e => e.stopPropagation()}>
                 {isPreparingMedia(m) && <Reading m={m} paused={paused} />}
                 <SourceCache cache={caches.caches.get(m.id)} name={m.name} paused={paused}
                   onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
                 {/* A file with no audio track has nothing to transcribe. */}
-                {(m.kind === "video" || m.kind === "audio") && m.hasAudio !== false && (
+                {m.hasAudio !== false && (
                   <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} quietDone />
                 )}
               </div>
+              <AudioTrackPicker media={m} onError={setCacheError} />
+            </>
+          )}
+        </div>
+      </li>
+    );
+  };
+
+  const renderStillTile = (m: MediaAsset) => {
+    const canOpen = canPreviewMedia(m);
+    const failedMessage = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}`;
+    const failedAbout = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`;
+    return (
+      <li key={m.id}
+        className={`media-row media-image-tile${canOpen ? " is-clickable" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}`}
+        onClick={e => { if (canOpen && !isInteractiveTarget(e.target)) onPlay(m.id); }}>
+        {canOpen ? (
+          <button type="button" className="media-thumb-button media-still-thumb" aria-label={`Preview source ${m.name}`}
+            title="Preview source" onClick={() => onPlay(m.id)}>
+            <Thumb m={m} variant="still" />
+            <span className="media-thumb-play"><Icon name="play" size={12} /></span>
+          </button>
+        ) : <div className="media-still-thumb"><Thumb m={m} variant="still" /></div>}
+        <div className="media-file media-still-info">
+          <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
+          <div className="media-meta">
+            {m.missing ? (
+              <span className="text-warn" title={m.path}>File missing</span>
+            ) : m.status === "failed" ? (
+              <><span className="text-bad truncate" title={failedMessage}>{failedMessage}</span><ReportLink className="simple-link" about={failedAbout} /></>
+            ) : (
+              <>
+                <span className="media-time">{m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}</span>
+                {m.storage === "linked" && <><span className="media-dot-sep">·</span><span className="text-dim" title={m.path}>Linked</span></>}
+              </>
             )}
           </div>
-          {!m.missing && m.status !== "failed" && <AudioTrackPicker media={m} onError={setCacheError} />}
+          {!m.missing && isPreparingMedia(m) && (
+            <div className="media-jobs" onClick={e => e.stopPropagation()}>
+              <Reading m={m} paused={paused} />
+            </div>
+          )}
         </div>
         {m.missing ? (
           IS_DESKTOP ? (
-            <button type="button" className="btn-ghost media-row-end" disabled={relinkingId === m.id}
+            <button type="button" className="media-locate-btn shrink-0" disabled={relinkingId === m.id}
               onClick={e => { e.stopPropagation(); void locateFile(m); }}>
               {relinkingId === m.id ? "Locating…" : "Locate file…"}
             </button>
           ) : null
         ) : m.status === "failed" ? (
-          /* A file Scarlet couldn't read ends in a small ×, named on hover, that asks before taking it out of the project. */
-          <button type="button" className="edit-card-icon media-remove" aria-label={`Remove ${m.name}`} title="Remove"
+          <button type="button" className="edit-card-icon media-remove shrink-0" aria-label={`Remove ${m.name}`} title="Remove"
             onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
-        ) : canTakeNotes ? (
-          <div className="media-row-end">
-            {isOpen ? (
-              <span className="media-pill-watching" aria-current="true"><Icon name="note" size={12} />Watching</span>
-            ) : (
-              <button type="button" className="media-open" aria-label={`Take notes on ${m.name}`} title="Watch this file and take notes for Scarlet"
-                onClick={() => onPlay(m.id)}><Icon name="note" size={12} />Take notes</button>
-            )}
-          </div>
-        ) : canOpen ? (
-          <div className="media-row-end"><span className="media-quiet-hint" aria-hidden="true">Preview</span></div>
         ) : null}
       </li>
     );
@@ -301,39 +418,44 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
-        !localImport && <EmptyState title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
+        !localImport && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
           <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
             <Icon name="upload" /> Choose files
           </button>
-        } />
+        } /></div>
       ) : (
         <div className="media-sections">
           {notesMode && onBackToEdit && (
             <button type="button" className={`media-row media-edit-row${watchingEdit ? " is-active-edit" : " is-clickable"}`}
               aria-current={watchingEdit ? "true" : undefined}
               onClick={() => { if (!watchingEdit) onBackToEdit(); }}>
-              <div className="media-thumb media-glyph"><Icon name="film" size={18} /></div>
-              <div className="media-file">
-                <div className="media-name font-medium">Your edit</div>
-                <div className="media-meta"><span className="media-time">{editSummary}</span></div>
+              <div className="media-edit-glyph"><Icon name="film" size={14} /></div>
+              <div className="media-edit-text">
+                <span className="media-name font-medium">Your edit</span>
+                <span className="media-meta"><span className="media-time">{editSummary}</span></span>
               </div>
               <div className="media-row-end">
                 {watchingEdit
-                  ? <span className="media-watching-chip">Watching</span>
+                  ? <span className="media-watching-chip"><span className="media-watching-dot" aria-hidden="true" />Watching</span>
                   : <span className="media-return-action"><span className="rotate-180 inline-flex"><Icon name="chevron" size={11} /></span>Back to your edit</span>}
               </div>
             </button>
           )}
           {clips.length > 0 && (
             <section className="media-section">
-              <header className="media-section-head"><span>Raw files</span><span className="media-section-count">{clips.length}</span></header>
-              <ul className="media-list">{clips.map(renderRow)}</ul>
+              <header className="media-section-head">
+                <div className="media-section-title"><span>Raw files</span><span className="media-section-count">{clips.length}</span></div>
+                {processingControl}
+              </header>
+              <ul className={`media-grid${clips.length === 1 ? " is-single" : ""}`}>{clips.map(renderClipCard)}</ul>
             </section>
           )}
           {stills.length > 0 && (
             <section className="media-section">
-              <header className="media-section-head"><span>Images</span><span className="media-section-count">{stills.length}</span></header>
-              <ul className="media-list">{stills.map(renderRow)}</ul>
+              <header className="media-section-head">
+                <div className="media-section-title"><span>Images</span><span className="media-section-count">{stills.length}</span></div>
+              </header>
+              <ul className="media-images-grid">{stills.map(renderStillTile)}</ul>
             </section>
           )}
         </div>

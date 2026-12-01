@@ -117,10 +117,35 @@ it("reads a window twice when its pictures cannot be kept from the first read, a
   }
 });
 
+// Six frames across 102–320 s of a screen recording were refused at two minutes (2026-11-30). Read through, a 4K
+// original's 218 s took 51 s: a long window goes to each of its frames instead.
+it("goes straight to each evenly spaced frame of a long window, on the clock the editor sees, and keeps a frame two targets share once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-long-sheet-"));
+  try {
+    // A screen recording that holds still from 60 s to 100 s: no frames between.
+    const file = join(dir, "screen.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=140",
+      "-vf", "select='lt(t,60.05)+gte(t,100)'", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "1", file]);
+    const opts = { origin: 5, fps: 10, count: 7, mode: "uniform" as const };
+    // A window of up to two minutes is read through as before, and picks its frames by the same rule: the first shown
+    // at or after each target. 0, 29.975, 59.95, 89.925 and 119.9 s: 89.925 shows the picture at 100 s.
+    const through = await contactSheet(file, { start: 0, end: 120 }, { ...opts, count: 5 });
+    expect(through.timestamps).toEqual([0, 30, 60, 100, 119.9].map(t => expect.closeTo(5 + t, 6)));
+    const decodes = spawnStats.ffmpeg;
+    const sheet = await contactSheet(file, { start: 0, end: 140 }, opts);
+    // 0, 23.32, 46.63, 69.95, 93.27, 116.58 and 139.9 s: 69.95 and 93.27 both show the picture at 100 s.
+    expect(sheet.timestamps).toEqual([0, 23.4, 46.7, 100, 116.6, 139.9].map(t => expect.closeTo(5 + t, 6)));
+    expect(sheet.columns).toBe(3);
+    // A read of each target and one to lay out the sheet.
+    expect(spawnStats.ffmpeg - decodes).toBe(8);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("spreads a sheet's frames evenly, and around scene changes and a point of interest when it has them", () => {
   const near = (times: number[]) => times.map(t => expect.closeTo(t, 9));
-  // Uniform: the first and last frame and evenly between, never more frames than the window holds.
+  // Uniform: the first and last frame and evenly between, never more frames than the window holds. One is the first.
   expect(sampleTimes(1, 10, 4, [])).toEqual(near([0, 0.3, 0.6, 0.9]));
+  expect(sampleTimes(10, 10, 1, [])).toEqual([0]);
   expect(sampleTimes(0.2, 10, 6, [])).toEqual(near([0, 0.1]));
   expect(sampleTimes(0.05, 10, 6, [])).toEqual([0]);
   // Scene changes: both ends, then the changes, then the middle of the widest gap left.

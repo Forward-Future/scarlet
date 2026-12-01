@@ -2,8 +2,8 @@
  * capabilities) and its request calls for: a skill edit or a side check gets only its own few
  * (`tool` in packages/mcp/src/server.ts). */
 export const EDITING_TOOL_GROUPS = [
-  { title: "Timeline editing", description: "Read the timeline, trim dialogue, frame the picture, sync multi-camera angles, switch cameras and propose changes.",
-    tools: ["project_get", "timeline_get", "timeline_at", "timeline_diff", "timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync"] },
+  { title: "Timeline editing", description: "Read the timeline, create mixes, trim dialogue, frame the picture, sync multi-camera angles, switch cameras and propose changes.",
+    tools: ["project_get", "version_create", "timeline_get", "timeline_at", "timeline_diff", "timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync"] },
   { title: "Speech and waveform", description: "Find a line, correct how a name is written, measure pauses and loudness, find the beat of a music track, and check the words and sound at each cut.",
     tools: ["transcript_get", "transcript_search", "transcript_fix", "timeline_transcript", "timeline_join_audit", "waveform_get", "sound_picture", "media_profile", "music_beats", "audio_sync", "dialogue_scan", "dialogue_check_join", "dialogue_check_repeats", "dialogue_apply_cuts", "dialogue_review_inspect", "dialogue_review_save", "dialogue_revise_cut"] },
   { title: "Screen text", description: "Read and search the words shown on screen in a recording, find where the speaker reads them aloud, and see where the picture changes.",
@@ -17,7 +17,7 @@ export const EDITING_TOOL_GROUPS = [
   { title: "Motion graphics", description: "Draw graphics from web pages, capture pages and take clips of videos from the web, and read the files and style guide the editor gave.",
     tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "attachment_read"] },
   { title: "Frame inspection", description: "Examine a source frame or several moments from an edit together.",
-    tools: ["media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
+    tools: ["media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
   { title: "Edit comparison", description: "Listen to source audio and watch video, or have a model that hears or watches do it for one that can't, and compare both sides of a suggested edit.",
     tools: ["change_review_cut", "source_audio", "listen", "watch_video", "watch"] },
   { title: "Caption generation", description: "Build captions from the transcript or import timed SubRip text.",

@@ -59,7 +59,7 @@ describe("brief tools", () => {
     // Gemini hears a passage and watches a clip Scarlet writes to its folder, so it has source_audio and watch_video
     // where Claude Code, which can do neither, hasn't.
     expect(index.filter(line => !line.startsWith("source_audio:") && !line.startsWith("watch_video:"))).toEqual(full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name)).map(t => indexLine(t.name, t.description!)));
-    expect(index.some(line => line.startsWith("source_audio: Listen to up to 20 seconds"))).toBe(true);
+    expect(index.some(line => line.startsWith("source_audio: Listen to up to 60 seconds"))).toBe(true);
     expect(index.some(line => line.startsWith("watch_video: Watch video with sound."))).toBe(true);
     for (const line of index) expect(line.length).toBeLessThanOrEqual(line.indexOf(":") + 2 + INDEX_LINE_MAX);
     expect(call.inputSchema.required).toEqual(["name"]);
@@ -201,8 +201,8 @@ describe("brief tools", () => {
     }
   });
 
-  it("keeps every tool inside Claude Code's 4,096-character description cap on Ollama, LM Studio and OpenRouter", async () => {
-    for (const agent of ["ollama", "lmstudio", "openrouter"] as const) {
+  it("keeps every tool inside Claude Code's 4,096-character description cap on Ollama, LM Studio, OpenRouter and a custom endpoint", async () => {
+    for (const agent of ["ollama", "lmstudio", "openrouter", "custom"] as const) {
       const [brief, full] = await Promise.all([listed(agent), listed("claude")]);
       for (const tool of brief) {
         expect(tool.description?.length ?? 0, `${agent}:${tool.name}`).toBeLessThanOrEqual(4_000);

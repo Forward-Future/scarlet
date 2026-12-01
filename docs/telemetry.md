@@ -12,7 +12,7 @@ To disable reporting before the first launch, set `SCARLET_TELEMETRY_ENABLED=fal
 
 ## The agent tools' own telemetry
 
-Claude Code, Codex and Gemini each report usage to their makers by default. Scarlet always turns that off for every copy it starts, whatever the setting above: Claude Code gets `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1`, Codex `analytics.enabled=false`, and Gemini `--disable-telemetry`, including when signing in. Runs through Ollama, LM Studio or OpenRouter also turn off Claude Code's other background traffic. The headless Chrome Scarlet renders graphics with runs with crash reporting, pings, metrics and background networking off, in a fresh profile each time. The bundled speech model runs offline with Hugging Face telemetry off.
+Claude Code, Codex and Gemini each report usage to their makers by default. Scarlet always turns that off for every copy it starts, whatever the setting above: Claude Code gets `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1`, Codex `analytics.enabled=false`, and Gemini `--disable-telemetry`, including when signing in. Runs through Ollama, LM Studio, OpenRouter or a custom endpoint also turn off Claude Code's other background traffic. The headless Chrome Scarlet renders graphics with runs with crash reporting, pings, metrics and background networking off, in a fresh profile each time. The bundled speech model runs offline with Hugging Face telemetry off.
 
 Some requests aren't usage reports and don't depend on the setting: checking GitHub for a Scarlet update, checking for new versions of the agent tools, the model price list, and downloading transcription models or FFmpeg when asked.
 

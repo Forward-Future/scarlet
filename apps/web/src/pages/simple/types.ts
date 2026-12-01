@@ -32,7 +32,7 @@ export type Side = "before" | "after";
  * new number, so the card keeps what the editor opened in it.
  * `at` starts the listen somewhere other than its top: where a click on the timeline pointed, inside the cut.
  */
-export interface Listening { changeId: string; index: number; cut: TimeRange; side: Side; take: number; key: string; at?: number }
+export interface Listening { changeId: string; index: number; cut: TimeRange; side: Side; take: number; key: string; at?: number; paused?: boolean }
 /** After, played from the version the cut made, where the join is inside the rendered media. */
 export interface JoinedListen { version: string; timeline: Timeline; clock: JoinClock }
 
@@ -133,8 +133,8 @@ export interface ChatActions {
   listening?: Listening;
   listen(change: Change, assessment: CutAssessment): void;
   play(thread: Thread, change: Change): void;
-  /** Open an edit as ↑ ↓ and Keep reach it: its moment, or with `single: true` that edit alone (`"moment"` keeps moment mode across timeline updates). */
-  playEdit(edit: ThreadEdit, single?: boolean | "moment"): void;
+  /** Open an edit as ↑ ↓ and Keep reach it: its moment, or with `single` that edit alone. */
+  playEdit(edit: ThreadEdit, single?: boolean): void;
   /** The edit that's showing was picked on its own from under its moment's row, not as the moment. */
   showingSingle?: boolean;
   /**
@@ -252,13 +252,6 @@ export const stepsOver = (listen: Audition | undefined) => listen?.beyond?.lengt
 
 /** The player fills the screen, by the window's own full screen or the page's stand-in for it. Esc leaves that first. */
 export const inFullScreen = () => !!document.fullscreenElement || !!document.querySelector(".cut-preview[data-expanded]");
-
-/**
- * `[` and `]` are a grouped card's while its stepper is shown: they step through its edits, and nothing else they are
- * bound to (the J/K/L keys put playback speed there) answers them, whichever listener hears the key first.
- */
-export const stepsGroupedCard = (e: KeyboardEvent) => (e.key === "[" || e.key === "]") && !e.metaKey && !e.ctrlKey && !e.altKey
-  && !inFullScreen() && !!document.querySelector("[data-step-keys]");
 
 /** The box is aimed at a cut or an edit, not at a moment or the whole video. */
 export function aimedAtChange(aim: AgentContext | "whole" | null) {

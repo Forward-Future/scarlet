@@ -19,7 +19,7 @@ import { usePlayerStore } from "../../stores/player";
 import { afterPlayerMount, firstKey, type Side } from "./types";
 
 /** The side of an applied cut the editor chose, and where its listen starts (see `useAppliedCut`). */
-export interface AppliedCutSide { key: string; side: Side; take: number; at?: number; picked?: boolean; visit?: { at: string; start: number; end: number } }
+export interface AppliedCutSide { key: string; side: Side; take: number; at?: number; picked?: boolean; visit?: { at: string; start: number; end: number }; paused?: boolean }
 
 /** A cut of a call still waiting on the editor, where it sits on the video as it runs now. */
 export interface StagedCall { removed: TimeRange; open(): void }
@@ -222,6 +222,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     return afterPlayerMount(() => {
       const chosen = `${appliedSide}/${shownSide?.take ?? 0}`;
       const again = quietOpen.current || (playedApplied.current ? playedApplied.current.chosen === chosen : !shownSide && heardPick.current === openPick);
+      const paused = !again && (shownSide ? !!shownSide.paused : threadTimeline.paused);
       quietOpen.current = false;
       playedApplied.current = { pick: openPick, chosen };
       heardPick.current = openPick;
@@ -233,7 +234,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
         if (Math.abs(at - time) > 1e-6) player.seek(at, true);
       }
       playedOn.current = beforeTimeline && { pick: openPick, timeline: beforeTimeline };
-      return again ? player.audition(playedListen, fps, true) : player.audition(playedListen, fps);
+      return again ? player.audition(playedListen, fps, true) : paused ? player.audition(playedListen, fps, false, true) : player.audition(playedListen, fps);
     });
   }, [playedListen, fps, joinPending, appliedJoined?.version, openPick, shownSide?.take]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pressing the side on screen again plays it from the top. Back to After from another cut's footage picks up at

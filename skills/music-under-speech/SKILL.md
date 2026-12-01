@@ -13,8 +13,7 @@ Music that plays at one level either buries the words or sounds thin where nobod
 - Coming back up: usually slower, about 0.8 s once the line ends, so the swell feels like a breath rather than a jump. A guide, not a rule.
 - Pauses: let the music come back up only in a pause of about two seconds or more, as a guide, not a rule. In shorter ones the level pumps up and down, and the viewer hears the mixing instead of the music.
 - Where nobody speaks, such as an intro, a demo with no talk, or the end, the music plays at its own level.
-- One dip pass over a music track is one edit.
 
-After it's placed, listen at the first word after each swell and at the end of each long dip.
+After it's placed, hear the edit itself at the first word after each swell and at the end of each long dip.
 
 A `duckUnderSpeech` step in `timeline_propose` places the dips from the speech the transcript has, and `timeline_transcript` shows where the speech is.

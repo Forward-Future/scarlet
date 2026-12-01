@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement, type
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
@@ -124,7 +124,7 @@ export type TurnBeta = { PassSummary: typeof PassSummaryBeta; ThreadResult: type
  * `pinHost`, and takes its place in the chat when it's done. A request still waiting its turn isn't here at all; it's in
  * the tray on the message box.
  */
-export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, reportEvery, laterRequests = 0, askingRowKey, beta }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, reportEvery, laterRequests = 0, askingRowKey, cardActionsInRail = false, beta }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
   reportReviewMarkers?: ReportReviewMarkers;
   /** With no request picked the timeline marks every request's edits, so this one reports them all, not only the ones that wait. */
   reportEvery?: boolean;
@@ -134,6 +134,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   laterRequests?: number;
   /** The row key whose question is currently displayed over the message box, so it lights up (the new layout). */
   askingRowKey?: string;
+  /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
+  cardActionsInRail?: boolean;
   beta?: TurnBeta }) {
   // The new layout's column of edits: every request reports its rows there, and they are never in the chat. Read in
   // either layout, so the hooks are the same; there is no column without the new layout.
@@ -142,6 +144,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
   const media = useProjectStore(s => s.current?.media ?? []);
+  const projectChanges = useProjectStore(s => s.current?.changes);
   // Only this thread's runs: every streamed event replaces the project's map, and this thread rebuilds only for its own.
   const events = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
     const own = s.current?.taskEvents[t.id];
@@ -314,13 +317,18 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // the request that asked for it, still checking its joins, stays under that row rather than in a block of its own.
   const everyEdit = useMemo(() => rejected.length ? [...listed, ...rejected] : listed, [listed, rejected]);
   // Fallback saved edit list so revision bubbles still name their target edit before threadEdits resolves or after removal.
-  const savedEdits = useMemo(() => beta ? threadEditList(thread, media) : [], [beta, thread, media]);
+  const savedEdits = useMemo(() => beta ? threadEditList(thread, media, projectChanges) : [], [beta, thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
-  // In the beta layout, human single-edit revisions stay visible in the chat (in chronological order) with a clear
-  // target header instead of hiding under rail rows or vanishing once done. Automatic rechecks and stopped-early
-  // revisions (which surface a Resume/Retry button under their rail row in Needs review) still nest under rows.
-  const isUserRevision = (run: Run) => !!beta && run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task);
+  // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
+  // When the Edits column is visible beside chat, their progress lives in Working instead of posting chat bubbles.
+  const isCardAction = (run: Run) => { const aim = aimOf(run); return isAddRequest(aim) || isRejectRequest(aim); };
+  // In the beta layout, typed human single-edit revisions stay visible in the chat (in chronological order) with a clear
+  // target header instead of hiding under rail rows or vanishing once done. Automatic rechecks, stopped-early
+  // revisions (which surface a Resume/Retry button under their rail row in Needs review), and card button clicks
+  // when the Edits column is visible stay out of chat bubbles.
+  const isUserRevision = (run: Run) => !!beta && run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
+    && !(cardActionsInRail && isCardAction(run));
 
   // The cut or edit a request is about, as its row's key, whether or not that row is listed now: an applied edit, or a
   // call of the pass that waits.
@@ -353,7 +361,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     if (run === owner || !aboutOne(run) || pinned === run.root || isUserRevision(run)) return false;
     if (run.task.state === "cancelled" || run.task.state === "failed") return overtaken(run);
     // One paused for its transcripts ended as done, and stopped early all the same: it stays, with its way to finish.
-    if (run.task.state !== "done" || !!runEnded(run.task) || (listLoaded && !targets.get(run.root))) return false;
+    const cardActionInRail = cardActionsInRail && isCardAction(run);
+    if (run.task.state !== "done" || !!runEnded(run.task) || (!cardActionInRail && listLoaded && !targets.get(run.root))) return false;
     const final = finalOf(run);
     // Done with no change and not a word from Scarlet: there is nothing for it to say by staying. That an attempt
     // stopped and was picked up again is no word of Scarlet's: of those lines only the last attempt's own reason reads.
@@ -374,8 +383,13 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       ?? (target?.call !== undefined && target.changeId === open?.change.id ? open?.calls.find(c => c.index === target.call) : undefined);
     return call && callRowKey(call);
   };
+  // Active or queued card actions with a row in the Edits column live directly on their Working row (never as chat bubbles
+  // or nested subunits). While the thread's edits list is still loading, hold them out of chat so they never flash.
+  const handledInRail = (run: Run) => !!cardActionsInRail && run !== owner && aboutOne(run) && isCardAction(run)
+    && (isWorking(run.task.state) || run.task.state === "queued")
+    && (hasRows ? !!rowOf(run) : !listLoaded);
   const nested = new Map(owner && hasRows ? runs.flatMap(run => {
-    if (isUserRevision(run)) return [];
+    if (isUserRevision(run) || handledInRail(run)) return [];
     const key = run !== owner && aboutOne(run) && !settled(run) ? rowOf(run) : undefined;
     return key ? [[run.root, key] as const] : [];
   }) : []);
@@ -559,22 +573,39 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       if (!isRevision || isAddRequest(aimTask) || isRejectRequest(aimTask)) return undefined;
       if (anyCall) return anyCall.state === "revising" ? anyCall.version + 1 : anyCall.version > 1 ? anyCall.version : 2;
       const edit = aimed ?? savedEdit;
-      if (edit && final) {
-        const chain = [...edit.previous, edit];
+      const chain = edit ? [...edit.previous, edit] : undefined;
+      const priorMarkers = edit?.priorMarkers ?? 0;
+      if (chain && final) {
         const idx = chain.findIndex(item => item.changeId === final.id);
-        if (idx >= 1) return idx + 1;
+        if (idx >= 0) {
+          // A change that fulfills a to-do marker sits at `priorMarkers` and is v1 of the actual edit (no v2 badge).
+          // Earlier revisions of the to-do itself (`idx < priorMarkers`) keep their own to-do version numbers (v2, v3…),
+          // while later revisions of the actual edit (`idx > priorMarkers`) count from v1 at `priorMarkers`.
+          const phaseIdx = idx < priorMarkers ? idx : idx - priorMarkers;
+          return phaseIdx >= 1 ? phaseIdx + 1 : undefined;
+        }
       }
       const sub = subject(run);
       const aimKey = requestTargetKey(aimTask, threadChanges);
-      const siblings = runs.filter(other => isUserRevision(other) && !isAddRequest(aimOf(other)) && !isRejectRequest(aimOf(other))
+      const fulfillChangeId = priorMarkers > 0 ? chain?.[priorMarkers]?.changeId : undefined;
+      const isFulfill = (other: Run) => isAddRequest(aimOf(other)) || (!!fulfillChangeId && finalOf(other)?.id === fulfillChangeId);
+      const allTargeting = runs.filter(other => isUserRevision(other)
         && ((!!sub && subject(other) === sub) || (!!aimKey && requestTargetKey(aimOf(other), threadChanges) === aimKey)));
+      const myPos = allTargeting.indexOf(run);
+      let lastFulfillBefore = -1;
+      for (let i = myPos - 1; i >= 0; i--) {
+        if (isFulfill(allTargeting[i]!)) { lastFulfillBefore = i; break; }
+      }
+      const nextFulfillAfter = myPos >= 0 ? allTargeting.findIndex((other, i) => i > myPos && isFulfill(other)) : -1;
+      const siblings = allTargeting.slice(lastFulfillBefore + 1, nextFulfillAfter >= 0 ? nextFulfillAfter : allTargeting.length)
+        .filter(other => !isAddRequest(aimOf(other)) && !isRejectRequest(aimOf(other)));
       const rank = siblings.indexOf(run);
       if (edit && runIsActive(task)) {
         const activeAhead = siblings.slice(0, Math.max(0, rank)).filter(other => runIsActive(other.task)).length;
-        return Math.max(rank >= 0 ? rank + 2 : 2, edit.previous.length + 2 + activeAhead);
+        return Math.max(rank >= 0 ? rank + 2 : 2, editRevisionCount(edit) + 2 + activeAhead);
       }
       if (rank >= 0) return rank + 2;
-      return edit && edit.previous.length ? edit.previous.length + 1 : 2;
+      return edit && editRevisionCount(edit) ? editVersion(edit) : 2;
     })();
     const revTarget: RevisionTargetInfo | undefined = isRevision && !inside ? (() => {
       const edit = aimed ?? savedEdit;
@@ -648,7 +679,9 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       : pause ? <div className="unit-actions">{pause}</div> : undefined;
     // In the new layout a revision bubble at work keeps its Stop on the "Working on your edit" line under it, beside
     // what it stops, with each request's own Stop when several run at once. There it is the word Stop (2026-11-29).
-    const stopOnRow = !!beta && !!revTarget && !!editActions && isWorking(task.state);
+    // Every request at work in the new layout has it there, a whole-video one too, not only a revision bubble: the
+    // square under the bubble is gone (2026-11-30). One under a row keeps Stop at its words' right.
+    const stopOnRow = !!beta && !inside && !!editActions && isWorking(task.state);
     const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
     // stopped, waiting on the editor or its turn) and one under a row show them when the pointer rests on the heading (on
@@ -760,7 +793,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     if (run) {
       if (placed.has(run.root)) return [];
       placed.add(run.root);
-      if (settled(run) || nested.has(run.root)) return [];
+      if (settled(run) || nested.has(run.root) || handledInRail(run)) return [];
       under = run;
       return [unit(run)];
     }
@@ -773,7 +806,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     return item.taskId || (!beta && under && actions.collapsed?.has(under.root)) ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
-  for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root)) nodes.push(unit(run));
+  for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>

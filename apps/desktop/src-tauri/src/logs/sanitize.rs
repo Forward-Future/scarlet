@@ -182,7 +182,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "unsupported" | "send" | "discard" | "cap" | "too-short" | "before-start" | "unmount" | "failed"),
         // A key by its name and modifiers ("Escape", "mod+z", "alt+x"), never a typed character run.
         "key" => value.len() <= 24 && value.split('+').all(|part| WORD.is_match(part)),
-        "provider" => matches!(value, "claude" | "codex" | "gemini" | "ollama" | "lmstudio" | "openrouter" | "api" | "whispercpp" | "openai"),
+        "provider" => matches!(value, "claude" | "codex" | "gemini" | "ollama" | "lmstudio" | "openrouter" | "custom" | "api" | "whispercpp" | "openai"),
         "control" => matches!(value,
             "transcript-word" | "send-request" | "save-queued-request" | "approve-call" | "skip-call" | "revise-call" |
             "toggle-transcript" | "toggle-before" | "undo-edit" | "revise-edit" | "keep-edit" | "mark-done" | "apply-edit" |

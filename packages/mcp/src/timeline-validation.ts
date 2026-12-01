@@ -9,6 +9,7 @@ import {
 } from "@scarlet/timeline";
 import { audibleClipsByTrack, audibleMediaClips } from "./analysis.js";
 import { dialogueAudioStream } from "./dialogue-join.js";
+import { DIP_DEFAULTS } from "./music-dips.js";
 
 /**
  * The audible clip edges a saved timeline cuts at that the version it replaces did not: each start (`in`) and end
@@ -42,7 +43,14 @@ export function newClipEdges(before: Timeline | null, next: Timeline, media: Rea
   return edges;
 }
 
-export const DOUBLED_SOUND = "Nothing was saved. Copies of one moment in sync add up in the mix, so that stretch would play louder than the edit started. Make the change named for it, which turns down the copy the edit added or changed, and another when that one alone can't, over that stretch alone and leaves the mix the edit started from everywhere else, and propose the edit again with that change. Pass layeredSound: true instead only if the editor asked to hear it layered.";
+export const DOUBLED_SOUND = "Nothing was saved. Copies of one moment in sync add up in the mix, so that stretch would play louder than the edit started. Make the change named for it, which turns down the copy the edit added or changed, and another when that one alone can't, over that stretch alone and leaves the mix the edit started from everywhere else, and propose the edit again with that change. Pass layeredSound: true instead when the layering is meant.";
+
+/** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
+export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {
+  const r = (n: number) => +n.toFixed(3);
+  return doubled.slice(0, 20).map(d => ({ mediaId: d.mediaId, clips: d.copies.length ? d.copies : d.clipIds, at: [r(d.overlap.start), r(d.overlap.end)],
+    source: [r(d.source.start), r(d.source.end)], level: { before: r(d.level.before), after: r(d.level.after) } }));
+}
 
 /**
  * A louder stretch as the refusal names it, with the change that turns down each copy it names there alone: split off
@@ -75,9 +83,9 @@ export function doubledSoundText(d: LouderDoubledSound, next: Timeline): string 
   return `${pair}: ${d.turnDown.map(turnDown).join("; and ")}`;
 }
 
-export const OPS_DOC = `Op types (all times are seconds; timeline times are positions in the edit, source times are positions in the media file):
+export const OPS_DOC = `Op types (times in seconds; timeline times are positions in the edit, source times positions in the media file):
 - addClip: {"op":"addClip","trackId":"v1","clip":{"id":"clip_x","kind":"media","mediaId":"m1","sourceIn":12.5,"sourceOut":20,"timelineIn":0}} — place a media clip (also kind "caption" {timelineOut,text} or "color" {timelineOut,color}). Clip duration on the timeline = (sourceOut-sourceIn)/speed.
-- removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (use rippleDelete to close gaps).
+- removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (rippleDelete closes gaps).
 - updateClip: {"op":"updateClip","clipId":"clip_x","patch":{"audioFadeIn":0.066,"audioFadeOut":0.066}} — patch any clip fields (sourceIn/sourceOut, volume, speed, opacity, transform, mask, keyframes, label, enabled, effects, text/style; null clears transitionIn/splitEdit/mask/keyframes).
 - moveClip: {"op":"moveClip","clipId":"clip_x","timelineIn":42.0,"trackId":"v2"} — move to a timeline position (and optionally another track).
 - splitClip: {"op":"splitClip","clipId":"clip_x","at":30.0,"newClipId":"clip_y"} — split at a timeline time into two clips.
@@ -87,11 +95,11 @@ export const OPS_DOC = `Op types (all times are seconds; timeline times are posi
 - addTrack: {"op":"addTrack","track":{"id":"v2","kind":"video","name":"B-roll","clips":[]}} — kinds: video | audio | caption.
 - removeTrack: {"op":"removeTrack","trackId":"v2"}
 - updateTrack: {"op":"updateTrack","trackId":"a1","patch":{"muted":true,"effects":[...]}} — mute, hide, rename, or set track effects.
-- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"kind":"todo","text":"Show a screen recording of the agent running a task."}} — a note on the timeline that changes nothing seen or heard. An edit that only leaves "todo" markers waits on the editor until they mark it done, each marker listed as an edit of its own: name each in \`timelineEdits\` at its time with the few words its row shows ("Tao's 2050 clip"), or it is listed by the start of its text. The text is what its card asks: one short, simple sentence in plain English (no timestamps, durations, "Covers ..." quotes, parenthetical tags, arrows or beat-by-beat specs).
+- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"end":24.0,"kind":"todo","text":"Show the agent running a task."}} — a timeline note changing nothing seen or heard (omit "end" for a point). Each "todo" marker waits on the editor as its own edit: name it in \`timelineEdits\` over its span (\`start\`–\`end\`) with a short row title ("Tao's 2050 clip"), or it uses the start of \`text\`. Keep \`text\` one plain sentence (no timestamps, durations, "Covers ...", tags, arrows or scripts).
 - removeMarker: {"op":"removeMarker","markerId":"mk1"}
 - updateMarker: {"op":"updateMarker","markerId":"mk1","patch":{"resolved":true}}
 - setTimeline: {"op":"setTimeline","patch":{"name":"Short v2","background":"#000000","captionStyle":{"fontSize":0.06},"audioEffects":[{"type":"limiter","params":{"limitDb":-1}}]}} — \`audioEffects\` runs on the final mix.
-- duckUnderSpeech: {"op":"duckUnderSpeech","clipId":"music1"} — dips a clip, such as music, under the speech transcribed on the other clips: replaces its volumeKeyframes to go down depthDb (default -18) over fadeDown s (0.3) as each line starts and up over fadeUp s (0.8) after it, rising only in pauses of minGap s (2) or more; ranges [[start, end], …] in timeline seconds dips under those instead. musicDips in the result lists the dips and any speech still over it at full level (speechNotUnder).
+- duckUnderSpeech: {"op":"duckUnderSpeech","clipId":"music1"} — dips a clip, such as music, under the speech transcribed on the other clips: replaces its volumeKeyframes to go down depthDb over fadeDown s as each line starts and up over fadeUp s after it, rising only in pauses of minGap s or more (if omitted ${DIP_DEFAULTS.depthDb}, ${DIP_DEFAULTS.fadeDown}, ${DIP_DEFAULTS.fadeUp}, ${DIP_DEFAULTS.minGap}; your skill says which); ranges [[start, end], …] in timeline seconds dips under those. musicDips in the result lists the dips and any speech still at full level over it (speechNotUnder).
 
 Clip fields:
 - volume is linear gain (1 = unchanged, 0 = mute). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.
@@ -99,14 +107,40 @@ Clip fields:
 - blendMode (media/color): normal | screen | multiply | overlay | add.
 - transform: replaces whole transform. x/y canvas fractions from center, scale 1 fits cropped source, rotation deg CW, cropLeft/Right/Top/Bottom source fractions, cornerRadius 0–0.5, flipX/flipY mirror, borderWidth (0–40) + borderColor, shadow (true or {blur, offsetX, offsetY, opacity, color}). keyframes: [{time, transform?, mask?, ease}] animate x/y/scale/rotation/crops & mask (ease: linear | easeIn/Out/InOut | hold | cubicIn/Out/InOut | expoIn/Out/InOut | [x1,y1,x2,y2]). Animated crop trims edges in place; for full-frame zooms/pans use timeline_framing.
 - mask: alpha mask across stacked video tracks (mask:null removes). Shapes: linear {progress 0..1, angle deg}, circle {centerX, centerY, radius 0..2}, rect {x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.
-- effects: [{type, params, enabled}] (replaces array). Video: spotBlur {left, top, right, bottom (0–1, or x/y/width/height), sigma, mode?, blockSize?, cornerRadius?}, pixelate {blockSize, box?, cornerRadius?}, flip {horizontal?, vertical?}, vignette {amount}, grain {amount}, videoDenoise {amount}, color {exposure (-3..3), brightness (-1..1), contrast/saturation (0..3), gamma (0.1..10), warmth/tint/shadows/highlights/blacks/whites (-1..1), kelvin (1000..40000)}, whiteBalance {warmth, tint, kelvin}, shadowsHighlights {shadows, highlights, blacks, whites}, exposure {exposure, black}, colorBalance {rs/gs/bs/rm/gm/bm/rh/gh/bh or shadows/midtones/highlights [r,g,b], preserveLightness}, lut {file (.cube/.3dl), interp; lut_create makes a look's file from plain settings}, fromLog {curve (S-Log3, S-Log2, S-Log, Apple Log, V-Log, C-Log3, C-Log2, C-Log, N-Log, F-Log2, F-Log, LogC, LogC4, D-Log), gamut (S-Gamut3.Cine, S-Gamut3, V-Gamut, Cinema Gamut, Rec.2020, Rec.709, ARRI Wide Gamut 3/4, D-Gamut; default the curve's usual one)} (camera Log to normal colour, drawn before the clip's other effects; a file that names its curve is converted without it, so add it for Log footage whose file doesn't say, or { enabled: false } to keep a clip flat), blur {sigma}, sharpen {amount}. Audio: denoise {amount dB, noiseFloor dBFS}, deesser {intensity, max, frequency}, declick {window, overlap, threshold}, pan {value -1..1}, reverb {mix, decay, delay}, expander {thresholdDb, rangeDb, ratio, attack, release}, eq {highpass, lowpass, bands [{frequency, gain, width}]}, compressor {thresholdDb, ratio, attack, release, makeupDb}, limiter {limitDb, attack, release}, loudnorm {i, tp, lra}, voiceCleanup {mix 0–1} (speech-model noise/room separation; put voiceCleanup on only when the editor asked for it, in their words or in a skill of theirs; never on your own initiative).
+- effects: [{type, params, enabled}] (replaces array). Video: spotBlur {left, top, right, bottom (0–1, or x/y/width/height), sigma, mode?, blockSize?, cornerRadius?}, pixelate {blockSize, box?, cornerRadius?}, flip {horizontal?, vertical?}, vignette {amount}, grain {amount}, videoDenoise {amount}, color {exposure (-3..3), brightness (-1..1), contrast/saturation (0..3), gamma (0.1..10), warmth/tint/shadows/highlights/blacks/whites (-1..1), kelvin (1000..40000)}, whiteBalance {warmth, tint, kelvin}, shadowsHighlights {shadows, highlights, blacks, whites}, exposure {exposure, black}, colorBalance {rs/gs/bs/rm/gm/bm/rh/gh/bh or shadows/midtones/highlights [r,g,b], preserveLightness}, lut {file (.cube/.3dl), interp; lut_create makes a look's file from plain settings}, fromLog {curve (S-Log3, S-Log2, S-Log, Apple Log, V-Log, C-Log3, C-Log2, C-Log, N-Log, F-Log2, F-Log, LogC, LogC4, D-Log), gamut (S-Gamut3.Cine, S-Gamut3, V-Gamut, Cinema Gamut, Rec.2020, Rec.709, ARRI Wide Gamut 3/4, D-Gamut; default the curve's usual one)} (camera Log to normal colour, drawn before the clip's other effects; a file that names its curve is converted without it, so add it for Log footage whose file doesn't say, or { enabled: false } to keep a clip flat), blur {sigma}, sharpen {amount}. Audio: denoise {amount dB (default 12), noiseFloor dBFS}, deesser {intensity, max, frequency}, declick {window, overlap, threshold}, pan {value -1..1}, reverb {mix, decay, delay}, expander {thresholdDb, rangeDb (default -12), ratio, attack, release}, eq {highpass, lowpass, bands [{frequency, gain, width}]}, compressor {thresholdDb, ratio, attack, release, makeupDb}, limiter {limitDb, attack, release}, loudnorm {i LUFS (default -14), tp dBTP (default -1), lra}, voiceCleanup {mix 0–1 (default 0.67)} (speech-model noise/room separation; put voiceCleanup on only when the editor asked for it, in their words or in a skill of theirs; never on your own initiative). Left out, a value takes its default; your skill says which.
 - A later video track composites on top of an earlier one. A caption clip can carry a title or label.`;
 
 /** Validate a list of ops and return readable errors instead of throwing. */
+/**
+ * What an effect plays with where the model leaves a value out: the stock skills' defaults, written into the saved
+ * effect so the edit keeps sounding as it did when it was made. A renderer's own fallback stays as it was, for effects
+ * saved before these defaults.
+ */
+const EFFECT_DEFAULTS: Record<string, Array<{ names: readonly string[]; value: number }>> = {
+  loudnorm: [{ names: ["i", "I", "target"], value: -14 }, { names: ["tp", "TP", "truePeak"], value: -1 }],
+  voiceCleanup: [{ names: ["mix", "amount"], value: 0.67 }],
+};
+
+function withEffectDefaults<T>(value: T, key?: string): T {
+  if (Array.isArray(value)) {
+    if (key !== "effects" && key !== "audioEffects") return value.map(item => withEffectDefaults(item)) as T;
+    return value.map(effect => {
+      const type = effect && typeof effect === "object" ? (effect as { type?: unknown }).type : undefined;
+      const defaults = typeof type === "string" && Object.hasOwn(EFFECT_DEFAULTS, type) ? EFFECT_DEFAULTS[type] : undefined;
+      if (!defaults) return effect;
+      const params = { ...((effect as { params?: Record<string, unknown> }).params ?? {}) };
+      for (const { names, value: fallback } of defaults) if (!names.some(name => params[name] !== undefined)) params[names[0]!] = fallback;
+      return { ...effect, params };
+    }) as T;
+  }
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withEffectDefaults(v, k)])) as T;
+}
+
 export function validateOps(ops: unknown): { ok: true; ops: ProposedOp[] } | { ok: false; error: string } {
   if (!Array.isArray(ops)) return { ok: false, error: "ops must be an array of op objects" };
   const parsed = z.array(ProposedOp).safeParse(ops);
-  if (parsed.success) return { ok: true, ops: parsed.data };
+  if (parsed.success) return { ok: true, ops: withEffectDefaults(parsed.data) };
   const lines = parsed.error.issues.slice(0, 20).map((i) => {
     const idx = typeof i.path[0] === "number" ? i.path[0] : undefined;
     const opName = idx !== undefined ? (ops[idx] as { op?: unknown })?.op : undefined;

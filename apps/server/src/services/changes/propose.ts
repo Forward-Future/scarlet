@@ -1,9 +1,11 @@
+import { resolveLutFile } from "@scarlet/render";
 import { boundedRippleOps, cutAnchorOn, cutScope, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOps,
   assignSpots,
   clipById,
   clipRange,
+  cutSliverLimit,
   describeDiff,
   diffTimelines,
   frameAligned,
@@ -14,6 +16,8 @@ import {
   onFrame,
   OpError,
   pictureSyncOnly,
+  snapRangeToCutJoins,
+  timelineCutJoins,
   timelineDuration,
   WritableTimeline,
   type Change,
@@ -30,10 +34,12 @@ import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
 import { editsDialogue, FINISHED_TASK } from "../tasks.js";
-import { ensureProjectHead, resolveTimeline, storeValidatedVersion } from "../timeline.js";
+import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
+import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
 import { anchorOriginal, authorFor, editorAskedSince, putAway, saveChange, threadOf } from "./common.js";
 import { fadeJoins, proposalJoins } from "./joinCrossfades.js";
 import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecycle.js";
+import { fillTodo } from "./todoFill.js";
 import { scheduleSpotCheck, spotWindows } from "./spotChecks.js";
 import { assertStagedCallsStand, requireUnscopedEdit } from "./stagedCutLineage.js";
 
@@ -52,6 +58,57 @@ export interface ProposeResult {
 }
 
 const WITHDRAWN = "Replaced by a later option from the same request.";
+
+const LUT_INTERPOLATIONS = new Set(["nearest", "trilinear", "tetrahedral", "pyramid", "prism", "0", "1", "2", "3", "4"]);
+
+function enabledLutEffects(timeline: Timeline): Array<{ file?: string; interp?: unknown }> {
+  const out: Array<{ file?: string; interp?: unknown }> = [];
+  const collect = (effects?: Timeline["tracks"][number]["effects"]) => {
+    for (const effect of effects ?? []) {
+      if (effect.enabled === false || effect.type !== "lut") continue;
+      const p = effect.params ?? {};
+      const file = typeof p.file === "string" ? p.file : typeof p.path === "string" ? p.path : undefined;
+      out.push({ file, interp: p.interp });
+    }
+  };
+  for (const track of timeline.tracks) {
+    collect(track.effects);
+    for (const clip of track.clips) if ("effects" in clip) collect(clip.effects);
+  }
+  return out;
+}
+
+/**
+ * Reject newly introduced `lut` effects whose `.cube`/`.3dl` file cannot be resolved in the project's media,
+ * saved LUT library, or style guides. Keeps a single broken LUT proposal from poisoning every frame and render.
+ * Pre-existing broken LUTs on `base` are tolerated so unrelated edits can still proceed or remove them.
+ */
+function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Timeline) {
+  const nextLuts = enabledLutEffects(next);
+  if (!nextLuts.length) return;
+  const mediaRoot = ctx.paths.media(projectId);
+  const lutRoots = ctx.paths.lutRoots;
+  const inheritedBroken = new Set<string>();
+  for (const lut of enabledLutEffects(base)) {
+    if (lut.file && !resolveLutFile(lut.file, mediaRoot, lutRoots)) inheritedBroken.add(lut.file);
+  }
+  for (const lut of nextLuts) {
+    if (lut.interp !== undefined) {
+      const mode = typeof lut.interp === "number" ? String(lut.interp) : lut.interp;
+      if (!(typeof mode === "string" && LUT_INTERPOLATIONS.has(mode))) {
+        throw badRequest("invalid_lut", `Invalid LUT interpolation "${String(lut.interp)}".`, { interp: lut.interp });
+      }
+    }
+    if (!lut.file) continue;
+    if (!resolveLutFile(lut.file, mediaRoot, lutRoots) && !inheritedBroken.has(lut.file)) {
+      throw badRequest(
+        "invalid_lut",
+        `LUT file "${lut.file}" was not found in the project's media, saved LUTs, or style guides. Import the .cube/.3dl file first or use a saved LUT path.`,
+        { file: lut.file },
+      );
+    }
+  }
+}
 
 function assertMediaExists(ctx: Ctx, timeline: Timeline) {
   const clips = new Map<string, string>();
@@ -119,7 +176,7 @@ function withdrawable(ctx: Ctx, projectId: string, body: ProposeChangeRequest): 
 function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeRequest): ProposeChangeRequest {
   const task = body.taskId ? ctx.repos.tasks.get(body.taskId) : undefined;
   if (!task && !body.range) return body;
-  const project = ctx.repos.projects.header(projectId);
+  const project = task?.context.branch ? resolveBranchHeader(ctx, projectId, task.context.branch) : ctx.repos.projects.header(projectId);
   const version = body.fromVersion ?? project?.head;
   if (!project || !version) return body;
   if (body.range || (selectedRange(task?.context) && body.ops?.every(op => op.op === "rippleDelete" && !op.trackIds))) {
@@ -129,7 +186,7 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     try {
       const range = cutScope(base, cutAnchorOn(anchor, base, original), body.range);
       if (!body.ops?.length || body.timeline) throw new Error("A bounded ripple edit takes synchronized ripple removals on an existing timeline.");
-      return { ...body, range, ops: boundedRippleOps(body.ops, range, project.settings.fps, timelineDuration(base)) };
+      return { ...body, range, ops: boundedRippleOps(body.ops, range, project.settings.fps, timelineDuration(base), base) };
     } catch (error) {
       throw badRequest("cut_scope", errorMessage(error));
     }
@@ -147,21 +204,36 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     return moved.length ? { ...o, ...Object.fromEntries(moved.map(k => [k, onFrame(values[k] as number, fps)])) } : o;
   };
   const clipTimes = ["timelineIn", "sourceIn", "sourceOut"];
+  const pureGlobalRipples = body.ops.every(op => op.op === "rippleDelete" && !op.trackIds);
+  const sliver = cutSliverLimit(fps);
+  let cur: Timeline | undefined = pureGlobalRipples ? resolveTimeline(ctx, project, version) : undefined;
   // Each removal is written on the edit the earlier ones leave as asked. One that went onto frames took out a little
   // less, so a later one moves by that before it goes onto frames, or it lands early on the footage (rippleDrift).
   const drift = rippleDrift();
   return { ...body, ops: body.ops.map(op => {
     if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
-      duration ??= timelineDuration(resolveTimeline(ctx, project, version));
+      duration ??= timelineDuration(cur ?? resolveTimeline(ctx, project, version));
       const placed = drift.place(op);
-      const aligned = selectedRange(task?.context) ? frameAlignedRemoval(placed, fps, placed) : frameAligned(placed, fps);
-      const removed = { start: aligned.start, end: placed.end >= duration - 1e-6 ? placed.end : aligned.end };
+      const met = cur && placed.end > placed.start && !selectedRange(task?.context)
+        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(duration, timelineDuration(cur)) })
+        : { range: placed, snapped: [] };
+      const aligned = selectedRange(task?.context) ? frameAlignedRemoval(met.range, fps, met.range) : frameAligned(met.range, fps);
+      const startSnapped = met.snapped.some(s => s.side === "start");
+      const endSnapped = met.snapped.some(s => s.side === "end");
+      const removed = {
+        start: startSnapped ? onFrame(met.range.start, fps) : aligned.start,
+        end: met.range.end >= duration - 1e-6 ? met.range.end : (endSnapped ? onFrame(met.range.end, fps) : aligned.end),
+      };
+      const nextOp = { ...op, ...removed };
+      if (cur) {
+        try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+      }
       if (!op.trackIds) {
         drift.removed(op, removed);
         const cut = Math.max(0, Math.min(duration, removed.end) - Math.min(duration, removed.start));
         duration = Math.max(0, duration - cut);
       }
-      return { ...op, ...removed };
+      return nextOp;
     }
     if (op.op === "rippleInsertGap") {
       const snapped = near(op, ["at", "duration"]);
@@ -195,9 +267,11 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   for (const id of body.noteIds ?? []) {
     if (ctx.repos.notes.get(id)?.projectId !== projectId) throw badRequest("invalid_note", "notes must belong to this project");
   }
-  const project = ensureProjectHead(ctx, projectId);
+  const activeBranch = ctx.repos.projects.header(projectId)?.branch;
+  const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch);
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
+  if (!fold && !cutReasons) body = fillTodo(ctx, sourceTask, body, base);
   let next: Timeline;
 
   if (body.ops && body.ops.length) {
@@ -213,6 +287,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     throw badRequest("missing_change", "provide `ops` or `timeline`");
   }
   assertMediaExists(ctx, next);
+  assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
     const anchor = sourceTask.context;
     const original = anchorOriginal(ctx, project, anchor, base);
@@ -251,17 +326,37 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     op.op === "addMarker" && op.marker.kind === "todo" && !op.marker.resolved && op.marker.text.trim() ? [op.marker] : []) : [];
   if (todos.length && todos.length === body.ops?.length) {
     const named = body.timelineEdits ?? [];
-    const holds = (edit: (typeof named)[number], time: number) => edit.range.start - 1e-6 <= time && time <= edit.range.end + 1e-6;
+    const spanOf = (marker: (typeof todos)[number]) => {
+      const end = marker.end !== undefined && marker.end > marker.time ? Math.min(marker.end, ends) : marker.time;
+      return { start: marker.time, end };
+    };
+    const matches = (edit: (typeof named)[number], marker: (typeof todos)[number]) => {
+      const m = spanOf(marker);
+      // Two ranged to-dos sitting back to back meet at a single edge; match ranged spans by interior overlap so they stay distinct.
+      if (m.end > m.start && edit.range.end > edit.range.start) {
+        return Math.min(edit.range.end, m.end) - Math.max(edit.range.start, m.start) > 1e-6;
+      }
+      return edit.range.start - 1e-6 <= m.start && m.start <= edit.range.end + 1e-6;
+    };
     const own = todos.map(marker => {
-      const on = named.filter(edit => holds(edit, marker.time));
-      return on.length === 1 && todos.filter(other => holds(on[0]!, other.time)).length === 1 ? on[0] : undefined;
+      const on = named.filter(edit => matches(edit, marker));
+      return on.length === 1 && todos.filter(other => matches(on[0]!, other)).length === 1 ? on[0] : undefined;
     });
-    if (named.length !== todos.length || own.some(edit => !edit)) {
-      body = { ...body, timelineEdits: todos.map((marker, i) => own[i] ?? { label: rowWords(marker.text), range: { start: marker.time, end: marker.time } }) };
+    const normalized = todos.map((marker, i) => {
+      const m = spanOf(marker);
+      const edit = own[i];
+      if (!edit) return { label: rowWords(marker.text), range: m };
+      // Preserve a marker's explicit range when the named edit only pinned its start point.
+      if (m.end > m.start && edit.range.end <= edit.range.start + 1e-6) return { ...edit, range: m };
+      return edit;
+    });
+    if (named.length !== todos.length || own.some(edit => !edit) || normalized.some((edit, i) => edit !== own[i])) {
+      body = { ...body, timelineEdits: normalized };
     }
   }
   // A save that only put pictures in time with their own sound is one edit, however the model named its places: every
   // clip of the recording moves, and a lip-sync fix listed clip by clip was 117 rows for the editor to keep (2026-11-28).
+  // The model's save result says its rows were replaced by this one (`oneEdit` in packages/mcp/src/propose-pipeline.ts).
   const inTime = pictureSyncOnly(base, stored, 0.5 / project.settings.fps);
   if (inTime) {
     const named = body.timelineEdits ?? [];
@@ -304,8 +399,9 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     }
     replacements.add(key);
   }
+  const branchMatches = sourceTask?.context.branch === activeBranch || Boolean(sourceTask?.context.spawnedFromTaskId);
   const requested = body.intent === "requested" && sourceTask?.createdBy.type === "human"
-    && editsDialogue(sourceTask.kind) && sourceTask.context.branch === project.branch;
+    && editsDialogue(sourceTask.kind) && branchMatches;
   const autoApply = (requested && !sourceTask.context.reviewAllCuts && body.autoApprove !== false) || (!sourceTask && body.autoApprove === true
     && author.type === "human" && !["suggestion", "alternative"].includes(body.intent ?? ""));
 
@@ -364,9 +460,9 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   // onto the video as it is now. One that does isn't applied, and its agent is told what met and where.
   let notApplied: ProposeResult["notApplied"];
   if (autoApply) {
-    const applied = approveChange(ctx, user, change, { automatic: requested });
+    const applied = approveChange(ctx, user, change, { automatic: requested, branch: project.branch });
     change = applied.change;
-    const current = ctx.repos.projects.header(projectId)?.head;
+    const current = branchHead(ctx, projectId, project.branch);
     if (applied.outcome === "conflict" && applied.reason && current) {
       const editorAsked = editorAskedSince(ctx, projectId, fromVersion, current);
       notApplied = { reason: applied.reason, currentVersion: current, ...(editorAsked.length && { editorAsked }) };
@@ -441,10 +537,11 @@ function touchedRanges(base: Timeline, stored: Timeline, ops: ProposeChangeReque
       } else if (op.op === "addMarker" && op.marker && typeof op.marker === "object") {
         const saved = stored.markers.find(m => m.id === (op.marker as { id?: unknown }).id);
         const time = saved?.time ?? (typeof (op.marker as { time?: unknown }).time === "number" ? (op.marker as { time: number }).time : undefined);
-        if (time !== undefined) raw.push({ start: time, end: time });
+        const rawEnd = saved?.end ?? (typeof (op.marker as { end?: unknown }).end === "number" ? (op.marker as { end: number }).end : undefined);
+        if (time !== undefined) raw.push({ start: time, end: rawEnd !== undefined && rawEnd > time ? rawEnd : time });
       } else if (op.op === "updateMarker") {
         const saved = stored.markers.find(m => m.id === op.markerId) ?? base.markers.find(m => m.id === op.markerId);
-        if (saved) raw.push({ start: saved.time, end: saved.time });
+        if (saved) raw.push({ start: saved.time, end: saved.end !== undefined && saved.end > saved.time ? saved.end : saved.time });
       }
     }
   }

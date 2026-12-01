@@ -51,7 +51,9 @@ export function StyleGuidesPage() {
           const res = await api.importStyleGuideFile(only, { name });
           if (res.imported) {
             useStyleGuidesStore.getState().apply(res.styleGuide);
-            navigate(`/settings/style-guides/${res.styleGuide.id}`);
+            navigate(`/settings/style-guides/${res.styleGuide.id}`, {
+              state: { importedFrom: name },
+            });
             return;
           }
         } catch (e) {
@@ -147,11 +149,9 @@ export function StyleGuidesPage() {
             e.target.value = "";
           }}
         />
-        {styleGuides.length > 0 && (
-          <p className="mb-4 text-muted">
-            Your default style applies automatically. Type <span className="font-mono text-fg">@name</span> in chat or in a skill to use another, or drop a style file (<span className="font-mono text-fg">.json</span>, <span className="font-mono text-fg">.md</span>, <span className="font-mono text-fg">.yaml</span>, <span className="font-mono text-fg">.pdf</span>, or <span className="font-mono text-fg">.cube</span>) anywhere here.
-          </p>
-        )}
+        <p className="mb-4 text-muted">
+          Your default style applies automatically. Type <span className="font-mono text-fg">@name</span> in chat or in a skill to use another, or drop a style file (<span className="font-mono text-fg">.json</span>, <span className="font-mono text-fg">.md</span>, <span className="font-mono text-fg">.yaml</span>, <span className="font-mono text-fg">.pdf</span>, or <span className="font-mono text-fg">.cube</span>) anywhere here.
+        </p>
 
         <InlineError>{importErr}</InlineError>
 
@@ -170,58 +170,47 @@ export function StyleGuidesPage() {
           </div>
         )}
 
-        {styleGuides.length === 0 ? (
-          <div className="style-guides-empty">
-            <EmptyState
-              icon="image"
-              title="No style guides yet"
-              body="Describe the look for captions, lower thirds, callout boxes, and graphics — plus transitions, sounds, and camera color — or drop a style file here. Your default style applies automatically; type @name in chat or in a skill to use another."
-              action={
-                <Link className="btn-primary" to="/settings/style-guides/new">
-                  <Icon name="plus" size={12} /> New style guide
-                </Link>
-              }
-            />
-          </div>
-        ) : filtered.length === 0 ? (
-          <EmptyState icon="image" title="No style guides match" />
-        ) : (
-          <div className="style-guides-grid">
-            {filtered.map(guide => {
-              const fallbackPreset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
-              const meta = guideMetaSummary(guide);
-              return (
-                <Link key={guide.id} to={`/settings/style-guides/${guide.id}`} className="style-guide-card">
-                  <div className="style-guide-thumb">
-                    {guide.preview ? (
-                      <img
-                        src={api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
-                        alt={`Preview of @${guide.name}`}
-                        loading="lazy"
-                      />
-                    ) : fallbackPreset ? (
-                      <StyleSpecimen preset={fallbackPreset} />
-                    ) : (
-                      <span className="style-guide-thumb-empty">No preview yet</span>
-                    )}
-                  </div>
-                  <div className="style-guide-card-body">
-                    <div className="style-guide-card-head">
-                      <span className="style-guide-slug">@{guide.name}</span>
-                      {guide.isDefault && <span className="style-guide-default-badge">Default</span>}
+        {styleGuides.length > 0 && (
+          filtered.length === 0 ? (
+            <EmptyState icon="image" title="No style guides match" />
+          ) : (
+            <div className="style-guides-grid">
+              {filtered.map(guide => {
+                const fallbackPreset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
+                const meta = guideMetaSummary(guide);
+                return (
+                  <Link key={guide.id} to={`/settings/style-guides/${guide.id}`} className="style-guide-card">
+                    <div className="style-guide-thumb">
+                      {guide.preview ? (
+                        <img
+                          src={api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
+                          alt={`Preview of @${guide.name}`}
+                          loading="lazy"
+                        />
+                      ) : fallbackPreset ? (
+                        <StyleSpecimen preset={fallbackPreset} />
+                      ) : (
+                        <span className="style-guide-thumb-empty">No preview yet</span>
+                      )}
                     </div>
-                    <p className="style-guide-desc">
-                      {guide.description || "Describe a look in chat to render a preview."}
-                    </p>
-                    {meta && <div className="style-guide-card-meta">{meta}</div>}
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
+                    <div className="style-guide-card-body">
+                      <div className="style-guide-card-head">
+                        <span className="style-guide-slug">@{guide.name}</span>
+                        {guide.isDefault && <span className="style-guide-default-badge">Default</span>}
+                      </div>
+                      <p className="style-guide-desc">
+                        {guide.description || "Describe a look in chat to render a preview."}
+                      </p>
+                      {meta && <div className="style-guide-card-meta">{meta}</div>}
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )
         )}
 
-        <div className="mt-6">
+        <div className={styleGuides.length > 0 ? "mt-6" : "mt-5"}>
           <div className="flex items-baseline justify-between gap-2 mb-3">
             <h3 className="font-medium">Built-in styles</h3>
             <span className="text-[12px] text-dim">Start from a preset and customize it in chat</span>

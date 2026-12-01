@@ -57,7 +57,7 @@ type Placed = {
   clipId?: string;
   placedClip?: PlacedClip;
 };
-type MarkerFields = { time?: unknown; text?: unknown; kind?: unknown; resolved?: unknown };
+type MarkerFields = { time?: unknown; end?: unknown; text?: unknown; kind?: unknown; resolved?: unknown };
 
 const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
 /** Effects that change only sound. Any other effect changes the picture. */
@@ -106,14 +106,27 @@ interface Clocks {
 
 /**
  * What a clip laid over the picture is, from the project's files: a graphic Scarlet made, B-roll (footage, or a picture
- * taken from the web) or another overlay. Without the files, an overlay.
+ * taken from the web) or another overlay. A shrunk picture-in-picture inset of the main camera is an overlay, not
+ * B-roll. Without the files, an overlay.
  */
-function laidFiles(media: Clocks["media"]) {
+function laidFiles(media: Clocks["media"], baseMediaIds?: ReadonlySet<string>) {
   const files = new Map(media?.map(m => [m.id, m]));
   return (clip: Clip): "graphic" | "broll" | "overlay" => {
     const file = clip.kind === "media" ? files.get(clip.mediaId) : undefined;
-    return file?.kind === "graphic" ? "graphic" : file && (file.kind === "video" || file.source) ? "broll" : "overlay";
+    if (file?.kind === "graphic") return "graphic";
+    if (clip.kind === "media" && baseMediaIds?.has(clip.mediaId) && (clip.transform?.scale ?? 1) < 0.99) return "overlay";
+    return file && (file.kind === "video" || file.source) ? "broll" : "overlay";
   };
+}
+
+function baseVideoMediaIds(before?: Timeline, after?: Timeline): Set<string> {
+  const ids = new Set<string>();
+  for (const tl of [after, before]) {
+    const track = tl?.tracks.find(t => t.kind === "video");
+    if (!track) continue;
+    for (const clip of track.clips) if (clip.kind === "media") ids.add(clip.mediaId);
+  }
+  return ids;
 }
 
 function clipFinder(timeline: Timeline | undefined, batch: boolean) {
@@ -202,7 +215,7 @@ function insertedGaps(ops: Op[], baseVideo: string | undefined, before: Timeline
 
 /** Each op's facet, and where it lands on the finished cut when that can be told. */
 function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlaced = false): Placed[] {
-  const laid = laidFiles(media);
+  const laid = laidFiles(media, baseVideoMediaIds(before, after));
   const mediaById = new Map(media?.map(m => [m.id, m]));
   const ops = (change.ops ?? []) as Op[];
   const beforeClip = clipFinder(before, ops.length > 1);
@@ -373,7 +386,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
       case "splitClip": case "removeTrack":
         return [{ facet: "neutral" }];
       case "addMarker": case "updateMarker": {
-        // A marker added or changed is left on the timeline, at its point. One marked resolved asks nothing more.
+        // A marker added or changed is left on the timeline, at its point or across its span. One marked resolved asks nothing more.
         const patch = op.op === "addMarker" ? op.marker as MarkerFields | undefined
           : op.patch && typeof op.patch === "object" ? op.patch as MarkerFields : undefined;
         if (patch?.resolved === true) return [{ facet: "neutral" }];
@@ -382,10 +395,12 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
           : (typeof op.markerId === "string" ? op.markerId : undefined);
         const saved = op.op === "updateMarker" ? markerNow(op.markerId) : undefined;
         const time = typeof patch?.time === "number" ? patch.time : saved?.time;
+        const rawEnd = typeof patch?.end === "number" ? patch.end : saved?.end;
         const text = typeof patch?.text === "string" ? patch.text : saved?.text;
         const kind = patch?.kind ?? saved?.kind;
         const at = time !== undefined ? now(time) : undefined;
-        return [{ facet: "marker", range: at !== undefined ? { start: at, end: at } : undefined,
+        const to = at !== undefined && rawEnd !== undefined && rawEnd > time! ? Math.max(at, now(rawEnd)) : at;
+        return [{ facet: "marker", range: at !== undefined ? { start: at, end: to! } : undefined,
           ...(markerId && { markerId }),
           ...(kind === "todo" && text?.trim() && { ask: text.trim(), restated: typeof patch?.text === "string" }) }];
       }
@@ -415,7 +430,8 @@ function normTransform(t: MediaClip["transform"] | undefined) {
  * vertical short built with `save_timeline` where each clip is portrait-framed/zoomed, or captions/overlays added whole).
  */
 function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media"], fps: number): Placed[] {
-  const laid = laidFiles(media);
+  const laid = laidFiles(media, baseVideoMediaIds(before, after));
+  const mediaById = new Map(media?.map(m => [m.id, m]));
   const halfFrame = 0.5 / fps;
   const baseVideoAfter = after.tracks.find(t => t.kind === "video")?.id;
   const baseVideoBefore = before.tracks.find(t => t.kind === "video")?.id;
@@ -463,17 +479,37 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
         const match = beforeOverlayClips.find(c =>
           c.id === clip.id || (clip.kind === "media" && c.kind === "media" && c.mediaId === clip.mediaId
             && Math.min(c.sourceOut, clip.sourceOut) - Math.max(c.sourceIn, clip.sourceIn) > halfFrame));
-        const changed = !match || match.kind !== clip.kind
-          || (clip.kind === "media" && match.kind === "media" && (
-            clip.mediaId !== match.mediaId
-            || !sameJson(normTransform(clip.transform), normTransform(match.transform))
-            || !sameJson(clip.keyframes ?? [], match.keyframes ?? [])
-            || !sameJson(clip.mask ?? null, match.mask ?? null)
+        if (!match || match.kind !== clip.kind) {
+          placed.push({ facet: clip.kind === "color" ? "overlay" : laid(clip), range: span, clipId: clip.id });
+          continue;
+        }
+        if (clip.kind === "color" && match.kind === "color") {
+          if (clip.color !== match.color || (clip.opacity ?? 1) !== (match.opacity ?? 1)) {
+            placed.push({ facet: "overlay", range: span, clipId: clip.id });
+          }
+          continue;
+        }
+        if (clip.kind === "media" && match.kind === "media") {
+          const afterTr = normTransform(clip.transform);
+          const beforeTr = normTransform(match.transform);
+          const trChanged = !sameJson(afterTr, beforeTr);
+          const kfsChanged = !sameJson(clip.keyframes ?? [], match.keyframes ?? []);
+          const maskChanged = !sameJson(clip.mask ?? null, match.mask ?? null);
+          const nonFramingChanged = clip.mediaId !== match.mediaId
             || (clip.opacity ?? 1) !== (match.opacity ?? 1)
             || (clip.blendMode ?? "normal") !== (match.blendMode ?? "normal")
-            || !sameJson(clip.effects ?? [], match.effects ?? [])))
-          || (clip.kind === "color" && match.kind === "color" && (clip.color !== match.color || (clip.opacity ?? 1) !== (match.opacity ?? 1)));
-        if (changed) placed.push({ facet: clip.kind === "color" ? "overlay" : laid(clip), range: span, clipId: clip.id });
+            || !sameJson(clip.effects ?? [], match.effects ?? []);
+          if (!nonFramingChanged && !trChanged && !kfsChanged && !maskChanged) continue;
+          const over = laid(clip);
+          const isBrollStill = over === "broll" && mediaById.get(clip.mediaId)?.kind === "image";
+          if (!nonFramingChanged && over !== "graphic" && !(isBrollStill && kfsChanged && !trChanged && !maskChanged)) {
+            const kfZoom = kfsChanged && (clip.keyframes ?? []).some(k => scaledUp(k.transform?.scale));
+            const trZoom = trChanged && scaledUp(afterTr.scale) && Math.abs(afterTr.scale - beforeTr.scale) > 0.001;
+            placed.push({ facet: kfZoom || trZoom ? "zoom" : "reframe", range: span, clipId: clip.id });
+          } else {
+            placed.push({ facet: over, range: span, clipId: clip.id });
+          }
+        }
         continue;
       }
       if (clip.kind !== "media") continue;

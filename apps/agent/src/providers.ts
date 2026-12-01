@@ -1,8 +1,9 @@
 /**
- * The extra model providers: Ollama and LM Studio, which run models on this computer, and OpenRouter, which routes to
- * many hosted models. None is a harness of its own: each run goes through Claude Code pointed at the provider's
- * Anthropic-compatible endpoint. This file says where each provider is, whether it is up and which models it has,
- * and the environment that points Claude Code at it.
+ * The extra model providers: Ollama and LM Studio, which run models on this computer, OpenRouter, which routes to
+ * many hosted models, and a custom endpoint, any server or proxy the editor names that speaks Anthropic's API. None
+ * is a harness of its own: each run goes through Claude Code pointed at the provider's Anthropic-compatible endpoint.
+ * This file says where each provider is, whether it is up and which models it has, and the environment that points
+ * Claude Code at it.
  */
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
 import type { ProvidersConfig } from "./config.js";
@@ -25,6 +26,8 @@ export interface ResolvedProviders {
   ollama: { url: string; disabled: boolean };
   lmstudio: { url: string; disabled: boolean };
   openrouter: { url: string; apiKey?: string; disabled: boolean };
+  /** No address means it isn't set up. */
+  custom: { url?: string; apiKey?: string; disabled: boolean };
 }
 
 const DEFAULT_PORT = { ollama: 11434, lmstudio: 1234 } as const;
@@ -33,8 +36,9 @@ const text = (value: unknown) => (typeof value === "string" && value.trim() ? va
 
 /**
  * A local server's address as Ollama reads OLLAMA_HOST: `host:port`, a bare host, `0.0.0.0` or a full URL. With no
- * scheme it is http on the default port; `0.0.0.0` (listen everywhere) is reached on 127.0.0.1. Undefined when it
- * isn't an address at all.
+ * scheme it is http on the default port (none for 0); `0.0.0.0` (listen everywhere) is reached on 127.0.0.1. A user
+ * name, password, query and trailing `/v1` are dropped: the address goes on Claude Code's command line, which other
+ * programs can read, and Claude Code adds `/v1` itself. Undefined when it isn't an address at all.
  */
 export function normalizeHost(value: string | undefined, defaultPort: number): string | undefined {
   const raw = text(value);
@@ -50,7 +54,7 @@ export function normalizeHost(value: string | undefined, defaultPort: number): s
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
   if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "127.0.0.1";
   // With a scheme the scheme's own port applies, as in Ollama; without one, the provider's.
-  if (!hasScheme && !url.port) url.port = String(defaultPort);
+  if (!hasScheme && !url.port && defaultPort) url.port = String(defaultPort);
   const path = url.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "");
   return `${url.origin}${path}`;
 }
@@ -65,10 +69,13 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
     };
   };
   const apiKey = text(config?.openrouter?.apiKey) ?? text(env.OPENROUTER_API_KEY);
+  const customUrl = normalizeHost(config?.custom?.url, 0) ?? normalizeHost(env.SCARLET_CUSTOM_URL, 0);
+  const customKey = text(config?.custom?.apiKey) ?? text(env.SCARLET_CUSTOM_API_KEY);
   return {
     ollama: local("ollama", "OLLAMA_HOST"),
     lmstudio: local("lmstudio", "LMSTUDIO_HOST"),
     openrouter: { url: PROVIDER_DEFAULT_URL.openrouter, ...(apiKey ? { apiKey } : {}), disabled: config?.openrouter?.disabled === true },
+    custom: { ...(customUrl ? { url: customUrl } : {}), ...(customKey ? { apiKey: customKey } : {}), disabled: config?.custom?.disabled === true },
   };
 }
 
@@ -170,17 +177,42 @@ export async function detectOpenRouter(apiKey: string, fetchFn: FetchFn): Promis
   return ready("openrouter", entries, { auth: "api_key", ...(refused ? { loggedIn: false } : {}) });
 }
 
+/** An Anthropic or OpenAI-style model list's entries: id and name, without embedding models. */
+function modelEntries(body: unknown): Array<{ id: string; label?: string }> {
+  return list(body, "data").flatMap((m) => {
+    const id = field(m, "id");
+    if (!id || /embed/i.test(id)) return [];
+    const label = field(m, "display_name") ?? field(m, "name");
+    return [{ id, ...(label ? { label } : {}) }];
+  });
+}
+
 /**
- * One entry per provider, in order ollama, lmstudio, openrouter, probed together. A provider switched off, out of
- * reach or (OpenRouter) without a key is not installed; so is each when Claude Code, which runs them, is missing.
+ * A custom endpoint's models, from `GET {url}/v1/models` with the key as a bearer token, as Claude Code will send it.
+ * A refusal (401 or 403) is reachable but signed out, so Settings can say the key wasn't accepted. The key goes only
+ * in the header.
+ */
+export async function detectCustom(url: string, apiKey: string | undefined, fetchFn: FetchFn): Promise<AgentAvailability> {
+  const reply = await request(fetchFn, `${url}/v1/models`, apiKey ? { headers: { authorization: `Bearer ${apiKey}` } } : {});
+  const auth = apiKey ? { auth: "api_key" as const } : {};
+  if (reply?.status === 401 || reply?.status === 403) return ready("custom", [], { ...auth, loggedIn: false });
+  if (!reply?.ok) return { id: "custom", installed: false };
+  return ready("custom", modelEntries(reply.body), auth);
+}
+
+/**
+ * One entry per provider, in order ollama, lmstudio, openrouter, custom, probed together. A provider switched off,
+ * out of reach, (OpenRouter) without a key or (a custom endpoint) without an address is not installed; so is each
+ * when Claude Code, which runs them, is missing.
  */
 export async function detectProviders(providers: ResolvedProviders, fetchFn: FetchFn, claudeInstalled: boolean | Promise<boolean>): Promise<AgentAvailability[]> {
   const off = (id: ExtraProvider): AgentAvailability => ({ id, installed: false });
-  const { ollama, lmstudio, openrouter } = providers;
+  const { ollama, lmstudio, openrouter, custom } = providers;
   const probes = await Promise.all([
     ollama.disabled ? off("ollama") : detectOllama(ollama.url, fetchFn).catch(() => off("ollama")),
     lmstudio.disabled ? off("lmstudio") : detectLmStudio(lmstudio.url, fetchFn).catch(() => off("lmstudio")),
     openrouter.disabled || !openrouter.apiKey ? off("openrouter") : detectOpenRouter(openrouter.apiKey, fetchFn).catch(() => off("openrouter")),
+    custom.disabled || !custom.url ? off("custom") : detectCustom(custom.url, custom.apiKey, fetchFn).catch(() => off("custom")),
   ]);
   return (await claudeInstalled) ? probes : probes.map((p) => off(p.id as ExtraProvider));
 }
@@ -189,8 +221,9 @@ export async function detectProviders(providers: ResolvedProviders, fetchFn: Fet
 
 /**
  * Tasks a runtime may run at once on this host, requests and side checks in their own slots. A model on this computer
- * runs one of each at a time: a second would share the same machine's memory and slow both. Side checks keep a slot of
- * their own so a request waiting on its own check never waits behind itself.
+ * runs one of each at a time: a second would share the same machine's memory and slow both. A custom endpoint is
+ * usually a gateway in front of hosted models, so it takes as many as the CLIs. Side checks keep a slot of their own
+ * so a request waiting on its own check never waits behind itself.
  */
 export function parallelLimits(agent: AgentId, maxParallel: number): { tasks: number; checks: number } {
   return isLocalProvider(agent) ? { tasks: 1, checks: 1 } : { tasks: maxParallel, checks: sideCheckSlots(maxParallel) };
@@ -198,8 +231,9 @@ export function parallelLimits(agent: AgentId, maxParallel: number): { tasks: nu
 
 // -- running ----------------------------------------------------------------
 
-/** Variables that would send Claude Code to Anthropic's own sign-in or to a cloud instead of the provider. */
+/** Variables that would send Claude Code to Anthropic's own sign-in or to a cloud instead of the provider, and the custom endpoint's key, which reaches Claude Code only as its token. */
 const ROUTING_VARS = [
+  "SCARLET_CUSTOM_API_KEY",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
@@ -226,7 +260,8 @@ const MODEL_VARS = [
  * an empty API key (so `--bare` stays off), no Anthropic sign-in or cloud, and the chosen model for every tier.
  * `settingsEnv` repeats all of it but the token for Claude Code's `--settings` flag, which outranks an `env` block in
  * the user's own settings; the token stays out of it, as the flag is on the command line.
- * An error in plain words when the run can't start: no model chosen, or no OpenRouter key.
+ * An error in plain words when the run can't start: no model chosen, no OpenRouter key, or no custom endpoint address.
+ * A custom endpoint without a key gets a placeholder token, as a local server does.
  */
 export function providerRunEnv(
   agent: ExtraProvider,
@@ -234,11 +269,13 @@ export function providerRunEnv(
   base: NodeJS.ProcessEnv,
   providers: ResolvedProviders,
 ): { env: NodeJS.ProcessEnv; settingsEnv: Record<string, string> } | { error: string } {
-  const token = agent === "openrouter" ? providers.openrouter.apiKey : agent;
+  const token = agent === "openrouter" ? providers.openrouter.apiKey : agent === "custom" ? providers.custom.apiKey ?? agent : agent;
   if (!token) return { error: "Add an OpenRouter key to use OpenRouter." };
+  const url = providers[agent].url;
+  if (!url) return { error: "Add the custom endpoint's address to use it." };
   if (!model) return { error: `Choose a model for ${AGENT_LABEL[agent]} first.` };
   const settingsEnv: Record<string, string> = {
-    ANTHROPIC_BASE_URL: providers[agent].url,
+    ANTHROPIC_BASE_URL: url,
     ANTHROPIC_API_KEY: "",
     ...Object.fromEntries(MODEL_VARS.map((name) => [name, model])),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

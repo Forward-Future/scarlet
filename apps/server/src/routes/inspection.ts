@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
+import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -25,7 +25,9 @@ import { transcriptLanguage } from "../services/transcriptReader.js";
 import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { readsEnglishSpeech } from "../transcribe/wordAlign.js";
 import { prepareSourceProxies, wantSourceProxy } from "../services/sourcePreviews.js";
-import { jsonBody, optionalNumberParam, requireMedia, requireProject, requireProjectHeader } from "./util.js";
+import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
+import { requestAttempt } from "../services/taskAttempt.js";
+import { jsonBody, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
 
 type WindowPlan = {
   label: string;
@@ -138,7 +140,7 @@ export function inspectionRoutes(ctx: Ctx) {
       }
       const range = snapRange(plan.range, project.settings.fps);
       const render = await ctx.renders.withSources(project.id, plan.id, () =>
-        ctx.renders.request({ projectId: project.id, version: plan.id, range, kind: "segment", quality: "preview" }));
+        ctx.renders.request({ projectId: project.id, version: plan.id, range, kind: "segment", quality: "preview", projectSettings: project.settings }));
       if (render.state !== "done" || !render.path) {
         renderIds.push(render.id);
         return;
@@ -184,7 +186,8 @@ export function inspectionRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/contact-sheet", async c => {
     const body = await jsonBody(c, SheetRequest);
-    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("id");
+    const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const range = { start: body.from, end: body.to };
     let plan: WindowPlan;
     if (body.mediaId) {
@@ -202,6 +205,12 @@ export function inspectionRoutes(ctx: Ctx) {
       } catch (err) {
         projectSignal.throwIfAborted();
         c.req.raw.signal.throwIfAborted();
+        // The rendered preview is a render of the whole window. Windows were two minutes at most before evenly spaced
+        // frames could span any length, and drawing a few frames of a whole edit mustn't queue a render of all of it.
+        if (body.to - body.from > SCENE_SHEET_SECONDS + 1e-6) {
+          throw badRequest("sheet_window_unrendered", `Couldn't draw frames across these ${Math.round(body.to - body.from)} s of the edit `
+            + `(${(err as Error).message}), and a window this long isn't rendered to read it: ask for windows of up to ${SCENE_SHEET_SECONDS} s.`);
+        }
         ctx.log(`[inspection] Using the rendered preview: ${(err as Error).message}`);
       }
       plan = { label: "Composite", clock: "timeline", id: timeline.version, range, focus: body.focus };
@@ -215,7 +224,8 @@ export function inspectionRoutes(ctx: Ctx) {
   // being saved, so an agent can look at a framing before it is in the video.
   r.post("/projects/:id/timeline-pictures", async c => {
     const body = await jsonBody(c, TimelinePicturesRequest);
-    const project = requireProject(ctx, c.req.param("id"));
+    const id = c.req.param("id");
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     let timeline = resolveTimeline(ctx, project, body.version);
     if (body.ops?.length) {
       const checked = TimelineOp.array().safeParse(body.ops);
@@ -336,12 +346,34 @@ export function inspectionRoutes(ctx: Ctx) {
     return c.json({ wav: await ctx.track(audition(file, { start: from, end: to }, ctx.projectSignal(projectId), audio), projectId) });
   });
 
+  // The edit's own sound over a stretch of the timeline, as the viewer will hear it: every cut, crossfade, level, effect
+  // and music bed mixed, read from the preview render of that stretch. A recording's own sound is `source-audio`; what a
+  // model checks a join or an audio effect by is this.
+  r.post("/projects/:id/edit-audio", async c => {
+    const body = await jsonBody(c, EditAudioRequest);
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const timeline = resolveTimeline(ctx, project, body.version === "head" ? undefined : body.version);
+    const duration = timelineDuration(timeline);
+    if (body.from >= duration - 0.01) throw badRequest("outside_timeline", `The edit is ${+duration.toFixed(2)} s long: choose a stretch that starts before it ends.`);
+    const asked = { start: body.from, end: Math.min(body.to, duration) };
+    const range = snapRange(asked, project.settings.fps);
+    const render = await ctx.renders.withSources(project.id, timeline.version, () =>
+      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview" }));
+    if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id], version: timeline.version } satisfies EditAudioResult);
+    const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
+    if (!file) throw notFound("preview file");
+    const origin = render.range?.start ?? range.start;
+    const wav = await ctx.track(audition(file, { start: asked.start - origin, end: asked.end - origin }, ctx.projectSignal(project.id)), project.id);
+    return c.json({ state: "ready", wav, version: timeline.version, from: asked.start, to: asked.end } satisfies EditAudioResult);
+  });
+
   // A small MP4 of a stretch of a recording, or of the edit as the viewer will see and hear it, for a model that
   // watches video. Half an hour of footage takes minutes to make, and the edit's stretch is drawn from its preview: the
   // call waits up to `wait` seconds (default 20), then says the clip is being prepared, and asked again finds it.
   r.post("/projects/:id/watch-clip", async c => {
     const body = await jsonBody(c, WatchClipRequest);
-    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("id");
+    const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const signal = ctx.projectSignal(project.id);
     const slow = body.slow ?? 1;
     // A stretch that runs past the end is watched to the end: a length read off a rounded figure overshoots by a hair.
@@ -368,7 +400,7 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
       const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
-        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, picture, tempDir, signal });
+        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, log: logConversionOf(media.color), picture, tempDir, signal });
       return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.
@@ -391,9 +423,10 @@ export function inspectionRoutes(ctx: Ctx) {
     const full = ctx.renders.fullPreview(project, timeline.version);
     const fullFile = full?.state === "done" && full.path ? await fileInDirectoryAsync(ctx.paths.renders(project.id), full.path) : undefined;
     const shown = { clock: "edit" as const, id: timeline.version, sound: slow === 1 };
+    const editCacheKey = `edit:${timeline.version}:${project.settings.width}x${project.settings.height}`;
     const fromFile = (file: string, starts: number) => () =>
       watchClip(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
-    if (fullFile) return answer(`edit:${timeline.version}`, range, shown, fromFile(fullFile, full!.range?.start ?? 0));
+    if (fullFile) return answer(editCacheKey, range, shown, fromFile(fullFile, full!.range?.start ?? 0));
     const inputs = ctx.repos.projects.withMedia(project);
     const snapped = snapRange(range, project.settings.fps);
     // Only the clips round a piece, and a second either side for a transition's other clip.
@@ -414,17 +447,17 @@ export function inspectionRoutes(ctx: Ctx) {
     const ready = (await Promise.all(videos.map(copyOf))).every(Boolean);
     if (!ready) {
       prepareSourceProxies(ctx, videos.map(m => m.id), true);
-      const render = ctx.renders.request({ projectId: project.id, version: timeline.version, range: ctx.renders.sectionWindow(project, timeline.version, snapped), kind: "segment", quality: "preview" });
+      const render = ctx.renders.request({ projectId: project.id, version: timeline.version, range: ctx.renders.sectionWindow(project, timeline.version, snapped), kind: "segment", quality: "preview", projectSettings: project.settings });
       if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id] } satisfies WatchClipResult);
       const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
       if (!file) throw notFound("preview file");
-      return answer(`edit:${timeline.version}`, range, shown, fromFile(file, render.range?.start ?? 0));
+      return answer(editCacheKey, range, shown, fromFile(file, render.range?.start ?? 0));
     }
     const fps = project.settings.fps;
     const length = timelineDuration(timeline);
     const count = Math.ceil(length / WATCH_EDIT_PIECE - 1e-6);
     const pieceOf = (i: number) => snapRange({ start: i * WATCH_EDIT_PIECE, end: Math.min(length, (i + 1) * WATCH_EDIT_PIECE) }, fps);
-    const group = `${project.id}-${timeline.version}`;
+    const group = `${project.id}-${timeline.version}-${project.settings.width}x${project.settings.height}`;
     const drawPiece = (i: number) => (out: string) => ctx.track(ctx.render.renderRange(inputs, windowOf(pieceOf(i)), pieceOf(i), out, {
       mediaRoot: ctx.paths.media(project.id), lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)],
       chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
@@ -435,7 +468,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);
     // What a model watching on is likely to ask for next, drawn once the stretch asked for is.
     for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
-    return answer(`edit:${timeline.version}`, range, shown, async () => {
+    return answer(editCacheKey, range, shown, async () => {
       const drawn = await Promise.all(needed.map(i => editPieces.get(group, i, drawPiece(i))));
       const starts = pieceOf(first).start;
       if (drawn.length === 1) return await fromFile(drawn[0]!, starts)();
@@ -463,7 +496,8 @@ export function inspectionRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/review-cut", async c => {
     const body = await jsonBody(c, InspectionReviewRequest);
-    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("id");
+    const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const change = ctx.repos.changes.get(body.changeId);
     if (!change || change.projectId !== project.id) throw notFound("change in this project");
     // Inspect the immutable proposal, including after approval or revision.

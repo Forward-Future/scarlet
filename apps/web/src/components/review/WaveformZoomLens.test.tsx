@@ -106,9 +106,11 @@ it("opens the inline waveform lens during drag-up scrubbing, jogs without extra 
   const lens = container.querySelector<HTMLElement>(".waveform-zoom-lens");
   expect(lens).not.toBeNull();
   expect(container.querySelector(".timeline-slider")?.classList.contains("is-wave-zoom")).toBe(true);
-  // The lens explains itself: no badge over the timeline.
+  // The lens explains itself: no badge over the timeline, and a single loudness bar path when nothing clips.
   expect(container.querySelector(".waveform-zoom-badge")).toBeNull();
-  expect(lens!.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(2);
+  expect(lens!.querySelectorAll("svg path")).toHaveLength(1);
+  expect(lens!.querySelector("svg path")?.getAttribute("d")).toBeTruthy();
+  expect(lens!.querySelector(".waveform-clip")).toBeNull();
   const beforeJogTime = lens!.dataset.time;
   const fetchesAfterOpen = read.mock.calls.length;
 
@@ -161,4 +163,27 @@ it("omits the inline waveform lens for silent footage and shows it while holding
   });
   expect(container.querySelector(".timeline-range-loupe")).toBeNull();
   expect(container.querySelector(".waveform-zoom-lens")).toBeNull();
+});
+
+it("highlights clipping bars inside the inline waveform lens", async () => {
+  vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 200) => ({
+    mediaId, from, to,
+    peaks: Array.from({ length: points }, (_, i) => i % 20 === 0 ? 0.995 : 0.6),
+    rms: Array.from({ length: points }, () => 0.16),
+  }));
+  const source = clip("zoom_lens_clipping");
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={7.5} fps={30}
+      waveform={{ source, media: [source] }} frameAt={() => undefined} onSeek={() => {}} />,
+  ));
+  await pointer(".timeline-slider", "pointerdown", 300, 72);
+  await pointer(".timeline-slider", "pointermove", 300, 26);
+  await act(async () => { await new Promise(requestAnimationFrame); });
+  await act(async () => { await Promise.resolve(); });
+
+  const lens = container.querySelector<HTMLElement>(".waveform-zoom-lens");
+  expect(lens?.querySelectorAll("svg path")).toHaveLength(2);
+  expect(lens?.querySelector(".waveform-clip")?.getAttribute("d")).toBeTruthy();
+
+  await pointer(".timeline-slider", "pointerup", 300, 26);
 });

@@ -16,6 +16,9 @@ export interface BusEvents {
 export class Bus extends EventEmitter<BusEvents> {
   constructor(private readonly db: Db) {
     super();
+    // Permanent subscribers (ws, eventLog, taskRecovery) plus concurrent waitFor() listeners for parallel side checks,
+    // hand-offs, and uploads legitimately exceed Node's default 10-listener warning threshold.
+    this.setMaxListeners(0);
   }
 
   /** The changes announced inside `asSaved`, each as it was last saved there. */

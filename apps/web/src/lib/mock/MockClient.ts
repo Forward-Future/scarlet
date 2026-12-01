@@ -9,8 +9,6 @@ import { appliedReviewChange } from "@scarlet/timeline";
 import type { ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
   AgentHost,
-  BatchSummariesRequest,
-  BatchSummariesResponse,
   CreateNoteRequest,
   UpdateNoteRequest,
   EditorMarksState,
@@ -174,39 +172,6 @@ export class MockClient implements ScarletApi {
       version => this.store.db.timelines[version], project.settings.fps, this.store.db.media[id], projectChanges) : [] };
   }
 
-  async summarizeBatches(id: string, body: BatchSummariesRequest): Promise<BatchSummariesResponse> {
-    this.requireAuth();
-    this.store.projectById(id);
-    const summaries: Record<string, string> = {};
-    for (const batch of body.batches) {
-      const labels = batch.samples.map(s => s.label.toLowerCase());
-      const desc = (batch.descriptions ?? []).join(" ").toLowerCase();
-      if (batch.isDialoguePass) {
-        const parts = Object.entries(batch.breakdown ?? {}).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 2);
-        summaries[batch.key] = parts.length
-          ? `${batch.count} dialogue cuts: ${parts.join(" & ")}`
-          : `${batch.count} dialogue cuts: pauses & retakes`;
-      } else if (labels.includes("music bed") && labels.includes("wrap")) {
-        summaries[batch.key] = "Tightened wrap & music bed";
-      } else if (desc.includes("false start") && desc.includes("tangent")) {
-        summaries[batch.key] = "Cut false start & 14 s tangent";
-      } else {
-        const names = [...new Set(batch.samples.map(s => s.label.trim()).filter(Boolean))];
-        const kindNoun: Record<string, string> = {
-          cut: "cuts", graphic: "graphics", zoom: "zooms", reframe: "reframes",
-          broll: "B-roll shots", overlay: "overlays", text: "text edits", audio: "audio edits",
-          dip: "music dips", voice: "voice cleanups", transition: "transitions",
-          speed: "speed changes", split: "split edits", restore: "restored passages", insert: "inserts",
-        };
-        const noun = (batch.kind && kindNoun[batch.kind]) ?? "edits";
-        summaries[batch.key] = names.length >= 2 && names.length <= 2
-          ? `${batch.count} ${noun}: ${names.join(" & ")}`.slice(0, 52)
-          : `${batch.count} ${noun}`;
-      }
-    }
-    return this.latency({ summaries, pending: [] }, 60);
-  }
-
   async setThreadDone(id: string, threadId: string, done: boolean, revision: string) {
     const project = this.store.projectById(id);
     const thread = this.projectThread(id, threadId);
@@ -257,11 +222,11 @@ export class MockClient implements ScarletApi {
     this.store.log(id, "project.deleted", `${this.store.currentUser().name} moved the project to the trash`);
     return this.latency({});
   }
-  async storage(): Promise<{ projects: StorageProject[] }> {
+  async storage(): Promise<{ projects: StorageProject[]; disk?: import("@scarlet/shared").StorageDisk }> {
     this.requireAuth();
     return { projects: [
-      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [] })),
-      ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [] })),
+      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
+      ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
     ] };
   }
   async cleanStorage(selection: StorageCleanup) {
@@ -517,16 +482,19 @@ export class MockClient implements ScarletApi {
   async switchBranch(
     projectId: string,
     name: string,
-    expectedHead: string,
+    expectedHead: string | null,
     expectedBranch: string,
-    from?: string,
+    fromVersion?: string | null,
     settings?: Partial<Project["settings"]>,
   ): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = name.trim();
-    if (!trimmed) throw new Error("Version name is required.");
-    if (project.head !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Try again.");
+    if (!trimmed) throw new Error("Mix name is required.");
+    if ((project.head ?? null) !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Try again.");
+    // `null` makes the new mix from the one open now, even before the project's first edit.
+    const creating = fromVersion !== undefined;
+    const from = fromVersion === null ? project.head : fromVersion;
     const list = this.projectBranches(project);
     const resolveSettings = (base: Project["settings"], patch?: Partial<Project["settings"]>) => {
       if (!patch) return { ...base };
@@ -538,13 +506,13 @@ export class MockClient implements ScarletApi {
       currentEntry.head = project.head;
       currentEntry.settings = { ...project.settings };
     }
-    if (from) {
-      if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A version with this name already exists.");
-      list.push({ name: trimmed, head: from, settings: resolveSettings(project.settings, settings) });
+    if (creating) {
+      if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
+      list.push({ name: trimmed, head: from ?? null, settings: resolveSettings(project.settings, settings) });
     }
     const target = list.find(b => b.name === trimmed);
-    if (!target) throw notFound("Version");
-    if (!from && settings) target.settings = resolveSettings(target.settings, settings);
+    if (!target) throw notFound("Mix");
+    if (!creating && settings) target.settings = resolveSettings(target.settings, settings);
     project.branch = target.name;
     project.head = target.head;
     project.settings = { ...target.settings };
@@ -560,12 +528,12 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = nextName.trim();
-    if (!trimmed) throw new Error("Version name is required.");
+    if (!trimmed) throw new Error("Mix name is required.");
     const list = this.projectBranches(project);
     const entry = list.find(b => b.name === currentName);
-    if (!entry) throw notFound("Version");
+    if (!entry) throw notFound("Mix");
     if (trimmed === currentName) return { project: { ...project } };
-    if (list.some(b => b.name !== currentName && b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A version with this name already exists.");
+    if (list.some(b => b.name !== currentName && b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
     entry.name = trimmed;
     if ((project.branch ?? "main") === currentName) project.branch = trimmed;
     for (const task of this.store.db.tasks) {
@@ -582,8 +550,8 @@ export class MockClient implements ScarletApi {
     const project = this.store.projectById(projectId);
     const list = this.projectBranches(project);
     const idx = list.findIndex(b => b.name === name);
-    if (idx < 0) throw notFound("Version");
-    if (list.length <= 1) throw new Error("A project needs at least one version.");
+    if (idx < 0) throw notFound("Mix");
+    if (list.length <= 1) throw new Error("A project needs at least one mix.");
     list.splice(idx, 1);
     if ((project.branch ?? "main") === name) {
       const fallback = list.find(b => b.name === "main") ?? list[0]!;
@@ -1029,6 +997,13 @@ export class MockClient implements ScarletApi {
     const edits = this.store.db.tasks.filter(t => t.kind === "style_guide_edit" && t.context.styleGuideId === styleGuideId).map(t => ({ ...t })).reverse();
     return this.latency({ styleGuide, edits }, 100);
   }
+  async exportStyleGuide(styleGuideId: string): Promise<{ definition: Record<string, unknown> }> {
+    this.requireAuth();
+    const styleGuide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
+    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    const { serializeStyleGuideDefinition } = await import("@scarlet/shared");
+    return this.latency({ definition: serializeStyleGuideDefinition(styleGuide) }, 80);
+  }
   async createStyleGuide(body: import("@scarlet/shared").CreateStyleGuideRequest): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     if (this.store.db.styleGuides.some(g => g.name.toLowerCase() === body.name.toLowerCase())) {
@@ -1070,6 +1045,7 @@ export class MockClient implements ScarletApi {
       const updated = await this.updateStyleGuide(existing.id, {
         ...(parsed.description !== undefined && { description: parsed.description }),
         ...(parsed.instructions !== undefined && { instructions: parsed.instructions }),
+        ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
         ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
         ...(parsed.transitions !== undefined && { transitions: parsed.transitions }),
         ...(parsed.sounds !== undefined && { sounds: parsed.sounds }),
@@ -1087,6 +1063,7 @@ export class MockClient implements ScarletApi {
       name: uniqueName,
       description: parsed.description,
       instructions: parsed.instructions,
+      ...(parsed.captionStyle ? { captionStyle: parsed.captionStyle } : {}),
       isDefault: parsed.isDefault,
       transitions: parsed.transitions,
       sounds: parsed.sounds,
@@ -1207,7 +1184,6 @@ export class MockClient implements ScarletApi {
       ...this.store.db.settings,
       ...body,
       transcription: { ...this.store.db.settings.transcription, ...body.transcription },
-      noteCleanup: { ...this.store.db.settings.noteCleanup, ...body.noteCleanup },
       render: { ...this.store.db.settings.render, ...body.render },
       alphaFeatures: { ...this.store.db.settings.alphaFeatures, ...body.alphaFeatures },
     };

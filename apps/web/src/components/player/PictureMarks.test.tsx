@@ -46,6 +46,7 @@ it("draws a line, a box and a point on the frame, in fractions of the picture, a
   expect(container.querySelector(".picture-marks")).toBeNull();
   // The tools are always over the picture, with no time beside them.
   expect(container.querySelector(".picture-mark-tools")?.textContent).toBe("");
+  expect(container.querySelector(".picture-mark-tools")?.getAttribute("data-tauri-drag-region")).toBe("false");
   expect(container.querySelector('[aria-label="Draw"]')?.getAttribute("aria-pressed")).toBe("false");
   await act(async () => toggleMarking("prj", { time: 7, version: "v1", picture: "frame://7" }));
   expect(player.pause).toHaveBeenCalled();
@@ -347,6 +348,27 @@ it("puts a moved mark back on ⌘Z after leaving marking mode, keeps ⌘Z while 
     expect(marks()).toHaveLength(19);
   } finally {
     window.removeEventListener("keydown", onBubbleKey);
+  }
+});
+
+it("switches frame-marking tools using customized Draw, Box, and Point shortcuts", async () => {
+  const { resetShortcutsStore, useShortcutsStore } = await import("../../stores/shortcuts");
+  try {
+    useShortcutsStore.getState().setBinding("markBox", "Q");
+    useShortcutsStore.getState().setBinding("markPoint", "W");
+    await show();
+    await act(async () => toggleMarking("prj", { time: 7, version: "v1" }));
+    expect(usePictureMarksStore.getState().tool).toBe("draw");
+
+    // Old default B no longer selects Box; custom Q does.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("draw");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("box");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("point");
+  } finally {
+    resetShortcutsStore();
   }
 });
 

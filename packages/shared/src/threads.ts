@@ -9,9 +9,12 @@
  * revises, a feedback note with the attempts before and after it.
  */
 import { taskRecoveryAction, type Task } from "./tasks.js";
-import { cutSummary, isPublishedCall, type Author, type Change, type Note } from "@scarlet/timeline";
-import { editsVideo, openDialogueReview, sameRun } from "./taskQueue.js";
+import { cutSummary, isPublishedCall, type Author, type Change, type Note, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { editsVideo, openDialogueReview, PENDING_STATES, sameRun } from "./taskQueue.js";
 import { waitingCalls } from "./passCalls.js";
+import { brollSectionForEdit, continuousBrollSections, stretchesContiguous } from "./brollSections.js";
+import { matchesEdit, threadEditList, type EditRef, type ProjectFiles } from "./threadEdits.js";
+import { threadTimeline, type ReviewVersionLink } from "./threadTimeline.js";
 
 export type ThreadStatus = "needs_you" | "working" | "done" | "closed";
 
@@ -277,20 +280,140 @@ export function requestText(t: Task): string {
 }
 
 /**
- * What waits on the editor in a project, counted as its chat counts it ("N need you"): each call of a dialogue pass
- * that is still open, and one for each question Scarlet asked. A suggestion with no call left to make, whether a pass
- * or any other, waits on the one decision to apply it, unless its thread was filed since it last changed. While
- * Scarlet is still at work on a request, only the calls it has already asked for wait. A flagged edit the editor
- * hasn't kept is not counted: which edits were kept is saved in the window, not here.
+ * Scope a project's tasks, changes, and notes to one video version (branch), matching the workspace view.
+ * Requests saved before branches existed (no stored branch) belong to `"main"`.
  */
-export function countReviewDecisions(source: Source, completed?: Record<string, string>): number {
+export function filterBranchReview(source: Source, branch = "main"): Source {
+  const activeBranch = branch || "main";
+  const tasks = source.tasks.filter(t => t.kind === "transcribe" || (t.context.branch ?? "main") === activeBranch);
+  const branchTaskIds = new Set(tasks.map(t => t.id));
+  const branchThreadIds = new Set(tasks.map(t => t.context.threadId ?? t.id));
+  const otherBranchTaskIds = new Set(
+    source.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.id),
+  );
+  const otherBranchThreadIds = new Set(
+    source.tasks.filter(t => t.kind !== "transcribe" && (t.context.branch ?? "main") !== activeBranch).map(t => t.context.threadId ?? t.id),
+  );
+  const changes = source.changes.filter(c => {
+    if (c.taskId) return !otherBranchTaskIds.has(c.taskId);
+    if (c.threadId) return branchThreadIds.has(c.threadId) || (!otherBranchThreadIds.has(c.threadId) && activeBranch === "main");
+    return activeBranch === "main";
+  });
+  const changeIds = new Set(changes.map(c => c.id));
+  const notes = source.notes.filter(n => {
+    if (n.changeId) return changeIds.has(n.changeId);
+    const linked = source.tasks.find(t => t.context.noteIds?.includes(n.id));
+    if (linked) return branchTaskIds.has(linked.id);
+    return activeBranch === "main";
+  });
+  return { changes, tasks, notes };
+}
+
+export interface ReviewDecisionOptions {
+  /** Active video version (branch). When set, counts only what waits on that branch. */
+  branch?: string;
+  /** Working cut timeline at the active branch's head. When paired with `links` and `readVersion`, places applied edits via `threadTimeline`. */
+  head?: Timeline;
+  /** Version lineage links for the project, used with `head`. */
+  links?: ReviewVersionLink[];
+  /** Lookup for saved timeline versions, used with `head`. */
+  readVersion?: (version: string) => Timeline | undefined;
+  /** Frame rate of the working cut (defaults to 30). */
+  fps?: number;
+  /** Project media files, used to classify edits and collapse continuous B-roll sections. */
+  media?: ProjectFiles;
+}
+
+function hasFlaggedSource(change: Change): boolean {
+  if (change.flags?.length) return true;
+  if (change.timelineEdits?.some(e => !!e.check)) return true;
+  if (change.cutReasons?.some(r => !!r.check)) return true;
+  if (change.ops?.some(op => op.op === "addMarker" || op.op === "updateMarker")) return true;
+  return false;
+}
+
+/** Whether any approved edit in `changes` could carry a review flag or to-do marker that waits on the editor. */
+export function mayHaveFlaggedEdits(changes: readonly Change[]): boolean {
+  return changes.some(c => c.state === "approved") && changes.some(hasFlaggedSource);
+}
+
+function editReviewKey(ref: EditRef & { recheck?: string; reviewRef?: EditRef }): string {
+  const target = ref.reviewRef ?? ref;
+  const base = `${target.changeId}/${target.spot}`;
+  return ref.recheck ? `${base}@${ref.recheck}` : base;
+}
+
+/**
+ * What waits on the editor in a project, counted as its workspace counts it ("N need you"): each call of a dialogue
+ * pass that is still open, each question Scarlet asked, each unkept flagged applied edit or to-do marker still on the
+ * working cut, and any pending non-pass suggestion (or pass with all calls decided) waiting to be applied unless its
+ * thread was filed since it last changed. Edits or calls currently sent back for revision wait on Scarlet instead,
+ * until Scarlet stops to ask a question about them.
+ */
+export function countReviewDecisions(
+  source: Source,
+  completed?: Record<string, string>,
+  options?: ReviewDecisionOptions,
+): number {
+  const scoped = options?.branch !== undefined ? filterBranchReview(source, options.branch) : source;
+  const checkApplied = mayHaveFlaggedEdits(scoped.changes);
+  const flaggedOriginIds = checkApplied ? new Set(scoped.changes.filter(hasFlaggedSource).map(c => c.id)) : undefined;
+  const brollSections = checkApplied && options?.head && options.media?.length
+    ? continuousBrollSections(options.head, options.media)
+    : undefined;
+  const countedBrollSections = new Set<string>();
   let count = 0;
-  for (const thread of buildThreads(source)) {
+
+  for (const thread of buildThreads(scoped)) {
     if (thread.question) count++;
-    const pass = thread.changes.findLast(c => openDialogueReview(c, source.tasks));
-    const calls = pass ? waitingCalls(pass, source) : 0;
+    const pass = thread.changes.findLast(c => openDialogueReview(c, scoped.tasks));
+    const calls = pass ? waitingCalls(pass, scoped) : 0;
     if (calls) count += calls;
     else if (!thread.active && thread.needs === "decision" && !isThreadDone(thread, completed)) count++;
+
+    if (!checkApplied || !flaggedOriginIds) continue;
+    const hasApplied = thread.changes.some(c => c.state === "approved") || !!thread.flagged?.length;
+    if (!hasApplied) continue;
+    const threadChanges = thread.flagged?.length ? [...thread.changes, ...thread.flagged] : thread.changes;
+    if (!threadChanges.some(c => flaggedOriginIds.has(c.id) || c.timelineEdits?.some(e => !!e.replaces))) continue;
+
+    const edits = options?.head && options.links && options.readVersion
+      ? threadTimeline(thread, options.head, options.links, options.readVersion, options.fps ?? 30, options.media, scoped.changes)
+      : threadEditList(thread, options?.media, scoped.changes);
+
+    const keptKeys = new Set<string>();
+    for (const change of threadChanges) {
+      for (const kept of change.kept ?? []) {
+        if (kept.threadId !== thread.id) continue;
+        keptKeys.add(editReviewKey({ changeId: change.id, spot: kept.spot, recheck: kept.recheck }));
+      }
+    }
+    const decidedChanges = new Set(
+      thread.changes.filter(c => c.state === "approved" && (c.appliedReview || c.approvedSpots)).map(c => c.id),
+    );
+    const pendingEditRefs = thread.tasks.flatMap(t =>
+      PENDING_STATES.has(t.state) && t.context.changeId && t.context.editIndex !== undefined
+        ? [{ changeId: t.context.changeId, spot: t.context.editIndex }]
+        : [],
+    );
+    const countedBrollSpans: TimeRange[] = [];
+
+    for (const edit of edits) {
+      if (edit.rejected || !edit.check) continue;
+      if (keptKeys.has(editReviewKey(edit)) || (!edit.recheck && !edit.reviewRef && decidedChanges.has(edit.changeId))) continue;
+      if (pendingEditRefs.some(ref => matchesEdit(edit, ref))) continue;
+      if (!edit.beforeCut && !edit.marker && edit.kind === "broll") {
+        const section = brollSections ? brollSectionForEdit(brollSections, edit.range) : undefined;
+        if (section) {
+          if (countedBrollSections.has(section.id)) continue;
+          countedBrollSections.add(section.id);
+        } else if (!brollSections && edit.range.end > edit.range.start) {
+          if (countedBrollSpans.some(span => stretchesContiguous(span, edit.range))) continue;
+          countedBrollSpans.push(edit.range);
+        }
+      }
+      count++;
+    }
   }
   return count;
 }

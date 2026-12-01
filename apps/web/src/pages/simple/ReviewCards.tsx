@@ -176,26 +176,10 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
   </section>;
 }
 
-/** A group's Keep all N, beside its Keep: Shift with the Keep key keeps every edit of the group at once. */
-function KeepAll({ count, keep, active }: { count: number; keep(): void; active: boolean }) {
-  const keepBinding = useShortcutsStore(s => s.bindings.keep);
-  const binding = keepBinding && !keepBinding.includes("Shift") ? `Shift+${keepBinding}` : undefined;
-  const shown = shortKeyLabel(binding);
-  const label = `Keep all ${count}`;
-  useHotkeys(event => {
-    if (!active || !binding || event.repeat || inFullScreen() || !matchesBinding(event, binding)) return;
-    event.preventDefault();
-    keep();
-  });
-  return <button type="button" className="btn-ghost" data-key={shown || undefined} data-log-control="keep-all-edits"
-    aria-keyshortcuts={ariaKeyShortcut(binding)} title={shown ? `${label} (${shown})` : label}
-    onClick={e => { blurOnPointerClick(e); keep(); }}>{label}</button>;
-}
-
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onPressReject, onEngineReject, onSentReject, madeBy, batch }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -241,38 +225,18 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   rejectTarget?: AgentContext;
   openEditKey?: string;
   rejectedEdits?: RejectedEdit[];
-  onPressReject?(): void;
   onEngineReject(asked: boolean): void;
   onSentReject(sent: { task?: Task; version?: string }): void;
   /** The task model that made it, when the chat's model handed it off. */
   madeBy?: Change["handedOff"];
-  /** When this edit was opened from a collapsed +N batch in the beta edits column, step through its edits. Keep (K)
-   * keeps just the one shown (`onKeepOne`) and Keep all N (Shift+K) keeps the whole group (`onKeep`). */
-  batch?: { index: number; count: number; kept?: boolean; onPrev(): void; onNext(): void; onKeepOne?(): void };
 }) {
-  const inBatch = !!batch && batch.count > 1;
-  // A group still to keep offers both: Keep (K) for just the edit shown, Keep all N (Shift+K) for every one.
-  const keepsOne = inBatch && !batch.kept && !shownMarker && !!batch.onKeepOne;
   const restored = useRestored(projectId, editKey(reviewingEdit));
-  useHotkeys(event => {
-    if (!workspaceActive || !inBatch || inFullScreen() || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "[" && batch.index > 0) { event.preventDefault(); batch.onPrev(); }
-    else if (event.key === "]" && batch.index < batch.count - 1) { event.preventDefault(); batch.onNext(); }
-  });
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
-      {/* A grouped batch leads with a compact stepper so the editor can inspect each edit on the timeline. */}
-      {inBatch && <span className="edit-card-stepper" role="group" aria-label="Edits in this group" data-step-keys={workspaceActive ? "" : undefined}>
-        <button type="button" className="edit-card-step" aria-label="Previous edit in group" title="Previous edit ([)"
-          disabled={batch.index <= 0} onClick={letGo(batch.onPrev)}>‹</button>
-        <span className="edit-card-step-count">{batch.index + 1} of {batch.count}</span>
-        <button type="button" className="edit-card-step" aria-label="Next edit in group" title="Next edit (])"
-          disabled={batch.index >= batch.count - 1} onClick={letGo(batch.onNext)}>›</button>
-      </span>}
       {/* A flagged edit still to check leads with its place among the ones that are: nothing else says how many are left. */}
-      {!inBatch && editPlace >= 0 && <span className="edit-card-count" title="Edits still to check">{editPlace + 1} of {flaggedCount}</span>}
+      {editPlace >= 0 && <span className="edit-card-count" title="Edits still to check">{editPlace + 1} of {flaggedCount}</span>}
       {/* The note explains the choice and includes any cue for the editor to check. */}
       {/* It's on up to two lines, so an edit with a short note is a single line. A clipped note opens on a click. */}
       {editDid ? <div className="edit-card-text">{editDid}<EditNote key={editKey(reviewingEdit)} text={editNote(reviewingEdit, !!reviewRange)} /></div>
@@ -313,16 +277,14 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         <ReviewActions lead={shownMarker && onSentAdd && rejectTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} ask={reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
-          beside={!shownMarker && keepsOne && <KeepAll count={batch.count} keep={onKeep} active={workspaceActive} />}
-          approve={shownMarker ? onKeep : keepsOne ? batch.onKeepOne : onKeep}
-          approveLabel={shownMarker ? "Done" : inBatch && !batch.kept && !keepsOne ? `Keep all ${batch.count}` : "Keep"} approveKey={shownMarker ? "D" : "K"} />
+          approve={onKeep}
+          approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"} />
         {/* Reject (X) is a pill after Keep, as on a call's card: it puts back just this edit, also on
-            a moment's card, and moves straight to the next edit in line. A to-do marked for the editor has it too:
+            a moment's card, and closes the card to show the timeline without it. A to-do marked for the editor has it too:
             its marker comes off. Each edit has its own: one on its way for the edit before doesn't hold this one's back. */}
         {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
           edits={rejectedEdits} editsOn={appliedTarget.version}
-          titleOverride={inBatch ? "Reject just this edit" : undefined}
-          onPress={onPressReject} onEngine={onEngineReject} onSent={onSentReject} />}
+          onEngine={onEngineReject} onSent={onSentReject} />}
       </span>
     </div>
   </section>;
@@ -371,7 +333,7 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
       <span className="edit-card-count">{callAt !== undefined ? `Cut ${callAt}` : "Cut"}</span>
       {callHistory.length > 0 && <EditVersion n={callHistory.length + 1}
         title={`v${callHistory.length}: ${callHistory.at(-1)!.reason ?? "Scarlet’s earlier version."}${callHistory.at(-1)!.note ? `\nYou: “${callHistory.at(-1)!.note}”` : ""}`} />}
-      {/* What Keep would take out, struck, over Scarlet's reason. A revision that leaves the footage in has no such line. */}
+      {/* What Keep would take out, over Scarlet's reason. A revision that leaves the footage in has no such line. */}
       {callWords && !conflict && approves(openCall) === "cut" ? <div className="edit-card-text">
         <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} verb="Cut" />
         <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} /></div>

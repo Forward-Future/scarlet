@@ -2,10 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent } from "@scarlet/shared";
 import { applyOps, createProject, timelineFromKeepRanges, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { MAX_SPAWNED_VERSIONS } from "../services/branches.js";
+import { createSkill } from "../services/skills.js";
+import { taskPrompt } from "../services/taskPrompts.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 
@@ -86,6 +89,30 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
 });
 
+it("makes a version before the project's first edit, from the footage that loaded in it", async () => {
+  expect(workspace.ctx.repos.projects.get(project.id)!.head).toBeFalsy();
+  const made = await api("POST", path("/branches"), { name: "Short", from: null, expectedHead: null, expectedBranch: "main",
+    settings: { aspect: "9:16" } });
+  expect(made.status).toBe(200);
+  // Main now has its first version, the empty timeline the footage goes on, and the new version starts from it.
+  const initial = workspace.ctx.repos.projects.get(project.id)!.head!;
+  expect(initial).toBeTruthy();
+  expect(made.json.project).toMatchObject({ branch: "Short", head: initial, settings: { aspect: "9:16", width: 1080, height: 1920 } });
+  const { branches } = (await api("GET", path("/branches"))).json;
+  expect(branches).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "main", head: initial, settings: project.settings }),
+    expect.objectContaining({ name: "Short", head: initial }),
+  ]));
+
+  // Once a project has a saved edit, a request that thinks it has none is out of date.
+  const { cut } = twoVersions();
+  expect(await api("POST", path("/branches"), { name: "Another", from: null, expectedHead: null, expectedBranch: "Short" }))
+    .toMatchObject({ status: 409, code: "cut_changed" });
+  // And `from: null` starts from the version open now.
+  const fromOpen = await api("POST", path("/branches"), { name: "Another", from: null, expectedHead: cut.version, expectedBranch: "Short" });
+  expect(fromOpen.json.project).toMatchObject({ branch: "Another", head: cut.version });
+});
+
 it("hints at other versions in the prompt and returns their durations on demand", async () => {
   const { first, cut } = twoVersions();
   const promptOf = async () => {
@@ -93,16 +120,16 @@ it("hints at other versions in the prompt and returns their durations on demand"
       context: {}, createdBy: { type: "human", name: "Editor" } });
     return (await api("GET", `/tasks/${task.id}/prompt`)).json.systemPrompt as string;
   };
-  // One version: nothing added to the prompt.
-  expect(await promptOf()).not.toContain("other version");
+  // One mix: nothing added to the prompt.
+  expect(await promptOf()).not.toContain("other mix");
 
   expect((await api("POST", path("/branches"), { name: "Short 1", from: first.version, expectedHead: cut.version, expectedBranch: "main",
     settings: { ...project.settings, aspect: "9:16", width: 1080, height: 1920 } })).status).toBe(200);
   expect((await api("POST", path("/branches"), { name: "Short 2", from: cut.version, expectedHead: first.version, expectedBranch: "Short 1" })).status).toBe(200);
 
-  // Prompt gets only a compact count hint; full version details are fetched on demand.
+  // Prompt gets only a compact count hint; full mix details are fetched on demand.
   const prompt = await promptOf();
-  expect(prompt).toContain('Version "Short 2" (2 other versions in this project; `project_get` lists them).');
+  expect(prompt).toContain('Mix "Short 2" (2 other mixes in this project; `project_get` lists them).');
   expect(prompt).not.toContain(`version ${first.version}`);
 
   // On demand, GET /branches?include=duration returns each version's duration; plain GET /branches stays unchanged.
@@ -156,7 +183,7 @@ it("stores independent aspect ratios and resolutions per version, and renames an
   expect(await api("PATCH", path("/branches/Reels"), { name: "TikTok" })).toMatchObject({ status: 409, code: "branch_busy" });
   const whileRunning = await api("DELETE", path("/branches/Reels"));
   expect(whileRunning).toMatchObject({ status: 409, code: "branch_busy" });
-  expect(whileRunning.json.error.message).toBe("Wait for Scarlet to finish editing this version, or stop the edit first.");
+  expect(whileRunning.json.error.message).toBe("Wait for Scarlet to finish editing this mix, or stop the edit first.");
   workspace.ctx.repos.tasks.put({ ...runningTask, state: "done" });
 
   // Renaming after the task finishes migrates the task's context.branch.
@@ -193,17 +220,17 @@ it("keeps a version that still has a request waiting its turn, a question, or an
     expect(refused).toMatchObject(busy);
     return refused.json.error.message as string;
   };
-  expect(await held()).toBe("This version has a request waiting its turn. Take it out of the queue first.");
+  expect(await held()).toBe("This mix has a request waiting its turn. Take it out of the queue first.");
   ctx.repos.tasks.put({ ...request, state: "waiting_for_user" });
-  expect(await held()).toBe("Scarlet is waiting on your answer for this version. Answer or stop that edit first.");
+  expect(await held()).toBe("Scarlet is waiting on your answer for this mix. Answer or stop that edit first.");
 
-  // Finished, with a pass whose calls wait on the editor: it could never go in once its version had gone.
+  // Finished, with a pass whose calls wait on the editor: it could never go in once its mix had gone.
   ctx.repos.tasks.put({ ...request, state: "done" });
   const at = new Date().toISOString();
   const pass: Change = { id: "chg_calls", projectId: project.id, taskId: request.id, description: "Tightened the dialogue", author: { type: "agent", id: "claude", name: "Claude" },
     state: "ready", intent: "suggestion", noteIds: [], renders: [], ranges: [], fromVersion: cut.version, toVersion: cut.version, ops: [], createdAt: at, updatedAt: at };
   ctx.repos.changes.put(pass);
-  expect(await held()).toBe("This version has edits waiting on you. Keep or reject them first.");
+  expect(await held()).toBe("This mix has edits waiting on you. Keep or reject them first.");
   // The same request on another version holds nothing here.
   expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 200 });
   expect(branchOf()).toBe("Short");
@@ -406,4 +433,188 @@ it("lists the handoff folder for the version and logs the export", async () => {
   expect(res.status).toBe(200);
   expect(res.json.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(["Weekly interview.otio", "Read me.txt", "Media/interview.mov"]));
   expect(activity("export.completed")[0]).toMatchObject({ data: { format: "folder", version: head(), duration: 58 } });
+});
+
+it("creates background versions without switching main, isolates spawned edits to each version, and enforces guardrails", async () => {
+  const { ctx } = workspace;
+  const { cut } = twoVersions();
+  const captionsSkill = createSkill(ctx, null, {
+    name: "add-captions",
+    scope: "team",
+    content: "---\nname: add-captions\ndescription: Add captions\n---\nCaption it.",
+  });
+  const parentStartedAt = new Date().toISOString();
+  const parent = ctx.repos.tasks.put({
+    ...createTask(ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+      effort: "high",
+      instruction: "/clips make 2 viral clips",
+      context: { branch: "main", styleGuideIds: ["sg_brand"] },
+      createdBy: { type: "human", name: "Editor" },
+    }),
+    state: "running",
+    startedAt: parentStartedAt,
+  });
+  const parentHeaders = { [TASK_HEADER]: parent.id, [ATTEMPT_HEADER]: parentStartedAt };
+
+  const branchEvents: WsEvent[] = [];
+  const onWs = (ev: WsEvent) => { if (ev.type === "branches.updated") branchEvents.push(ev); };
+  ctx.bus.on("ws", onWs);
+  try {
+    const created = await api("POST", path("/branches"), {
+      name: "Clip 1 - Hot take",
+      settings: { aspect: "9:16" },
+      switch: false,
+      task: {
+        instruction: "Trim to 12–42 s, reframe 9:16, and burn in captions.",
+        message: "Clip 1: Hot take (0:12–0:42)",
+        skills: ["add-captions"],
+      },
+    }, parentHeaders);
+    expect(created.status).toBe(201);
+    expect(created.json.branch).toMatchObject({
+      name: "Clip 1 - Hot take",
+      head: cut.version,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+    expect(created.json.task).toMatchObject({
+      kind: "edit",
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+      effort: "high",
+      state: "queued",
+      context: {
+        branch: "Clip 1 - Hot take",
+        version: cut.version,
+        message: "Clip 1: Hot take (0:12–0:42)",
+        skillIds: [captionsSkill.id],
+        styleGuideIds: ["sg_brand"],
+        spawnedFromTaskId: parent.id,
+      },
+    });
+    // Editor stays on main untouched, and subscribers receive branches.updated live.
+    expect(branchOf()).toBe("main");
+    expect(head()).toBe(cut.version);
+    expect(branchEvents.at(-1)).toMatchObject({
+      type: "branches.updated",
+      projectId: project.id,
+      branches: expect.arrayContaining([
+        expect.objectContaining({ name: "main", head: cut.version }),
+        expect.objectContaining({ name: "Clip 1 - Hot take", head: cut.version, settings: expect.objectContaining({ aspect: "9:16" }) }),
+      ]),
+    });
+
+    // Duplicate name (case-insensitive) is refused.
+    expect(await api("POST", path("/branches"), { name: "clip 1 - hot take", switch: false }, parentHeaders))
+      .toMatchObject({ status: 409, code: "branch_exists" });
+
+    // Start the child task and verify every read/write/prompt is isolated to Clip 1 while main stays active.
+    const childStartedAt = new Date(Date.now() + 1000).toISOString();
+    const child = ctx.repos.tasks.put({ ...ctx.repos.tasks.get(created.json.task.id)!, state: "running", startedAt: childStartedAt });
+    const childHeaders = { [TASK_HEADER]: child.id, [ATTEMPT_HEADER]: childStartedAt };
+
+    const wsView = await api("GET", path("?view=workspace"), undefined, childHeaders);
+    expect(wsView.status).toBe(200);
+    expect(wsView.json.project).toMatchObject({
+      branch: "Clip 1 - Hot take",
+      head: cut.version,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+
+    const prompt = taskPrompt(ctx, child);
+    expect(prompt.systemPrompt).toContain("1080x1920");
+    expect(prompt.systemPrompt).not.toContain("/clips make 2 viral clips");
+
+    // Child task proposes a requested edit: auto-applies onto Clip 1 without moving main.
+    const proposed = await api("POST", path("/changes"), {
+      taskId: child.id,
+      intent: "requested",
+      description: "Trim clip to the 20 s highlight",
+      skipRender: true,
+      ops: [{ op: "rippleDelete", start: 20, end: 58 }],
+    }, childHeaders);
+    expect(proposed.status).toBe(201);
+    expect(proposed.json.change.state).toBe("approved");
+    const clipHead = proposed.json.change.appliedVersion as string;
+    expect(clipHead).not.toBe(cut.version);
+    expect(branchOf()).toBe("main");
+    expect(head()).toBe(cut.version);
+
+    // Child task's timeline read now sees its updated 20 s head, while main still reads its 58 s cut.
+    expect((await api("GET", path("/timeline"), undefined, childHeaders)).json.timeline.version).toBe(clipHead);
+    expect((await api("GET", path("/timeline"))).json.timeline.version).toBe(cut.version);
+
+    // Branches status reports the active edit state on Clip 1 even after it saved an intermediate edit,
+    // ignores side-check tasks like listen_check, prioritizes running over queued, and clears once done.
+    const queuedOnClip = createTask(ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Polish captions",
+      context: { branch: "Clip 1 - Hot take" },
+      createdBy: { type: "human", name: "Editor" },
+    });
+    const sideCheck = ctx.repos.tasks.put({
+      ...createTask(ctx, {
+        projectId: project.id,
+        kind: "listen_check",
+        agent: "gemini",
+        instruction: "Hear clip edges",
+        context: { branch: "main" },
+        createdBy: { type: "human", name: "Editor" },
+      }),
+      state: "running",
+    });
+    const withStatus = await api("GET", path("/branches?include=duration,status"));
+    expect(withStatus.status).toBe(200);
+    expect(withStatus.json.branches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "main", duration: 58, taskState: "running" }),
+      expect.objectContaining({ name: "Clip 1 - Hot take", head: clipHead, duration: 20, taskState: "running" }),
+    ]));
+    // Without status requested, taskState is omitted.
+    const withoutStatus = await api("GET", path("/branches"));
+    expect(withoutStatus.json.branches.every((b: Record<string, unknown>) => !("taskState" in b))).toBe(true);
+    // Parent's prompt notes that another mix is currently being edited.
+    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project, 1 currently being edited; `project_get` lists it).');
+
+    // Finishing the running edit leaves the queued edit visible; finishing both clears taskState even if a listen_check runs.
+    ctx.repos.tasks.put({ ...child, state: "done" });
+    const afterRunningDone = await api("GET", path("/branches?include=status"));
+    expect(afterRunningDone.json.branches.find((b: { name: string }) => b.name === "Clip 1 - Hot take")).toMatchObject({ taskState: "queued" });
+    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project; `project_get` lists it).');
+    ctx.repos.tasks.put({ ...queuedOnClip, state: "done" });
+    ctx.repos.tasks.put({ ...parent, state: "done" });
+    const afterAllEditsDone = await api("GET", path("/branches?include=status"));
+    expect(afterAllEditsDone.json.branches.find((b: { name: string }) => b.name === "main")).not.toHaveProperty("taskState");
+    expect(afterAllEditsDone.json.branches.find((b: { name: string }) => b.name === "Clip 1 - Hot take")).not.toHaveProperty("taskState");
+    // Re-activate parent for the remaining assertions below and finish the side-check task.
+    ctx.repos.tasks.put({ ...sideCheck, state: "done" });
+    ctx.repos.tasks.put({ ...parent, state: "running" });
+
+    // A spawned child cannot recursively create more versions.
+    ctx.repos.tasks.put({ ...child, state: "running" });
+    expect(await api("POST", path("/branches"), { name: "Nested", switch: false }, childHeaders))
+      .toMatchObject({ status: 400, code: "nested_version_create" });
+
+    // Switching to Clip 1 loads its trimmed head and 9:16 settings.
+    const switched = await api("POST", path("/branches"), { name: "Clip 1 - Hot take", expectedHead: cut.version, expectedBranch: "main" });
+    expect(switched.status).toBe(200);
+    expect(switched.json.project).toMatchObject({
+      branch: "Clip 1 - Hot take",
+      head: clipHead,
+      settings: { aspect: "9:16", width: 1080, height: 1920 },
+    });
+
+    // Enforce MAX_SPAWNED_VERSIONS per parent request (1 already created above).
+    for (let i = 2; i <= MAX_SPAWNED_VERSIONS; i++) {
+      expect((await api("POST", path("/branches"), { name: `Clip ${i}`, switch: false }, parentHeaders)).status).toBe(201);
+    }
+    expect(await api("POST", path("/branches"), { name: `Clip ${MAX_SPAWNED_VERSIONS + 1}`, switch: false }, parentHeaders))
+      .toMatchObject({ status: 400, code: "too_many_versions" });
+  } finally {
+    ctx.bus.off("ws", onWs);
+  }
 });

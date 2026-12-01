@@ -31,6 +31,13 @@ export function normalizeTranscriptToken(s: string): string {
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
+const VOCAL_FILLER = /^(?:u+h+m*|a+h+|u+m+|e+rm+|e+hm+)$/u;
+
+/** Spoken hesitation fillers ("uh", "um", "uhh", "umm", "ah", "erm", "ehm") that a non-verbatim transcript often strips. */
+export function isVocalFiller(text: string): boolean {
+  return VOCAL_FILLER.test(normalizeTranscriptToken(text));
+}
+
 export interface TranscriptMatch {
   start: number;
   end: number;
@@ -40,6 +47,9 @@ export interface TranscriptMatch {
   context: string;
   wordIndex: number;
 }
+
+/** The most words a search shows either side of a match. */
+export const SEARCH_CONTEXT_WORDS_MOST = 30;
 
 /** Case/punctuation-insensitive phrase search over word timings. */
 export function indexTranscriptWords(words: TranscriptWord[]) {

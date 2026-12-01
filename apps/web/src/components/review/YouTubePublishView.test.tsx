@@ -115,10 +115,10 @@ describe("ExportSheet — Publish to YouTube", () => {
 
     // Default tab keeps local export completely uncluttered and doesn't fetch chapters until switched.
     expect(chaptersSpy).not.toHaveBeenCalled();
-    expect(tabByText("Save to computer")?.getAttribute("aria-selected")).toBe("true");
+    expect(tabByText("Video")?.getAttribute("aria-selected")).toBe("true");
 
-    // Switch to Publish to YouTube
-    await act(async () => tabByText("Publish to YouTube")!.click());
+    // Switch to YouTube
+    await act(async () => tabByText("YouTube")!.click());
     expect(chaptersSpy).toHaveBeenCalledTimes(1);
     expect(el.textContent).toContain("Forward Future Studio");
     expect(el.querySelector<HTMLInputElement>("#yt-title")!.value).toBe(current.project.name);
@@ -180,7 +180,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
 
     await mount();
-    await act(async () => tabByText("Publish to YouTube")!.click());
+    await act(async () => tabByText("YouTube")!.click());
 
     // Disconnected user still gets their chapters, with Connect in Settings CTA and disabled Upload button
     expect(el.textContent).toContain("Connect in Settings");
@@ -228,9 +228,11 @@ describe("ExportSheet — Publish to YouTube", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       await mount();
-      // An upload under way opens Export on its tab and holds the other one.
-      expect(tabByText("Publish to YouTube")?.getAttribute("aria-selected")).toBe("true");
-      expect(tabByText("Save to computer")!.disabled).toBe(true);
+      // An upload under way opens Export on its tab and holds the other tabs.
+      expect(tabByText("YouTube")?.getAttribute("aria-selected")).toBe("true");
+      expect(tabByText("Video")!.disabled).toBe(true);
+      expect(tabByText("Captions")!.disabled).toBe(true);
+      expect(tabByText("Timeline")!.disabled).toBe(true);
       expect(el.textContent).toContain("Uploading to YouTube… · 50%");
 
       await act(async () => { vi.advanceTimersByTime(1500); });
@@ -238,7 +240,7 @@ describe("ExportSheet — Publish to YouTube", () => {
       expect(poll).toHaveBeenCalledWith("ytup_lost");
       expect(el.textContent).not.toContain("Uploading to YouTube…");
       expect(el.querySelector('[role="alert"]')?.textContent).toBe("The upload stopped before it finished.");
-      expect(tabByText("Save to computer")!.disabled).toBe(false);
+      expect(tabByText("Video")!.disabled).toBe(false);
       expect(buttonByText("Retry upload")).toBeDefined();
       expect(buttonByText("Cancel upload")).toBeUndefined();
     } finally {
@@ -246,7 +248,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     }
   });
 
-  it("keeps Upload again's fresh form through a switch to Save to computer and back", async () => {
+  it("keeps Upload again's fresh form through a switch to Video and back", async () => {
     const doneJob: YouTubeUploadJob = {
       id: "ytup_done",
       projectId: current.id,
@@ -266,14 +268,14 @@ describe("ExportSheet — Publish to YouTube", () => {
     vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [doneJob] });
 
     await mount();
-    await act(async () => tabByText("Publish to YouTube")!.click());
+    await act(async () => tabByText("YouTube")!.click());
     expect(el.textContent).toContain("Uploaded to YouTube");
     await act(async () => buttonByText("Upload again")!.click());
     expect(el.textContent).not.toContain("Uploaded to YouTube");
     expect(publishButton()).toBeDefined();
 
-    await act(async () => tabByText("Save to computer")!.click());
-    await act(async () => tabByText("Publish to YouTube")!.click());
+    await act(async () => tabByText("Video")!.click());
+    await act(async () => tabByText("YouTube")!.click());
     expect(el.textContent).not.toContain("Uploaded to YouTube");
     expect(el.querySelector<HTMLInputElement>("#yt-title")).not.toBeNull();
     expect(publishButton()).toBeDefined();

@@ -285,14 +285,14 @@ it("asks for looks at frames for a request, again when asked, and refuses a run 
   expect(engine.askAreas).toHaveBeenCalledTimes(2);
 });
 
-it("refuses a listen that isn't a passage of a source with a question, or is too long", async () => {
+it("refuses a listen that isn't a passage of a source or the edit with a question, or is too long", async () => {
   const ok = { taskId: "t", mediaId: "voice", from: 1, to: 5, question: "Who laughs here?" };
-  for (const body of [null, { ...ok, taskId: 1 }, { ...ok, mediaId: undefined }, { ...ok, from: "1" }, { ...ok, to: null }, { ...ok, question: 3 }, { ...ok, question: "   " }]) {
+  for (const body of [null, { ...ok, taskId: 1 }, { ...ok, mediaId: 7 }, { ...ok, mediaId: undefined, version: 7 }, { ...ok, from: "1" }, { ...ok, to: null }, { ...ok, question: 3 }, { ...ok, question: "   " }]) {
     expect(await post("/listen", body ?? "null")).toMatchObject({ status: 400, code: "bad_request" });
   }
   expect(await post("/listen", { ...ok, from: -1 })).toMatchObject({ status: 400, code: "bad_range" });
   expect(await post("/listen", { ...ok, to: 1 })).toMatchObject({ status: 400, code: "bad_range" });
-  expect(await post("/listen", { ...ok, from: 0, to: 20.1 })).toMatchObject({ status: 400, code: "bad_range" });
+  expect(await post("/listen", { ...ok, from: 0, to: 60.1 })).toMatchObject({ status: 400, code: "bad_range" });
   expect(await post("/listen", { ...ok, question: "?".repeat(2001) })).toMatchObject({ status: 400, code: "bad_request" });
   expect(engine.listenFor).not.toHaveBeenCalled();
 });
@@ -300,11 +300,11 @@ it("refuses a listen that isn't a passage of a source with a question, or is too
 it("listens only for a request at work in this project, for itself", async () => {
   engine.listenFor.mockResolvedValue({ state: "done", answer: "The guest laughs at 3 s." });
   const { task, headers } = runningRequest();
-  const ask = { taskId: task.id, mediaId: "voice", from: 0, to: 20.04, question: "Who laughs here?" };
+  const ask = { taskId: task.id, mediaId: "voice", from: 0, to: 60.04, question: "Who laughs here?" };
   expect(await post("/listen", { ...ask, voice: "me" }, headers)).toMatchObject({ status: 200, body: { answer: "The guest laughs at 3 s." } });
-  expect(engine.listenFor.mock.calls[0]!.slice(1)).toEqual([task.id, { mediaId: "voice", from: 0, to: 20.04, voice: "me", question: "Who laughs here?" }, 60_000]);
-  await post("/listen?wait=300", { ...ask, voice: "other voices" }, headers);
-  expect(engine.listenFor.mock.calls[1]!.slice(2)).toEqual([expect.objectContaining({ voice: "other voices" }), 240_000]);
+  expect(engine.listenFor.mock.calls[0]!.slice(1)).toEqual([task.id, { mediaId: "voice", from: 0, to: 60.04, voice: "me", question: "Who laughs here?" }, 60_000, false]);
+  await post("/listen?wait=300", { ...ask, voice: "other voices", again: true }, headers);
+  expect(engine.listenFor.mock.calls[1]!.slice(2)).toEqual([expect.objectContaining({ voice: "other voices" }), 240_000, true]);
   // A voice it doesn't know is left out.
   await post("/listen?wait=2", { ...ask, voice: "the guest" }, headers);
   expect(engine.listenFor.mock.calls[2]![2].voice).toBeUndefined();
@@ -314,7 +314,12 @@ it("listens only for a request at work in this project, for itself", async () =>
   expect(await post("/listen", { ...ask, taskId: "tsk_none" })).toMatchObject({ status: 400, code: "invalid_task" });
   const elsewhere = runningRequest(otherProjectId);
   expect(await post("/listen", { ...ask, taskId: elsewhere.task.id }, elsewhere.headers)).toMatchObject({ status: 400, code: "invalid_task" });
-  expect(engine.listenFor).toHaveBeenCalledTimes(3);
+  // No recording named is the edit itself, at its head unless a version is given.
+  await post("/listen", { taskId: task.id, from: 10, to: 14, question: "Does the join play cleanly?" }, headers);
+  expect(engine.listenFor.mock.calls[3]![2]).toEqual({ version: "head", from: 10, to: 14, voice: undefined, question: "Does the join play cleanly?" });
+  await post("/listen", { taskId: task.id, version: "v3", from: 10, to: 14, question: "Does the join play cleanly?" }, headers);
+  expect(engine.listenFor.mock.calls[4]![2]).toMatchObject({ version: "v3" });
+  expect(engine.listenFor).toHaveBeenCalledTimes(5);
 });
 
 it("refuses a hand-off without its request and either a kind of work with a brief or the hand-off to wait on", async () => {

@@ -118,6 +118,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
       return typeof replace === "string" && replace.trim() ? `Writing “${replace.trim().slice(0, 40)}” in the transcript` : "Correcting the transcript";
     }
     case "media_frame": return `Looking at the picture${span(input, "t")}`;
+    case "timeline_frame": return "Looking at the edit";
     case "screen_text": {
       const query = field(input, "query");
       return typeof query === "string" && query.trim() ? `Searching the screen for “${query.trim().slice(0, 40)}”` : `Reading the text on screen${span(input, "from", "to")}`;
@@ -162,6 +163,10 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "timeline_switch_cameras": return "Switching camera angles";
     case "multicam_analyze": return "Matching speakers to cameras";
     case "timeline_framing": return field(input, "preview") === true ? "Trying a framing" : "Framing the picture";
+    case "version_create": {
+      const label = field(input, "name");
+      return typeof label === "string" && label.trim() ? `Creating mix “${label.trim().slice(0, 40)}”` : "Creating a new mix";
+    }
     case "captions_generate": return "Making captions";
     case "captions_import_srt": return "Importing captions";
     case "render_request": return "Rendering a preview";

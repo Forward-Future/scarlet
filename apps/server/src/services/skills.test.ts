@@ -457,6 +457,22 @@ describe("a stock skill the editor deleted", () => {
     expect(named("frame-screen")).toMatchObject({ id: own.id, content: own.content, version: 1 });
     expect(named("frame-screen")!.source).toBeUndefined();
   });
+
+  it("knows a stock skill by where it came from, never by its name", async () => {
+    // Renamed, a stock workflow is still read when it applies.
+    const clips = updateSkill(app.ctx, editor, named("clips")!, { name: "my-clips" });
+    expect(assistantSkills([clips], [], true)[0]?.content).toContain("Read this workflow");
+    // A skill the editor wrote from scratch is their house rules, read in full, whatever they call it.
+    deleteSkill(app.ctx, named("hook")!);
+    const own = createSkill(app.ctx, editor, { name: "hook", content: "---\nname: hook\ndescription: Mine.\n---\n\nMy own hook.\n", scope: "team" });
+    expect(assistantSkills([own], [], true)).toEqual([own]);
+    // Deleting it deletes nothing Scarlet came with: the next launch brings the stock skill of that name back.
+    deleteSkill(app.ctx, own, editor);
+    expect(app.ctx.repos.activity.select("type = 'skill.deleted'").at(-1)?.data.stockSkill).toBeUndefined();
+    await app.ctx.close();
+    launch();
+    expect(named("hook")).toMatchObject({ source: "bundled", bundledName: "hook" });
+  });
 });
 
 describe("skills that the workflows replaced", () => {
@@ -599,7 +615,7 @@ describe("skills that the workflows replaced", () => {
   ].join("\n");
 
   it("ships the stock skills in skills/, and removes unedited copies of the rest on upgrade", async () => {
-    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "color-match", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "punch-in", "short", "speed-through-waits", "split-edits", "transitions"]);
+    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "punch-in", "short", "speed-through-waits", "split-edits", "transitions"]);
     const stock = createSkill(app.ctx, null, { name: "smooth-audio-cuts", scope: "team", content: smoothing }, { source: "bundled" });
     const run = uses([stock.id]);
     app.ctx.repos.tasks.put({ ...run, state: "done" });

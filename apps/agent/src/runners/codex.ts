@@ -274,8 +274,8 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   const execHome = await execCodexHome(opts.cwd, env, runLog);
   const execEnv = execHome ? { ...stripVars(env, ["CODEX_HOME", "CODEX_SQLITE_HOME"]), CODEX_HOME: execHome } : env;
 
-  const runExec = async (mxcFallback: boolean): Promise<RunAgentResult> => {
-    const cmd = buildCodexCommand(opts, bin, tmpDir, mxcFallback);
+  const runExec = async (mxcFallback: boolean, told?: { systemPrompt: string; instruction: string }): Promise<RunAgentResult> => {
+    const cmd = buildCodexCommand({ ...opts, ...told }, bin, tmpDir, mxcFallback);
     const st = newCodexState();
     // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
     let notJson = 0;
@@ -314,7 +314,14 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   const result = await runExec(false);
   if (!result.ok && !opts.signal?.aborted && isMxcUnavailable(result.error)) {
     runLog("native MXC sandbox unavailable; retrying without shell tools");
-    return runExec(true);
+    // The prompt it had says the run has a shell. Relaunched without one, it is told what it has. An engine that can't
+    // say leaves the prompt as it was, as before.
+    const told = await opts.promptWithoutShell?.().catch((err) => {
+      runLog(`kept its prompt, which says it has a shell: ${clip(errMsg(err))}`);
+      return undefined;
+    });
+    if (told) await writePrivateFile(join(opts.cwd, "AGENTS.md"), told.systemPrompt);
+    return runExec(true, told);
   }
   return result;
 }

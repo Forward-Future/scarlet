@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
+import { ADD_MESSAGE, ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "../services/changes.js";
 import { createTask } from "../services/tasks.js";
-import { storeVersion } from "../services/timeline.js";
+import { resolveTimeline, storeVersion } from "../services/timeline.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -200,6 +200,99 @@ it("lists each to-do of a save that named no edits as an edit of its own", async
   const all = (await (await api("GET", `/projects/${project.id}/threads/${task.id}/edits`)).json() as { edits: Array<{ label: string; at?: number }> }).edits;
   expect(all.map(e => [e.at, e.label])).toEqual([[4, "B-roll: the Clay Millennium Problems page."], [6, "Primes graphic"], [12, edits[1]!.label],
     [15, "B-roll: the Move 37 clip."], [18, "B-roll: the Lean repo, scrolling."]]);
+});
+
+it("preserves ranged todo marker spans across unnamed, point-named, and back-to-back saves", async () => {
+  const { ctx } = workspace;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "/b-roll", createdBy: { type: "human", name: "Editor" } });
+  const startedAt = new Date().toISOString();
+  ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] });
+  const attempt = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
+
+  // Unnamed ranged marker keeps its full span instead of collapsing to a ±1.5 s point window.
+  const unnamed = await api("POST", `/projects/${project.id}/changes?summary=true`, { taskId: task.id, intent: "requested",
+    description: "Plan checkout visual", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "r1", time: 2, end: 14, kind: "todo", text: "Animate a checkout screen encrypting card details." } }] }, attempt);
+  expect(unnamed.status, await unnamed.clone().text()).toBe(201);
+
+  // Back-to-back ranged markers keep their own labels, reasons, and spans, and a point-named edit expands to its marker's end.
+  const paired = await api("POST", `/projects/${project.id}/changes?summary=true`, { taskId: task.id, intent: "requested",
+    description: "Plan Sudoku analogy", skipRender: true,
+    ops: [
+      { op: "addMarker", marker: { id: "r2", time: 20, end: 32, kind: "todo", text: "Animate checking rows and columns on a solved Sudoku." } },
+      { op: "addMarker", marker: { id: "r3", time: 32, end: 50, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+      { op: "addMarker", marker: { id: "r4", time: 52, end: 59, kind: "todo", text: "Animate hashing and verifying a paper title." } },
+    ],
+    timelineEdits: [
+      { label: "Checking a solved Sudoku", range: { start: 20, end: 32 }, reason: "Shows how fast verification is." },
+      { label: "Solving a blank Sudoku", range: { start: 32, end: 50 }, reason: "Shows why brute forcing takes much longer." },
+      { label: "Paper title hash", range: { start: 52, end: 52 }, reason: "Shows how the hash verifies the title later." },
+    ] }, attempt);
+  expect(paired.status, await paired.clone().text()).toBe(201);
+
+  const { edits } = await (await api("GET", `/projects/${project.id}/threads/${task.id}/edits`)).json() as
+    { edits: Array<{ label: string; marker?: boolean; todo?: string; reason?: string; at?: number; range: { start: number; end: number } }> };
+  expect(edits).toMatchObject([
+    { label: "Animate a checkout screen encrypting card details.", marker: true, range: { start: 2, end: 14 } },
+    { label: "Checking a solved Sudoku", marker: true, reason: "Shows how fast verification is.", range: { start: 20, end: 32 } },
+    { label: "Solving a blank Sudoku", marker: true, reason: "Shows why brute forcing takes much longer.", range: { start: 32, end: 50 } },
+    { label: "Paper title hash", marker: true, reason: "Shows how the hash verifies the title later.", range: { start: 52, end: 59 } },
+  ]);
+  expect(edits.every(e => e.at === undefined)).toBe(true);
+});
+
+it("fills the to-do an Add asked for with the first edit that changes the video, and ticks the to-do off", async () => {
+  const { ctx } = workspace;
+  const editor = { type: "human", name: "Editor" } as const;
+  const plan = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/b-roll", createdBy: editor });
+  ctx.repos.tasks.put({ ...plan, state: "running", startedAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Grids", path: "grids.mp4", kind: "video", duration: 5, hasAudio: false }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] });
+  const todos = proposeChange(ctx, localUser(ctx), project.id, { taskId: plan.id, intent: "requested", description: "Marked two B-roll ideas",
+    ops: [{ op: "addMarker", marker: { id: "t1", time: 4, kind: "todo", text: "Show a checkout." } },
+      { op: "addMarker", marker: { id: "t2", time: 30, kind: "todo", text: "Show a Sudoku grid." } }] }).change;
+  expect(todos.state).toBe("approved");
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(plan.id)!, state: "done" });
+  const add = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", createdBy: editor,
+    instruction: "The editor asked you to add what this to-do asks for: “Show a Sudoku grid.”. Make or find it, put it in the video at this spot, and mark the to-do resolved.",
+    context: { changeId: todos.id, editIndex: 1, time: 28.5, end: 31.5, threadId: plan.id, message: ADD_MESSAGE } });
+  ctx.repos.tasks.put({ ...add, state: "running", startedAt: new Date().toISOString() });
+  const markers = (version: string) => resolveTimeline(ctx, ctx.repos.projects.header(project.id)!, version).markers
+    .map(m => [m.id, m.resolved]);
+
+  // The graphic a hand-off saved for the request names no to-do and leaves it open.
+  const graphic = proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Added the Sudoku grids",
+    ops: [{ op: "addTrack", track: { id: "g1", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } },
+      { op: "addClip", trackId: "g1", clip: { id: "sudoku", kind: "media", mediaId: "gfx", timelineIn: 29, sourceIn: 0, sourceOut: 4 } }],
+    timelineEdits: [{ label: "Sudoku grids", range: { start: 29, end: 33 }, reason: "Shows the grid as you explain checking it." }] }).change;
+  expect(graphic.state).toBe("approved");
+  expect(graphic.timelineEdits?.[0]?.replaces).toEqual({ changeId: todos.id, spot: 1 });
+  expect(markers(graphic.toVersion)).toEqual([["t1", false], ["t2", true]]);
+
+  // Ticking it off again changes nothing, so the request's own model can't add an empty "resolved" edit.
+  expect(() => proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Resolved the Sudoku to-do",
+    ops: [{ op: "updateMarker", markerId: "t2", patch: { resolved: true } }],
+    timelineEdits: [{ label: "Sudoku to-do resolved", range: { start: 30, end: 30 }, replaces: { changeId: todos.id, spot: 1 } }] })).toThrow("identical");
+  // A later save of the request that only changes markers doesn't take the to-do's place from the graphic.
+  const note = proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Noted the grid",
+    ops: [{ op: "updateMarker", markerId: "t2", patch: { text: "Sudoku grid added." } }],
+    timelineEdits: [{ label: "Sudoku to-do noted", range: { start: 30, end: 30 }, replaces: { changeId: todos.id, spot: 1 } }] }).change;
+  expect(note.timelineEdits?.[0]?.replaces).toBeUndefined();
+
+  // A request that isn't an Add leaves its saves as named.
+  const other = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", createdBy: editor, instruction: "Add a title at the start",
+    context: { changeId: todos.id, editIndex: 0, time: 4, threadId: plan.id, message: "Add a title at the start" } });
+  ctx.repos.tasks.put({ ...other, state: "running", startedAt: new Date().toISOString() });
+  const title = proposeChange(ctx, localUser(ctx), project.id, { taskId: other.id, intent: "requested", description: "Added a title",
+    ops: [{ op: "addClip", trackId: "g1", clip: { id: "title", kind: "media", mediaId: "gfx", timelineIn: 3, sourceIn: 0, sourceOut: 2 } }],
+    timelineEdits: [{ label: "Title", range: { start: 3, end: 5 } }] }).change;
+  expect(title.timelineEdits?.[0]?.replaces).toBeUndefined();
+  expect(markers(title.toVersion)).toEqual([["t1", false], ["t2", true]]);
 });
 
 it("records kept edits whose summary exceeds 180 characters or whose marker note exceeds 120", async () => {

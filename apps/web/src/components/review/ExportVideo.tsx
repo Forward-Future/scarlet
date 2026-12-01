@@ -3,33 +3,68 @@ import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia } from "@scarlet/timeline";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
-import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile } from "../../lib/exportJobs";
-import { clock, fileBaseName, fmtBytes, pct, playbackClock } from "../../lib/format";
+import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
+import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useYouTubeStore } from "../../stores/youtube";
-import { ActivityProgress, Field, Icon, InlineError, Modal } from "../ui/primitives";
+import { ActivityProgress, Icon, InlineError, Modal } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
 import { isYouTubeUploadActive, useYouTubePublish, YouTubePublishFooter, YouTubePublishView } from "./YouTubePublishView";
 
+type ExportTab = "video" | "captions" | "timeline" | "youtube";
+type CaptionFormat = "srt" | "vtt";
 type ExportQuality = RenderRequest["quality"] | "best";
 
-/** The export's quality levels, smallest first. Original quality encodes in software; High uses the computer's video encoder. */
 /** While the loaded timeline is behind the project's head, caption export waits for it. */
 export const LOADING_LATEST_EDIT = "Loading the latest version of the video before exporting captions…";
 
+const TABS: Array<{ id: ExportTab; label: string }> = [
+  { id: "video", label: "Video" },
+  { id: "captions", label: "Captions" },
+  { id: "timeline", label: "Timeline" },
+  { id: "youtube", label: "YouTube" },
+];
+
+/** The export's quality levels, smallest first. Original quality encodes in software; High uses the computer's video encoder. */
 const QUALITY: Record<ExportQuality, { label: string; hint: string }> = {
   preview: { label: "Compressed", hint: "A smaller file for sharing a draft. Softer picture." },
   delivery: { label: "High", hint: "Looks the same as the original, in a smaller file." },
   best: { label: "Original quality", hint: "Matches the original footage, for re-editing or grading. About the size of the original." },
 };
 
+const QUALITY_OPTIONS = (Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }));
+
+const CAPTION_FORMATS: Array<{ value: CaptionFormat; label: string }> = [
+  { value: "srt", label: "SubRip (.srt)" },
+  { value: "vtt", label: "WebVTT (.vtt)" },
+];
+
 function parseClock(value: string): number {
   if (!/^(?:\d+:)?(?:\d+:)?\d+(?:\.\d+)?$/.test(value.trim())) return NaN;
   const parts = value.trim().split(":").map(Number);
   if (parts.slice(1).some(part => part >= 60)) return NaN;
   return parts.reduce((seconds, part) => seconds * 60 + part, 0);
+}
+
+/** Rounded as the render rounds it (to whole pixels, then to even), so the size shown matches the exported file. */
+function widthForHeight(width: number, height: number, targetHeight: number): number {
+  return Math.round(Math.round(width * targetHeight / height) / 2) * 2;
+}
+
+function exportJobSummary(job: ExportJob, width: number, height: number, fps: number): string {
+  const { file } = job;
+  const rangeText = file.video.range ? `${playbackClock(file.video.range.start)} – ${playbackClock(file.video.range.end)}` : undefined;
+  if (file.format === "folder") return "Timeline folder";
+  if (file.format === "srt" || file.format === "vtt") {
+    const label = file.format === "srt" ? "SubRip (.srt)" : "WebVTT (.vtt)";
+    return rangeText ? `${label} · ${rangeText}` : label;
+  }
+  const h = file.video.exportOptions?.height;
+  const dims = h && height > 0 ? `${widthForHeight(width, height, h)} × ${h}` : `${width} × ${height}`;
+  const quality: ExportQuality = file.video.exportOptions?.bestQuality ? "best" : file.video.quality ?? "delivery";
+  return [dims, `${Number(fps.toFixed(3))} fps`, QUALITY[quality].label, rangeText].filter(Boolean).join(" · ");
 }
 
 export function ExportSheet({ hasCut, onClose }: { hasCut: boolean; onClose(): void }) {
@@ -49,6 +84,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   const previous = busy?.file ?? (job?.phase === "failed" && job.context === context ? job.file : undefined);
   const exported = job?.phase === "done" ? job : undefined;
   const exportedCurrentEdit = exported?.context === context;
+
   // Close the sheet as soon as an export finishes while it is open. Re-opening Export later, or cancelling a new save
   // dialog that restores the previous done result, keeps the sheet open so its last exported file remains reachable.
   const seenDone = useRef(exported);
@@ -60,37 +96,44 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       closeRef.current();
     }
   }, [exported]);
-  // For Resolve, Final Cut or Premiere: the folder for finishing the edit in another app. Otherwise the video, captions, or YouTube.
+
   const activeYouTubeUpload = useYouTubeStore(s => s.uploads[current.id]);
-  const [destination, setDestination] = useState<"file" | "youtube">(() =>
-    !busy && isYouTubeUploadActive(activeYouTubeUpload?.phase) ? "youtube" : "file",
+  const [tab, setTab] = useState<ExportTab>(() => {
+    if (!busy && isYouTubeUploadActive(activeYouTubeUpload?.phase)) return "youtube";
+    if (previous?.format === "folder") return "timeline";
+    if (previous?.format === "srt" || previous?.format === "vtt") return "captions";
+    return "video";
+  });
+  const isYouTube = tab === "youtube";
+  const youtubeCtrl = useYouTubePublish(current, isYouTube, hasCut, duration);
+
+  const [captionFormat, setCaptionFormat] = useState<CaptionFormat>(
+    previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "srt",
   );
-  const youtubeCtrl = useYouTubePublish(current, destination === "youtube", hasCut, duration);
-  const [advanced, setAdvanced] = useState(previous?.format === "folder");
-  const [plainFormat, setPlainFormat] = useState<"mp4" | "srt" | "vtt">(previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "mp4");
-  const format: ExportFile["format"] = advanced ? "folder" : plainFormat;
-  const captions = format === "srt" || format === "vtt";
+  const format: ExportFile["format"] = tab === "timeline" ? "folder" : tab === "captions" ? captionFormat : "mp4";
+  const captions = tab === "captions";
+
   const captionTrackChoices = useMemo(() => (current.timeline?.tracks ?? []).filter(t => t.kind === "caption" && !t.hidden), [current.timeline]);
   const [trackId, setTrackId] = useState(() => previous?.trackId && captionTrackChoices.some(t => t.id === previous.trackId) ? previous.trackId : captionTrackChoices[0]?.id ?? "");
   useEffect(() => {
     if (!captionTrackChoices.some(t => t.id === trackId)) setTrackId(captionTrackChoices[0]?.id ?? "");
   }, [captionTrackChoices, trackId]);
+
   const [customRange, setCustomRange] = useState(!!previous?.video.range);
   const [start, setStart] = useState(() => playbackClock(previous?.video.range?.start ?? 0));
   const [end, setEnd] = useState(() => playbackClock(previous?.video.range?.end ?? duration));
-  // Until a range is picked, it would start as the whole video at the length it has now.
+  // Until a range is picked, it starts as the whole video at the length it has now.
   useEffect(() => {
     if (customRange) return;
     setStart(playbackClock(0));
     setEnd(playbackClock(duration));
   }, [duration]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
   const [quality, setQuality] = useState<ExportQuality>(previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? "delivery");
-  // Everything the editor can set by hand is folded behind More options (the editor's decision, 2026-11-28): Export
-  // alone saves the whole video at the project's size in High quality. It opens unfolded when the last export of this
-  // version changed something, so a setting carried over is never hidden.
-  const [moreOpen, setMoreOpen] = useState(() => plainFormat !== "mp4" || customRange || !!targetHeight || quality !== "delivery");
   const [revealError, setRevealError] = useState("");
+  const tabRefs = useRef<Partial<Record<ExportTab, HTMLButtonElement | null>>>({});
+
   // A percent shows only while it moves.
   const counting = !!busy && exportCounting(busy);
   // Sections an earlier render already encoded start the bar partway. That head start is shown as reused, not as speed.
@@ -98,21 +141,39 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   // An export that stopped is explained here, so the menu's mark for it goes once this is open.
   const failed = job?.phase === "failed";
   useEffect(() => { if (failed) exportFailureSeen(current.id); }, [failed, current.id]);
-  const range = format !== "folder" && customRange ? { start: snapToFrame(parseClock(start), fps), end: snapToFrame(parseClock(end), fps) } : undefined;
+
+  const shortSide = Math.min(width, height);
+  const resolutionOptions = useMemo(() => [
+    { value: 0, label: `Project · ${width} × ${height}` },
+    ...[2160, 1080, 720, 480].filter(s => s < shortSide).map(s => {
+      const value = Math.round(height * s / shortSide / 2) * 2;
+      return { value, label: `${widthForHeight(width, height, value)} × ${value}` };
+    }),
+  ], [width, height, shortSide]);
+  const chosenHeight = targetHeight > 0 && resolutionOptions.some(option => option.value === targetHeight) ? targetHeight : 0;
+  const outWidth = chosenHeight && height > 0 ? widthForHeight(width, height, chosenHeight) : width;
+  const outHeight = chosenHeight || height;
+
+  const range = (tab === "video" || tab === "captions") && customRange
+    ? { start: snapToFrame(parseClock(start), fps), end: snapToFrame(parseClock(end), fps) }
+    : undefined;
   const invalidRange = range && !(range.start >= 0 && range.end > range.start && range.end <= duration);
-  const custom = format === "mp4" && (!!range || !!targetHeight || quality !== "delivery");
+  const custom = format === "mp4" && (!!range || !!chosenHeight || quality !== "delivery");
   const level = QUALITY[quality];
   const sampleOnly = IS_MOCK && custom;
+  const noVideo = !hasCut || !duration;
+
   // The track picker reads the loaded timeline, and the export asks for the project's head. Until the two are the
   // same version, a track picked here may not be in the version that would be saved.
   const timelineBehind = captions && current.timeline?.version !== project.head;
   const noCaptionTrack = captions && captionTrackChoices.length === 0;
-  // The picker can still hold a trackId after that track is gone; the effect below
+  // The picker can still hold a trackId after that track is gone; the effect above
   // clears it, but this render must not throw track_not_found first.
   const exportTrackId = captionTrackChoices.some(t => t.id === trackId) ? trackId : undefined;
   const noCaptionsInRange = captions && !noCaptionTrack && !invalidRange && current.timeline
     ? !captionExportHasCues(current.timeline, { trackId: exportTrackId, range })
     : false;
+
   const handoff = useMemo(() => {
     if (!current.timeline) return undefined;
     const used = usedMedia(project, current.timeline);
@@ -124,23 +185,15 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       losses: handoffLosses(project, current.timeline),
     };
   }, [project, current.timeline]);
-  const invalid = !hasCut || !duration || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
-  // Rounded as the render rounds it (to whole pixels, then to even), so the size shown is the file's.
-  const widthForHeight = (h: number) => Math.round(Math.round(width * h / height) / 2) * 2;
-  const shortSide = Math.min(width, height);
-  const size = targetHeight ? `${widthForHeight(targetHeight)} × ${targetHeight}` : "Project size";
-  // What Export would save as it stands, said beside More options.
-  const exportSays = [
-    format === "mp4" ? "Video (.mp4)" : `Captions (.${format})`,
-    range ? (invalidRange ? "Custom range" : `${playbackClock(range.start)} – ${playbackClock(range.end)}`) : "Whole video",
-    ...(format === "mp4" ? [size, `${Number(fps.toFixed(3))} fps`, level.label] : []),
-  ].join(" · ");
+
+  const invalid = noVideo || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
+
   const submit = () => {
     if (busy || invalid) return;
     const video: ExportFile["video"] = { kind: custom ? "export" : "full", quality: quality === "best" ? "delivery" : quality };
     if (range) video.range = range;
-    if (targetHeight || quality === "best") {
-      video.exportOptions = { ...(targetHeight ? { height: targetHeight } : {}), ...(quality === "best" ? { bestQuality: true } : {}) };
+    if (chosenHeight || quality === "best") {
+      video.exportOptions = { ...(chosenHeight ? { height: chosenHeight } : {}), ...(quality === "best" ? { bestQuality: true } : {}) };
     }
     setRevealError("");
     // The file is named once, in the system's Save dialog, which also picks its folder and asks before replacing a
@@ -153,140 +206,246 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     const name = format === "folder" ? stem : `${stem}.${format}`;
     void exportFile(current, { format, name, video, ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
-  const isYouTube = destination === "youtube" && !advanced;
-  // Offered whenever no export is under way: once this version was exported it was gone, and so was Back, until the
-  // video changed (2026-11-26).
-  const switchTo = !busy && <button type="button" className="btn-quiet mr-auto" onClick={() => setAdvanced(!advanced)}>
-    {advanced ? "Back" : "For Resolve, Final Cut or Premiere…"}
-  </button>;
-  const modalTitle = advanced
-    ? "Export for Resolve, Final Cut or Premiere"
-    : isYouTube
-      ? "Publish to YouTube"
-      : "Export";
-  const modalFooter = isYouTube ? (
-    <YouTubePublishFooter ctrl={youtubeCtrl} onClose={onClose} />
-  ) : running ? <>
-    {busy.phase === "rendering" && <button type="button" className="btn-quiet" onClick={busy.cancel}>Cancel export</button>}
-    <button type="button" className="btn-primary" onClick={onClose}>Continue editing</button>
-  </> : <>
-    {switchTo}
-    <button type="button" className="btn-ghost" onClick={onClose}>{busy || exportedCurrentEdit ? "Close" : "Cancel"}</button>
-    <button type="submit" form="export-working-cut" className="btn-primary" data-log-control="export" disabled={!!busy || !!invalid}>
-      {failed ? "Retry" : "Export"}
-    </button>
-  </>;
+
+  const outDuration = range ? (invalidRange ? undefined : range.end - range.start) : duration;
+  const footerMeta = (() => {
+    if (noVideo || isYouTube) return undefined;
+    if (tab === "video") {
+      return [`${outWidth} × ${outHeight}`, `${Number(fps.toFixed(3))} fps`, outDuration ? lengthLabel(outDuration) : undefined]
+        .filter(Boolean).join(" · ");
+    }
+    if (tab === "captions") {
+      if (noCaptionTrack || timelineBehind) return undefined;
+      return [captionFormat.toUpperCase(), outDuration ? lengthLabel(outDuration) : undefined].filter(Boolean).join(" · ");
+    }
+    if (!handoff) return undefined;
+    return ["FCPXML", "OTIO", handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
+  })();
+
+  const retryLabel = failed && job.file.format === format ? "Retry" : "Export";
+  const tabDisabled = (id: ExportTab) => !!busy || (youtubeCtrl.uploading && id !== "youtube");
+
+  const onTabKeyDown = (event: React.KeyboardEvent, index: number) => {
+    if (busy || youtubeCtrl.uploading) return;
+    let next: number | undefined;
+    if (event.key === "ArrowRight") next = (index + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = TABS.length - 1;
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = TABS[next]!.id;
+    setTab(target);
+    tabRefs.current[target]?.focus();
+  };
+
+  const tabs = !running ? (
+    <div className="export-tabs" role="tablist" aria-label="Export destination">
+      {TABS.map((item, i) => (
+        <button key={item.id} ref={el => { tabRefs.current[item.id] = el; }} type="button" role="tab"
+          id={`export-tab-${item.id}`} aria-selected={tab === item.id} aria-controls="export-panel"
+          tabIndex={tab === item.id ? 0 : -1} disabled={tabDisabled(item.id)}
+          onClick={() => setTab(item.id)} onKeyDown={e => onTabKeyDown(e, i)}>
+          {item.label}
+        </button>
+      ))}
+    </div>
+  ) : undefined;
+
+  const progressText = busy && (
+    busy.phase === "saving" ? (busy.file.format === "folder" ? "Saving the folder…" : "Saving file…")
+      : busy.waiting ? "Waiting to start"
+      : Math.round(busy.progress * 100) >= PICTURE_DONE ? "Finishing…"
+      : `Exporting${busy.context !== context ? " an earlier version" : ""}${counting ? ` · ${pct(busy.progress)}` : ""}`
+  );
+
+  const inlineError = !running && !isYouTube && !timelineBehind && (
+    captions && noCaptionTrack ? ""
+      : captions && noCaptionsInRange ? NO_CAPTIONS_IN_RANGE
+      : noVideo ? ""
+      : invalidRange ? `Enter a range between 0:00 and ${playbackClock(duration)}, at least one frame long.`
+      : sampleOnly ? "The isolated demo saves its included MP4. Custom video settings are available in library projects."
+      : ""
+  );
+
   const showVersionBanner = (current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main");
-  return <Modal open title={modalTitle} width={600} onClose={onClose} footer={modalFooter}>
-    {showVersionBanner && (
-      <div className="mb-3 flex items-center gap-2 rounded-md border border-line bg-bg/70 px-3 py-1.5 text-[12px] text-muted">
-        <AspectGlyph aspect={project.settings.aspect} size={13} />
-        <span>Version: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
-        <span className="ml-auto tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
-      </div>
-    )}
-    {!advanced && (
-      <div className="mb-3 flex items-center gap-1 rounded-lg border border-line bg-bg p-1" role="tablist" aria-label="Export destination">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!isYouTube}
-          disabled={youtubeCtrl.uploading}
-          onClick={() => setDestination("file")}
-          className={`flex-1 rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
-            !isYouTube ? "bg-raised text-fg" : "text-muted hover:text-fg"
-          }`}
-        >
-          Save to computer
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isYouTube}
-          disabled={!!busy}
-          onClick={() => setDestination("youtube")}
-          className={`flex-1 rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
-            isYouTube ? "bg-raised text-fg" : "text-muted hover:text-fg"
-          }`}
-        >
-          Publish to YouTube
-        </button>
-      </div>
-    )}
-    {isYouTube ? (
-      <YouTubePublishView ctrl={youtubeCtrl} hasCut={hasCut} onClose={onClose} />
-    ) : <>
-    <form id="export-working-cut" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <fieldset disabled={!!busy} className="min-w-0">
-        {advanced ? <HandoffSummary summary={handoff} /> : <details open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
-          <summary className="cursor-pointer text-xs"><strong>More options</strong><span className="ml-2 text-muted">{exportSays}</span></summary>
-          <div className="mt-4 grid grid-cols-1 gap-x-3 sm:grid-cols-2">
-            <Field label="Format" htmlFor="export-format">
-              <PreferenceSelect id="export-format" value={plainFormat} onChange={setPlainFormat}
-                options={[
-                  { value: "mp4", label: "Video (.mp4)" },
-                  { value: "srt", label: "Captions (.srt)" },
-                  { value: "vtt", label: "Captions (.vtt)" },
-                ]} />
-            </Field>
-            <Field label="Range" htmlFor="export-range">
-              <PreferenceSelect id="export-range" value={customRange ? "custom" : "whole"}
-                onChange={value => setCustomRange(value === "custom")} options={[{ value: "whole", label: "Whole video" }, { value: "custom", label: "Custom range" }]} />
-            </Field>
-            {range && <>
-              <Field label="From" htmlFor="export-start"><input className="field tnum" id="export-start" value={start} onChange={e => setStart(e.target.value)} /></Field>
-              <Field label="To" htmlFor="export-end"><input className="field tnum" id="export-end" value={end} onChange={e => setEnd(e.target.value)} /></Field>
-            </>}
-            {captions && captionTrackChoices.length > 1 && <Field label="Track" htmlFor="export-track">
-              <PreferenceSelect id="export-track" value={trackId} onChange={setTrackId}
-                options={captionTrackChoices.map(track => ({ value: track.id, label: track.name }))} />
-            </Field>}
-            {format === "mp4" && <>
-              <Field label="Resolution" htmlFor="export-resolution">
-                <PreferenceSelect id="export-resolution" value={targetHeight} onChange={setTargetHeight} options={[
-                  { value: 0, label: `Project · ${width} × ${height}` },
-                  ...[2160, 1080, 720, 480].filter(s => s < shortSide).map(s => {
-                    const value = Math.round(height * s / shortSide / 2) * 2;
-                    return { value, label: `${widthForHeight(value)} × ${value}` };
-                  }),
-                ]} />
-              </Field>
-              <Field label="Quality" htmlFor="export-quality" hint={level.hint}>
-                <PreferenceSelect id="export-quality" value={quality} onChange={setQuality}
-                  options={(Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }))} />
-              </Field>
-            </>}
+
+  const modalFooter = running ? (
+    <>
+      {busy.phase === "rendering" && <button type="button" className="btn-quiet" onClick={busy.cancel}>Cancel export</button>}
+      <button type="button" className="btn-primary" onClick={onClose}>Continue editing</button>
+    </>
+  ) : isYouTube ? (
+    <YouTubePublishFooter ctrl={youtubeCtrl} onClose={onClose} />
+  ) : (
+    <>
+      {footerMeta && <span className="export-footer-meta tnum">{footerMeta}</span>}
+      <button type="button" className="btn-ghost" onClick={onClose}>{busy || exportedCurrentEdit ? "Close" : "Cancel"}</button>
+      <button type="submit" form="export-working-cut" className="btn-primary" data-log-control="export" disabled={!!busy || !!invalid}>
+        {retryLabel}
+      </button>
+    </>
+  );
+
+  return (
+    <Modal open title="Export" width={520} onClose={onClose} headerBottom={tabs} footer={modalFooter}>
+      {showVersionBanner && (
+        <div className="export-mix-bar">
+          <AspectGlyph aspect={project.settings.aspect} size={13} />
+          <span>Mix: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
+          <span className="ml-auto tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
+        </div>
+      )}
+      {running ? (
+        <div className="export-progress-card">
+          <div className="min-w-0">
+            <div className="export-progress-file truncate" title={busy.file.name} data-log-private>{busy.file.name}</div>
+            <div className="export-progress-meta tnum">{exportJobSummary(busy, width, height, fps)}</div>
           </div>
-        </details>}
-      </fieldset>
-    </form>
-    {!running && timelineBehind && <p className="mt-3 text-xs text-muted" role="status">{LOADING_LATEST_EDIT}</p>}
-    {!running && <InlineError>{noCaptionTrack ? NO_CAPTION_TRACK :
-      noCaptionsInRange ? NO_CAPTIONS_IN_RANGE :
-      !hasCut ? "There’s no video to export yet." :
-      invalidRange ? `Enter a range between 0:00 and ${playbackClock(duration)}, at least one frame long.` : sampleOnly ? "The isolated demo saves its included MP4. Custom video settings are available in library projects." : ""}</InlineError>}
-    {busy && <div className="mt-3">
-      {busy.phase === "choosing" ? <p className="text-xs text-muted" role="status">Choose a location…</p> :
-        <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
-          {busy.phase === "saving" ? (busy.file.format === "folder" ? "Saving the folder…" : "Saving file…") : busy.waiting ? "Waiting to start" : Math.round(busy.progress * 100) >= PICTURE_DONE ? "Finishing…"
-            : `Exporting${busy.context !== context ? " an earlier version" : ""}${counting ? ` · ${pct(busy.progress)}` : ""}`}
-        </ActivityProgress>}
-      {reused && <p className="mt-1 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
-        <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>
-        <span><span className="activity-progress-swatch is-new" />Exporting now</span>
-      </p>}
-      {running && <p className="mt-2 text-xs text-muted">Your export continues in the background while you edit.</p>}
-    </div>}
-    {exported && <p className="mt-3 flex items-center gap-2 text-xs" role="status">
-      {exportedCurrentEdit && <Icon name="check" />}
-      <span className="truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
-      {!exportedCurrentEdit && <span className="shrink-0 text-muted">· Earlier version</span>}
-      <button className="btn-quiet shrink-0" data-log-control="reveal-export" onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>Show in folder</button>
-    </p>}
-    <InlineError>{(failed || revealError) && <span data-log-private>{failed ? job.error : revealError}</span>}</InlineError>
-    {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
-    </>}
-  </Modal>;
+          <div>
+            <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
+              {progressText}
+            </ActivityProgress>
+            {reused && (
+              <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
+                <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>
+                <span><span className="activity-progress-swatch is-new" />Exporting now</span>
+              </p>
+            )}
+          </div>
+          <p className="text-xs text-muted">Your export continues in the background while you edit.</p>
+        </div>
+      ) : isYouTube ? (
+        <div role="tabpanel" id="export-panel" aria-labelledby="export-tab-youtube">
+          <YouTubePublishView ctrl={youtubeCtrl} hasCut={hasCut} onClose={onClose} />
+        </div>
+      ) : (
+        <div role="tabpanel" id="export-panel" aria-labelledby={`export-tab-${tab}`}>
+          {exported && (
+            <div className="export-result" role="status">
+              {exportedCurrentEdit && <span className="shrink-0 text-ok"><Icon name="check" /></span>}
+              <span className="min-w-0 flex-1 truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
+              {!exportedCurrentEdit && <span className="shrink-0 text-dim">Earlier version</span>}
+              <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
+                onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>
+                Show in folder
+              </button>
+            </div>
+          )}
+          <form id="export-working-cut" onSubmit={event => { event.preventDefault(); submit(); }}>
+            <fieldset disabled={!!busy} className="min-w-0">
+              {tab === "video" && (
+                noVideo ? (
+                  <div className="export-empty" role="status">
+                    <Icon name="film" size={16} />
+                    <span>There’s no video to export yet.</span>
+                  </div>
+                ) : (
+                  <div className="export-section">
+                    <div>
+                      <div className="export-row-label mb-2">Quality</div>
+                      <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality} options={QUALITY_OPTIONS} />
+                      <p className="mt-1.5 text-[12px] text-dim">{level.hint}</p>
+                    </div>
+                    <div className="export-divider export-section">
+                      <div className="export-row">
+                        <label className="export-row-label" htmlFor="export-resolution">Resolution</label>
+                        <PreferenceSelect id="export-resolution" value={chosenHeight} onChange={setTargetHeight} options={resolutionOptions} />
+                      </div>
+                      <RangeRow customRange={customRange} onCustomChange={setCustomRange} start={start} end={end}
+                        onStartChange={setStart} onEndChange={setEnd} disabled={!!busy} />
+                    </div>
+                  </div>
+                )
+              )}
+              {tab === "captions" && (
+                !timelineBehind && noCaptionTrack ? (
+                  <div className="export-empty" role="status">
+                    <Icon name="captions" size={16} />
+                    <span>{NO_CAPTION_TRACK}</span>
+                  </div>
+                ) : (
+                  <div className="export-section">
+                    <div className="export-row">
+                      <span className="export-row-label">Format</span>
+                      <Segmented id="export-caption-format" label="Caption format" disabled={!!busy}
+                        value={captionFormat} onChange={setCaptionFormat} options={CAPTION_FORMATS} />
+                    </div>
+                    {captionTrackChoices.length > 1 && (
+                      <div className="export-row">
+                        <label className="export-row-label" htmlFor="export-track">Track</label>
+                        <PreferenceSelect id="export-track" value={trackId} onChange={setTrackId}
+                          options={captionTrackChoices.map(track => ({ value: track.id, label: track.name }))} />
+                      </div>
+                    )}
+                    <RangeRow customRange={customRange} onCustomChange={setCustomRange} start={start} end={end}
+                      onStartChange={setStart} onEndChange={setEnd} disabled={!!busy} />
+                  </div>
+                )
+              )}
+              {tab === "timeline" && (
+                noVideo ? (
+                  <div className="export-empty" role="status">
+                    <Icon name="film" size={16} />
+                    <span>There’s no video to export yet.</span>
+                  </div>
+                ) : (
+                  <HandoffSummary summary={handoff} />
+                )
+              )}
+            </fieldset>
+          </form>
+          {timelineBehind && <p className="mt-3 text-xs text-muted" role="status">{LOADING_LATEST_EDIT}</p>}
+          {busy?.phase === "choosing" && <p className="mt-3 text-xs text-muted" role="status">Choose a location…</p>}
+          {inlineError && <div className="mt-2.5"><InlineError>{inlineError}</InlineError></div>}
+          {(failed || revealError) && <div className="mt-2.5"><InlineError><span data-log-private>{failed ? job.error : revealError}</span></InlineError></div>}
+          {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
+  id?: string; label: string; options: Array<{ value: T; label: string }>; value: T; onChange(value: NoInfer<T>): void; disabled?: boolean;
+}) {
+  return (
+    <div id={id} role="group" aria-label={label} className="export-segment">
+      {options.map(option => (
+        <button key={option.value} type="button" aria-pressed={option.value === value} disabled={disabled}
+          onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function RangeRow({ customRange, onCustomChange, start, end, onStartChange, onEndChange, disabled }: {
+  customRange: boolean; onCustomChange(custom: boolean): void;
+  start: string; end: string; onStartChange(value: string): void; onEndChange(value: string): void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="export-row">
+      <span className="export-row-label">Range</span>
+      <Segmented id="export-range" label="Range" disabled={disabled} value={customRange ? "custom" : "whole"}
+        onChange={value => onCustomChange(value === "custom")}
+        options={[{ value: "whole", label: "Whole video" }, { value: "custom", label: "Custom" }]} />
+      {customRange && (
+        <div className="export-range-inputs">
+          <div className="export-range-field">
+            <label htmlFor="export-start">From</label>
+            <input className="field tnum" id="export-start" value={start} onChange={e => onStartChange(e.target.value)} />
+          </div>
+          <div className="export-range-field">
+            <label htmlFor="export-end">To</label>
+            <input className="field tnum" id="export-end" value={end} onChange={e => onEndChange(e.target.value)} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const SHOWN_LOSSES = 4;
@@ -295,20 +454,26 @@ const SHOWN_LOSSES = 4;
 function HandoffSummary({ summary }: { summary?: { bytes?: number; files: number; captions: boolean; losses: Array<{ at?: number; what: string }> } }) {
   if (!summary) return null;
   const { losses } = summary;
-  return <div className="text-xs">
-    <p className="text-muted">A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.</p>
-    <ul className="mt-2 list-disc space-y-1 pl-4">
-      <li>The timeline: cuts, tracks, zooms, volume, fades, markers and graphics</li>
-      <li>A copy of the footage{summary.files ? <span className="text-muted"> · {summary.files} {summary.files === 1 ? "file" : "files"}{summary.bytes !== undefined ? `, ${fmtBytes(summary.bytes)}` : ""}</span> : null}</li>
-      {summary.captions && <li>The captions, as a SubRip file</li>}
-      <li>A Read me with how to open it in each app</li>
-    </ul>
-    {losses.length > 0 && <>
-      <p className="mt-3 text-muted">Doesn’t carry over</p>
-      <ul className="mt-1 list-disc space-y-1 pl-4">
-        {losses.slice(0, SHOWN_LOSSES).map((loss, i) => <li key={i}>{loss.at !== undefined && <span className="tnum text-muted">{clock(loss.at)} </span>}{loss.what}</li>)}
-        {losses.length > SHOWN_LOSSES && <li className="text-muted">{losses.length - SHOWN_LOSSES} more, listed in the Read me</li>}
+  return (
+    <div className="export-section text-[12.5px] leading-relaxed">
+      <p className="text-muted text-pretty">A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.</p>
+      <ul className="list-disc space-y-1 pl-4 text-fg">
+        <li>The timeline: cuts, tracks, zooms, volume, fades, markers and graphics</li>
+        <li>A copy of the footage{summary.files ? <span className="text-muted"> · {summary.files} {summary.files === 1 ? "file" : "files"}{summary.bytes !== undefined ? `, ${fmtBytes(summary.bytes)}` : ""}</span> : null}</li>
+        {summary.captions && <li>The captions, as a SubRip file</li>}
+        <li>A Read me with how to open it in each app</li>
       </ul>
-    </>}
-  </div>;
+      {losses.length > 0 && (
+        <div className="export-divider">
+          <p className="mb-1.5 text-[12px] font-medium text-warn">Doesn’t carry over</p>
+          <ul className="list-disc space-y-1 pl-4 text-muted">
+            {losses.slice(0, SHOWN_LOSSES).map((loss, i) => (
+              <li key={i}>{loss.at !== undefined && <span className="tnum text-dim">{clock(loss.at)} </span>}{loss.what}</li>
+            ))}
+            {losses.length > SHOWN_LOSSES && <li className="text-dim">{losses.length - SHOWN_LOSSES} more, listed in the Read me</li>}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }

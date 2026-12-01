@@ -38,7 +38,7 @@ export const spanOf = (ranges: ReadonlyArray<TimeRange>): TimeRange =>
 
 export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
   const { client, projectId, session, errors, silencesAsked } = deps;
-  const { transcriptWords, showWords, readQuietPhrases } = session;
+  const { transcriptWords, showWords, readQuietPhrases, trimQuietPhrase } = session;
   const { without, withoutOnce } = errors;
 
   /** The words of each recording this version plays. `what` names a read that failed; `show` lets the agent cut by their indices. */
@@ -109,40 +109,57 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
   }
 
   /** Quiet words still playing in the submitted part. Compare levels on the recording the editor actually hears. */
-  async function keptQuietPhrases(tl: Timeline, version: string, decided: TimeRange[], span: TimeRange) {
+  async function keptQuietPhrases(tl: Timeline, version: string, settled: TimeRange[], span: TimeRange) {
     const { media } = await client.media(projectId);
     const firstStream = (clip: MediaClip) => {
       const asset = media.find(m => m.id === clip.mediaId);
       return asset && asset.kind !== "image" && asset.hasAudio !== false && (dialogueAudioStream(clip) ?? dialogueAudioStream(asset) ?? 0) === 0;
     };
     const clips = audibleMediaClips(tl).filter(c => firstStream(c) && rangesOverlap(span, { start: c.timelineIn, end: clipEnd(c) }));
-    const phrases = (await Promise.all(clips.map(async clip => {
+    const candidates = (await Promise.all(clips.map(async clip => {
       const from = timelineToSource(clip, Math.max(clip.timelineIn, span.start));
       const to = Math.min(clip.sourceOut, timelineToSource(clip, span.end));
-      const found = await readQuietPhrases(clip.mediaId, from, to)
+      const found = await readQuietPhrases(clip.mediaId, from, to, true)
         .catch(withoutOnce(`failed to measure the quiet phrases in ${clip.mediaId}`, [] as QuietPhrase[]));
-      return found.flatMap(p => {
-        const placed = { start: clipSourceToTimeline(clip, p.start), end: clipSourceToTimeline(clip, p.end) };
-        if (!fresh("quietPhrase", clip.mediaId, p.start) || decided.some(d => rangesOverlap(d, placed))) return [];
-        return [{ mediaId: clip.mediaId, phrase: p, at: placed.start }];
+      return found.flatMap(phrase => {
+        // Skip phrases wholly inside this clip that are already covered by a keep/review decision.
+        if (phrase.start >= clip.sourceIn - 1e-6 && phrase.end <= clip.sourceOut + 1e-6) {
+          const placed = { start: clipSourceToTimeline(clip, phrase.start), end: clipSourceToTimeline(clip, phrase.end) };
+          if (settled.some(d => d.start <= placed.start + 1e-6 && d.end >= placed.end - 1e-6)) return [];
+        }
+        return [{ mediaId: clip.mediaId, phrase, clip }];
       });
     }))).flat();
-    if (!phrases.length) return [];
+    if (!candidates.length) return [];
     const after = await timelineAt(version, tl);
     const map = makeTimeMap(tl, after);
     const audible = audibleMediaClips(after).filter(firstStream);
-    const placed = phrases.flatMap(p => {
-      const at = map(p.at, "right");
-      // A still-visible picture can anchor this time even if a concurrent edit removed its dialogue.
-      if (at === null || !audible.some(c => c.mediaId === p.mediaId && p.phrase.start >= c.sourceIn && p.phrase.end <= c.sourceOut &&
-        Math.abs(clipSourceToTimeline(c, p.phrase.start) - at) <= .001)) return [];
-      return [{ ...p, at: round3(at) }];
-    }).sort((a, b) => a.at - b.at);
+    const placed = (await Promise.all(candidates.map(async ({ mediaId, phrase, clip }) => {
+      const hits: Array<{ mediaId: string; phrase: QuietPhrase; at: number }> = [];
+      for (const c of audible) {
+        if (c.mediaId !== mediaId || c.sourceOut <= phrase.start || c.sourceIn >= phrase.end) continue;
+        const lo = Math.max(c.sourceIn, clip.sourceIn), hi = Math.min(c.sourceOut, clip.sourceOut);
+        if (hi <= lo) continue;
+        const trimmed = phrase.start >= lo - 1e-6 && phrase.end <= hi + 1e-6
+          ? phrase
+          : await trimQuietPhrase(mediaId, phrase, lo, hi)
+            .catch(withoutOnce(`failed to measure the quiet phrases in ${mediaId}`, undefined));
+        if (!trimmed) continue;
+        const onTl = { start: clipSourceToTimeline(clip, trimmed.start), end: clipSourceToTimeline(clip, trimmed.end) };
+        if (settled.some(d => rangesOverlap(d, onTl))) continue;
+        const at = map(onTl.start, "right");
+        // A still-visible picture can anchor this time even if a concurrent edit removed its dialogue.
+        if (at === null || Math.abs(clipSourceToTimeline(c, trimmed.start) - at) > .001) continue;
+        hits.push({ mediaId, phrase: trimmed, at: round3(at) });
+      }
+      return hits;
+    }))).flat().sort((a, b) => a.at - b.at);
     const result = [];
     const seen = new Set<string>();
     for (const { at, mediaId, phrase } of placed) {
-      const key = listing("quietPhrase", mediaId, phrase.start);
-      if (fresh("quietPhrase", mediaId, phrase.start) && !seen.has(key)) {
+      const seconds = phrase.end - phrase.start;
+      const key = listing("quietPhrase", mediaId, phrase.start, seconds);
+      if (fresh("quietPhrase", mediaId, phrase.start, seconds) && !seen.has(key)) {
         seen.add(key);
         result.push({ item: { at, mediaId, ...phrase }, key });
       }

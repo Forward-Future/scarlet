@@ -27,6 +27,8 @@ export interface RepeatEvidence {
    * (`between`), up to where the phrase starts again; `second` is the phrase as said again.
    */
   restart?: true;
+  /** The second saying when its words differ from `phrase` (for example a cut-off stumble like "cryptic" -> "cryptography"). */
+  secondPhrase?: string;
   between?: string;
 }
 /** A stretch the edit plays with no word in it, on any dialogue recording. Timeline seconds. */
@@ -56,6 +58,32 @@ export interface ShortPiece { id: string; from: number; to: number; seconds: num
  * cuts made apart, and the pass reads the recording, not the edit it leaves (benchmarks/dead-air-sol-2026-11-21).
  */
 export const SHORT_PIECE_SECONDS = 1;
+/**
+ * A spoken phrase this many dB quieter (85th-percentile RMS) than neighboring speech on both sides (or 3 dB quieter
+ * still at the start or end of a track with speech on only one side) is flagged as muttered or off-energy dialogue.
+ */
+export const QUIET_PHRASE_DROP_DB = 12;
+/** A spoken phrase still playing on the edit that is much quieter than the speech beside it (muttered dialogue or aside). */
+export interface QuietDialogue {
+  id: string;
+  start: number;
+  end: number;
+  seconds: number;
+  mediaId: string;
+  /** Where the phrase sits in its source recording. */
+  source: TimeRange;
+  text: string;
+  before: string;
+  after: string;
+  /** 85th-percentile RMS of this phrase as played (with clip volume), in dBFS. */
+  levelDbfs: number;
+  /** 85th-percentile RMS of neighboring speech just before this phrase, in dBFS. */
+  beforeDbfs?: number;
+  /** 85th-percentile RMS of neighboring speech just after this phrase, in dBFS. */
+  afterDbfs?: number;
+  /** True when the phrase borders a cut on either side. */
+  atJoin: boolean;
+}
 /** A join whose sound, read letter by letter, doesn't match the words the transcript says it plays. */
 export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; issue: "clipped" | "fragment"; heard: string;
   /** A clipped word: the transcript's word the cut goes through. */
@@ -66,11 +94,23 @@ export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; 
 /**
  * A join that took words out of a sentence, with what the edit plays either side of it (`FragmentEvidence`). `at` is the
  * join in timeline seconds, `out` and `in` where the removed stretch starts and ends in the recording, and `lastWord`
- * and `firstWord` the transcript's indices of the last word played before it and the first after it.
+ * and `firstWord` the transcript's indices of the last word played before it and the first after it when the transcript
+ * has a matching word there.
  */
-export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number }
+export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number;
+  /** A moved join's recording after it, when that isn't `mediaId`'s. */
+  inMediaId?: string }
 /** How many played joins have a side in a recording whose language can't be read letter by letter, and the timeline seconds they span. */
 export interface UnheardJoins { mediaId: string; reason: string; joins: number; from: number; to: number }
+/**
+ * A join whose sound, transcribed afresh from the finished edit, doesn't say what the check's own reading says it plays.
+ * `at` is the join in timeline seconds, `out` and `in` its edges in the recordings (`inMediaId` the recording after it
+ * when that is another). `heard` is what the read-back heard either side of it and `expected` what the transcript and
+ * scan say plays, each with ‖ at the join; `missing` the words beside the join the read-back didn't hear, and `extra`
+ * the words it heard there that the reading doesn't have.
+ */
+export interface ReadBackJoin { id: string; at: number; mediaId: string; out: number; in: number; inMediaId?: string; heard: string; expected: string;
+  missing: string[]; extra: string[] }
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
@@ -82,6 +122,8 @@ export interface RepeatAuditResult {
   silences?: SilenceLeft[];
   /** Pieces between two cuts shorter than the length asked, that the pass has neither changed nor kept. They count in `remaining`. */
   shortPieces?: ShortPiece[];
+  /** Spoken phrases still playing that are much quieter than the speech beside them (muttered dialogue or aside), that the pass has neither cut nor kept. They count in `remaining`. */
+  quietPhrases?: QuietDialogue[];
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.
@@ -94,6 +136,13 @@ export interface RepeatAuditResult {
   joins?: JoinHearing[];
   /** Joins in scope with a side that wasn't heard, per recording. */
   unheardJoins?: UnheardJoins[];
+  /**
+   * Joins whose sound, read back from the finished edit, doesn't say what the check's reading says it plays, that the
+   * pass has neither changed nor kept, 25 from `offset`. They count in `remaining`.
+   */
+  readBack?: ReadBackJoin[];
+  /** Why some joins, or all of them, weren't read back. */
+  readBackUnread?: string;
   /**
    * What the picture does that the pass has neither changed nor kept: a brief picture, a recording off picture while
    * it still shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an
@@ -137,16 +186,22 @@ export const RepeatAuditRequest = z.object({
   pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(500) }).optional(),
 });
 
+/**
+ * Scene mode decodes every frame of its window to find the shot changes, so its window is bounded. Evenly spaced
+ * frames cost the same over any window: a long one is read by going straight to each of its frames.
+ */
+export const SCENE_SHEET_SECONDS = 120;
 export const SheetOptions = {
   from: z.number().finite().nonnegative(), to: z.number().finite().positive(),
-  count: z.number().int().min(2).max(12).default(9),
+  count: z.number().int().min(1).max(12).default(9),
   mode: z.enum(["uniform", "scene", "activity"]).default("uniform"),
   focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time"),
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),
 }).refine(v => !v.mediaId || !v.version, "Choose source mediaId or timeline version")
-  .refine(v => v.to > v.from && v.to - v.from <= 120 + WINDOW_SLACK, "Choose a positive window up to 120 seconds")
+  .refine(v => v.to > v.from, "Choose a window that ends after it starts")
+  .refine(v => v.mode !== "scene" || v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK, `Look for shot changes in windows up to ${SCENE_SHEET_SECONDS} seconds`)
   .refine(v => v.mode !== "activity" || v.to <= v.from + 12 + WINDOW_SLACK, "Check screen activity in windows up to twelve seconds")
   .refine(v => v.focus === undefined || (v.focus >= v.from && v.focus < v.to), "Focus must be within the window");
 /** Moments of an edit as the viewer would see them: a saved version, or that version with `ops` applied and not saved. */
@@ -205,22 +260,35 @@ export const DialogueWindowRequest = DialogueRangeRequest
   .refine(v => !v.keptSide || v.to <= v.from + JOIN_WORD_SECONDS + WINDOW_SLACK, `A kept-side reading covers up to ${JOIN_WORD_SECONDS} seconds`)
   .refine(v => v.to <= v.from + 60, "Choose up to sixty source seconds");
 /**
- * The most audio one request reads, in seconds: a restart and the sentence round it. Audio in a tool's result keeps to
- * `SOURCE_AUDIO_IN_RESULT`; a file in the task folder can be as long as this.
+ * The most audio one request reads, in seconds: up to a minute of an opening or a restart and the sentences round it.
+ * Audio in a tool's result keeps to `SOURCE_AUDIO_IN_RESULT`; a file in the task folder or a `listen` call can be as long as this.
  */
-export const SOURCE_AUDIO_MOST = 20;
+export const SOURCE_AUDIO_MOST = 60;
 /** The most audio a tool's result carries itself, in seconds. */
 export const SOURCE_AUDIO_IN_RESULT = 8;
 export const SourceAudioRequest = z.object(SourceAudioOptions)
   .refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a source audio window up to ${SOURCE_AUDIO_MOST} seconds`);
+/**
+ * A stretch of the edit to hear as the viewer will, in timeline seconds (`version`, default head): every cut, crossfade,
+ * level, effect and music bed the edit plays there, mixed. A recording's own audio is `SourceAudioRequest`.
+ */
+export const EditAudioRequest = z.object({
+  version: z.string().min(1).optional(),
+  from: z.number().finite().nonnegative(),
+  to: z.number().finite().positive(),
+}).refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a stretch of the edit up to ${SOURCE_AUDIO_MOST} seconds`);
+/** The edit's audio over a stretch, or the preview render it is drawn from, still being made. */
+export type EditAudioResult =
+  | { state: "ready"; wav: string; version: string; from: number; to: number }
+  | { state: "preparing"; renderIds: string[]; version: string };
 /**
  * The most seconds one clip for a model to watch plays for: half an hour (`watchClip` in @scarlet/render). Gemini 4 Neon
  * took a 30-minute MP4 whole through agy's file viewer on 2026-11-29, as 1,800 pictures and its sound in about 200,000
  * tokens, and named every word shown and sentence said in it; the viewer refuses a file past 100 MB.
  */
 export const WATCH_SECONDS = 1800;
-/** The most times slower a clip plays for a closer look: eight pictures of each second for a model that reads one a second. */
-export const WATCH_SLOWEST = 8;
+/** The most times slower a clip plays for a closer look: up to 30 pictures of each second (every frame of a 30 fps cut) for a model that reads one a second. */
+export const WATCH_SLOWEST = 30;
 /** About how many tokens a second of a watched clip costs the model that opens it (measured: 30 minutes, 201,000). */
 export const WATCH_TOKENS_A_SECOND = 110;
 /** A stretch of a recording (`mediaId`, source seconds) or of the edit (`version`, timeline seconds; default head) to watch. */
@@ -229,7 +297,7 @@ export const WatchOptions = {
   version: z.string().min(1).optional().describe("The edit's version to watch, in timeline seconds; default head"),
   from: z.number().finite().nonnegative(),
   to: z.number().finite().positive(),
-  slow: z.number().int().min(1).max(WATCH_SLOWEST).optional().describe("Play it this many times slower, without sound, for a closer look at motion: 4 gives four pictures of each second. Default 1, at speed with sound"),
+  slow: z.number().int().min(1).max(WATCH_SLOWEST).optional().describe("Play it this many times slower, without sound, for a closer look at motion or cuts: 4 gives four pictures of each second; up to 30 over a short ~0.5–1 s window shows every frame of a 30 fps cut. Default 1, at speed with sound"),
 };
 /** How long a stretch plays for as a clip: its length, times how much slower it plays. */
 export const watchPlays = (v: { from: number; to: number; slow?: number }) => (v.to - v.from) * (v.slow ?? 1);

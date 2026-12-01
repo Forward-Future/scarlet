@@ -29,7 +29,6 @@ import { useCutAudio } from "../components/player/useCutAudio";
 import { usePlaybackCache } from "../components/player/usePlaybackCache";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
-import { AmbientLight } from "../components/player/AmbientLight";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
@@ -39,7 +38,7 @@ import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePre
 import { FramingPreview } from "../components/review/FramingPreview";
 import { useNotePositions } from "../lib/useNotePositions";
 import type { ProgressFocus } from "../components/player/SimpleProgress";
-import { inFullScreen, stepsGroupedCard } from "./simple/types";
+import { inFullScreen } from "./simple/types";
 import { editFocus } from "../lib/editKind";
 import { failureReason } from "../lib/threads";
 import { editPlaybackRange } from "../lib/editPlaybackRange";
@@ -67,6 +66,7 @@ interface ThreadTimelineView {
   cutReview?: { cuts: ThreadEdit[] };
   framing?: { beforeVersion: string; cue?: number };
   request: number;
+  paused?: boolean;
   loading?: boolean;
   error?: string;
   retry(): void;
@@ -112,6 +112,8 @@ interface PreviewProps {
     /** Changes each time the editor asks to see the whole timeline. */
     fit?: number;
     focus?: ProgressFocus; label?: string; compareHost?: HTMLElement | null; above?: ReactNode;
+    /** A heading sits above the player (Notes mode) and already owns the window's top drag row. */
+    hasTopHeader?: boolean;
     /** In the timeline's bottom row: why the last ⌘Z couldn't take its step back. */
     foot?: ReactNode;
     gaps?: TimelineGap[]; skippedRanges?: TimeRange[]; onGap?(gap: TimelineGap, time: number): void;
@@ -142,6 +144,11 @@ interface PreviewProps {
     quiet?: { current: boolean };
     /** Called after switching, creating, or deleting a video version. */
     onVersionSwitched?(): void;
+    /**
+     * The Versions menu is offered over the picture: from the moment a video has loaded in the project, which is its
+     * first version, whether the edit or that footage is on screen. Not while a clip chosen in Media plays.
+     */
+    versions?: boolean;
     /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
     notice?: ReactNode };
   /**
@@ -373,7 +380,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   }, []);
   const [selectedTime, setSelectedTime] = useState<number>();
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
-  useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id]);
+  useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);
   const selectedFrameUrl = useMemo(() => selectedTime === undefined ? undefined
     : cutFrameUrl(current.project, displayedTimeline, selectedTime, true, true), [current.project, displayedTimeline, selectedTime]);
   const selectTime = (time: number, how: "seek" | "n" | "pause" | "add" = "seek") => {
@@ -474,18 +481,25 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // (a panel closing, a new working edit, the video's length arriving) leaves the playhead where it is, and paused if
   // the editor paused it.
   const played = useRef<{ chosen: string; reached?: typeof reached }>(undefined);
+  const openedChosen = useRef<string>(undefined);
   const skipsKey = simple.passageSkips?.map(r => `${r.start}-${r.end}`).join(",");
   useLayoutEffect(() => {
-    // Before plays a clip of its own. Back on After, the passage plays from its top.
-    if (!passage || playingBefore) played.current = undefined;
-    if (playingBefore && simple.heard) simple.heard.current = undefined;
-    if (!passage || !active || !playable || !duration) return;
-    // The clip moves the playhead as it plays. The player under it waits, and takes up from the playhead afterwards.
-    if (playingBefore) return player.lendPlayhead({ pause: () => beforeClip.current?.pause() });
     // An edit goes by its first version: a revision that lands under it is still the passage the editor chose.
     const first = selectedEdit?.previous[0] ?? selectedEdit;
     const chosen = `${first?.changeId}/${first?.spot}/${threadView?.request}`;
+    // Before plays a clip of its own. Back on After, the passage plays from its top.
+    if (!passage || playingBefore) played.current = undefined;
+    if (!passage && !playingBefore) openedChosen.current = undefined;
+    if (playingBefore && simple.heard) simple.heard.current = undefined;
+    if (!passage || !active || !playable || !duration) return;
+    // The clip moves the playhead as it plays. The player under it waits, and takes up from the playhead afterwards.
+    if (playingBefore) {
+      openedChosen.current = chosen;
+      return player.lendPlayhead({ pause: () => beforeClip.current?.pause(), playing: () => !!beforeClip.current?.playing() });
+    }
     const again = simple.quiet?.current || (played.current ? played.current.chosen === chosen && (!reached || played.current.reached === reached) : !reached && simple.heard?.current === chosen);
+    const paused = !again && openedChosen.current !== chosen && !!threadView?.paused;
+    openedChosen.current = chosen;
     if (simple.quiet) simple.quiet.current = false;
     played.current = { chosen, reached };
     if (simple.heard) simple.heard.current = chosen;
@@ -498,8 +512,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       if (!again && reached.playing && !usePlayerStore.getState().scrubGesture) player.play();
       return release;
     }
-    return simple.passageSkips ? player.previewRange(passage, fps, undefined, again, false, simple.passageSkips)
-      : player.previewRange(passage, fps, undefined, again);
+    const stillAt = paused ? passage.start : undefined;
+    return simple.passageSkips ? player.previewRange(passage, fps, stillAt, again, false, simple.passageSkips)
+      : player.previewRange(passage, fps, stillAt, again);
   }, [threadView?.request, passage?.start, passage?.end, framing?.beforeVersion, playingBefore, selectedEdit?.at, active, playable, fps, selection, duration, reached, skipsKey]);
 
   // Decode the selected edit's paused frame, including effects and overlays.
@@ -532,8 +547,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   useHotkeys((e) => {
     if (!active || useUiStore.getState().notePopover) return;
-    // A grouped card's stepper has [ and ] while it is shown, also when playback speed is bound to them.
-    if (stepsGroupedCard(e)) return;
     if (cutReview && !inFullScreen() && handleCutArrow(e, stepCut)) return;
     if (matchesShortcut(e, "playPause")) {
       if (playingBefore) return;
@@ -682,7 +695,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
-  const showVersionSwitcher = !expanded && !source && !!current.project.head;
+  const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
+  const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
   const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
 
@@ -691,14 +705,15 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
-      {(showMarkTools || showVersionSwitcher) && (
-        <div className="stage-topbar">
+      {(showMarkTools || showVersionSwitcher) ? (
+        <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
           {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
           <span className="stage-topbar-end">
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
           </span>
         </div>
+      ) : topDrag && (
+        <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
       )}
       <div className="watch-viewport">
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}

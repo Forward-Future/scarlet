@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { historyLineage } from "@scarlet/timeline";
 import { AimRow } from "./AimRow";
-import { continuousBrollSections, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
+import { continuousBrollSections, editVersion, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { api, errorMessage } from "../../lib/client";
@@ -64,12 +64,8 @@ function serializeProjectReject<T>(projectId: string, run: () => Promise<T>): Pr
  * named for, never the whole moment. The editor pressed Reject and wrote nothing, so that request reads "Reject edit" under its edit's
  * tag, in the chat and in the queue; what Scarlet is asked to do is the instruction, which is for the agent.
  */
-export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOverride, onPress, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
+export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
   edits?: RejectedEdit[]; editsOn?: string;
-  /** Optional label override (e.g. "Reject just this edit" when inspecting one edit in a grouped batch). */
-  titleOverride?: string;
-  /** The press, before anything is sent: the card can note where it goes on to while the edit is still in its list. */
-  onPress?(): void;
   /** The engine is asked to put the edit back (`true`), or didn't after all (`false`): the video may change under the card meanwhile. */
   onEngine?(asked: boolean): void;
   onSent(sent: { task?: Task; version?: string }): void }) {
@@ -84,7 +80,6 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     if (busy) return;
     setBusy(true);
     setError("");
-    onPress?.();
     // ⌘Z pressed before the rejection is in waits for it and takes this one back, not the step before it.
     const settled = beginPendingUndo(projectId, { word: "Reject" });
     try {
@@ -153,7 +148,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, titleOve
     event.preventDefault();
     void reject();
   });
-  const baseTitle = titleOverride ?? "Reject edit";
+  const baseTitle = "Reject edit";
   return <>
     {error && <span className="simple-error" role="alert">{error}</span>}
     <button type="button" className="btn-ghost edit-card-reject" data-key={rejectLabel || undefined} data-log-control="reject-edit" aria-label={baseTitle} aria-busy={busy || undefined}
@@ -212,15 +207,18 @@ export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFai
       setBusy(false);
     }
   }
+  const applyBinding = useShortcutsStore(s => s.bindings.applySuggestion);
+  const applyLabel = shortKeyLabel(applyBinding);
   useHotkeys(event => {
-    if (busy || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== "a" || inFullScreen()) return;
+    if (busy || event.repeat || !matchesShortcut(event, "applySuggestion") || inFullScreen()) return;
     event.preventDefault();
     void add();
   });
   return <>
     {error && <span className="simple-error" role="alert">{error}</span>}
-    <button type="button" className="btn-primary" data-key="A" data-log-control="add-todo" aria-keyshortcuts="A" aria-busy={busy || undefined}
-      title="Have Scarlet add it (A)" disabled={busy} onClick={e => { blurOnPointerClick(e); void add(); }}>Add</button>
+    <button type="button" className="btn-primary" data-key={applyLabel || undefined} data-log-control="add-todo"
+      aria-keyshortcuts={ariaKeyShortcut(applyBinding)} aria-busy={busy || undefined}
+      title={applyLabel ? `Have Scarlet add it (${applyLabel})` : "Have Scarlet add it"} disabled={busy} onClick={e => { blurOnPointerClick(e); void add(); }}>Add</button>
   </>;
 }
 
@@ -290,7 +288,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
     const relevant = only ? members.filter(m => only(m.edit)) : members;
     const shown = members.find(m => m.i === open) ?? members.find(asking) ?? members.find(waiting) ?? relevant[0] ?? members[0]!;
     return { ...shown, first: members[0]!.i, places: members.length, continuousBroll, stretch,
-      maxVersion: Math.max(0, ...members.map(m => m.edit.previous.length ? m.edit.previous.length + 1 : 0)),
+      maxVersion: Math.max(0, ...members.map(m => editVersion(m.edit))),
       needs: members.filter(waiting).length, allKept: relevant.every(m => reviewed(m.edit)),
       unkeepRefs: relevant.filter(m => canUnkeep(m.edit)).map(m => m.edit),
       nested: under ? members.flatMap(m => under(m.edit)) : [], took: spent ? members.flatMap(m => spent(m.edit) ?? [])[0] : undefined };
@@ -353,7 +351,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
       const statusWord = revisionWord(revisingNow, { rejecting: rejecting(edit), adding: adding(edit), nextQueuedId });
       // Scarlet stopped to ask the editor something about it: the row waits on them again, amber, and doesn't shimmer.
       const asks = asksEditor(revisingNow);
-      const version = continuousBroll ? maxVersion : (edit.previous.length ? edit.previous.length + 1 : 0);
+      const version = continuousBroll ? maxVersion : editVersion(edit);
       const decided = isKept && !isRevising;
       // In Needs review, a handled edit says how it was decided (Kept, or Done for a marker).
       // Otherwise every edit ends on a consistent word for what it did (Cut, Audio, B-roll, Edit…).

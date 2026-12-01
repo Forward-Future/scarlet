@@ -7,7 +7,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
-import { flagEdit, proposeChange } from "./changes.js";
+import { flagEdit, proposeChange, reviseStagedCut, saveCutAssessments, submitDialogueCuts } from "./changes.js";
 import { createTask } from "./tasks.js";
 
 let directory: string;
@@ -394,4 +394,149 @@ it("scopes range-based edit_flag to the active version's threads so a short neve
   expect("alsoThere" in flagged ? flagged.alsoThere : undefined).toBeUndefined();
   expect(ctx.repos.changes.get(mainBase.id)?.flags).toBeUndefined();
 });
+
+it("snaps agent global rippleDelete slivers onto adjacent joins without touching wider gaps", () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Trim stumbles", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }],
+  });
+  // First cut creates an existing join at 20 s (removing source 20..24 s).
+  proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "First cut", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 20, end: 24 }],
+  });
+  // Second cut stops 2 frames (67 ms) short of that join at 20 s -> snaps cleanly to 20 s with no 2-frame clip left.
+  const second = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "Second cut beside join", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 16, end: 20 - 2 / 30 }],
+  });
+  expect(second.change.ops).toEqual([{ op: "rippleDelete", start: 16, end: 20 }]);
+  const clipsAfter = second.timeline.tracks.find(t => t.id === "v1")!.clips;
+  expect(clipsAfter).toHaveLength(2);
+  expect(clipsAfter.map(c => c.kind === "media" && [c.sourceIn, c.sourceOut])).toEqual([[0, 16], [24, 60]]);
+
+  // Two rippleDelete ops in the same call leaving 2 frames between them (reverse order) also close cleanly.
+  const pair = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "Two adjacent cuts", skipRender: true,
+    ops: [
+      { op: "rippleDelete", start: 10 + 2 / 30, end: 12 },
+      { op: "rippleDelete", start: 8, end: 10 },
+    ],
+  });
+  expect(pair.change.ops).toEqual([
+    { op: "rippleDelete", start: 10 + 2 / 30, end: 12 },
+    { op: "rippleDelete", start: 8, end: 10 + 2 / 30 },
+  ]);
+  const pairClips = pair.timeline.tracks.find(t => t.id === "v1")!.clips;
+  expect(pairClips.every(c => c.kind === "media" && (c.sourceOut - c.sourceIn) >= 1)).toBe(true);
+});
+
+it("snaps agent reviseStagedCut slivers onto existing joins while leaving human direct drags intact", () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Clean up dialogue", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }],
+  }).change.toVersion;
+  // Apply an earlier cut leaving a join at 20 s (source 20..24 s removed), and stage a review cut at 14..18 s.
+  const pass1 = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "First pass",
+    cuts: [
+      { start: 14, end: 18, review: true, kind: "retake", reason: "Optional callback." },
+      { start: 20, end: 24, review: false, kind: "retake", reason: "False start." },
+    ],
+  });
+  const staged = pass1.changes.find(c => c.intent === "suggestion")!;
+  // Agent revises staged cut 0 to end 2 frames (67 ms) before the existing join at 20 s -> snaps cleanly to 20 s.
+  const agentMoved = reviseStagedCut(ctx, user, staged, 0, {
+    start: 15, end: 20 - 2 / 30, reason: "Tighten cleanly to the join.", taskId: task.id, author: { type: "agent", id: "codex", name: "Codex" },
+  });
+  expect(agentMoved.change.ops).toEqual([{ op: "rippleDelete", start: 15, end: 20 }]);
+
+  // A direct human adjustment (no taskId, human author) stays at the exact frames requested.
+  const humanMoved = reviseStagedCut(ctx, user, agentMoved.change, 0, {
+    start: 15, end: 20 - 2 / 30, reason: "Manual trim.",
+  });
+  expect(humanMoved.change.ops).toEqual([{ op: "rippleDelete", start: 15, end: 20 - 2 / 30 }]);
+});
+
+it("closes a 2-frame sliver between a new cut and a carried staged cut without merging protected calls", () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Clean up dialogue", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }],
+  }).change.toVersion;
+  // Part 1 stages two review calls at 10..12 s and 20..24 s and publishes them to the editor.
+  const part1 = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "Part 1",
+    cuts: [
+      { start: 10, end: 12, review: true, kind: "retake", reason: "Call 1." },
+      { start: 20, end: 24, review: true, kind: "retake", reason: "Call 2." },
+    ],
+  });
+  const review1 = part1.changes[0]!;
+  saveCutAssessments(ctx, review1, task, {
+    fromVersion: review1.fromVersion, toVersion: review1.toVersion,
+    assessments: [
+      { index: 0, start: 10, end: 12, verdict: "ask", reason: "Check first retake." },
+      { index: 1, start: 20, end: 24, verdict: "ask", reason: "Check second retake." },
+    ],
+  });
+  // Part 2 submits an applied cut at 16..19.9333 (2 frames before carried protected call 2 at 20..24 s).
+  // The applied cut extends 2 frames to meet 20 s without moving the protected call or merging the two calls.
+  const part2 = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "Part 2",
+    cuts: [{ start: 16, end: 20 - 2 / 30, review: false, kind: "pause", reason: "Tighten wait." }],
+  });
+  const applied = part2.changes.find(c => c.intent === "requested")!;
+  const review2 = part2.changes.find(c => c.intent === "suggestion")!;
+  expect(applied.ops).toEqual([{ op: "rippleDelete", start: 16, end: 20 }]);
+  // After removing 16..20 s (4 s), call 2 starts right at 16 s — flush with the applied cut's join.
+  expect(review2.ops).toEqual([
+    { op: "rippleDelete", start: 16, end: 20 },
+    { op: "rippleDelete", start: 10, end: 12 },
+  ]);
+});
+
+it("leaves no sub-frame piece of a clip that starts or ends off the frame grid between it and a dialogue cut", () => {
+  // A first cut began a clip at 2130.305 s of the recording, off the frame grid; the cut of the word at its head went
+  // onto whole frames inward and began 9 ms into the clip, so a 9 ms scrap of "think" played between two cuts (2026-11-30).
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Clean up dialogue", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 100, hasAudio: true }, "ready");
+  // Joins at 10.02 s and 20.02 s, each 0.6 of a frame past a frame at 30 fps, where earlier cuts took footage out.
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "First cut", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "a", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 10.02 } },
+      { op: "addClip", trackId: "v1", clip: { id: "b", kind: "media", mediaId: "cam", timelineIn: 10.02, sourceIn: 50, sourceOut: 60 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c", kind: "media", mediaId: "cam", timelineIn: 20.02, sourceIn: 80, sourceOut: 100 } },
+    ],
+  }).change.toVersion;
+  // The words at the head and the tail of clip b go. Inward onto frames alone, the cuts would start at 10.0333 s and end
+  // at 20.0 s, and 13 ms and 20 ms of clip b would play beside the joins.
+  const pass = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "Pass",
+    cuts: [
+      { start: 10.02, end: 11, review: false, kind: "retake", reason: "Leftover of a restart." },
+      { start: 19, end: 20.02, review: false, kind: "retake", reason: "Leftover of a restart." },
+    ],
+  });
+  const applied = pass.changes.find(c => c.intent === "requested")!;
+  expect(applied.ops).toEqual([
+    { op: "rippleDelete", start: 19, end: 20.02 },
+    { op: "rippleDelete", start: 10.02, end: 11 },
+  ]);
+});
+
 

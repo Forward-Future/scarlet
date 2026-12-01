@@ -29,12 +29,34 @@ const LOUPE_PICTURE_PX = 88;
 const MAX_LOUPE_HEIGHT_PX = 160;
 /** How much wider than the plainest picture each one is, by its distance from the held frame: the held one biggest, its neighbours stepping down. */
 const LOUPE_SCALES = [2.4, 1.45, 1.15, 1];
-const loupePictureBase = (pictureAspect: number, containerWidth?: number) => {
+/** Compact strip used for cut/edit edge dragging so the close-up stays small and unobstructive. */
+const COMPACT_LOUPE_PICTURES = 5;
+const COMPACT_LOUPE_PICTURE_PX = 54;
+const MAX_COMPACT_LOUPE_HEIGHT_PX = 76;
+const COMPACT_LOUPE_SCALES = [1.85, 1.28, 1];
+const COMPACT_LOUPE_UNITS = 1 + 1.28 + 1.85 + 1.28 + 1;
+const COMPACT_LOUPE_MIN_WIDTH = 260;
+
+const loupePictureBase = (pictureAspect: number, containerWidth?: number, compact = false) => {
+  if (compact) {
+    const fitWidth = containerWidth && containerWidth > 0 ? Math.max(32, (containerWidth - 14) / COMPACT_LOUPE_UNITS) : COMPACT_LOUPE_PICTURE_PX;
+    const fitAspect = MAX_COMPACT_LOUPE_HEIGHT_PX * pictureAspect / COMPACT_LOUPE_SCALES[0]!;
+    return Math.min(COMPACT_LOUPE_PICTURE_PX, fitWidth, fitAspect);
+  }
   const fitWidth = containerWidth && containerWidth > 0 ? Math.max(48, (containerWidth - 18) / 8) : LOUPE_PICTURE_PX;
   const fitAspect = MAX_LOUPE_HEIGHT_PX * pictureAspect / LOUPE_SCALES[0]!;
   return Math.min(LOUPE_PICTURE_PX, fitWidth, fitAspect);
 };
-const loupeWidth = (distance: number, base = LOUPE_PICTURE_PX) => base * (LOUPE_SCALES[Math.min(LOUPE_SCALES.length - 1, Math.abs(distance))] ?? 1);
+const loupeWidth = (distance: number, base = LOUPE_PICTURE_PX, scales: readonly number[] = LOUPE_SCALES) =>
+  base * (scales[Math.min(scales.length - 1, Math.abs(distance))] ?? 1);
+
+/** Inner width of the compact close-up strip, used to size an embedded waveform cleanly to the frame strip. */
+export function compactLoupeStripWidth(pictureAspect: number, containerWidth?: number) {
+  const base = loupePictureBase(pictureAspect, containerWidth, true);
+  const outer = Math.max(COMPACT_LOUPE_MIN_WIDTH, base * COMPACT_LOUPE_UNITS + 14);
+  const clamped = containerWidth && containerWidth > 0 ? Math.min(containerWidth, outer) : outer;
+  return Math.max(160, clamped - 14);
+}
 /** Pictures drawn past each side of the strip, so a step slides the next one in instead of popping it. */
 const LOUPE_SPARE = 2;
 /** The strip's pictures come in sheets of this many frames in a row, one request a sheet. */
@@ -475,31 +497,34 @@ function RangeMenu({ at, onClear, onClose }: { at: { x: number; y: number }; onC
 export function RangeLoupe({
   time, at, fps, frame = Math.round(time * fps), first = 0, last, inside, snapped = false, edges = [],
   frameAt, sheet, pictureAspect, containerWidth, hint = "Drag to move a frame at a time · let go to set",
-  className, role = "status", ariaHidden,
+  className, role = "status", ariaHidden, compact = false, tone, headExtra, below,
 }: {
   time: number; frame?: number; at: number; fps: number; first?: number; last: number;
   inside?: "before" | "after"; snapped?: boolean; edges?: readonly number[];
   frameAt?(time: number, exact?: boolean): string | undefined;
   sheet?: LoupeSheet; pictureAspect: number; containerWidth?: number;
   hint?: string; className?: string; role?: string; ariaHidden?: boolean;
+  compact?: boolean; tone?: "cut" | "call" | "edit"; headExtra?: ReactNode; below?: ReactNode;
 }) {
-  const reach = (LOUPE_PICTURES - 1) / 2 + LOUPE_SPARE;
-  const picturePx = loupePictureBase(pictureAspect, containerWidth);
+  const scales = compact ? COMPACT_LOUPE_SCALES : LOUPE_SCALES;
+  const visible = compact ? COMPACT_LOUPE_PICTURES : LOUPE_PICTURES;
+  const reach = (visible - 1) / 2 + LOUPE_SPARE;
+  const picturePx = loupePictureBase(pictureAspect, containerWidth, compact);
   // Each picture's left edge from the middle line: the held one is centred on it and the rest step outwards. Pictures are
   // keyed by frame, so a step slides and resizes them into their new places and each picture loads once.
   const offset = (distance: number) => {
-    let x = -loupeWidth(0, picturePx) / 2;
-    for (let d = 0; d < distance; d++) x += loupeWidth(d, picturePx);
-    for (let d = 0; d > distance; d--) x -= loupeWidth(d - 1, picturePx);
+    let x = -loupeWidth(0, picturePx, scales) / 2;
+    for (let d = 0; d < distance; d++) x += loupeWidth(d, picturePx, scales);
+    for (let d = 0; d > distance; d--) x -= loupeWidth(d - 1, picturePx, scales);
     return x;
   };
-  const heldWidth = loupeWidth(0, picturePx);
+  const heldWidth = loupeWidth(0, picturePx, scales);
   const heldHeight = heldWidth / pictureAspect;
   const pictures = [];
   for (let f = Math.max(first, frame - reach); f <= Math.min(last, frame + reach); f++) {
     const edge = snapTime(f / fps, edges, .5 / fps) !== undefined;
     const second = f % Math.round(fps) === 0;
-    const width = loupeWidth(f - frame, picturePx), height = width / pictureAspect;
+    const width = loupeWidth(f - frame, picturePx, scales), height = width / pictureAspect;
     pictures.push(<span key={f} className={`timeline-range-loupe-picture${f === frame ? " is-now" : ""}`} data-frame={f}
       style={{ left: offset(f - frame), width, height, top: heldHeight - height }}>
       <span className="timeline-range-loupe-still"><LoupePicture foreground={f === frame} frame={f} last={last} fps={fps} frameAt={frameAt} sheet={sheet} /></span>
@@ -507,14 +532,16 @@ export function RangeLoupe({
       {second && <small>{playbackClock(f / fps).replace(/\.\d+$/, "")}</small>}
     </span>);
   }
-  return <span className={className ? `timeline-range-loupe ${className}` : "timeline-range-loupe"} data-frame={frame}
-    role={role} aria-hidden={ariaHidden || undefined} data-inside={inside}
+  const classes = `timeline-range-loupe${compact ? " is-compact" : ""}${className ? ` ${className}` : ""}`;
+  return <span className={classes} data-frame={frame}
+    role={role} aria-hidden={ariaHidden || undefined} data-inside={inside} data-tone={tone}
     style={{ "--loupe-picture": `${picturePx}px`, left: `clamp(var(--loupe-half), ${at}%, calc(100% - var(--loupe-half)))` } as CSSProperties}>
-    <span className="timeline-range-loupe-head"><b><DimMs text={playbackClock(time)} /></b>{snapped && <small>On an edit’s edge</small>}</span>
+    <span className="timeline-range-loupe-head"><b><DimMs text={playbackClock(time)} /></b>{headExtra}{snapped && <small>On an edit’s edge</small>}</span>
     <span className="timeline-range-loupe-row" style={{ "--picture-height": `${heldHeight}px`, "--held-picture": `${heldWidth}px` } as CSSProperties}>
       <span className="timeline-range-loupe-film">{pictures}</span>
       <i className="timeline-range-loupe-now" />
     </span>
+    {below}
     {hint && <span className="timeline-range-loupe-hint">{hint}</span>}
   </span>;
 }

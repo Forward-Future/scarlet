@@ -1,8 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ScarletClient } from "@scarlet/shared";
+import { ScarletApiError, ScarletClient } from "@scarlet/shared";
 import { expect, it } from "vitest";
 import { createScarletMcpServer } from "./server.js";
+import { describeError } from "./tool-result.js";
 
 it("reports tool completion and degraded evidence without awaiting diagnostics or sending footage data", async () => {
   const diagnosticPath = "/api/projects/prj_fixture/tasks/tsk_fixture/tool-diagnostic";
@@ -89,4 +90,10 @@ it("logs a call whose arguments don't fit its tool and puts the refusal in the t
     await c.close();
     await server.close();
   }
+});
+
+it("tells the agent not to retry or finish silently when the engine returns 507 insufficient_space", () => {
+  const message = describeError(new ScarletApiError(507, "insufficient_space", "There isn’t enough free disk space to render this graphic."));
+  expect(message).toContain("507 (insufficient_space)");
+  expect(message).toContain("Do not retry this tool or finish silently");
 });

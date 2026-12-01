@@ -131,7 +131,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
           <div className="mt-4">
             {((branches?.length ?? 0) > 1 || (project.branch && project.branch !== "main")) && (
               <p className="text-muted text-[12px] mb-3">
-                Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> version.
+                Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> mix.
               </p>
             )}
             <Field label="Frame rate" htmlFor="ps-fps">
@@ -224,7 +224,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         open={confirm}
         onClose={() => setConfirm(false)}
         title={`Move “${project.name}” to Trash?`}
-        body="It stays in Trash for 30 days with all its versions, history and footage, and can be restored from the Projects page. After that it's deleted for good."
+        body="It stays in Trash for 30 days with all its mixes, history and footage, and can be restored from the Projects page. After that it's deleted for good."
         confirmLabel="Move to Trash"
         danger
         onConfirm={async () => {
