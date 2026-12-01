@@ -183,3 +183,70 @@ it("keeps Working timestamps and trailing status visible and places Stop/Remove 
     styleEl.remove();
   }
 });
+
+it("always renders a spinning indicator on busy Working rows, survives reduced-motion and nested subunits, and stops hidden ::after animations", async () => {
+  const { readFileSync } = await import("node:fs");
+  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
+  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `${simpleCss}\n${betaCss}`;
+  document.head.appendChild(styleEl);
+
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 80, "Value-only busy row", {
+          place: "working", pending: true, busy: true, word: undefined, workingStatus: undefined, value: "Graphic",
+          workingTaskIds: ["task_0"], workingRunId: "task_0",
+        }),
+        graphic(1, 140, "Bare busy row", {
+          place: "working", pending: true, busy: true, word: undefined, workingStatus: undefined, value: undefined,
+          workingTaskIds: ["task_1"], workingRunId: "task_1",
+        }),
+        graphic(2, 200, "Nested busy row", {
+          place: "working", pending: true, busy: true, word: "Revising…", workingStatus: "Revising…",
+          workingTaskIds: ["task_2"], workingRunId: "task_2",
+          nests: [{
+            key: "chg/2",
+            node: <div key="nest" className="subunit">
+              <div className="subunit-msg"><p>Fix it</p></div>
+              <div className="req" data-state="working"><div className="req-row req-now"><span className="req-mark" data-state="working" /></div></div>
+            </div>,
+          }],
+        }),
+      ],
+    });
+    await act(async () => root.render(
+      <div data-new-layout="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
+      </div>,
+    ));
+
+    const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+    expect(rows).toHaveLength(3);
+    // Every busy Working row renders .review-work-spin even without a statusWord or value.
+    expect(rows.map(li => !!li.querySelector(".review-work-spin"))).toEqual([true, true, true]);
+    expect(rows[0]!.querySelector(".simple-edit-value .working-text")?.textContent).toBe("Graphic");
+    expect(rows[1]!.querySelector(".simple-edit-check .review-work-spin")).not.toBeNull();
+
+    // Nested subunit does not stretch the title across column 3 or expose a duplicate subunit-msg Stop overlay.
+    const nestedRow = rows[2]!;
+    const nestedLabel = nestedRow.querySelector<HTMLElement>(".simple-pass-label")!;
+    const nestedSubMsg = nestedRow.querySelector<HTMLElement>(".subunit-msg")!;
+    expect(getComputedStyle(nestedLabel).gridColumn).not.toBe("2 / -1");
+    expect(getComputedStyle(nestedSubMsg).display).toBe("none");
+
+    // Spinner keyframes define explicit start/end angles, .review-work-spin is blockified with reduced-motion !important,
+    // and Working rows disable the hidden ::after spinner animation so WebKit doesn't run a ghost animation.
+    expect(simpleCss).toMatch(/@keyframes req-mark-turn\s*\{\s*from\s*\{\s*transform:\s*rotate\(0deg\);\s*\}\s*to\s*\{\s*transform:\s*rotate\(360deg\);\s*\}\s*\}/);
+    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-work-spin\s*\{[^}]*display:\s*inline-block;/);
+    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\[aria-label="Working"\][^\n{]*::after\s*\{\s*content:\s*none;\s*animation:\s*none !important;/);
+    const reducedBlocks = [...betaCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
+    expect(reducedBlocks).toMatch(/\[data-new-layout\]\s+\.review-work-spin\s*\{\s*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
+  } finally {
+    store.dispose();
+    styleEl.remove();
+  }
+});

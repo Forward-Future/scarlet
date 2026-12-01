@@ -282,7 +282,7 @@
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])):not(:has(> .subunit .is-auto)) { position: relative; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button { color: var(--color-fg); }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])):hover > button:not(:disabled, .is-on) { background: rgba(255, 255, 255, .04); }
-[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-moment)) > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)):not([data-lingering="working"]) > button > :is(.simple-edit-title, .simple-pass-label) {
+[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto))):not([data-lingering="working"]) > button > :is(.simple-edit-title, .simple-pass-label) {
   grid-column: 2 / -1; justify-self: stretch; padding-right: 22px; contain: inline-size; }
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button { grid-template-columns: 15px minmax(0, 1fr); align-items: center; padding-right: 30px; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now), [data-lingering="working"][data-working]:not([data-paused])):not(:has(> .subunit .is-auto)) > .subunit { position: static; margin: 0; padding: 0; border: 0; }
@@ -295,13 +295,13 @@
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button .simple-pass-spin { display: none; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time) {
   position: relative; margin: 0; padding: 0; background: none; color: transparent; }
-[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after { content: ""; position: absolute; left: 0; top: 50%;
-  width: 15px; height: 15px; margin-top: -7.5px; border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
-[data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { content: ""; width: 15px; height: 15px;
-  border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
+[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after { content: ""; display: block; position: absolute; left: 0; top: 50%;
+  width: 15px; height: 15px; margin-top: -7.5px; border-radius: 50%; transform-origin: center; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
+[data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { content: ""; display: block; width: 15px; height: 15px;
+  border-radius: 50%; transform-origin: center; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 @media (prefers-reduced-motion: no-preference) {
   [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
-  [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: req-mark-turn 1s linear infinite; }
+  [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
@@ -347,16 +347,22 @@
   margin: -1px -5px; padding: 1px 5px; background: rgb(255 255 255 / 6%); color: var(--color-dim);
 }
 [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button :is(.simple-pass-time, .edit-row-time)::after {
-  content: none;
+  content: none; animation: none !important; will-change: auto;
+}
+[data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button > :is(.simple-edit-title, .simple-pass-label) {
+  grid-column: auto; justify-self: auto; padding-right: 0; contain: none;
 }
 [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) {
   display: inline-flex; align-items: center; gap: 5px;
+}
+[data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li.has-stop > .subunit > .subunit-msg {
+  display: none;
 }
 [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="pending"] > button :is(.simple-edit-words, .simple-pass-words) {
   color: var(--color-muted);
 }
 [data-new-layout] .review-work-spin {
-  flex: none; width: 11px; height: 11px; border-radius: 50%;
+  display: inline-block; flex: none; width: 11px; height: 11px; border-radius: 50%; transform-origin: center;
   border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
 }
 /* Hovering or focusing a Working row reveals Stop / Remove in place of the trailing status in the row's right column.
@@ -391,7 +397,7 @@
 /* When both Working and Done are open, cap Working's share so a long Done list can't shrink Working away and a long Working list can't crowd Done out. */
 [data-new-layout] .review-rail-foot > .review-sec-body:not([hidden]):has(~ .review-sec-body:not([hidden])) { flex: 0 0 auto; max-height: max(0px, calc(27.5vh - 44px)); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-new-layout] .review-work-spin { animation: req-mark-turn 1s linear infinite; }
+  [data-new-layout] .review-work-spin { animation: req-mark-turn 1s linear infinite; will-change: transform; }
   [data-new-layout] .review-sec-count.is-bumped { animation: review-count-pulse 720ms cubic-bezier(.22, 1, .36, 1) both; }
   [data-new-layout] .review-sec-count.is-bumped::before {
     content: attr(data-prev); position: absolute; inset: 0; display: grid; place-items: center;
@@ -414,7 +420,7 @@
   [data-new-layout] .review-sec-stop,
   [data-new-layout] .simple-row-stop,
   [data-new-layout] .simple-stop { transition: none; }
-  [data-new-layout] .review-work-spin { animation: media-link-breathe 2.4s ease-in-out infinite; }
+  [data-new-layout] .review-work-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
   [data-new-layout] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: none; }
 }
 @media (max-width: 767px) { [data-new-layout] .review-rail { display: none; } }

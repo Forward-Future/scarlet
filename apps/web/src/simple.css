@@ -1053,14 +1053,14 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .req-mark[data-state="working"] { border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 .req-mark-gap { flex: none; width: 15px; }
 @media (prefers-reduced-motion: no-preference) {
-  .req-mark[data-state="working"] { animation: req-mark-turn 1s linear infinite; }
+  .req-mark[data-state="working"] { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 /* With motion reduced the ring doesn't turn. It fades in and out, so it still reads as work going on. !important gets
    it past the rule that stills every animation (studio.css). */
 @media (prefers-reduced-motion: reduce) {
   .req-mark[data-state="working"] { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
-@keyframes req-mark-turn { to { transform: rotate(360deg); } }
+@keyframes req-mark-turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .req-result { color: var(--color-muted); }
 .req-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; text-align: left; }
 /* A row that opens its edit on the timeline is a button across the row. */
@@ -1194,7 +1194,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
   border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .simple-pass-spin { animation: req-mark-turn 1s linear infinite; }
+  .simple-pass-spin { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 @media (prefers-reduced-motion: reduce) {
   .simple-pass-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
