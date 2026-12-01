@@ -25,7 +25,8 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 
 - For overlays, check the graphic over the frames it will sit on, at the moment it is fully in. Text should hold its contrast against the brightest and busiest part of the picture behind it; add a backing panel or a soft shade when the footage won't give it that.
 - Keep overlays clear of faces, eyes and mouths, of text already burned into the picture, and of anything the viewer is meant to be looking at. A lower third sits low and to one side, inside the frame's safe margins, never over the speaker's chin.
-- Size for the screen the video will be watched on (including phones): titles and key labels large enough to read at a glance, secondary lines smaller but never squinting size.
+- **Size for how video is actually watched (laptop windows and phones, never full-screen 4K stills).** Make titles, headlines and hero figures large and unmistakable (roughly 6–12% of the video's height, ~65–130 px at 1080p), primary labels and callouts comfortably readable (at least ~3.5–5% of frame height, ~38–54 px at 1080p), and never let any text the viewer is meant to read drop below ~2.5–3% of frame height (~27–32 px at 1080p). Keep icons, strokes and visual details bold and high-contrast so they hold up at smaller playback sizes.
+- **Favor simplicity and scale over dense detail.** Small text plus too much detail is hard to read while listening. Show one clear visual idea or 1–3 focal elements at a time with short, punchy labels (a few words, not paragraphs) and generous whitespace. For UI mockups, code, charts or diagrams, strip away surrounding chrome, sidebars, extra panels and fine print — show an enlarged, simplified close-up of just the piece being discussed, or step through complex ideas one zoomed-in beat at a time instead of shrinking everything to fit one crowded frame.
 
 ## Timing and motion
 
@@ -41,6 +42,6 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 
 One graphic at a time, and only where it helps the viewer: who is speaking, where we are, a figure worth seeing, or an idea or analogy worth visualizing. When in doubt, leave it out and say so to the editor.
 
-Once a graphic is in the edit, look at it across multiple beats (`timeline_frame` near the opening, key reveals/transitions, and closing hold) and watch the full stretch play with the words (`watch_video`, or `watch` when you can’t watch yourself): verify that motion progresses smoothly in sync with the speech, never freezes prematurely or cuts off mid-explanation, and works cleanly with the cuts, captions and other pictures round it.
+Once a graphic is in the edit, look at it across multiple beats (`timeline_frame` near the opening, key reveals/transitions, and closing hold) and watch the full stretch play with the words (`watch_video`, or `watch` when you can’t watch yourself): verify at normal viewing size (including a small player window or phone) that all text and visual details are large, uncluttered and readable at a glance — if you have to squint or scan a busy layout, cut secondary detail and scale it up before keeping it — and that motion progresses smoothly in sync with the speech, never freezes prematurely or cuts off mid-explanation, and works cleanly with the cuts, captions and other pictures round it.
 
 `graphic_render`, `graphic_get`, `timeline_propose`, `timeline_frame` and `watch_video` or `watch` cover what this needs.
