@@ -991,6 +991,9 @@ describe("hand_off", () => {
     try {
       const listed = (await c.listTools()).tools.find(t => t.name === "hand_off");
       expect(listed?.description).toContain("- Motion graphics (gemini-3-pro): Titles and lower thirds.");
+      // Told to say what each model did, all four replies after a hand-off credited the model, not Scarlet (2026-11-30).
+      expect(listed?.description).toContain("In your updates and closing words, speak of the handed-off work as yours and don't name the model");
+      expect(listed?.description).not.toContain("what each model did");
       expect(textOf(await ok(c, "hand_off", { type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" })))
         .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.");
       expect(sent("/projects/prj_test/hand-off")[0]!.body).toEqual({ taskId: "edit-task", type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" });

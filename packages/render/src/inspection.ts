@@ -127,8 +127,15 @@ export async function contactSheet(file: string, range: TimeRange, opts: SheetOp
 const onCpuForHdr = <O extends { hdr?: HdrTransfer; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
   (opts.hdr || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
 
+/**
+ * A sheet of evenly spaced frames over a window longer than this goes straight to each of its frames instead of
+ * decoding every frame between them. Read through, a 4K original's 218 s took 51 s on the CPU, and 120 s took 31 s.
+ */
+const READ_THROUGH_SHEET_SECONDS = 120;
+
 async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
   const duration = range.end - range.start;
+  if (opts.mode === "uniform" && duration > READ_THROUGH_SHEET_SECONDS + 1e-6) return seekSheet(file, range, opts);
   if ((opts.sourceWidth ?? 0) >= 1280 && opts.mode !== "uniform" && duration <= 12 && duration * opts.fps <= 540) {
     try { return await readSheet(file, range, opts, true); }
     catch (error) { // A dense VFR window or unsupported pixel format can use two source reads.
@@ -179,6 +186,34 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, graph),
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], { ...optsIO, stdin: pictures });
   return { ...sheetResult(stdout, stderr, times.length), changedFrames: changes?.length, ...!labels && { note: UNLABELLED_SHEET } };
+}
+
+/**
+ * Evenly spaced frames, each read on its own from the keyframe before it: the first displayed frame at or after each
+ * target, with its actual PTS, as `selectedSheet` picks them from a read-through.
+ */
+async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
+  const duration = range.end - range.start, start = opts.origin + range.start;
+  const picture = [sheetScale, ...await toneMapFilters(opts.hdr), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
+  const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
+  const frames: Buffer[] = [], timestamps: number[] = [];
+  for (const time of times) {
+    // The file's own timestamps, from its start (`-copyts -start_at_zero`): a time measured from each seek would carry
+    // that seek's rounding into the stream's time base, and label 145.6 s as 145.599974.
+    const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...input(file, { start: range.start + time, end: range.end }, opts.decoder),
+      "-copyts", "-start_at_zero", "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
+      "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, maxStdout: 2 * 1024 * 1024 });
+    const [at] = frameTimes(stderr);
+    if (!stdout.length || at === undefined) continue;
+    // Two targets can land on one displayed frame across a still stretch of a screen recording: it is kept once, as
+    // `selectedSheet` keeps it.
+    const shown = opts.origin + at;
+    if (timestamps.some(t => Math.abs(t - shown) < 1e-6)) continue;
+    frames.push(stdout);
+    timestamps.push(shown);
+  }
+  if (!frames.length) throw new Error("No video frame decoded in this window.");
+  return packSheet(frames, timestamps, false, opts.signal);
 }
 
 /** Select the first displayed frame crossing each target and report its actual PTS. */

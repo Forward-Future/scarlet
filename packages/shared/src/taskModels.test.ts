@@ -20,6 +20,8 @@ describe("TaskModelType", () => {
     expect(DEFAULT_TASK_MODELS.map(type => TaskModelType.parse(type))).toEqual(DEFAULT_TASK_MODELS);
     expect(DEFAULT_TASK_MODELS.map(type => type.name)).toEqual(["Cutting", "Motion graphics"]);
     expect(TASK_MODELS_MAX).toBeGreaterThan(DEFAULT_TASK_MODELS.length);
+    // A mock checkout screen wasn't taken for motion graphics: the request's own model made it, with no motion (2026-11-30).
+    expect(DEFAULT_TASK_MODELS[1]!.description).toContain("mock screens and app interfaces");
   });
 });
 

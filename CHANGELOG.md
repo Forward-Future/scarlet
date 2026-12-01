@@ -6,6 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Two cuts that land a frame or three apart no longer leave a flash of footage between them.
+- After Scarlet hands part of an edit to another model, its updates and reply speak of that work as Scarlet's own instead of crediting the model, which the chat and the edit's card already name.
+- `/clips` now sums up what it found in a sentence instead of a list full of symbols.
 - Active rows in Working now always show an animated spinner (including when Reduce Motion is enabled), keep their spinner when no status label is present, and stay aligned on one line for nested tasks.
 - Removed the colored ambient glow outside the video player.
 - Scarlet's dialogue cuts that play a word twice at a join, or take a word nobody says again, are now made as Scarlet chose and it is told exactly what the join plays, instead of having the cut sent back unsaved.

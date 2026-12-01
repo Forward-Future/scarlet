@@ -4,6 +4,7 @@ import {
   CutReviewOptions,
   isHandOff,
   isProjectEditTask,
+  SCENE_SHEET_SECONDS,
   ScarletApiError,
   SheetOptions,
   SheetRequest,
@@ -246,33 +247,39 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   }
 
   // A sheet holds 12 frames. A call asking for more gets 12 and is told so: refused, 44 calls in the editor's runs each
-  // cost a turn that re-read the whole run to ask again (2026-11-24).
-  const sheetOptions = { ...SheetOptions, count: z.number().int().min(2).default(9).describe(`Frames in the sheet, up to ${SHEET_MOST}; more are answered with ${SHEET_MOST}`) };
+  // cost a turn that re-read the whole run to ask again (2026-11-24). Scene mode reads every frame of its window, so a
+  // longer one is answered with evenly spaced frames across all of it, and told so: six surveys of 102–320 s were
+  // refused at two minutes (2026-11-30).
+  const sheetOptions = { ...SheetOptions, count: z.number().int().min(1).default(9).describe(`Frames in the sheet, up to ${SHEET_MOST}; more are answered with ${SHEET_MOST}. One is the frame at \`from\``) };
   const SheetInput = z.object({ ...sheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional() });
-  const sheetRequest = (args: z.infer<typeof SheetInput>) => SheetRequest.parse({ ...args, count: Math.min(args.count, SHEET_MOST) });
-  const fewerFrames = (asked: number[]): ToolResult["content"] => asked.some(n => n > SHEET_MOST)
-    ? [{ type: "text", text: `A sheet holds ${SHEET_MOST} frames, so each asked for more has ${SHEET_MOST}. For more, split the window.` }] : [];
+  const longScene = (args: z.infer<typeof SheetInput>) => args.mode === "scene" && args.to - args.from > SCENE_SHEET_SECONDS + 1e-6;
+  const sheetRequest = (args: z.infer<typeof SheetInput>) =>
+    SheetRequest.parse({ ...args, count: Math.min(args.count, SHEET_MOST), ...(longScene(args) && { mode: "uniform" }) });
+  const answeredWith = (asked: z.infer<typeof SheetInput>[]): ToolResult["content"] => [
+    ...asked.some(a => a.count > SHEET_MOST) ? [`A sheet holds ${SHEET_MOST} frames, so each asked for more has ${SHEET_MOST}. For more, split the window.`] : [],
+    ...asked.some(longScene) ? [`Scene mode reads every frame to find the shot changes, so it covers up to ${SCENE_SHEET_SECONDS} s: each longer window asked in scene mode has evenly spaced frames across all of it. For its shot changes, split it into windows of up to ${SCENE_SHEET_SECONDS} s.`] : [],
+  ].map(text => ({ type: "text", text }));
 
   tool("frame_contact_sheet",
-    "See timestamped frames from one source or timeline window of up to 120 s. Use activity mode (up to 12 s) for pause checks, scene mode for shots, or focus for a cut boundary. For two or more windows use frame_contact_sheet_batch, which returns all of them in one result.",
+    `See timestamped frames from one source or timeline window, evenly spaced across it however long it is. Use activity mode (up to 12 s) for pause checks, scene mode (up to ${SCENE_SHEET_SECONDS} s) for shots, or focus for a cut boundary. For two or more windows use frame_contact_sheet_batch, which returns all of them in one result.`,
     { ...sheetOptions, mediaId: z.string().optional(), version: z.string().optional() },
     async args => {
       const [request] = await pinPictures([sheetRequest(args)]);
       const result = await deliverPictures(await preparePictures(request!));
-      return { ...result, content: [...fewerFrames([args.count]), ...result.content] };
+      return { ...result, content: [...answeredWith([args]), ...result.content] };
     });
 
   // One call waits for the whole batch, a margin under the harness's tool deadline (toolWaitSeconds): 25 s for a
   // client Scarlet didn't launch, as before.
   const batches = new PictureBatches(preparePictures, { waitMs: toolWait(caps, 20) * 1000 });
   tool("frame_contact_sheet_batch",
-    "Inspect 1–8 independent picture windows together, each up to 120 s. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
+    "Inspect 1–8 independent picture windows together, each as frame_contact_sheet takes one. One call returns every window's sheet, labeled by the index of its original window. If any took longer, nextCursor is set: collect the rest with batchId and that cursor until null. Activity sheets check every frame for pause decisions.",
     { windows: z.array(SheetInput).min(1).max(8).optional(), batchId: z.string().min(1).optional(), cursor: z.number().int().nonnegative().default(0) },
     async ({ windows, batchId, cursor }) => {
       if (!!windows === !!batchId || (windows && cursor)) throw new Error("Submit windows or collect a batchId with its cursor.");
       const id = batchId ?? batches.start(await pinPictures(windows!.map(sheetRequest)));
       const page = await batches.collect(id, cursor);
-      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...fewerFrames(windows?.map(w => w.count) ?? [])];
+      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ batchId: id, total: page.total, nextCursor: page.nextCursor }) }, ...answeredWith(windows ?? [])];
       for (const item of page.items) {
         content.push({ type: "text", text: JSON.stringify({ index: item.index, ...("error" in item && { error: item.error }) }) });
         if ("pictures" in item) content.push(...(await deliverPictures(item.pictures)).content);

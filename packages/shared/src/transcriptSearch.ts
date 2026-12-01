@@ -48,6 +48,9 @@ export interface TranscriptMatch {
   wordIndex: number;
 }
 
+/** The most words a search shows either side of a match. */
+export const SEARCH_CONTEXT_WORDS_MOST = 30;
+
 /** Case/punctuation-insensitive phrase search over word timings. */
 export function indexTranscriptWords(words: TranscriptWord[]) {
   const normalized = words.map(w => normalizeTranscriptToken(w.text));
