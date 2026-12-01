@@ -50,6 +50,27 @@ const RUNNING_OR_QUEUED = new Set<Task["state"]>(["queued", "claimed", "running"
 const WORKING_CHANGE = new Set<Change["state"]>(["proposed", "rendering", "revising"]);
 const ts = (x?: string) => Date.parse(x ?? "") || 0;
 
+/**
+ * Order waiting questions earliest-asked first (FIFO): `questionAt` when recorded by the server,
+ * optional event timestamp fallback, then `startedAt` / `createdAt`, breaking ties by insertion order.
+ */
+export function compareWaitingQuestions(
+  a: Task,
+  b: Task,
+  eventAt?: (task: Task) => string | undefined,
+): number {
+  const timeOf = (t: Task) => {
+    const at = t.questionAt ?? eventAt?.(t) ?? t.startedAt ?? t.createdAt;
+    const ms = at ? Date.parse(at) : Number.NaN;
+    return Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
+  };
+  const diff = timeOf(a) - timeOf(b);
+  if (diff !== 0) return diff;
+  const seqDiff = (a.queueSequence ?? Number.MAX_SAFE_INTEGER) - (b.queueSequence ?? Number.MAX_SAFE_INTEGER);
+  if (seqDiff !== 0) return seqDiff;
+  return ts(a.createdAt) - ts(b.createdAt);
+}
+
 /** Disjoint sets over task/change ids. */
 class Groups {
   private parent = new Map<string, string>();
@@ -150,7 +171,9 @@ export function buildThreads(d: Source): Thread[] {
     const latest = b.changes.findLast(c => (c.intent === "alternative" || c.intent === "suggestion") && c.state === "ready")
       ?? (lastProposal?.intent === "alternative" ? b.changes.findLast(c => c.taskId === lastProposal.taskId && c.state === "approved") : undefined)
       ?? lastProposal;
-    const question = b.tasks.find((t) => t.state === "waiting_for_user" && !!t.question);
+    const question = b.tasks
+      .filter((t) => t.state === "waiting_for_user" && !!t.question)
+      .sort((x, y) => compareWaitingQuestions(x, y))[0];
     const active = b.tasks.find((t) => RUNNING_OR_QUEUED.has(t.state));
     const lastTask = b.tasks.at(-1);
     const recovery = lastTask && !lastTask.retryTaskId && taskRecoveryAction(lastTask, b.changes.some(c => c.taskId === lastTask.id));

@@ -274,6 +274,8 @@ export const Task = z.object({
   sessionRevokedFor: z.string().datetime().optional(),
   /** Pending question from the agent, if waiting_for_user. */
   question: z.string().nullable().default(null),
+  /** When the current pending question was asked, used to keep waiting questions in arrival order. */
+  questionAt: z.string().datetime().optional(),
   /** The short answers Scarlet offered with that question, when it has a few clear ones: one press sends one. */
   questionChoices: z.array(z.string()).optional(),
   /** Where the editor can hear the updated passage while answering a question about a staged cut. */

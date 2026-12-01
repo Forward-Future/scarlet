@@ -1,0 +1,353 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fullRenderContext, Task } from "@scarlet/shared";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { buildThreads } from "../../lib/threads";
+import { api } from "../../lib/client";
+import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { SimpleWorkspace } from "../SimpleWorkspace";
+
+function stubMedia() {
+  Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
+  Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: vi.fn(() => Promise.resolve()) });
+  Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
+}
+
+describe("Workspace incoming question queue", () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  const oldUi = useUiStore.getState();
+  const oldProject = useProjectStore.getState();
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    stubMedia();
+    localStorage.clear();
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    localStorage.clear();
+    useUiStore.setState(oldUi, true);
+    useProjectStore.setState(oldProject, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function stubWorkspaceApi(db: ReturnType<typeof buildDb>) {
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+  }
+
+  it("keeps the active question in place when new questions arrive and adds them to the end of the queue", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const t1 = Task.parse({
+      ...base, id: "task_q1", instruction: "Tighten the intro", state: "waiting_for_user",
+      question: "How tight should I cut the intro?", questionChoices: ["Keep the setup", "Jump straight in"],
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z", questionAt: "2026-12-01T10:01:00.000Z",
+    });
+    const t2 = Task.parse({
+      ...base, id: "task_q2", instruction: "Add background music", state: "running",
+      createdAt: "2026-12-01T10:00:10.000Z", startedAt: "2026-12-01T10:00:11.000Z",
+    });
+    const t3 = Task.parse({
+      ...base, id: "task_q3", instruction: "Add chapter titles", state: "running",
+      createdAt: "2026-12-01T10:00:20.000Z", startedAt: "2026-12-01T10:00:21.000Z",
+    });
+    // Tasks ordered created_at DESC (as GET /projects/:id/tasks returns): newer t3, t2 precede t1.
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [t3, t2, t1, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockImplementation(async (taskId: string) => {
+      data = { ...data, tasks: data.tasks.map(t => t.id === taskId ? { ...t, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined } : t) };
+      useProjectStore.setState({ current: data });
+    });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask });
+    stubWorkspaceApi(db);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const askText = () => container.querySelector(".composer-ask-text")?.textContent;
+    const askCount = () => container.querySelector(".composer-ask-count")?.textContent?.trim();
+
+    expect(askText()).toBe("How tight should I cut the intro?");
+    expect(askCount()).toBeUndefined();
+
+    // Question 2 arrives from a newer task sitting earlier in `tasks` (and while the input is still empty).
+    data = {
+      ...data,
+      tasks: data.tasks.map(t => t.id === "task_q2" ? {
+        ...t, state: "waiting_for_user" as const, question: "Which music mood fits?",
+        questionChoices: ["Upbeat", "Calm"], questionAt: "2026-12-01T10:02:00.000Z",
+      } : t),
+    };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    // Stays on Question 1; Question 2 is queued behind it.
+    expect(askText()).toBe("How tight should I cut the intro?");
+    expect(askCount()).toBe("· 1 of 2");
+
+    // Question 3 arrives too: still stays on Question 1, now 1 of 3.
+    data = {
+      ...data,
+      tasks: data.tasks.map(t => t.id === "task_q3" ? {
+        ...t, state: "waiting_for_user" as const, question: "Keep chapter cards short?",
+        questionChoices: ["Short", "Detailed"], questionAt: "2026-12-01T10:03:00.000Z",
+      } : t),
+    };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    expect(askText()).toBe("How tight should I cut the intro?");
+    expect(askCount()).toBe("· 1 of 3");
+
+    // Answering Question 1 advances to Question 2 (1 of 2).
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+    await act(async () => {});
+    expect(answerTask).toHaveBeenCalledWith("task_q1", "Keep the setup", undefined);
+    expect(askText()).toBe("Which music mood fits?");
+    expect(askCount()).toBe("· 1 of 2");
+
+    // Answering Question 2 advances to Question 3 (no count left).
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+    await act(async () => {});
+    expect(answerTask).toHaveBeenCalledWith("task_q2", "Upbeat", undefined);
+    expect(askText()).toBe("Keep chapter cards short?");
+    expect(askCount()).toBeUndefined();
+  });
+
+  it("does not switch away when a parallel task in the same thread asks a new question", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    // Two parallel revisions in the SAME thread: revA created earlier, revB created later.
+    const revA = Task.parse({
+      ...base, id: "task_rev_a", instruction: "Tighten cut A", state: "running",
+      context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId },
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z",
+    });
+    const revB = Task.parse({
+      ...base, id: "task_rev_b", instruction: "Fix captions B", state: "waiting_for_user",
+      question: "Make captions larger or bolder?", questionChoices: ["Larger", "Bolder"],
+      context: { changeId: change.id, editIndex: 1, threadId: ownerThreadId },
+      createdAt: "2026-12-01T10:00:05.000Z", startedAt: "2026-12-01T10:00:06.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state === "done"), revA, revB],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockImplementation(async (taskId: string) => {
+      data = { ...data, tasks: data.tasks.map(t => t.id === taskId ? { ...t, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined } : t) };
+      useProjectStore.setState({ current: data });
+    });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask });
+    stubWorkspaceApi(db);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Cut A", range: { start: 0, end: 2 }, previous: [], check: "Check cut A." },
+        { changeId: change.id, spot: 1, label: "Captions B", range: { start: 3, end: 6 }, previous: [], check: "Check captions." },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const askText = () => container.querySelector(".composer-ask-text")?.textContent;
+    const askCount = () => container.querySelector(".composer-ask-count")?.textContent?.trim();
+
+    // revB asked first: composer shows revB's question.
+    expect(askText()).toBe("Make captions larger or bolder?");
+    expect(askCount()).toBeUndefined();
+
+    // Earlier-created revA in the SAME thread now asks a question (even without questionAt).
+    data = {
+      ...data,
+      tasks: data.tasks.map(t => t.id === "task_rev_a" ? {
+        ...t, state: "waiting_for_user" as const, question: "Cut after the breath?",
+        questionChoices: ["Before", "After"],
+      } : t),
+    };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    // Composer stays pinned to revB ("1 of 2") and answers revB when clicked!
+    expect(askText()).toBe("Make captions larger or bolder?");
+    expect(askCount()).toBe("· 1 of 2");
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+    await act(async () => {});
+    expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger", undefined);
+
+    // Next up in the queue: revA!
+    expect(askText()).toBe("Cut after the breath?");
+    expect(askCount()).toBeUndefined();
+  });
+
+  it("stays on an explicitly selected question when a third question arrives", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const t1 = Task.parse({
+      ...base, id: "task_sel_1", instruction: "First request", state: "waiting_for_user",
+      question: "Question one?", questionChoices: ["Yes 1", "No 1"],
+      createdAt: "2026-12-01T10:00:00.000Z", questionAt: "2026-12-01T10:01:00.000Z",
+    });
+    const t2 = Task.parse({
+      ...base, id: "task_sel_2", instruction: "Second request", state: "waiting_for_user",
+      question: "Question two?", questionChoices: ["Yes 2", "No 2"],
+      createdAt: "2026-12-01T10:00:05.000Z", questionAt: "2026-12-01T10:02:00.000Z",
+    });
+    const t3 = Task.parse({
+      ...base, id: "task_sel_3", instruction: "Third request", state: "running",
+      createdAt: "2026-12-01T10:00:10.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [t3, t2, t1, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockImplementation(async (taskId: string) => {
+      data = { ...data, tasks: data.tasks.map(t => t.id === taskId ? { ...t, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined } : t) };
+      useProjectStore.setState({ current: data });
+    });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask });
+    stubWorkspaceApi(db);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const askText = () => container.querySelector(".composer-ask-text")?.textContent;
+    const askCount = () => container.querySelector(".composer-ask-count")?.textContent?.trim();
+
+    expect(askText()).toBe("Question one?");
+    expect(askCount()).toBe("· 1 of 2");
+
+    // Editor explicitly clicks "Answer" on Question two in the chat.
+    const answerBtn = container.querySelector<HTMLButtonElement>('[data-run="task_sel_2"] .unit-answer')!;
+    expect(answerBtn).not.toBeNull();
+    await act(async () => answerBtn.click());
+    await act(async () => {});
+    expect(askText()).toBe("Question two?");
+    expect(askCount()).toBe("· 2 of 2");
+
+    // Question three arrives: editor stays on Question two ("2 of 3"), and Question three joins the end.
+    data = {
+      ...data,
+      tasks: data.tasks.map(t => t.id === "task_sel_3" ? {
+        ...t, state: "waiting_for_user" as const, question: "Question three?",
+        questionChoices: ["Yes 3", "No 3"], questionAt: "2026-12-01T10:03:00.000Z",
+      } : t),
+    };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    expect(askText()).toBe("Question two?");
+    expect(askCount()).toBe("· 2 of 3");
+
+    // Answering Question two returns to the front of the queue (Question one, "1 of 2").
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+    await act(async () => {});
+    expect(answerTask).toHaveBeenCalledWith("task_sel_2", "Yes 2", undefined);
+    expect(askText()).toBe("Question one?");
+    expect(askCount()).toBe("· 1 of 2");
+  });
+
+  it("stays on the active question when an already-open edit's background revision asks a new question", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const openEditRev = Task.parse({
+      ...base, id: "task_open_edit_rev", instruction: "Tighten cut", state: "running",
+      context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId },
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z",
+    });
+    const otherQuestion = Task.parse({
+      ...base, id: "task_other_q", instruction: "Add upbeat intro music", state: "waiting_for_user",
+      question: "Upbeat or calm music?", questionChoices: ["Upbeat", "Calm"],
+      createdAt: "2026-12-01T10:00:05.000Z", startedAt: "2026-12-01T10:00:06.000Z", questionAt: "2026-12-01T10:01:00.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state === "done"), openEditRev, otherQuestion],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockImplementation(async (taskId: string) => {
+      data = { ...data, tasks: data.tasks.map(t => t.id === taskId ? { ...t, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined } : t) };
+      useProjectStore.setState({ current: data });
+    });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask });
+    stubWorkspaceApi(db);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Cut false start", range: { start: 0, end: 2 }, previous: [], check: "Check join." },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const askText = () => container.querySelector(".composer-ask-text")?.textContent;
+    const askCount = () => container.querySelector(".composer-ask-count")?.textContent?.trim();
+
+    // Open the edit from Working, then click Answer on the waiting music question in chat.
+    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Working"))!;
+    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
+    const workingRow = container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')!;
+    await act(async () => workingRow.click());
+    await act(async () => {});
+    const answerBtn = container.querySelector<HTMLButtonElement>('[data-run="task_other_q"] .unit-answer');
+    if (answerBtn) await act(async () => answerBtn.click());
+    await act(async () => {});
+    expect(askText()).toBe("Upbeat or calm music?");
+
+    // Now the open edit's background revision asks a question: must NOT hijack the active music question!
+    data = {
+      ...data,
+      tasks: data.tasks.map(t => t.id === "task_open_edit_rev" ? {
+        ...t, state: "waiting_for_user" as const, question: "Trim before the breath?",
+        questionChoices: ["Before", "After"], questionAt: "2026-12-01T10:02:00.000Z",
+      } : t),
+    };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    expect(askText()).toBe("Upbeat or calm music?");
+    expect(askCount()).toBe("· 1 of 2");
+
+    // Once the music question is answered, the queued edit question comes up next.
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+    await act(async () => {});
+    expect(answerTask).toHaveBeenCalledWith("task_other_q", "Upbeat", undefined);
+    expect(askText()).toBe("Trim before the breath?");
+    expect(askCount()).toBeUndefined();
+  });
+});

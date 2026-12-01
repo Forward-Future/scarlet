@@ -430,6 +430,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     return summed ? <PassSummary {...shared} onTabs={setTabbed} laterRequests={later} />
       : <ThreadResult {...shared} {...more && { wasShowing }} onTabs={setTabbed} laterRequests={later} />;
   };
+  const leadQuestionId = actions.firstQuestionId?.(thread) ?? thread.question?.id;
   // In the new layout a request under a row is redrawn in the column of edits only when this changes.
   const nestVersion = (about: Run) => {
     const runEvents = events[about.task.id] ?? [];
@@ -443,7 +444,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       runFinal ? `${runFinal.id}:${runFinal.state}` : "",
       failed?.run === about.root ? failed.text : "",
       editingPaused ? "1" : "0", actions.nextQueuedId === about.task.id ? "1" : "0",
-      actions.answering === about.task.id ? "1" : "0", runHeld,
+      actions.answering === about.task.id ? "1" : "0", leadQuestionId === about.task.id ? "1" : "0", runHeld,
       showTokens ? JSON.stringify(usage?.[about.task.id] ?? null) : "",
     ].join("|");
   };
@@ -618,7 +619,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       // While the box is already answering it (its tag says Answer), the link is left out: it comes back whenever the
       // box is aimed elsewhere.
       else if (e.kind === "question") said.push(<p key={i} className={e.answered ? "req-say is-quiet" : "req-say"}>{e.text}
-        {!e.answered && (!thread.question || thread.question.id === e.taskId) && actions.answering !== e.taskId && <button type="button" className="simple-link is-warn" onClick={() => actions.reply(thread)}>Answer</button>}</p>);
+        {!e.answered && (!leadQuestionId || leadQuestionId === e.taskId) && actions.answering !== e.taskId && <button type="button" className="simple-link is-warn" onClick={() => actions.reply(thread, e.task)}>Answer</button>}</p>);
       // The editor's answer is their message: two lines at most, and a click opens the rest.
       else if (e.kind === "answer") said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
       // An applied change is on the card's last row. A suggestion still says what it is and how to play it. A pass's
@@ -739,8 +740,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     // In the new layout a question waiting isn't in the chat: it sits on top of the message box while the box answers
     // it. With the box aimed elsewhere, Answer after the dot puts it back on the question (and opens the cut a question
     // is about).
-    const answerHere = beta && task.state === "waiting_for_user" && !!task.question && thread.question?.id === task.id && actions.answering !== task.id
-      ? <button type="button" className="simple-link is-warn unit-answer" onClick={() => actions.reply(thread)}>Answer</button> : null;
+    const answerHere = beta && task.state === "waiting_for_user" && !!task.question && leadQuestionId === task.id && actions.answering !== task.id
+      ? <button type="button" className="simple-link is-warn unit-answer" onClick={() => actions.reply(thread, task)}>Answer</button> : null;
     const standing = stands ?? (among ? <span className="unit-word is-at-once" title={`Scarlet is working on ${atOnce} cuts or edits at the same time.`}>Working on {atOnce} at once</span> : null);
     const stop = stoppable(run) ? () => attempt(run.root, cancelTask(task.id)) : undefined;
     // A request that edits the video has Stop at the band's right for as long as Scarlet has it, which ends just this

@@ -201,11 +201,11 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
   if (task.resultSkillId) return finish({ state: "done", changeIds, workedMs, summary: "The skill was saved before the interruption." });
   if (task.resultStyleGuideId) return finish({ state: "done", changeIds, workedMs, summary: "The style guide was updated before the interruption." });
   if (lastEvent?.type === "question") return saveTask(ctx, { ...recordWorkThrough(task, lastEvent.at),
-    changeIds, state: "waiting_for_user", question: lastEvent.text, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null });
+    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null });
   // Preserve the answer and task workspace of requests stranded by the old host protocol.
   const pendingAnswer = task.state === "running" && lastEvent?.type === "answer" && lastEvent.at >= (task.startedAt ?? "");
   if ((unstarted && !changeIds.length) || pendingAnswer) {
-    return saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, question: null });
+    return saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined });
   }
   return finish({ state: "failed", interrupted: true, changeIds, workedMs, error: changeIds.length
     ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." });
