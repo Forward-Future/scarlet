@@ -68,7 +68,8 @@ export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; 
 /**
  * A join that took words out of a sentence, with what the edit plays either side of it (`FragmentEvidence`). `at` is the
  * join in timeline seconds, `out` and `in` where the removed stretch starts and ends in the recording, and `lastWord`
- * and `firstWord` the transcript's indices of the last word played before it and the first after it.
+ * and `firstWord` the transcript's indices of the last word played before it and the first after it when the transcript
+ * has a matching word there.
  */
 export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number;
   /** A moved join's recording after it, when that isn't `mediaId`'s. */

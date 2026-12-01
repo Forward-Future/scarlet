@@ -18,9 +18,9 @@ export interface FragmentEvidence {
   removedEnd: string;
   /** The side whose words belong to a sentence the join took the rest of: `out` began one, `in` finishes one. */
   split: Array<"out" | "in">;
-  /** The last word played before the join and the first after it: their `index`, or their place in `words`. */
-  lastWord: number;
-  firstWord: number;
+  /** The last word played before the join and the first after it: their `index`, or their place in `words`, when known. */
+  lastWord?: number;
+  firstWord?: number;
   /**
    * A join between pieces played out of the recording's order (`movedJoinFragment`): nothing between them was taken
    * out, so `removed` is 0. `sentenceStart` is how the sentence the piece after the join finishes began, where that
@@ -84,11 +84,14 @@ export function joinFragment(words: readonly SaidWord[], out: number, inn: numbe
   let beforeFrom = lastKept + 1, afterTo = firstKept;
   while (beforeFrom > 0 && lastKept + 1 - beforeFrom < FRAGMENT_CONTEXT_WORDS && played(beforeFrom - 1)) beforeFrom--;
   while (afterTo < words.length && afterTo - firstKept < FRAGMENT_CONTEXT_WORDS && played(afterTo)) afterTo++;
+  const indexed = words.some(w => w.index !== undefined);
+  const lastWord = played(lastKept) ? (indexed ? words[lastKept]!.index : lastKept) : undefined;
+  const firstWord = played(firstKept) ? (indexed ? words[firstKept]!.index : firstKept) : undefined;
   const removed = firstKept - firstRemoved;
   return { before: text(beforeFrom, lastKept + 1), after: text(firstKept, afterTo), removed,
     removedStart: text(firstRemoved, Math.min(firstKept, firstRemoved + FRAGMENT_CONTEXT_WORDS)),
     removedEnd: removed > FRAGMENT_CONTEXT_WORDS ? text(Math.max(firstRemoved + FRAGMENT_CONTEXT_WORDS, firstKept - FRAGMENT_CONTEXT_WORDS), firstKept) : "",
-    split, lastWord: words[lastKept]?.index ?? lastKept, firstWord: words[firstKept]?.index ?? firstKept };
+    split, ...(lastWord !== undefined && { lastWord }), ...(firstWord !== undefined && { firstWord }) };
 }
 
 /**
@@ -130,17 +133,20 @@ export function movedJoinFragment(outWords: readonly SaidWord[], out: number, in
   let beforeFrom = lastKept + 1, afterTo = firstKept;
   while (beforeFrom > 0 && lastKept + 1 - beforeFrom < FRAGMENT_CONTEXT_WORDS && playedOut(beforeFrom - 1)) beforeFrom--;
   while (afterTo < inWords.length && afterTo - firstKept < FRAGMENT_CONTEXT_WORDS && playedIn(afterTo)) afterTo++;
-  // A pickup: the words before the join end as the divided sentence began, or the words after it begin as the
-  // sentence before it goes on. The sentence plays whole, said in two places.
+  // A pickup: the words before the join end mid-sentence as the divided sentence began, or the words after it carry on
+  // as the sentence before it goes on. A finished sentence before the join that happens to end in the same words is no pickup.
   const same = (a?: SaidWord, b?: SaidWord) => { const t = a && token(a.text); return !!t && !!b && t === token(b.text); };
   let tail = 0, head = 0;
-  if (split.includes("in"))
+  if (split.includes("in") && playedOut(lastKept) && !outWords[lastKept]!.endsSentence)
     while (playedOut(lastKept - tail) && firstKept - 1 - tail >= startFrom && same(outWords[lastKept - tail], inWords[firstKept - 1 - tail])) tail++;
-  if (split.includes("out"))
+  if (split.includes("out") && playedIn(firstKept) && (firstKept === 0 || !inWords[firstKept - 1]!.endsSentence))
     while (playedIn(firstKept + head) && lastKept + 1 + head < endTo && same(inWords[firstKept + head], outWords[lastKept + 1 + head])) head++;
   if (tail >= TWIN_WORDS || head >= TWIN_WORDS) return undefined;
+  const outIndexed = outWords.some(w => w.index !== undefined), inIndexed = inWords.some(w => w.index !== undefined);
+  const lastWord = playedOut(lastKept) ? (outIndexed ? outWords[lastKept]!.index : lastKept) : undefined;
+  const firstWord = playedIn(firstKept) ? (inIndexed ? inWords[firstKept]!.index : firstKept) : undefined;
   return { before: text(outWords, beforeFrom, lastKept + 1), after: text(inWords, firstKept, afterTo), removed: 0, removedStart: "", removedEnd: "",
-    split, lastWord: outWords[lastKept]?.index ?? lastKept, firstWord: inWords[firstKept]?.index ?? firstKept, moved: true,
+    split, ...(lastWord !== undefined && { lastWord }), ...(firstWord !== undefined && { firstWord }), moved: true,
     ...(split.includes("in") && { sentenceStart: text(inWords, startFrom, firstKept) }),
     ...(split.includes("out") && { sentenceEnd: text(outWords, lastKept + 1, endTo) }) };
 }

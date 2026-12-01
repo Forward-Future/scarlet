@@ -15,15 +15,16 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { heardAudio, heardAudioKey, resolveMediaFile } from "@scarlet/render";
 import { normalizeTranscriptToken, type ReadBackJoin } from "@scarlet/shared";
-import type { Project, TimeRange } from "@scarlet/timeline";
+import type { MediaAsset, Project, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip as clipText } from "../logText.js";
-import { getTranscriptionProvider } from "../transcribe/index.js";
+import { getReadBackProvider, type TranscriptionProvider } from "../transcribe/index.js";
 import { VERBATIM_PROMPT } from "../transcribe/saidWords.js";
-import { pcmWavHeader } from "../transcribe/wordAlign.js";
+import { pcmWavHeader, readsEnglishSpeech } from "../transcribe/wordAlign.js";
 import { round3 } from "../util.js";
 import { pageWhisperLane } from "./audioWork.js";
 import { recordingWav, type RecordingAudio } from "./recordingAudio.js";
+import { transcriptLanguage } from "./transcriptReader.js";
 
 const RATE = 16000;
 /** Seconds of each side of a join read back: a sentence's worth either side, so a clause cut off reads as one. */
@@ -32,6 +33,8 @@ export const READ_BACK_SIDE = 3;
 const SPACER = 1;
 /** Whisper reads a dialogue window of at most a minute (`TranscribeInput.dialogueWindow`). */
 const BATCH_SECONDS = 58;
+/** Cap wall-clock time spent reading back in one check so slower CPUs or CrisperWhisper-only setups never hit tool timeouts. */
+const MAX_READ_BACK_MS = 60_000;
 /** A word this near the join, either side, is the join's: what plays there decides whether the join reads. */
 const NEAR_JOIN = 1.2;
 /** The words either side of the join the transcript says play, compared with what is heard. */
@@ -84,7 +87,7 @@ export interface ExpectedWord { said: string; start: number; end: number; clip: 
 interface HeardWord { text: string; start: number; end: number }
 
 /** What a join's window holds: where its out side ends in the laid-out audio, and how long the window is. */
-interface Window { key: string; out: ReadBackSide; in: ReadBackSide; outFrom: number; inTo: number; outLength: number; length: number }
+interface Window { key: string; out: ReadBackSide; in: ReadBackSide; outFrom: number; inTo: number; outLength: number; length: number; language?: string }
 
 /** Each window read, by its sound: a later version that keeps the join reads it from here. */
 const heardWindows = new Map<string, HeardWord[]>();
@@ -148,10 +151,13 @@ async function layOut(windows: readonly Window[], audio: (mediaId: string) => Pr
     starts.push(samples / RATE);
     const outPcm = await (await audio(w.out.mediaId)).pcm(w.outFrom, w.out.source.end);
     add(outPcm);
-    // Silence for any of the out side the recording didn't have, so the in side starts where the window says it does.
-    const short = Math.round(w.outLength * RATE) - outPcm.length;
-    if (short > 0) add(new Int16Array(short));
-    add(await (await audio(w.in.mediaId)).pcm(w.in.source.start, w.inTo));
+    // Silence for any of the out or in side the recording didn't have, so each side and the next window start where expected.
+    const shortOut = Math.round(w.outLength * RATE) - outPcm.length;
+    if (shortOut > 0) add(new Int16Array(shortOut));
+    const inPcm = await (await audio(w.in.mediaId)).pcm(w.in.source.start, w.inTo);
+    add(inPcm);
+    const shortIn = Math.round((w.length - w.outLength) * RATE) - inPcm.length;
+    if (shortIn > 0) add(new Int16Array(shortIn));
   }
   parts.push(spacer);
   return { data: Buffer.concat(parts), starts };
@@ -163,13 +169,20 @@ async function layOut(windows: readonly Window[], audio: (mediaId: string) => Pr
  * `unread` instead, as are all of them when no local transcription is set up: a cloud service would bill every read.
  */
 export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyArray<[ReadBackSide, ReadBackSide]>, expected: readonly ExpectedWord[],
-  signal: AbortSignal): Promise<{ joins: ReadBackJoin[]; read: number; unread?: string }> {
+  signal: AbortSignal, opts: { provider?: TranscriptionProvider; budgetMs?: number } = {}): Promise<{ joins: ReadBackJoin[]; read: number; unread?: string }> {
   if (!joins.length) return { joins: [], read: 0 };
-  const provider = getTranscriptionProvider(ctx);
+  const chosen = opts.provider ? { provider: opts.provider } : await getReadBackProvider(ctx);
+  const provider = chosen.provider;
   if (!provider || provider.name !== "whispercpp")
-    return { joins: [], read: 0, unread: provider ? "The edit is read back only with local transcription; this project's is a cloud service." : "No transcription is set up to read the edit back." };
+    return { joins: [], read: 0, unread: chosen.reason ?? "The edit is read back only with local transcription." };
   const mediaOf = (id: string) => project.media.find(m => m.id === id);
   const label = provider.modelLabel ?? provider.localModel ?? provider.name;
+  const configuredLang = ctx.settings().transcription.language;
+  const languageOf = (media: MediaAsset) => {
+    const lang = transcriptLanguage(ctx, project.id, media) || (configuredLang === "auto" ? undefined : configuredLang);
+    return lang && lang !== "auto" ? lang : undefined;
+  };
+  const stamp = (m: MediaAsset) => m.hash ?? m.path;
   const windows: Window[] = [];
   let skipped = 0;
   for (const [out, inn] of joins) {
@@ -177,12 +190,15 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     const outFrom = Math.max(out.source.start, out.source.end - READ_BACK_SIDE), inTo = Math.min(inn.source.end, inn.source.start + READ_BACK_SIDE);
     const outMedia = mediaOf(out.mediaId), inMedia = mediaOf(inn.mediaId);
     if (!outMedia || !inMedia) { skipped++; continue; }
-    const key = JSON.stringify([label, out.mediaId, heardAudioKey(heardAudio(outMedia)), round3(outFrom), round3(out.source.end),
-      inn.mediaId, heardAudioKey(heardAudio(inMedia)), round3(inn.source.start), round3(inTo)]);
+    const language = languageOf(outMedia) ?? languageOf(inMedia);
+    const key = JSON.stringify([label, language ?? "auto", out.mediaId, stamp(outMedia), heardAudioKey(heardAudio(outMedia)), round3(outFrom), round3(out.source.end),
+      inn.mediaId, stamp(inMedia), heardAudioKey(heardAudio(inMedia)), round3(inn.source.start), round3(inTo)]);
     const outLength = out.source.end - outFrom;
-    windows.push({ key, out, in: inn, outFrom, inTo, outLength, length: outLength + inTo - inn.source.start });
+    windows.push({ key, out, in: inn, outFrom, inTo, outLength, length: outLength + inTo - inn.source.start, language });
   }
-  const unheard = windows.filter(w => !heardWindows.has(w.key));
+  // Deduplicate identical join keys (e.g. reused footage) so the same sound is never transcribed twice in one call.
+  const seenKeys = new Set<string>();
+  const unheard = windows.filter(w => !heardWindows.has(w.key) && !seenKeys.has(w.key) && !!seenKeys.add(w.key));
   const recordings = new Map<string, Promise<RecordingAudio>>();
   const audio = (mediaId: string) => {
     let read = recordings.get(mediaId);
@@ -194,24 +210,42 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     }
     return read;
   };
+  const budgetMs = opts.budgetMs ?? MAX_READ_BACK_MS;
   const began = performance.now();
+  let newlyRead = 0;
+  let timedOut = 0;
   try {
-    // Joins laid end to end a minute at a time, each minute one Whisper turn in the lane a pass's scan pages take.
-    const batches: Window[][] = [];
+    // Joins laid end to end a minute at a time per language, each minute one Whisper turn in the lane a pass's scan pages take.
+    const byLanguage = new Map<string, Window[]>();
     for (const w of unheard) {
-      const last = batches.at(-1);
-      if (last && last.reduce((s, x) => s + x.length + SPACER, SPACER) + w.length + SPACER <= BATCH_SECONDS) last.push(w);
-      else batches.push([w]);
+      const group = w.language ?? "";
+      byLanguage.set(group, [...(byLanguage.get(group) ?? []), w]);
+    }
+    const batches: Array<{ language?: string; windows: Window[] }> = [];
+    for (const [group, list] of byLanguage) {
+      const language = group || undefined;
+      for (const w of list) {
+        const last = batches.at(-1);
+        if (last && last.language === language && last.windows.reduce((s, x) => s + x.length + SPACER, SPACER) + w.length + SPACER <= BATCH_SECONDS)
+          last.windows.push(w);
+        else batches.push({ language, windows: [w] });
+      }
     }
     const lane = pageWhisperLane(ctx, provider.separateWhisperLane);
-    for (const batch of batches) {
+    for (let b = 0; b < batches.length; b++) {
       signal.throwIfAborted();
+      if (b > 0 && performance.now() - began >= budgetMs) {
+        timedOut += batches.slice(b).reduce((n, rest) => n + rest.windows.length, 0);
+        break;
+      }
+      const { language, windows: batch } = batches[b]!;
       const { data, starts } = await layOut(batch, audio);
       const wav = join(ctx.paths.tmp, `read-back-${randomUUID()}.wav`);
       try {
         await writeFile(wav, Buffer.concat([pcmWavHeader(data.length), data]));
+        const dialogueWindow = readsEnglishSpeech(language) ? { prompt: VERBATIM_PROMPT } : {};
         const result = await lane.run({ mediaId: batch[0]!.out.mediaId, kind: "page", asked: true }, signal,
-          () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, dialogueWindow: { prompt: VERBATIM_PROMPT }, signal }));
+          () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, language, dialogueWindow, signal }));
         const words = result.segments.flatMap(s => s.words).filter(w => w.text.trim());
         const heard = batch.map(() => [] as HeardWord[]);
         for (const w of words) {
@@ -226,7 +260,8 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
           heard[best]!.push({ text: w.text, start: w.start - starts[best]!, end: w.end - starts[best]! });
         }
         batch.forEach((win, i) => heardWindows.set(win.key, heard[i]!));
-        if (heardWindows.size > HEARD_KEPT) heardWindows.delete(heardWindows.keys().next().value!);
+        newlyRead += batch.length;
+        while (heardWindows.size > HEARD_KEPT) heardWindows.delete(heardWindows.keys().next().value!);
       } finally { await rm(wav, { force: true }); }
     }
   } catch (err) {
@@ -236,12 +271,14 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   } finally {
     for (const read of recordings.values()) void read.then(r => r.release(), () => {});
   }
-  if (unheard.length) ctx.log(`[dialogue] read back ${unheard.length} of ${windows.length} joins of the edit in ${Math.round(performance.now() - began)} ms`);
+  if (newlyRead || timedOut) ctx.log(`[dialogue] read back ${newlyRead} of ${windows.length} joins of the edit with ${label} in ${Math.round(performance.now() - began)} ms${timedOut ? ` (${timedOut} left unread after time cap)` : ""}`);
 
   const found: ReadBackJoin[] = [];
+  let readCount = 0;
   for (const w of windows) {
     const heard = heardWindows.get(w.key);
     if (!heard) continue;
+    readCount++;
     // The window's clock: the out side from its start, the in side from where the out side ends. A crossfade plays
     // both at once, so each word goes by the clip that plays it.
     const outAt = w.out.timelineEnd - w.outLength, inAt = w.in.timelineStart, inEnd = inAt + w.length - w.outLength;
@@ -266,6 +303,9 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
       at, mediaId: w.out.mediaId, out: round3(w.out.source.end), in: round3(w.in.source.start), ...(w.in.mediaId !== w.out.mediaId && { inMediaId: w.in.mediaId }),
       heard: text(heard), expected: text(words), missing: verdict.missing, extra: verdict.extra });
   }
-  return { joins: found.sort((a, b) => a.at - b.at), read: windows.length,
-    ...(skipped && { unread: `${skipped} join${skipped === 1 ? "" : "s"} played at another speed, or from a recording that is gone, weren't read back.` }) };
+  const reasons: string[] = [];
+  if (skipped) reasons.push(`${skipped} join${skipped === 1 ? "" : "s"} played at another speed, or from a recording that is gone, weren't read back.`);
+  if (timedOut) reasons.push(`${timedOut} join${timedOut === 1 ? "" : "s"} weren't read back within the time cap; check again to read the rest.`);
+  return { joins: found.sort((a, b) => a.at - b.at), read: readCount,
+    ...(reasons.length && { unread: reasons.join(" ") }) };
 }

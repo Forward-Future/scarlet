@@ -1,10 +1,45 @@
-import { describe, expect, it } from "vitest";
-import { compareReadBack, matchWords } from "./editReadBack.js";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createProject } from "@scarlet/timeline";
+import { createApp, type ScarletApp } from "../app.js";
+import { accessToken, localUser } from "../auth.js";
+import { CLASSES, SAMPLE_RATE } from "../transcribe/ctcAlign.js";
+import { EmissionFile } from "../transcribe/emissions.js";
+import { getReadBackProvider, type TranscribeInput, type TranscriptionProvider } from "../transcribe/index.js";
+import { bundledWhisperModel } from "../transcribe/localModel.js";
+import { pcmWavHeader } from "../transcribe/wordAlign.js";
+import { proposeChange } from "./changes.js";
+import { compareReadBack, matchWords, readBackJoins, type ExpectedWord, type ReadBackSide } from "./editReadBack.js";
+import { emissionStore } from "./recordingAudio.js";
+import { createTask } from "./tasks.js";
 
 /** Words read as text, a third of a second each from `at`, as either reading gives them. */
 const said = (text: string, at = 0) => text.split(" ").map((t, i) => ({ text: t, start: at + i * .3, end: at + i * .3 + .25 }));
 
+/** Write a valid 16 kHz mono silent WAV of `seconds` length. */
+function writeSilentWav(path: string, seconds: number) {
+  const data = Buffer.alloc(Math.round(seconds * SAMPLE_RATE) * 2);
+  writeFileSync(path, Buffer.concat([pcmWavHeader(data.length), data]));
+}
+
 describe("reading the finished edit back", () => {
+  const dirs: string[] = [];
+  const apps: ScarletApp[] = [];
+  afterEach(async () => {
+    while (apps.length) await apps.pop()!.ctx.close();
+    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  function setupApp(env: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-readback-"));
+    dirs.push(dir);
+    const app = createApp({ dataDir: dir, skillsSeedDir: join(dir, "empty-seed"), env, log: () => {} });
+    apps.push(app);
+    return { dir, app };
+  }
+
   it("lists a join that plays other words than the transcript says", () => {
     // The transcript put a burst of retakes 7 s late; the sign-off after the sponsor read played half a sentence.
     const expected = [...said("for you to also review it.", 0), ...said("lot we're gonna open math a lot of", 3)];
@@ -25,5 +60,149 @@ describe("reading the finished edit back", () => {
     expect(matchWords(["we", "goi", "going", "to"], ["we", "going", "to"])).toMatchObject({ inA: new Set([0, 1, 3]), inB: new Set([0, 1, 2]) });
     // “we” is a word of its own, not the start of “were”.
     expect(matchWords(["were"], ["we"]).inA.size).toBe(0);
+  });
+
+  it("batches joins, deduplicates and caches readings, forwards language, and respects the time cap", async () => {
+    const { app } = setupApp();
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("ReadBack"));
+    ctx.paths.ensureProject(project.id);
+    writeSilentWav(join(ctx.paths.media(project.id), "mic.wav"), 80);
+    ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic.wav", path: "mic.wav", kind: "audio", hasAudio: true, duration: 80, hash: "h-readback-1" }, "ready");
+    ctx.repos.transcripts.put({ id: "trs_es", projectId: project.id, mediaId: "mic", language: "es", segments: [] });
+    const fullProject = ctx.repos.projects.get(project.id)!;
+
+    const calls: TranscribeInput[] = [];
+    const mockProvider: TranscriptionProvider = {
+      name: "whispercpp",
+      localModel: "whispercpp",
+      modelLabel: "test-readback-model",
+      async transcribe(input) {
+        calls.push(input);
+        // Window 0 starts at 1.0 s (SPACER), join at 1.0 + 3.0 = 4.0 s. Return mismatched words after the join.
+        const words = [...said("for you to also review it", 1.1), ...said("that we have today are going to need", 4.05)];
+        return { segments: [{ id: "s1", start: 1.1, end: 6.5, text: words.map(w => w.text).join(" "), words }] };
+      },
+    };
+    const out: ReadBackSide = { mediaId: "mic", clipId: "c1", trackId: "a1", timelineStart: 0, timelineEnd: 4, source: { start: 0, end: 4 } };
+    const inn: ReadBackSide = { mediaId: "mic", clipId: "c2", trackId: "a1", timelineStart: 4, timelineEnd: 10, source: { start: 20, end: 26 } };
+    const expected: ExpectedWord[] = [
+      ...said("for you to also review it.", 1.1).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "c1" })),
+      ...said("lot we're gonna open math a lot", 4.05).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "c2" })),
+    ];
+    // Duplicate join in the same call is only transcribed once; non-English omits the English verbatim prompt.
+    const first = await readBackJoins(ctx, fullProject, [[out, inn], [out, inn]], expected, new AbortController().signal, { provider: mockProvider });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.language).toBe("es");
+    expect(calls[0]!.dialogueWindow?.prompt).toBeUndefined();
+    expect(first.read).toBe(2);
+    expect(first.joins[0]).toMatchObject({ at: 4, missing: ["lot", "we're"], extra: ["that", "we", "have", "today"] });
+
+    // Second call hits cache with zero new transcriptions.
+    const second = await readBackJoins(ctx, fullProject, [[out, inn]], expected, new AbortController().signal, { provider: mockProvider });
+    expect(calls).toHaveLength(1);
+    expect(second.joins).toHaveLength(1);
+
+    // Budget cap stops before starting a second batch and reports remaining joins in `unread`.
+    const many: Array<[ReadBackSide, ReadBackSide]> = Array.from({ length: 12 }, (_, i) => [
+      { mediaId: "mic", clipId: `o${i}`, trackId: "a1", timelineStart: i * 10, timelineEnd: i * 10 + 4, source: { start: i * 5 + 1, end: i * 5 + 4 } },
+      { mediaId: "mic", clipId: `i${i}`, trackId: "a1", timelineStart: i * 10 + 4, timelineEnd: i * 10 + 8, source: { start: i * 5 + 5, end: i * 5 + 8 } },
+    ]);
+    const capped = await readBackJoins(ctx, fullProject, many, [], new AbortController().signal, { provider: mockProvider, budgetMs: 0 });
+    expect(calls).toHaveLength(2); // Exactly 1 batch ran before budget cut off batch 2.
+    expect(capped.read).toBeLessThan(12);
+    expect(capped.unread).toMatch(/time cap/);
+  });
+
+  it("prefers bundled whisper-cli over CrisperWhisper for read-back when bundled weights are already on disk", async () => {
+    const { dir, app } = setupApp();
+    const { ctx } = app;
+    const crisperDir = join(dir, "models", "crisperwhisper");
+    const python = join(crisperDir, "venv", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+    for (const file of [python, join(crisperDir, "crisper_cli.py"), join(crisperDir, "model", "model.safetensors")]) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "stub", { mode: 0o755 });
+    }
+    const cli = join(dir, "whisper-cli");
+    writeFileSync(cli, "#!/bin/sh\n", { mode: 0o755 });
+    ctx.whisperCli = cli;
+    ctx.whisperCliBundled = true;
+    ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "crisperwhisper" } });
+
+    // Without bundled weights on disk, read-back stays on CrisperWhisper rather than triggering a download.
+    const withoutBundled = await getReadBackProvider(ctx);
+    expect(withoutBundled.provider?.localModel).toBe("crisperwhisper");
+
+    // Once bundled weights exist on disk, read-back switches to fast bundled whisper-cli.
+    writeFileSync(join(dir, "models", bundledWhisperModel.name), Buffer.alloc(16));
+    vi.spyOn(ctx.whisperModel, "status").mockResolvedValue({ state: "ready" });
+    const withBundled = await getReadBackProvider(ctx);
+    expect(withBundled.provider?.localModel).toBe("whispercpp");
+    expect(withBundled.provider?.modelLabel).toBe(bundledWhisperModel.displayName);
+  });
+
+  it("validates, keeps, and filters readBack findings through /repeat-audit", async () => {
+    const { dir, app } = setupApp();
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("AuditReadBack"));
+    ctx.paths.ensureProject(project.id);
+    const wavPath = join(ctx.paths.media(project.id), "mic.wav");
+    writeSilentWav(wavPath, 30);
+    const transcript = ctx.repos.transcripts.put({
+      id: "trs_rb", projectId: project.id, mediaId: "mic", language: "en", provider: "whispercpp",
+      segments: [{
+        id: "seg1", start: 0.5, end: 25,
+        text: "for you to also review it. lot we're gonna open math a lot",
+        words: [...said("for you to also review it.", 1.1), ...said("lot we're gonna open math a lot", 20.05)],
+      }],
+    });
+    ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic.wav", path: "mic.wav", kind: "audio", hasAudio: true, duration: 30, transcriptId: transcript.id, hash: "h-audit-rb" }, "ready");
+    const real = realpathSync(wavPath);
+    const store = (await EmissionFile.open(await emissionStore(ctx, project.id, real), 30 * SAMPLE_RATE))!;
+    try { await store.write(0, new Float32Array(store.frames * CLASSES)); } finally { await store.close(); }
+
+    // Point local whispercpp to a tiny script that writes Whisper JSON disagreeing after the join.
+    const fakeCli = join(dir, "fake-whisper.sh");
+    const payload = JSON.stringify({
+      result: { language: "en", model: "fake-rb-audit" },
+      transcription: [{
+        offsets: { from: 1100, to: 6500 },
+        text: "for you to also review it that we have today are going to need",
+        tokens: [...said("for you to also review it", 1.1), ...said("that we have today are going to need", 4.05)]
+          .map(w => ({ text: " " + w.text, offsets: { from: Math.round(w.start * 1000), to: Math.round(w.end * 1000) } })),
+      }],
+    });
+    writeFileSync(fakeCli, `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "-of" ]; then out="$2"; shift 2; else shift; fi\ndone\ncat > "$out.json" <<'EOF'\n${payload}\nEOF\n`, { mode: 0o755 });
+    const fakeModel = join(dir, "fake.bin");
+    writeFileSync(fakeModel, "model");
+    ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "custom", whisperCppPath: fakeCli, whisperModelPath: fakeModel } });
+
+    const task = ctx.repos.tasks.put({
+      ...createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } }),
+      state: "running", startedAt: new Date().toISOString(),
+    });
+    const version = proposeChange(ctx, localUser(ctx), project.id, {
+      intent: "requested", taskId: task.id, description: "Assemble",
+      ops: [
+        { op: "addClip", trackId: "a1", clip: { id: "a", kind: "media", mediaId: "mic", sourceIn: 0, sourceOut: 4, timelineIn: 0 } },
+        { op: "addClip", trackId: "a1", clip: { id: "b", kind: "media", mediaId: "mic", sourceIn: 20, sourceOut: 26, timelineIn: 4 } },
+      ],
+    }).change.toVersion;
+
+    const postAudit = (body: Record<string, unknown>) => app.app.request(`/api/projects/${project.id}/tasks/${task.id}/repeat-audit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", "X-Scarlet-Task": task.id, "X-Scarlet-Task-Started-At": task.startedAt! },
+      body: JSON.stringify({ version, ...body }),
+    });
+
+    const first = await (await postAudit({})).json();
+    expect(first.readBack).toHaveLength(1);
+    expect(first.readBack[0]).toMatchObject({ at: 4, missing: ["lot", "we're"], extra: ["that", "we", "have", "today"] });
+
+    // Unknown id is rejected; keeping the readBack id clears it and drops remaining by 1.
+    expect((await postAudit({ keep: [{ id: "bogus", reason: "nope" }] })).status).toBe(400);
+    const kept = await (await postAudit({ keep: [{ id: first.readBack[0].id, reason: "Checked by ear." }] })).json();
+    expect(kept.readBack).toBeUndefined();
+    expect(kept.remaining).toBe(first.remaining - 1);
   });
 });

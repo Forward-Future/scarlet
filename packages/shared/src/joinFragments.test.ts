@@ -113,6 +113,20 @@ describe("movedJoinFragment", () => {
     const pickup = recording("so here's the thing: a lot of the systems");
     const said = pickup.at(0, 8), rest = signOff.at(27, 37);
     expect(movedJoinFragment(pickup.words, said.end, signOff.words, rest.start, said.start, rest.end)).toBeUndefined();
+    // A finished sentence before the join that happens to end in those same words is NOT a pickup: the piece after still starts mid-sentence.
+    const finished = recording("we talked about a lot of the systems.");
+    const ended = finished.at(0, 7);
+    expect(movedJoinFragment(finished.words, ended.end, signOff.words, rest.start, ended.start, rest.end))
+      .toMatchObject({ moved: true, split: ["in"], sentenceStart: "the benefits of that, and a lot of the systems" });
+  });
+
+  it("omits transcript indices when scanned words have none rather than guessing from array positions", () => {
+    const outIndexed: SaidWord[] = sponsor.words.map((w, i) => ({ ...w, index: i }));
+    const inIndexed: SaidWord[] = signOff.words.map((w, i) => ({ ...w, ...(i < 25 ? { index: i } : {}) }));
+    const before = sponsor.at(5, 19), after = signOff.at(27, 37);
+    const found = movedJoinFragment(outIndexed, before.end, inIndexed, after.start, before.start, after.end);
+    expect(found).toMatchObject({ moved: true, split: ["in"], lastWord: 19 });
+    expect(found?.firstWord).toBeUndefined();
   });
 });
 

@@ -11,7 +11,7 @@ import { EmissionFile } from "../transcribe/emissions.js";
 import { readsEnglishSpeech, measureRecordingWords } from "../transcribe/wordAlign.js";
 import { round3 } from "../util.js";
 import { transcriptLanguage } from "./transcriptReader.js";
-import { dialogueDetector, sharedDialogueDetector } from "./dialogueDetections.js";
+import { dialogueDetector, sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
 
@@ -24,6 +24,8 @@ const span = (words: Heard[]) => ({ start: round3(words[0]!.start), end: round3(
 
 /** One side of a join as heard: a played stretch of a recording, its words read from the sound and its transcript words. */
 export interface JoinSide { mediaId: string; clipId: string; trackId: string; timelineStart: number; timelineEnd: number; source: TimeRange; heard: Word[]; said: Word[];
+  /** False for non-speech recordings (music beds, SFX), which never form or block dialogue hand-offs. */
+  speech?: boolean;
   /** Why its sound wasn't read: the recording's language can't be read letter by letter. */
   unheard?: string }
 
@@ -80,8 +82,8 @@ const MEETS = .2;
  * the first, and the join between them, which began a sentence in the middle, was on neither track's list (2026-11-30).
  * Two microphones playing at once keep their own joins: a piece another track plays across hands nothing off.
  */
-export function playedJoins<T>(items: readonly T[], piece: (item: T) => { track: string; start: number; end: number }): Array<[T, T]> {
-  const all = items.map(item => ({ item, ...piece(item) }));
+export function playedJoins<T>(items: readonly T[], piece: (item: T) => { track: string; start: number; end: number; media?: string; speech?: boolean }): Array<[T, T]> {
+  const all = items.map(item => ({ item, ...piece(item) })).sort((a, b) => a.start - b.start || a.end - b.end);
   const pairs: Array<[T, T]> = [];
   const joinedIn = new Set<T>(), joinedOut = new Set<T>();
   const byTrack = new Map<string, typeof all>();
@@ -97,10 +99,15 @@ export function playedJoins<T>(items: readonly T[], piece: (item: T) => { track:
     }
   }
   for (const b of all) {
-    if (joinedIn.has(b.item)) continue;
-    const from = all.filter(a => a.track !== b.track && !joinedOut.has(a.item) && a.start < b.start && Math.abs(b.start - a.end) <= MEETS)
-      .sort((x, y) => Math.abs(b.start - x.end) - Math.abs(b.start - y.end))[0];
-    if (!from || all.some(c => c !== from && c !== b && c.start < b.start - MEETS && c.end > b.start + MEETS)) continue;
+    if (joinedIn.has(b.item) || b.speech === false) continue;
+    const from = all.filter(a => a.track !== b.track && a.speech !== false && !joinedOut.has(a.item) && a.start < b.start && Math.abs(b.start - a.end) <= MEETS)
+      .sort((x, y) => Number(y.media !== undefined && y.media === b.media) - Number(x.media !== undefined && x.media === b.media) ||
+        Math.abs(b.start - x.end) - Math.abs(b.start - y.end))[0];
+    if (!from) continue;
+    // A piece of the same recording split onto another track (a crossfade or moved clip) hands off even over a music bed
+    // or a second speaker's mic. A hand-off between two different recordings skips when another speech track plays across it.
+    const sameMedia = from.media !== undefined && from.media === b.media;
+    if (!sameMedia && all.some(c => c !== from && c !== b && c.speech !== false && c.start < b.start - MEETS && c.end > b.start + MEETS)) continue;
     pairs.push([from.item, b.item]);
     joinedOut.add(from.item);
     joinedIn.add(b.item);
@@ -111,7 +118,7 @@ export function playedJoins<T>(items: readonly T[], piece: (item: T) => { track:
 /** Each join playback makes between the parts read (playedJoins), as the sides that meet there. */
 export function joinSides(sides: JoinSide[]) {
   // A split that plays on through the same source is no join.
-  return playedJoins(sides, s => ({ track: s.trackId, start: s.timelineStart, end: s.timelineEnd }))
+  return playedJoins(sides, s => ({ track: s.trackId, start: s.timelineStart, end: s.timelineEnd, media: s.mediaId, speech: s.speech }))
     .filter(([a, b]) => !(a.mediaId === b.mediaId && Math.abs(a.source.end - b.source.start) < 1e-3))
     .sort(([a], [b]) => a.timelineEnd - b.timelineEnd);
 }
@@ -313,22 +320,28 @@ export function sentenceWords(transcript: readonly SaidWord[], scan?: ScannedWor
   if (!scan?.words.length) return [...transcript];
   const middle = (w: TimeRange) => (w.start + w.end) / 2;
   const inScan = (t: number) => scan.covered.some(r => t >= r.start && t < r.end);
-  const byTime = [...transcript].sort((a, b) => middle(a) - middle(b));
-  const indexOf = (w: TimeRange & { text: string }) => {
-    const at = middle(w), token = normalizeTranscriptToken(w.text);
-    let same: SaidWord | undefined, near: SaidWord | undefined;
-    for (const t of byTime) {
-      const d = Math.abs(middle(t) - at);
-      if (!near || d < Math.abs(middle(near) - at)) near = t;
-      if (d <= SCANNED_SAME_WORD && token && normalizeTranscriptToken(t.text) === token && (!same || d < Math.abs(middle(same) - at))) same = t;
+  // Pre-sort and pre-normalize once so matching scanned words to their transcript indices runs in O(N + M).
+  // Only a matching word within SCANNED_SAME_WORD supplies an index: on a shifted stretch, borrowing a nearby unrelated
+  // word's index would hand the model the wrong transcript word to cut.
+  const byTime = transcript.map(w => ({ w, mid: middle(w), tok: normalizeTranscriptToken(w.text) })).sort((a, b) => a.mid - b.mid);
+  const scanOwn = scan.words.filter(w => w.end > w.start && w.text.trim() && !names(w.text) && inScan(middle(w)))
+    .sort((a, b) => middle(a) - middle(b));
+  let lo = 0;
+  const scanned: SaidWord[] = scanOwn.map(w => {
+    const at = middle(w), tok = normalizeTranscriptToken(w.text);
+    while (lo < byTime.length && byTime[lo]!.mid < at - SCANNED_SAME_WORD) lo++;
+    let index: number | undefined, best = Infinity;
+    if (tok) {
+      for (let i = lo; i < byTime.length && byTime[i]!.mid <= at + SCANNED_SAME_WORD; i++) {
+        const cand = byTime[i]!;
+        if (cand.tok !== tok) continue;
+        const d = Math.abs(cand.mid - at);
+        if (d < best) { best = d; index = cand.w.index; }
+      }
     }
-    return (same ?? near)?.index;
-  };
-  const scanned: SaidWord[] = scan.words.filter(w => w.end > w.start && w.text.trim() && !names(w.text)).map(w => {
-    const index = indexOf(w);
     return { text: w.text, start: w.start, end: w.end, endsSentence: closesSentence(w.text), ...(index !== undefined && { index }) };
   });
-  return [...transcript.filter(w => !inScan(middle(w))), ...scanned.filter(w => inScan(middle(w)))]
+  return [...transcript.filter(w => !inScan(middle(w))), ...scanned]
     .sort((a, b) => (a.start + a.end) - (b.start + b.end) || (a.index ?? 0) - (b.index ?? 0));
 }
 /** A scanned word and the transcript's word of the same spelling this close (middle to middle) are the same word. */
@@ -365,7 +378,7 @@ function dividedSentences(ctx: Ctx, project: Project, parts: Placement[], placed
   const found: JoinFragment[] = [];
   const at = (p: Placement, source: number) => sourceToTimeline(p.clip, source);
   // The same joins the sound is read at (joinSides), on a track or handed from one track to another.
-  for (const [a, b] of playedJoins(parts, p => ({ track: p.track, start: at(p, p.source.start), end: at(p, p.source.end) }))) {
+  for (const [a, b] of playedJoins(parts, p => ({ track: p.track, start: at(p, p.source.start), end: at(p, p.source.end), media: p.clip.mediaId, speech: (wordsOf(p.clip.mediaId)?.length ?? 0) > 0 }))) {
     const aEnd = at(a, a.source.end), bStart = at(b, b.source.start);
     // A split that plays straight on through one recording is no join, and a part the scope cut short ends where
     // the scope does, not at a join.
@@ -463,22 +476,23 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
       if (lang && lang !== "auto" && !readsEnglishSpeech(lang)) {
         // Read the verbatim dialogue scan in its own language. Use the same authorised detector and page cache as the pass.
         const detector = dialogueDetector(ctx);
-        const pages = new Map<number, Word[]>();
+        const pages = new Map<number, { end: number; words: Word[] }>();
         for (const part of selected) {
           for (let start = Math.floor(part.source.start / 58) * 58; start < part.source.end; start += 58) {
             const end = Math.min(media.duration ?? part.source.end, start + 60);
-            let words = pages.get(start);
-            if (!words) {
+            let entry = pages.get(start);
+            if (!entry) {
               const page = await detector.detect(project.id, media, start, end, task.id, task.startedAt);
-              words = page.segments.flatMap(s => s.words);
-              pages.set(start, words);
+              entry = { end, words: page.segments.flatMap(s => s.words) };
+              pages.set(start, entry);
             }
-            for (const word of words) {
+            for (const word of entry.words) {
               const middle = (word.start + word.end) / 2;
               if (middle >= Math.max(start, part.source.start) && middle < Math.min(start + 58, part.source.end)) add(part, word);
             }
           }
         }
+        if (pages.size) scans.set(mediaId, wordsFromPages([...pages.entries()].map(([start, p]) => ({ start, end: p.end, words: p.words }))));
         // Its joins still play. They go back unheard rather than as clean.
         const unheard = `Its speech (${lang}) can't be read letter by letter, so these joins weren't heard.`;
         for (const part of selected) sides.push({ ...side(part), heard: [], said: [], unheard });
@@ -507,6 +521,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         if (scanned) scans.set(mediaId, scanned);
         const inScan = (t: number) => !!scanned?.covered.some(r => t >= r.start && t < r.end);
         const playedWords = [...(scanned?.words ?? []), ...said.filter(w => !inScan((w.start + w.end) / 2))];
+        const mediaSides: JoinSide[] = [];
         for (const part of selected) {
           const [lo, hi] = store.frameRange(part.source.start, part.source.end);
           const reader = acousticWordReader();
@@ -524,8 +539,10 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
             const middle = (word.start + word.end) / 2;
             if (middle >= part.source.start && middle < part.source.end && !names(word.text)) add(part, word, spoken);
           }
-          sides.push({ ...side(part), heard: read, said: said.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1) });
+          mediaSides.push({ ...side(part), heard: read, said: said.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1) });
         }
+        const hasSpeech = spoken.length > 0 || heard.length > 0 || said.length > 0;
+        for (const s of mediaSides) sides.push(hasSpeech ? s : { ...s, speech: false });
       }
       for (const w of heard) {
         let words = tracks.get(w.track);
