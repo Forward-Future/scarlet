@@ -52,5 +52,18 @@ describe("results within resultChars", () => {
     expect(page.fragments).toEqual(result.fragments);
     expect(page.silences).toEqual(result.silences);
     expect(fitRepeatPage(result, 25, 100_000)).toBe(result);
+
+    // Oversized readBack entries are paged by the same offset and nextOffset.
+    const rb = Array.from({ length: 25 }, (_, i) => ({
+      id: `rb_${i}`, at: i * 10, mediaId: "m1", out: i * 10, in: i * 10 + 2,
+      heard: "for you to also review it ‖ that we have today are going to need to be rethought",
+      expected: "for you to also review it ‖ lot we're gonna open math a lot of",
+      missing: ["lot", "we're"], extra: ["that", "we", "have", "today"],
+    }));
+    const rbPage = fitRepeatPage({ version: "v1", remaining: 25, repeats: [], readBack: rb }, 0, 2000);
+    expect(JSON.stringify(rbPage).length).toBeLessThanOrEqual(2000);
+    expect(rbPage.readBack!.length).toBeGreaterThan(0);
+    expect(rbPage.readBack!.length).toBeLessThan(25);
+    expect(rbPage.nextOffset).toBe(rbPage.readBack!.length);
   });
 });

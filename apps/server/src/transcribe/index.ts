@@ -95,7 +95,7 @@ async function dictationModelOnDisk(ctx: Ctx, signal: AbortSignal, background: A
 }
 
 /** Null when transcription is not configured. */
-export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot = ctx.repos.settings.transcriptionPolicy(), local?: LocalRuntime): TranscriptionProvider | null {
+export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot = ctx.repos.settings.transcriptionPolicy(), local?: LocalRuntime, quiet = false): TranscriptionProvider | null {
   const { settings: s, signal: policy } = snapshot;
   const name = effectiveProviderName(s.provider, override);
   let provider: TranscriptionProvider;
@@ -117,7 +117,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       separateWhisperLane = runtime.separateWhisperLane ?? false;
       const choice = `[transcribe] local transcription uses ${runtime.active ?? runtime.selected}${runtime.selected !== runtime.active ? ` (${runtime.selected} chosen)` : ""}`
         + `${runtime.bundled ? ", the bundled runtime" : ""}${runtime.gpuBinary ? ", GPU build first" : ""}${runtime.reason ? `: ${runtime.reason}` : ""}`;
-      if (choice !== loggedLocalRuntime) {
+      if (!quiet && choice !== loggedLocalRuntime) {
         loggedLocalRuntime = choice;
         ctx.log(choice);
       }
@@ -179,6 +179,32 @@ export async function availableTranscriptionProvider(ctx: Ctx, policy = ctx.repo
   const local = policy.settings.provider === "whispercpp" ? resolveLocalRuntime(ctx, policy.settings) : undefined;
   if (local && await localRuntimeIssue(local)) return null;
   return getTranscriptionProvider(ctx, undefined, policy, local);
+}
+
+/**
+ * Local Whisper provider for reading the finished edit back at its joins (`editReadBack.ts`). Cloud services are never
+ * called (every check would bill). When CrisperWhisper is active and the bundled whisper-cli weights are already on
+ * disk, prefer the bundled runtime: it runs much faster in its own GPU lane and gives an independent second model
+ * instead of repeating CrisperWhisper against its own scan words.
+ */
+export async function getReadBackProvider(ctx: Ctx): Promise<{ provider: TranscriptionProvider | null; reason?: string }> {
+  const policy = ctx.repos.settings.transcriptionPolicy();
+  const primary = getTranscriptionProvider(ctx, undefined, policy);
+  if (!primary) return { provider: null, reason: "No transcription is set up to read the edit back." };
+  if (primary.name !== "whispercpp")
+    return { provider: null, reason: "The edit is read back only with local transcription; this project's is a cloud service." };
+  if (primary.localModel === "crisperwhisper" && ctx.whisperCli) {
+    try {
+      if ((await ctx.whisperModel.status()).state === "ready") {
+        const fastRuntime = resolveLocalRuntime(ctx, { ...policy.settings, localModel: "whispercpp" });
+        if (fastRuntime.binary && !fastRuntime.script) {
+          const fast = getTranscriptionProvider(ctx, undefined, policy, fastRuntime, true);
+          if (fast) return { provider: fast };
+        }
+      }
+    } catch { /* fall back to the active local provider */ }
+  }
+  return { provider: primary };
 }
 
 /**

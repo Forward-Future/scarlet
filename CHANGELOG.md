@@ -6,6 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Before it finishes a dialogue cut, Scarlet now transcribes a few seconds either side of every join in the finished edit and sends back any join whose playback doesn't match the words it expected.
+- Scarlet now catches a sentence cut in half where it moves a piece of footage (such as your sponsor read placed ahead of your sign-off) or hands off between dialogue tracks, reading from the scan's corrected timings.
+- Where a recording's transcript squeezed a burst of retakes into the wrong place, Scarlet reads that stretch again when it transcribes, so cuts land on the words you actually said.
 - `/b-roll` and `/motion-graphics` now keep visuals simple with one clear subject, minimal text (no sentences repeating what you say), no cluttered dashboard cards, tabs, or status badges, and constant movement throughout (continuous zoom on stills and ongoing motion on every graphic — never static screens).
 - `/b-roll` and `/motion-graphics` now keep text and visual details big, uncluttered, and easy to read at normal video viewing sizes (including smaller player windows and phones), trimming crowded layouts and cropping web captures tightly onto the focal point.
 - Dragging an edit's edge on the timeline no longer opens frame-by-frame zoom when you pause: drag up to open a smaller close-up with its zoomed waveform above the timeline (leaving the timeline waveform and cut edge uncovered), and drag back down to exit.
