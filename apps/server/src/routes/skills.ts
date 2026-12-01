@@ -171,7 +171,7 @@ export function skillRoutes(ctx: Ctx) {
       projectId: change.projectId,
       kind: "skill_from_change",
       agent: body.agent ?? ctx.settings().defaultAgent,
-      instruction: `Write a SKILL.md named "${body.name}" that captures how change ${change.id} was made, so it can be repeated on other projects. Read change_get and timeline_get for the approved version ${approvedVersion}. When only some spots were approved, use only those edits. Call skill_save_from_change with a short description and reusable Markdown instructions to save the requested skill.`,
+      instruction: `Write the skill "${body.name}" from change ${change.id}, approved at version ${approvedVersion}: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.`,
       context: { changeId: change.id, version: approvedVersion, skillName: body.name },
       createdBy: actorFor(user),
     });

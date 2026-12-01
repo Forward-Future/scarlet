@@ -18,18 +18,16 @@ A straight cut is the default, and most joins stay that way. A transition tells 
 
 ## Where to leave the cut straight
 
-- A jump cut inside one person's talking head: a dissolve between two pieces of the same shot looks like a morph. A punch-in hides that cut better (`/punch-in`).
+- A jump cut inside one person's talking head: a dissolve between two pieces of the same shot looks like a morph. A punch-in hides that cut better.
 - Inside a sentence, or anywhere the speaker's thought carries on across the cut.
 - Between a speaker and the screen they're talking about: that switch already reads clearly.
 
 ## Keep it consistent
 
-The same kind of moment gets the same transition, at the same length, all through the video. When the project's style guide has saved transitions, use those. A transition doesn't change the sound; where the sound jumps at that join too, smooth it with an audio crossfade or let it lead in as a split edit (`/split-edits`).
+The same kind of moment gets the same transition, at the same length, all through the video. When the project's style guide has saved transitions, use those, and play a sound the guide pairs with one centred on its join, at the level the guide gives it. A transition doesn't change the sound; where the sound jumps at that join too, smooth it with an audio crossfade, or let the sound lead in or carry over the join as a split edit.
 
 ## Check it
 
-A transition shows a little footage from either side of the join that the straight cut left out. Look at the frames in the middle of each one, so it doesn't bring back a blink, a false start, a look off camera or a word that was cut. When a join comes back shorter than asked, or as a straight cut, choose a nearby join or leave it.
+A transition shows a little footage from either side of the join that the straight cut left out. Look at the frames in the middle of each one in the edit, or watch it back slowed down, so it doesn't bring back a blink, a false start, a look off camera, a mouth moving or a word that was cut. When a join comes back shorter than asked, or as a straight cut, choose a nearby join or leave it.
 
-All the transitions of one request go in one save, under one `batchTitle`, with an edit for each stretch where one plays: an edit names one stretch of the video. Then look at each mid-transition in the edit (`timeline_frame`, or `watch_video`/`watch` slowed down) for picture the handles bring back, such as a mouth moving or footage that was cut out.
-
-`timeline_transition` places them and says what each join got. `style_guide_get`, `frame_contact_sheet`, `media_frame`, `timeline_transcript` and `timeline_crossfade_audio` cover the rest.
+`timeline_transition` places them and says what each join got. `style_guide_get`, `style_guide_sound_import`, `frame_contact_sheet`, `media_frame`, `timeline_frame`, `timeline_transcript` and `timeline_crossfade_audio` cover the rest.

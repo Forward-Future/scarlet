@@ -208,21 +208,22 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const server = new McpServer(
     { name: "scarlet", version: "0.1.4" },
     {
+      // What the server exposes, and no more: what a task is to do is in its prompt, the one source (docs/AI-AGENTS.md rule 1).
       instructions: authoring
-        ? "Scarlet exposes the approved change and timeline version, communication with the editor, and saving the requested skill."
+        ? "Scarlet exposes the approved change, its timeline and saving the requested skill as tools; an empty MCP resource list is normal."
         : ctx.task?.kind === "skill_edit"
         ? "Scarlet exposes the tools for revising one of the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "style_guide_edit"
-        ? "Scarlet exposes the tools for designing a style guide and rendering its live 16:9 preview; an empty MCP resource list is normal."
+        ? "Scarlet exposes the tools for designing a style guide and its preview; an empty MCP resource list is normal."
         : ctx.task?.kind === "learning_check"
         ? "Scarlet exposes the tools for reading the editor’s skills and offering a rule for one; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
-        ? "Scarlet exposes the tools for looking at one frame of a recording and saving what of it viewers may see; an empty MCP resource list is normal."
+        ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
         ? `Scarlet exposes the tool for ${ctx.task.context.watchCheck ? "watching one stretch of video" : "playing one passage of a recording"}; an empty MCP resource list is normal.`
         : allowProjectSwitch
-        ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
-        : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit and the editor’s selection. Transcript and waveform tools prepare missing data on demand.",
+        ? "Scarlet exposes its projects, their context and editing operations as tools; an empty MCP resource list is normal."
+        : "Scarlet exposes a project's context and editing operations as tools; an empty MCP resource list is normal.",
     },
   );
   let diagnosticSessionClosed = false;

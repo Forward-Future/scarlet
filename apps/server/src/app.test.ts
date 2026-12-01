@@ -719,7 +719,8 @@ describe("scarlet server", () => {
     const task = (await start(slug)).json.task;
     const source = scarlet.ctx.repos.changes.get(firstChange.id)!;
     expect(task.context).toMatchObject({ skillName: slug, changeId: source.id, version: source.appliedVersion ?? source.toVersion });
-    expect(task.instruction).toContain("skill_save_from_change");
+    // The goal and scope, said once: which tools to call is theirs and the prompt's to say (2026-11-30).
+    expect(task.instruction).toBe(`Write the skill "${slug}" from change ${source.id}, approved at version ${source.appliedVersion ?? source.toVersion}: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.`);
     const prompt = (await api<{ systemPrompt: string; plan?: boolean }>("GET", `/tasks/${task.id}/prompt`)).json;
     expect(prompt.systemPrompt).toContain("writing a skill from an approved change");
     expect(prompt.systemPrompt).toContain(source.appliedVersion ?? source.toVersion);
