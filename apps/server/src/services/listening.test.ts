@@ -2,14 +2,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createProject } from "@scarlet/timeline";
+import { createProject, emptyTimeline } from "@scarlet/timeline";
 import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import type { Ctx } from "../context.js";
+import { createVersionBranch, updateBranchHead } from "./branches.js";
 import { heardAnswer, listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
+import { ensureProjectHead, storeVersion } from "./timeline.js";
 
 let dataDir: string;
 let workspace: ScarletApp;
@@ -244,4 +246,37 @@ it("listens afresh when the request asks again, and hears the edit itself pinned
   expect(prompt).toMatch(/^# You are listening to one passage of the edit/);
   expect(prompt).toContain(`\`version\` ${head}, \`from\` 0 and \`to\` 25`);
   expect(prompt).toContain("make the first line of your reply NOT HEARD");
+});
+
+// A clip edited in the background while the editor has another mix open: what its helpers hear and watch is the
+// clip's own latest version, and they work in the clip's mix (2026-11-30).
+it("hears and watches a background mix's own latest version, and files its helpers under that mix", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, model: "gemini-4-neon", models: ["gemini-4-neon"] }]);
+  const open = request("claude");
+  const projectId = open.projectId;
+  ctx.repos.projects.putMedia(projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  const mainHead = ensureProjectHead(ctx, projectId).head;
+  createVersionBranch(ctx, { id: "usr_editor", name: "Editor" }, projectId, { name: "Clip 5", settings: { aspect: "9:16" } });
+  const clipHead = storeVersion(ctx, projectId, { ...emptyTimeline(projectId), name: "Clip 5" },
+    { parent: mainHead, author: { type: "scarlet", name: "Scarlet" }, description: "Clip 5" }).version!;
+  updateBranchHead(ctx, projectId, "Clip 5", clipHead);
+  expect(clipHead).not.toBe(mainHead);
+  expect(ctx.repos.projects.header(projectId)).toMatchObject({ branch: "main", head: mainHead });
+  const clip = createTask(ctx, { projectId, kind: "edit", agent: "claude", instruction: "Cut clip 5", context: { branch: "Clip 5" }, createdBy: by });
+  expect(claimTask(ctx, host, clip.id)?.state).toBe("claimed");
+  const question = "Does the opening line play whole?";
+  await listenFor(ctx, clip.id, { version: "head", from: 0, to: 5, question }, 0);
+  await watchFor(ctx, clip.id, { version: "head", from: 0, to: 5, question }, 0);
+  await watchFor(ctx, clip.id, { from: 5, to: 10, question }, 0);
+  const checks = ctx.repos.tasks.select("kind = 'listen_check'");
+  expect(checks.map(c => [c.context.branch, (c.context.listenCheck ?? c.context.watchCheck)!.version]))
+    .toEqual([["Clip 5", clipHead], ["Clip 5", clipHead], ["Clip 5", clipHead]]);
+  // An exact version is watched as asked, by a helper in the same mix.
+  await watchFor(ctx, clip.id, { version: mainHead, from: 0, to: 5, question }, 0);
+  expect(ctx.repos.tasks.select("kind = 'listen_check'").find(c => c.context.watchCheck?.version === mainHead)?.context.branch).toBe("Clip 5");
+  // The editor's own request on the open mix still hears that mix.
+  expect(claimTask(ctx, host, open.id)?.state).toBe("claimed");
+  await listenFor(ctx, open.id, { version: "head", from: 0, to: 5, question }, 0);
+  expect(ctx.repos.tasks.select("kind = 'listen_check'").find(c => c.context.checksTaskId === open.id)?.context)
+    .toMatchObject({ branch: "main", listenCheck: { version: mainHead } });
 });
