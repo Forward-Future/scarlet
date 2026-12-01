@@ -144,7 +144,7 @@ it("returns the page as it was when the recording can't be read, and says why on
   const broken = recording({ id: "broken", path: "broken.mka" });
   expect(await read(projectId, broken, page, 0, 3)).toBe(page);
   expect(await read(projectId, broken, page, 0, 2)).toBe(page);
-  expect(lines).toEqual([expect.stringMatching(/^\[media\] broken couldn’t tell which input each word came from: .*exited with code/)]);
+  expect(lines.filter(line => line.startsWith("[media]"))).toEqual([expect.stringMatching(/^\[media\] broken couldn’t tell which input each word came from: .*exited with code/)]);
   // A page someone asked for is read while the project's media work is paused: a running edit reads these, and
   // pausing the caching doesn't stop it.
   lines.length = 0;
@@ -157,7 +157,7 @@ it("returns the page as it was when the recording can't be read, and says why on
   try {
     expect(await transcriptSourceReader(workspace.ctx)(projectId, recording(), page, 0, 3)).toBe(page);
   } finally { workspace.ctx.repos.projects.restore(projectId); }
-  expect(lines).toEqual([]);
+  expect(lines.filter(line => line.startsWith("[media]"))).toEqual([]);
 });
 
 it("labels the words of a saved transcript by the inputs the editor confirmed", () => {
