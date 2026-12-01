@@ -86,6 +86,8 @@ let endedPassage = false;
  */
 let borrower: { pause(): void; playing?(): boolean } | undefined;
 let pendingPlay: AbortController | undefined;
+/** Outgoing video paused by a version switch: its queued native `pause` event must not overwrite the new version's playhead. */
+let suppressPauseClock: HTMLVideoElement | null = null;
 /** Who hears the editor pause the video. */
 const editorPauses = new Set<() => void>();
 /**
@@ -271,6 +273,7 @@ export const player = {
     stream = controls;
     parkedFrame = preparedAt;
     clock = undefined;
+    suppressPauseClock = null;
     if (!el) return;
     playbackLog("transport attach", { el: logId(el), name: el.getAttribute("aria-label"), streamed: !!controls, at: usePlayerStore.getState().time });
     const st = usePlayerStore.getState();
@@ -289,6 +292,10 @@ export const player = {
       if (pendingPlay || reverseTimer !== null) return;
       if (usePlayerStore.getState().shuttleRate > 0) clearShuttle(true);
       st.setPlaying(false);
+      if (suppressPauseClock === el) {
+        suppressPauseClock = null;
+        return;
+      }
       readClock(el);
     };
     const onMeta = () => st.setDuration(mediaDuration(el));
@@ -346,6 +353,7 @@ export const player = {
     video = null;
     stream = undefined;
     clock = undefined;
+    suppressPauseClock = null;
     usePlayerStore.getState().setDuration(0);
     usePlayerStore.getState().setPlaying(false);
   },
@@ -411,6 +419,7 @@ export const player = {
     };
   },
   seek(t: number, previewFrame = false) {
+    suppressPauseClock = null;
     if (!reverseSeekInFlight && reverseTimer !== null) {
       stopReverseTimer();
       usePlayerStore.setState({ shuttleRate: 0, playing: false });
@@ -456,6 +465,7 @@ export const player = {
   },
   prepare() { stream?.prepare(); },
   play() {
+    suppressPauseClock = null;
     // A passage played to the end of the video plays again from its top. Anywhere else, Play carries on.
     if (passage) {
       const st = usePlayerStore.getState();
@@ -547,6 +557,20 @@ export const player = {
     // Whatever stops the video stops what is on screen: a clip playing over the monitor too.
     borrower?.pause();
     if (resetRate && was) this.resetRateOnPause();
+  },
+  /**
+   * Pause the outgoing video and set the playhead for a version switch without seeking the outgoing element
+   * (whose duration may belong to a different version). Suppresses any queued `pause` event from writing the
+   * outgoing element's `currentTime` back over `time`.
+   */
+  pauseAndReset(time: number) {
+    const outgoing = video;
+    const wasMediaPlaying = !!outgoing && !outgoing.paused && !outgoing.ended;
+    suppressPauseClock = wasMediaPlaying ? outgoing : null;
+    this.pause();
+    const st = usePlayerStore.getState();
+    if (st.playing) st.setPlaying(false);
+    st.setTime(Math.max(0, time), true);
   },
   /** Reset playback to 1× when the editor pauses, leaving the shortcut's chosen speed intact for the next speed-up. */
   resetRateOnPause() {

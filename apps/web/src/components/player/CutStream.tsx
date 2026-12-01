@@ -141,7 +141,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
 }
 
 /** The picture a paused stream showed last, so the one put up next at the same moment shows it until its own is in. */
-let shownPoster: { project: string; time: number; url: string } | undefined;
+let shownPoster: { project: string; branch: string; time: number; url: string } | undefined;
 
 /**
  * The picture a stream shows before it plays: the video at the playhead as it plays, with every layer, framing and
@@ -150,6 +150,7 @@ let shownPoster: { project: string; time: number; url: string } | undefined;
  * version shows the last picture until its own is in, so a save doesn't flash the monitor black.
  */
 function usePoster(project: Project, timeline: Timeline, version: string, formatKey: string, joins?: JoinClock) {
+  const branch = project.branch ?? "main";
   const wanted = useMemo(() => {
     const time = usePlayerStore.getState().time;
     const at = joins ? joins.toMedia(time) : time;
@@ -157,20 +158,20 @@ function usePoster(project: Project, timeline: Timeline, version: string, format
     // The version the stream plays, which the engine has whatever copy of its timeline this is.
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
-  }, [timeline, version, formatKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [shown, setShown] = useState(() => shownPoster?.project === project.id && Math.abs(shownPoster.time - wanted.time) < 1e-3
+  }, [timeline, version, formatKey, branch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [shown, setShown] = useState(() => shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
     ? shownPoster.url : wanted.url);
   useEffect(() => {
     const { url, time } = wanted;
     if (!url) return setShown(undefined);
     const picture = new Image();
     picture.onload = () => {
-      shownPoster = { project: project.id, time, url };
+      shownPoster = { project: project.id, branch, time, url };
       setShown(url);
     };
     picture.onerror = () => setShown(url);
     picture.src = url;
     return () => { picture.onload = picture.onerror = null; };
-  }, [wanted, project.id]);
+  }, [wanted, project.id, branch]);
   return shown;
 }

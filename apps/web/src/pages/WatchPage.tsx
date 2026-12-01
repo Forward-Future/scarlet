@@ -381,7 +381,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   }, []);
   const [selectedTime, setSelectedTime] = useState<number>();
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
-  useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id]);
+  useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);
   const selectedFrameUrl = useMemo(() => selectedTime === undefined ? undefined
     : cutFrameUrl(current.project, displayedTimeline, selectedTime, true, true), [current.project, displayedTimeline, selectedTime]);
   const selectTime = (time: number, how: "seek" | "n" | "pause" | "add" = "seek") => {

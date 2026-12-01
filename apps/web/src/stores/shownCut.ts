@@ -4,6 +4,7 @@ import { makeTimeMap, type Timeline } from "@scarlet/timeline";
 import { useProjectStore } from "./project";
 import { player } from "../lib/player";
 import { usePlayerStore } from "./player";
+import { clearVersionPlaces, handleBranchTransition } from "./versionPlaces";
 
 /**
  * The working cut the window shows: its version and its timeline. While the video plays, a newer working cut waits.
@@ -83,6 +84,11 @@ function sync(force = false) {
   if (useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: false });
   // Another project's or version's catch-up isn't this one's.
   if ((shown.projectId !== now.projectId || shown.branch !== now.branch) && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
+  if (now.projectId !== shown.projectId) {
+    clearVersionPlaces();
+  } else if (now.projectId && shown.branch && now.branch && shown.branch !== now.branch) {
+    handleBranchTransition(now.projectId, shown.branch, now.branch);
+  }
   if (caughtUp) {
     // With nothing open, the playhead stays on the footage it was on, wherever the edits since put it.
     const fps = useProjectStore.getState().current?.project.settings.fps ?? 30;

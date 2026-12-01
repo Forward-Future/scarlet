@@ -52,6 +52,7 @@ import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/c
 import { canPreviewMedia } from "../../lib/upload";
 import { useFileDragActive, useFileDropTarget, useSameItems } from "../../lib/uiHooks";
 import { showingWorkingCut, takeUpLatest, useShownCut } from "../../stores/shownCut";
+import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader } from "../../stores/versionPlaces";
 import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
@@ -1416,6 +1417,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setReopen(undefined);
   }, [reopen, current.reviewStatus, pass?.id, allCalls.length, reviewRead]); // eslint-disable-line react-hooks/exhaustive-deps
   useProjectBookmark(placeOnCut, openBookmark, panel);
+  // Leaving a version saves its place on the working cut so returning restores it, while an unvisited version starts at 0:00.
+  const versionCutPlaceRef = useRef<() => number | undefined>(placeOnCut);
+  versionCutPlaceRef.current = () => callView ? callView.toWorking.toMedia(usePlayerStore.getState().time) : placeOnCut();
+  useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current()), []);
   const onVideo = openCall && conflict ? (heard && callTimeline ? `Current passage at ${clockLabel(heard.start)}` : undefined)
     : openCall && visit?.side === "before" ? `Showing cut at ${visit.label} · Before`
     : openCall ? (cutPosition ? `Showing ${cutPosition} · ${listening!.side === "after" ? "After" : "Before"}${pinnedCallVersion ? " · As reviewed" : ""}` : undefined)
@@ -3220,18 +3225,24 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   useLayoutEffect(() => { if (!written && usePlayerStore.getState().playing) setPausedAt(undefined); }, [written]);
   useLayoutEffect(() => () => setPausedAt(undefined), [replyTo]);
   // Switching between video versions (e.g. Main ↔ Short) starts clean on the new version's timeline: drop open cuts,
-  // calls, suggestions, composer targets, and lingering rail rows from the old version, and reset the playhead when the
-  // version's timeline head changed.
+  // calls, suggestions, composer targets, and lingering rail rows from the old version. Playhead transitions run
+  // synchronously before render (`versionPlaces`): 0:00 on a version's first visit, or its saved place when returning.
+  // Renaming the active version keeps its playhead and open workspace state.
   const branchScope = useRef({ projectId: current.id, branch: activeBranch, head: current.project.head });
-  useEffect(() => {
+  const clampRestored = useRef<{ branch: string; time: number } | undefined>(undefined);
+  useLayoutEffect(() => {
     const prev = branchScope.current;
     if (prev.projectId === current.id && prev.branch === activeBranch) {
       branchScope.current.head = current.project.head;
       return;
     }
     const sameProject = prev.projectId === current.id;
-    const headChanged = prev.head !== current.project.head;
     branchScope.current = { projectId: current.id, branch: activeBranch, head: current.project.head };
+    if (sameProject && consumeBranchRename(current.id, prev.branch, activeBranch)) {
+      if (clampRestored.current?.branch === prev.branch) clampRestored.current.branch = activeBranch;
+      return;
+    }
+    clampRestored.current = undefined;
     rail.resetLinger();
     setRailOpen({ working: false, done: false, low: false });
     leftCut.current = undefined;
@@ -3253,11 +3264,35 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setBackgroundReview(new Map());
     const ui = useUiStore.getState();
     if (ui.agentContext && ui.agentContext !== "whole" && !ui.agentContext.mediaId) ui.setAgentContext(null);
-    if (sameProject && headChanged) {
-      player.pause();
-      usePlayerStore.getState().setTime(0);
-    }
   }, [rail, current.id, activeBranch, current.project.head]); // eslint-disable-line react-hooks/exhaustive-deps
+  // After old cuts, calls and suggestions close, finish syncing the playhead for a version switch:
+  // when the player reuses the same `<video>` element (same head and format, or unedited footage), seek it
+  // directly so `video.currentTime` moves to 0:00 (or the version's saved place).
+  useLayoutEffect(() => {
+    if (listening || reviewingEdit || suggestion) return;
+    const pending = consumePendingBranchSeek(current.id, activeBranch);
+    if (!pending) return;
+    const el = player.element();
+    if (el && el === pending.prevVideo) {
+      player.seek(pending.time, true);
+    } else if (Math.abs(usePlayerStore.getState().time - pending.time) > 1e-6) {
+      usePlayerStore.getState().setTime(pending.time, true);
+    }
+    clampRestored.current = pending.time > 0 ? { branch: activeBranch, time: pending.time } : undefined;
+  }, [current.id, activeBranch, listening, reviewingEdit, suggestion]);
+  // If a previously visited version grew shorter while the editor was on another version, clamp its restored playhead
+  // once its timeline finishes loading.
+  useLayoutEffect(() => {
+    const restored = clampRestored.current;
+    if (!restored || restored.branch !== activeBranch) return;
+    if (source || !head || timeline?.version !== head || !cutDuration) return;
+    clampRestored.current = undefined;
+    const currentAt = usePlayerStore.getState().time;
+    if (Math.abs(currentAt - restored.time) < 1e-6 && currentAt > cutDuration) {
+      const lastFrame = Math.max(0, (Math.ceil(cutDuration * fps - 1e-6) - 1) / fps);
+      usePlayerStore.getState().setTime(lastFrame, true);
+    }
+  }, [activeBranch, source, head, timeline?.version, cutDuration, fps]);
   // A press, a scrub, a skip on the timeline, a pause, or N aims a new edit at that moment at once in the box's tag,
   // without writing anything into the input box. A message aimed at a cut or an edit, or one being written, stays where
   // it was. Words chosen in the transcript or a stretch marked on the ruler stay through a seek or pause; only N takes
