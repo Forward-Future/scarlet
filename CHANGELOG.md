@@ -24,6 +24,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Scarlet now tells you if a library folder has disappeared when you open the app or switch libraries.
 - When Scarlet edits a clip in the background, the checks it runs on it now listen to and watch that clip, in its own shape, instead of the mix you have open.
 - Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
+- When Scarlet stops to ask you something about an edit, opening that edit now shows its card with the question on it, and Needs your answer takes you to the chat to reply.
 
 ## November 30, 2026
 

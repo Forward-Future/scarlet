@@ -16073,6 +16073,46 @@ it("goes on from the last edit kept to another request's edit that says Needs yo
   });
 });
 
+it("keeps an edit's card up with Scarlet's question while its revision waits on the editor, and answers it in the chat", async () => {
+  await inNewLayout(async () => {
+    appliedEdits();
+    idle();
+    const asking = threadWith("chg_approved_2");
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+      edits: threadId === asking.id ? [{ changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY }] : [] }));
+    const base = data.tasks.find(t => t.id === "task_done")!, now = new Date().toISOString();
+    data = { ...data, tasks: [...data.tasks, { ...base, id: "task_fix", kind: "edit" as const, state: "waiting_for_user" as const, question: "Keep the new pickup?",
+      questionChoices: ["Keep it", "Drop it"], summary: null, changeIds: [], instruction: "Keep the last word.", createdAt: now, startedAt: now, finishedAt: undefined,
+      expectedSeconds: undefined, context: { threadId: asking.id, changeId: "chg_approved_2", editIndex: 2, time: 11.5, end: 16, message: "Keep the last word." } }] };
+    useProjectStore.setState({ current: data });
+    await showFolded();
+    await act(async () => {});
+    await click(columnRows("Needs review").find(row => columnWords(row) === "wrap")!);
+    await act(async () => {});
+    expect(columnOpen()).toBe("wrap");
+    // The card is up, with the question on it. Nothing about this version is the editor's to decide until they answer:
+    // Needs your answer stands where Revise, Keep and Reject were.
+    const card = editPanel()!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector(".edit-card-ask")?.textContent).toBe("Scarlet asks Keep the new pickup?");
+    expect([...card.querySelectorAll("button")].map(b => b.textContent?.trim())).not.toContain("Keep");
+    expect(card.querySelector(".edit-card-skip, .review-actions")).toBeNull();
+    const answer = card.querySelector<HTMLButtonElement>(".edit-card-status.is-ask")!;
+    expect([answer.tagName, answer.textContent]).toEqual(["BUTTON", "Needs your answer"]);
+    // The answer is written in the chat: the message box is on the question, and nothing on the card picks an answer.
+    const onQuestion = () => [composer.props?.targetTag, (composer.props as { askedTask?: { id: string } }).askedTask?.id];
+    expect(onQuestion()).toEqual(["Answer", "task_fix"]);
+    expect(card.querySelector(".composer-ask-choice")).toBeNull();
+    // Taken off the box, Needs your answer puts it back on the question.
+    await act(async () => composer.props!.onClearTarget!());
+    expect(onQuestion()).toEqual([undefined, undefined]);
+    expect(editPanel()).not.toBeNull();
+    await click(editPanel()!.querySelector<HTMLButtonElement>(".edit-card-status.is-ask")!);
+    await act(async () => {});
+    expect(onQuestion()).toEqual(["Answer", "task_fix"]);
+  });
+});
+
 it("says a flagged edit's place on its card among everything in the new layout's Needs review, as the column counts it", async () => {
   await inNewLayout(async () => {
     appliedEdits();
