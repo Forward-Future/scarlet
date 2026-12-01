@@ -1421,3 +1421,27 @@ it.each(["agent_unavailable", "not_queued"])("settles a one-shot task after a %s
     expect(cancellations).toEqual([""]);
   }
 });
+
+it("logs and falls back to the task state if cancelling fails after an abort", async () => {
+  const stop = new AbortController();
+  const logs: string[] = [];
+  const client = new ScarletClient({
+    baseUrl: "https://fixture.test",
+    fetch: async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/register")) return Response.json({ host: { id: "host_1" } });
+      if (url.pathname.endsWith("/claim")) return Response.json({ error: { code: "not_queued", message: "not_queued" } }, { status: 409 });
+      if (url.pathname.endsWith("/cancel")) return Response.json({ error: { code: "engine_down", message: "engine down" } }, { status: 503 });
+      if (url.pathname.endsWith("/" + task.id)) {
+        if (!stop.signal.aborted) stop.abort();
+        return Response.json({ task: { ...task, state: "running" } });
+      }
+      return Response.json({ task: { ...task, state: "running" } });
+    },
+  });
+  const host = new AgentHost({ client, config: { server: "https://fixture.test", token: "fixture" }, workRoot,
+    detect: async () => [], log: line => logs.push(line) });
+  await expect(host.runOne(task.projectId, { kind: "edit", agent: "claude", instruction: task.instruction }, stop.signal, 1))
+    .resolves.toMatchObject({ id: task.id, state: "running" });
+  expect(logs.some(line => line.includes("could not cancel task"))).toBe(true);
+});

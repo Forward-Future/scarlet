@@ -63,9 +63,11 @@ export {
   steerTargets,
   taskSpotRange,
   locatedSpot,
+  mapSpotAcrossTimelines,
   type QueueChange,
   type QueueTask,
   type QueueWait,
+  type SpotRangeMapper,
 } from "./taskQueue.js";
 export { callNumbers, cutInPass, passRunOver, waitingCalls } from "./passCalls.js";
 export * from "./cutScope.js";

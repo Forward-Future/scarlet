@@ -86,3 +86,40 @@ it("answers nothing where the earlier clock can't be kept", () => {
   head.tracks[0]!.clips = [makeMediaClip("camera", 0, 30, 0, { id: "fast", speed: 2 })];
   expect(reviewCopy(take(), head, FPS)).toBeUndefined();
 });
+
+it("bridges captions and words across multiple restored passages even at floating-point frame edges", () => {
+  const first = take();
+  const cut1End = 1.4333333333333333; // 43/30 s: 0.4 + (cut1End - 0.4) lands one ulp below the half-frame bucket edge
+  const head = emptyTimeline("project");
+  head.version = "captioned";
+  head.tracks[0]!.clips = [
+    makeMediaClip("camera", 0, cut1End, 0, { id: "c1" }),
+    makeMediaClip("camera", 3, 5, cut1End, { id: "c2" }),
+    makeMediaClip("camera", 8, 30, cut1End + 2, { id: "c3" }),
+  ];
+  const captions = makeTrack("caption", "Captions", "cap");
+  captions.clips = [{
+    id: "cap1",
+    kind: "caption",
+    timelineIn: 0.4,
+    timelineOut: cut1End + 3,
+    text: "Hello world again",
+    words: [
+      { word: "Hello", start: 0.4, end: 1.0 },
+      { word: "world", start: cut1End + 0.5, end: cut1End + 1.5 },
+      { word: "again", start: cut1End + 2.2, end: cut1End + 2.9 },
+    ],
+    enabled: true,
+  }];
+  head.tracks.push(captions);
+  const copy = reviewCopy(first, head, FPS)!;
+  expect(copy).toBeDefined();
+  const merged = copy.tracks.find(t => t.id === "cap")!.clips;
+  expect(merged).toHaveLength(1);
+  expect(merged[0]!.kind).toBe("caption");
+  expect(round(merged[0]!.timelineIn)).toBe(0.4);
+  expect(round(clipEnd(merged[0]!))).toBe(9);
+  if (merged[0]!.kind === "caption") {
+    expect(merged[0]!.words?.map(w => w.word)).toEqual(["Hello", "world", "again"]);
+  }
+});

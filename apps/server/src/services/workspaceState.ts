@@ -17,6 +17,7 @@ import {
   isProjectEditTask,
   isRejectRequest,
   isThreadDone,
+  mapSpotAcrossTimelines,
   matchesEdit,
   openDialogueReview,
   passRunOver,
@@ -453,8 +454,9 @@ function buildTaskItems(
   changes: readonly Change[],
   editingPaused: boolean,
 ): WorkspaceTaskItem[] {
-  const waits = queueWaits(tasks, changes);
-  const steers = steerTargets(tasks, changes);
+  const mapSpot = mapSpotAcrossTimelines(snap.readVersion, snap.project.settings.fps);
+  const waits = queueWaits(tasks, changes, mapSpot);
+  const steers = steerTargets(tasks, changes, undefined, mapSpot);
   return tasks.map(t => {
     const wait = waits(t);
     let waitReason: WorkspaceTaskItem["waitReason"];
@@ -1092,7 +1094,8 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
       const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
       let remainingCalls = applied ? 0 : waitingCalls(updated, { changes: allChanges, tasks: allTasks });
 
-      if (!applied && body.apply && remainingCalls === 0 && updated.state === "ready" && !hasPendingCallRevision(ctx, updated)) {
+      const waitingOnRevision = !applied && !!body.apply && remainingCalls === 0 && updated.state === "ready" && hasPendingCallRevision(ctx, updated);
+      if (!applied && body.apply && remainingCalls === 0 && updated.state === "ready" && !waitingOnRevision) {
         const review = prepareCutReview(ctx, updated).review;
         if (!review) throw badRequest("cuts_unsupported", "This pass has no individual cuts to apply.");
         const approved = approveChange(ctx, user, updated, {
@@ -1113,6 +1116,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
         applied,
         remainingCalls,
         outcome: applied ? "applied" : "saved",
+        ...(waitingOnRevision && { reason: "Waiting on a cut revision before this pass can be applied." }),
       };
     }
   }

@@ -97,17 +97,19 @@ function rejoin(clips: Clip[], near: number): Clip[] {
  * Keep the original ordering for ties between clips within half a frame. */
 function indexReviewTrack(track: Track, laid: { clip: Clip; origin: string }[], near: number) {
   const starts = new Map<number, Clip[]>(), ends = new Map<number, Clip[]>();
+  const endBucket = new Map<Clip, number>();
   const origin = new Map(laid.map(l => [l.clip, l.origin]));
   const removed = new Set<Clip>(), order = new Map<Clip, number>();
   const bucket = (time: number) => Math.floor(time / near);
   function put(index: Map<number, Clip[]>, time: number, clip: Clip) {
     const key = bucket(time), clips = index.get(key);
     if (clips) clips.push(clip); else index.set(key, [clip]);
+    return key;
   }
   function add(clip: Clip) {
     order.set(clip, order.size);
     put(starts, clip.timelineIn, clip);
-    put(ends, clipEnd(clip), clip);
+    endBucket.set(clip, put(ends, clipEnd(clip), clip));
   }
   track.clips.forEach(add);
   function at(index: Map<number, Clip[]>, time: number, edge: (clip: Clip) => number) {
@@ -117,11 +119,16 @@ function indexReviewTrack(track: Track, laid: { clip: Clip; origin: string }[], 
   }
   return { track, origin, removed, add, starting: (time: number) => at(starts, time, c => c.timelineIn),
     ending: (time: number) => at(ends, time, clipEnd),
-    extended: (clip: Clip, oldEnd: number) => {
-      if (bucket(clipEnd(clip)) === bucket(oldEnd)) return;
-      const previous = ends.get(bucket(oldEnd))!;
-      previous.splice(previous.indexOf(clip), 1);
-      put(ends, clipEnd(clip), clip);
+    extended: (clip: Clip) => {
+      const prevKey = endBucket.get(clip);
+      const nextKey = bucket(clipEnd(clip));
+      if (prevKey === nextKey) return;
+      const previous = prevKey !== undefined ? ends.get(prevKey) : undefined;
+      if (previous) {
+        const idx = previous.indexOf(clip);
+        if (idx >= 0) previous.splice(idx, 1);
+      }
+      endBucket.set(clip, put(ends, clipEnd(clip), clip));
     } };
 }
 
@@ -203,9 +210,8 @@ function bridge(index: ReviewTrack, ending: Clip[], starting: Clip[]) {
   if (before.kind === "caption" && after.kind === "caption" && (before.words || after.words)) {
     before.words = [...before.words ?? [], ...after.words ?? []];
   }
-  const end = before.timelineOut;
   before.timelineOut = after.timelineOut;
-  index.extended(before, end);
+  index.extended(before);
   index.removed.add(after);
 }
 

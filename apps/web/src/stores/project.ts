@@ -569,12 +569,16 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
-        case "branch.historyMoved":
+        case "branch.historyMoved": {
           // Archive keys are outside the 80-character mix-name limit. A retired mix has nothing left to undo here.
-          moveUndoHistory(cur.id, ev.from, ev.to.length <= 80 ? ev.to : undefined, ev.branchId);
-          patch(cur.id, d => relocateBranchHistory(d, cur.id, ev.from, ev.to, ev.branchId));
+          // An archive event with no branchId comes from retiring leftover pre-identity history; never touch a live mix.
+          const archiving = ev.to.length > 80;
+          const onlyUnscoped = archiving && !ev.branchId;
+          moveUndoHistory(cur.id, ev.from, archiving ? undefined : ev.to, ev.branchId, { onlyUnscoped });
+          patch(cur.id, d => relocateBranchHistory(d, cur.id, ev.from, ev.to, ev.branchId, { onlyUnscoped }));
           if (cur.reviewStatus === "loading") void get().load(cur.id);
           break;
+        }
         case "branches.updated":
           patch(cur.id, () => ({ branches: ev.branches }));
           break;
@@ -773,6 +777,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         showRewritten(cur.id, project);
         const renamed = relocateBranchHistory(cur, cur.id, currentName, trimmed, branchId);
         patch(cur.id, d => ({
+          ...(d.branches && { branches: d.branches.map(b => b.name === currentName ? { ...b, name: trimmed } : b) }),
           tasks: mergeSinceLoad(renamed.tasks, cur.tasks, d.tasks),
           changes: mergeSinceLoad(renamed.changes, cur.changes, d.changes),
           notes: mergeSinceLoad(renamed.notes, cur.notes, d.notes),

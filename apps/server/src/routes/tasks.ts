@@ -9,6 +9,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
+import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
@@ -424,7 +425,7 @@ export function taskRoutes(ctx: Ctx) {
     for (const projectId of new Set(queued.map(t => t.projectId))) {
       const tasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at, rowid");
       const changes = ctx.repos.changes.select("project_id = ?", [projectId]);
-      const wait = queueWaits(tasks, changes);
+      const wait = queueWaits(tasks, changes, projectSpotMapper(ctx, projectId));
       waiting += queued.filter(t => t.projectId === projectId && !["question", "review"].includes(wait(t)?.kind ?? "")).length;
     }
     // An export that has rendered and is still being saved to its file is one too: its owner lets go once it is saved.

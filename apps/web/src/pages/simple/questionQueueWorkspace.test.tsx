@@ -383,4 +383,97 @@ describe("Workspace incoming question queue", () => {
     expect(askText()).toBe("Trim before the breath?");
     expect(askCount()).toBeUndefined();
   });
+
+  it("answers a waiting question when a time range is attached in Classic layout and stays pinned when questionAt arrives", async () => {
+    useUiStore.setState({ newLayout: false });
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const q1 = Task.parse({
+      ...base, id: "task_range_q", instruction: "Tighten the section", state: "waiting_for_user",
+      question: "Which part should I tighten?", createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [q1, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockResolvedValue(undefined);
+    const createTask = vi.fn().mockResolvedValue(q1);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask, createTask });
+    stubWorkspaceApi(db);
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    // A later update fills in questionAt on the same waiting question; the pinned draft stays attached to it.
+    await act(async () => useUiStore.getState().setAgentDraft("This part"));
+    const stamped = { ...q1, questionAt: "2026-12-01T10:01:00.000Z" };
+    data = { ...data, tasks: data.tasks.map(t => t.id === q1.id ? stamped : t) };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    // Attach a marked range on the ruler while answering.
+    await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51, clipIds: [], version: project.head ?? undefined }));
+    await act(async () => {});
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    await act(async () => {});
+    expect(createTask).not.toHaveBeenCalled();
+    expect(answerTask).toHaveBeenCalledWith(
+      "task_range_q",
+      expect.stringMatching(/^At 0:42.*0:51 — This part$/),
+      undefined,
+      expect.objectContaining({ agent: "claude" }),
+      { expectedQuestion: { question: "Which part should I tighten?", questionAt: "2026-12-01T10:01:00.000Z" } },
+    );
+  });
+
+  it("hides stale Answer tags in Notes mode when switching a note to a new edit", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const raw = project.media.find(m => m.kind === "video") ?? project.media[0]!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const waiting = Task.parse({
+      ...base, id: "task_bg_q", instruction: "Tighten intro", state: "waiting_for_user",
+      question: "Keep the intro?", questionChoices: ["Yes", "No"],
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z", questionAt: "2026-12-01T10:01:00.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [waiting, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockResolvedValue(undefined);
+    const createTask = vi.fn().mockResolvedValue(waiting);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask, createTask });
+    stubWorkspaceApi(db);
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    // Enter Notes mode for the raw clip by opening Media and clicking Take notes.
+    const mediaBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Media") || b.getAttribute("aria-label")?.includes("Media"))!;
+    await act(async () => mediaBtn.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const takeNotesBtn = await vi.waitFor(() => {
+      const b = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${raw.name}"]`);
+      if (!b) throw new Error("Take notes button not rendered yet");
+      return b;
+    });
+    await act(async () => takeNotesBtn.click());
+    await act(async () => {});
+    // Switch the note tag off ("Send as an edit instead") via its × button.
+    const editInstead = container.querySelector<HTMLButtonElement>('button[aria-label="Send as an edit instead"]')!;
+    expect(editInstead).toBeTruthy();
+    await act(async () => editInstead.click());
+    await act(async () => {});
+    expect(container.querySelector(".composer-ask")).toBeNull();
+    expect(container.querySelector(".composer-aim")?.textContent ?? "").not.toMatch(/Answer|Reply/);
+    await act(async () => useUiStore.getState().setAgentDraft("Trim the opening of this take"));
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    await act(async () => {});
+    expect(answerTask).not.toHaveBeenCalled();
+    expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Trim the opening of this take" }));
+  });
 });

@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, locatedSpot, requestText, steerTargets, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueOrder, queueWaits, locatedSpot, requestText, steerTargets, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueTray, useRewordingHold } from "../../components/chat/QueueTray";
 import { QueueInChat, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -493,9 +493,28 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     for (const { range } of pendingRequests) {
       if (range.version && range.version !== "head" && range.version !== timeline?.version) versions.add(range.version);
     }
+    if (pendingRequests.length) {
+      const activeRuns = new Set(tasks.filter(t => t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user").map(t => t.resumeRootId ?? t.id));
+      for (const task of tasks) {
+        if (!activeRuns.has(task.resumeRootId ?? task.id)) continue;
+        for (const id of task.changeIds ?? []) {
+          const v = changes.find(c => c.id === id)?.toVersion;
+          if (v && v !== "head" && v !== timeline?.version) versions.add(v);
+        }
+      }
+      for (const change of changes) {
+        if (!change.taskId || !change.toVersion || change.toVersion === timeline?.version) continue;
+        const maker = tasks.find(t => t.id === change.taskId);
+        if (maker && activeRuns.has(maker.resumeRootId ?? maker.id)) versions.add(change.toVersion);
+      }
+    }
     return [...versions];
-  }, [pass, passThread, changes, pendingRequests, timeline?.version]);
+  }, [pass, passThread, changes, pendingRequests, tasks, timeline?.version]);
   const footage = useCarryingFootage(current.id, timeline, carrying, fps);
+  const queueMapSpot = useMemo(
+    () => mapSpotAcrossTimelines(v => v === timeline?.version ? timeline : footage.at(v), fps),
+    [timeline, footage, fps],
+  );
   // Tasks retain the clock they were submitted on. A concurrent edit can move or remove that footage.
   const pendingSpotTasks = useMemo(() => {
     const maps = new Map<string, ReturnType<typeof makeTimeMap>>();
@@ -2882,12 +2901,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : asking ? `ask:${asking.id}`
     : undefined;
   const aimedNow = agentContext && agentContext !== "whole" ? agentContext : undefined;
-  const liveAnsweredQuestion = !aimedNow && replyThread && replyQuestion
-    ? questions.find(q => sameWaitingQuestion(q, replyQuestion) && replyThread.tasks.some(x => x.id === q.id))
+  const liveAnsweredQuestion = !aimedNow?.changeId && replyThread && replyQuestion
+    ? questions.find(q => sameWaitingQuestion(replyQuestion, q) && replyThread.tasks.some(x => x.id === q.id))
     : undefined;
   const liveAnsweredQuestionRef = useRef<Task | undefined>(undefined);
   liveAnsweredQuestionRef.current = liveAnsweredQuestion;
-  const replyQuestionGone = !aimedNow && !!replyQuestion && !liveAnsweredQuestion;
+  const replyQuestionGone = !aimedNow?.changeId && !!replyQuestion && !liveAnsweredQuestion;
 
   // The message box talks to the cut or edit that's open; with none open it answers Scarlet's question, else starts a
   // new edit. A message being written stays aimed where it was, so moving to another cut never sends a half-written
@@ -3140,7 +3159,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Scarlet can have several questions waiting, one from each cut or edit it works on. The box answers them one at a
   // time, in the order asked, and its tag says which this one is: "Answer 1 of 2". In the new layout, the question for
   // the open cut or edit is the one answered, and the header over the box names which edit it is about.
-  const activeAskedTask = !aimedAt && replyThread
+  const activeAskedTask = !aimed?.changeId && replyThread
     ? (replyQuestion
       ? liveAnsweredQuestion
       : answeringCut && passThread?.id === replyThread.id && rechecking?.state === "waiting_for_user" && rechecking.question ? rechecking
@@ -3229,7 +3248,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
    * What a queued request is waiting for. Held by the pass whose calls are all made, it waits on Scarlet and not the
    * editor: the pass goes in once Scarlet's revisions or rechecks of its cuts are done.
    */
-  const waitOf = useMemo(() => queueWaits(tasks, changes), [tasks, changes]);
+  const waitOf = useMemo(() => queueWaits(tasks, changes, queueMapSpot), [tasks, changes, queueMapSpot]);
   const waitFor = (task: Task) => {
     const wait = waitOf(task);
     const called = wait?.kind === "review" && actions.pass?.change.id === wait.change.id && !actions.pass.calls.some(c => c.state === "open");
@@ -3330,7 +3349,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // have no row left whose press would take it away.
   const taskStates = tasks.map(t => `${t.id}:${t.state}`).join();
   useEffect(() => setMenuError(""), [taskStates]);
-  const queued = useMemo(() => queueOrder(tasks, changes).filter(t => waitingToStart(t) && rootOf(t) === t.id), [tasks, changes, rootOf]);
+  const queued = useMemo(() => queueOrder(tasks, changes, queueMapSpot).filter(t => waitingToStart(t) && rootOf(t) === t.id), [tasks, changes, queueMapSpot, rootOf]);
   const queuedItems = useMemo((): QueuedRequest[] => queued.map(t => {
     const target = targetName(t.context);
     const shortTag = cutName(t.context) ?? (target && tagOf(target));
@@ -3936,7 +3955,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   };
   // Steer: a request that waits behind the one Scarlet is on can send its words into that run now. Until the run hears
   // them, its line says so.
-  const steerInto = editingPaused || !queued.length ? undefined : steerTargets(tasks, changes, id => changes.find(change => change.id === id));
+  const steerInto = editingPaused || !queued.length ? undefined : steerTargets(tasks, changes, id => changes.find(change => change.id === id), queueMapSpot);
   const steerItems = !steerInto ? queuedItems : queuedItems.map(item => {
     const task = queued.find(t => t.id === item.id);
     const run = task && steerInto(task);
@@ -4017,8 +4036,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       onEditInstead: () => setNoteAsEdit(true), onSaved: (note: Note, text: string) => setNoteSaved({ note, text }) } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
-    messageClock, pausedAt: replyTo ? pausedAt : undefined, targetTime,
-    targetTag: takingNotes ? undefined : boxTag, targetTagNote: takingNotes ? undefined : answerNote, askedTask: takingNotes ? null : activeAskedTask ?? null, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
+    messageClock, pausedAt: replyTo && !notesMode ? pausedAt : undefined, targetTime,
+    targetTag: notesMode ? undefined : boxTag, targetTagNote: notesMode ? undefined : answerNote, askedTask: notesMode ? null : activeAskedTask ?? null, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
     // A queued request's words have the box to themselves: its row in the queue, lit, says which request they are.
     rewording: rewordingItem && { id: rewordingItem.id, text: rewording!.text,
       onChange: (text: string) => setRewording(r => r && { ...r, text }),
@@ -4049,14 +4068,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         ? !!reviewingEdit && matchesEdit(reviewingEdit, askedInfo.edit) && !activeQuestionSpot
         : !!activeQuestionSpot && sameQuestionRange(activeQuestionSpot.range, askedInfo.edit.range)
     : false;
-  const askedSubject: AskedSubject | undefined = !takingNotes && askedInfo ? {
+  const askedSubject: AskedSubject | undefined = !notesMode && askedInfo ? {
     ...askedInfo.subject,
     active: askedSubjectActive,
     onOpen: openAskedSubject,
     onHover: askedInfo.hoverTime !== undefined ? on => lightMark(on ? askedInfo.hoverTime : undefined) : undefined,
   } : undefined;
   const askedFallback = ((): QuestionTimeline["fallback"] => {
-    if (takingNotes || !activeAskedTask || !replyThread) return undefined;
+    if (notesMode || !activeAskedTask || !replyThread) return undefined;
     const duration = cutDuration ?? 0;
     const rangeFallback = (range: TimeRange) => {
       if (!(duration > 0) || range.start > duration) return undefined;
@@ -4103,7 +4122,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     return undefined;
   })();
-  const askedTimeline: QuestionTimeline | undefined = !takingNotes && activeAskedTask && replyThread && (cutDuration || askedFallback) ? {
+  const askedTimeline: QuestionTimeline | undefined = !notesMode && activeAskedTask && replyThread && (cutDuration || askedFallback) ? {
     duration: cutDuration ?? 0,
     activeRange: activeQuestionSpot?.taskId === activeAskedTask.id ? activeQuestionSpot.range : undefined,
     fallback: askedFallback,
@@ -4113,7 +4132,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
-    askedSubject={askedSubject} askedTimeline={askedTimeline} askedTask={takingNotes ? undefined : activeAskedTask}
+    askedSubject={askedSubject} askedTimeline={askedTimeline}
     // A question about a cut opens that cut from the question over the box, as long as it isn't open already.
     onOpenAsked={activeAskedTask?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread!, activeAskedTask) : undefined} />
     : <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}

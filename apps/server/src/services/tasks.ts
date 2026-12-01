@@ -605,8 +605,8 @@ export function steerTask(ctx: Ctx, user: User, task: Task): Task {
     const into = ctx.repos.tasks.get(task.steeringInto);
     if (into && (into.state === "claimed" || into.state === "running")) return task;
   }
-  const { tasks, changes, lookup } = projectQueueSnapshot(ctx, task.projectId);
-  const target = steerTargets(tasks, changes, lookup)(task);
+  const { tasks, changes, lookup, mapSpot } = projectQueueSnapshot(ctx, task.projectId);
+  const target = steerTargets(tasks, changes, lookup, mapSpot)(task);
   if (!target) throw conflict("nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
   const saved = saveTask(ctx, { ...task, steeringInto: target.id, rewordingUntil: undefined });
   logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.steered",

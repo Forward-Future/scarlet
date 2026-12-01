@@ -554,7 +554,7 @@ describe("workspace state and edit control", () => {
     expect(revise.status).toBe(201);
     const response = await api<EditActionResponse>("POST", prefix + "/edits/action", { action: "decide_calls",
       changeId: pass.change.id, choices: [{ index: 1, choice: "cut" }], apply: true, applyWhenDone: true });
-    expect(response).toMatchObject({ status: 200, json: { applied: false, remainingCalls: 0 } });
+    expect(response).toMatchObject({ status: 200, json: { applied: false, remainingCalls: 0, reason: expect.stringContaining("Waiting on a cut revision") } });
     expect(workspace.ctx.repos.changes.get(pass.change.id)).toMatchObject({ state: "ready", cutChoices: [{ index: 1, choice: "cut" }] });
     expect(await api("POST", `/changes/${pass.change.id}/approve`, { restoredCuts: [] }))
       .toMatchObject({ status: 409, json: { error: { code: "review_in_progress" } } });
@@ -615,6 +615,13 @@ describe("workspace state and edit control", () => {
     const renamed = (await api<{ project: Project }>("PATCH", path + "/branches/Preview", { name: "Promo" })).json.project;
     expect(renamed.branchId).toBe(original.branchId);
     expect(workspace.ctx.repos.notes.get(note.id)?.branch).toBe("Promo");
+    // In-flight requests carrying the old name + persistent branchId follow the rename to "Promo".
+    const inflightNote = await api<{ note: { id: string; branch: string; branchId: string } }>("POST", path + "/notes",
+      { time: 4, branch: original.branch, branchId: original.branchId, text: "Captured before rename" });
+    expect(inflightNote).toMatchObject({ status: 201, json: { note: { branch: "Promo", branchId: original.branchId } } });
+    // A send using only the old name without branchId is still refused.
+    expect(await api("POST", path + "/notes", { time: 4, branch: original.branch, text: "Stale name only" }))
+      .toMatchObject({ status: 409, json: { error: { code: "branch_deleted" } } });
     expect((await api("DELETE", path + "/branches/Promo")).status).toBe(200);
     const replacement = (await make()).json.project;
     expect(replacement).toMatchObject({ branch: original.branch, head: original.head });
@@ -636,9 +643,25 @@ describe("workspace state and edit control", () => {
     const { change } = proposeChange(workspace.ctx, editorUser(), project.id, { fromVersion: project.head!, description: "Trim intro",
       intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "rippleDelete", start: 0, end: 10 }] });
     const later = editTask("Replace this caption", { time: 10, version: change.toVersion });
+    const far = editTask("Add lower third", { time: 18, version: change.toVersion });
     expect(await claim(later)).toBeNull();
+    // A distant spot on the newer cut still runs in parallel once mapped back onto the same footage.
+    expect((await claim(far))?.id).toBe(far.id);
+    expect((await api("POST", `/tasks/${far.id}/complete`, { state: "done" })).status).toBe(200);
     expect((await api("POST", `/tasks/${first.id}/complete`, { state: "done" })).status).toBe(200);
     expect((await claim(later))?.id).toBe(later.id);
+  });
+
+  it("lets a spot run beside a whole-video pass whose earlier save on another version is far away", async () => {
+    const claim = await hostClaims();
+    const graphics = editTask("Put graphics on the video");
+    expect((await claim(graphics))?.id).toBe(graphics.id);
+    const vBefore = project.head!;
+    proposeChange(workspace.ctx, editorUser(), project.id, { fromVersion: vBefore, taskId: graphics.id, description: "Intro badge",
+      intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "addMarker", marker: { id: "badge", time: 2, text: "Badge" } }],
+      timelineEdits: [{ label: "Badge", range: { start: 2, end: 3 } }] });
+    const distantSpot = editTask("Adjust this caption", { time: 24, version: vBefore });
+    expect((await claim(distantSpot))?.id).toBe(distantSpot.id);
   });
 
   it("keeps the host, tray and steering in agreement about earlier saves after Resume", async () => {

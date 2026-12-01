@@ -84,10 +84,17 @@ export class MockStore {
     return entries;
   }
   resolveBranch(project: Project, name = project.branch ?? "main", expectedId?: string) {
-    const branch = this.projectBranches(project).find(b => b.name === name);
-    if (!branch) throw new ScarletApiError(409, "branch_deleted", `Mix “${name}” no longer exists.`);
-    if (expectedId && expectedId !== branch.branchId) throw new ScarletApiError(409, "branch_changed", "This mix has been replaced. Open the mix and send the request again.");
-    return branch;
+    const list = this.projectBranches(project);
+    const branch = list.find(b => b.name === name);
+    if (branch) {
+      if (expectedId && expectedId !== branch.branchId) throw new ScarletApiError(409, "branch_changed", "This mix has been replaced. Open the mix and send the request again.");
+      return branch;
+    }
+    if (expectedId) {
+      const renamed = list.find(b => b.branchId === expectedId);
+      if (renamed) return renamed;
+    }
+    throw new ScarletApiError(409, "branch_deleted", `Mix “${name}” no longer exists.`);
   }
   projectById(id: string): Project {
     const p = this.db.projects.find((x) => x.id === id);

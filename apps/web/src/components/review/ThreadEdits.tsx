@@ -95,39 +95,43 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
           onEngine?.(true);
           let expected = editsOn;
           let payload = edits;
-          for (let attempt = 0; attempt < 3; attempt++) {
-            const liveHead = currentHead();
-            const needRefresh = attempt > 0 || (liveHead !== undefined && expected !== liveHead);
-            if (needRefresh) {
+          try {
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const liveHead = currentHead();
+              const needRefresh = attempt > 0 || (liveHead !== undefined && expected !== liveHead);
+              if (needRefresh) {
+                try {
+                  const fresh = await api.threadEdits(projectId, thread.id);
+                  if (!fresh.version) { onEngine?.(false); return null; }
+                  const matched = edits.map(item => fresh.edits.find(e => e.changeId === item.changeId && e.spot === item.spot));
+                  if (matched.every(e => e?.rejected)) return { version: fresh.version, alreadyDone: true };
+                  if (matched.some(e => !e || e.rejected)) { onEngine?.(false); return null; }
+                  expected = fresh.version;
+                  payload = matched.map(e => toRejectedEdit(e!));
+                } catch {
+                  onEngine?.(false);
+                  return null;
+                }
+              }
               try {
-                const fresh = await api.threadEdits(projectId, thread.id);
-                if (!fresh.version) { onEngine?.(false); return null; }
-                const matched = edits.map(item => fresh.edits.find(e => e.changeId === item.changeId && e.spot === item.spot));
-                if (matched.every(e => e?.rejected)) return { version: fresh.version, alreadyDone: true };
-                if (matched.some(e => !e || e.rejected)) { onEngine?.(false); return null; }
-                expected = fresh.version;
-                payload = matched.map(e => toRejectedEdit(e!));
-              } catch {
-                onEngine?.(false);
-                return null;
+                currentHead();
+                const version = await rejectEdits(thread.id, expected, payload);
+                return { version };
+              } catch (e) {
+                if (e instanceof ScarletApiError && e.status === 409) {
+                  if (e.code === "cut_changed" && attempt < 2) continue;
+                  onEngine?.(false);
+                  return null;
+                }
+                throw e;
               }
             }
-            try {
-              currentHead();
-              const version = await rejectEdits(thread.id, expected, payload);
-              return { version };
-            } catch (e) {
-              if (e instanceof ScarletApiError && e.status === 409) {
-                if (e.code === "cut_changed" && attempt < 2) continue;
-                onEngine?.(false);
-                return null;
-              }
-              onEngine?.(false);
-              throw e;
-            }
+            onEngine?.(false);
+            return null;
+          } catch (e) {
+            onEngine?.(false);
+            throw e;
           }
-          onEngine?.(false);
-          return null;
         });
         if (engineOutcome) {
           if (!engineOutcome.alreadyDone) recordEditReview(projectId, target, "undo");

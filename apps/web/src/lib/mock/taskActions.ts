@@ -1,4 +1,4 @@
-import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, sameRun, steerTargets, matchesExpectedQuestion, type AnswerOptions, type RunChoice, type CreateTaskRequest, type Task } from "@scarlet/shared";
+import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, mapSpotAcrossTimelines, sameRun, steerTargets, matchesExpectedQuestion, type AnswerOptions, type RunChoice, type CreateTaskRequest, type Task } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { markRenderDone } from "./renders";
 import { runTask, retryAttempt, runRetry, stopTask } from "./runs";
@@ -94,7 +94,8 @@ export function startBeforeCalls(store: MockStore, taskId: string) {
  */
 export function steerTask(store: MockStore, taskId: string) {
   const task = waitingToReword(store, taskId);
-  const into = steerTargets([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id))(task);
+  const mapSpot = mapSpotAcrossTimelines(v => store.db.timelines[v], store.projectById(task.projectId).settings.fps);
+  const into = steerTargets([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id), mapSpot)(task);
   if (!into) throw new ScarletApiError(409, "nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
   store.updateTask(task, { steeringInto: into.id, rewordingUntil: undefined });
   store.log(task.projectId, "request.steered", `${store.currentUser().name} steered a waiting request into the one Scarlet is on: “${task.context.message ?? task.instruction}”`);

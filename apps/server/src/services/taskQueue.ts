@@ -1,5 +1,5 @@
-import { isAsideTask, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
-import type { Change } from "@scarlet/timeline";
+import { isAsideTask, mapSpotAcrossTimelines, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict } from "../errors.js";
@@ -19,6 +19,20 @@ function hostCanRun(host: AgentHost, task: Task): boolean {
   const options = agent.modelOptions[task.model ?? agent.model ?? ""];
   return (!task.effort || !!options?.efforts.some(o => o.id === task.effort))
     && (!task.serviceTier || !!options?.speeds.some(o => o.id === task.serviceTier));
+}
+
+/** Lazy version-to-version spot mapper for a project's queue snapshot. Reads timelines only when versions differ. */
+export function projectSpotMapper(ctx: Ctx, projectId: string, fps?: number) {
+  let mapper: ReturnType<typeof mapSpotAcrossTimelines> | undefined;
+  const cache = new Map<string, Timeline | undefined>();
+  const read = (version: string) => {
+    if (!cache.has(version)) cache.set(version, ctx.repos.versions.get(projectId, version)?.timeline);
+    return cache.get(version);
+  };
+  return (range: { start: number; end: number }, fromVersion: string, toVersion: string) => {
+    mapper ??= mapSpotAcrossTimelines(read, fps ?? ctx.repos.projects.header(projectId)?.settings.fps ?? 30);
+    return mapper(range, fromVersion, toVersion);
+  };
 }
 
 /** The same compact snapshot serves host admission and the editor's Steer action. */
@@ -48,7 +62,7 @@ export function projectQueueSnapshot(ctx: Ctx, projectId: string) {
     }
     return edits.get(id);
   };
-  return { tasks, changes, lookup };
+  return { tasks, changes, lookup, mapSpot: projectSpotMapper(ctx, projectId) };
 }
 
 /**
@@ -97,9 +111,9 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; steering: number;
     }>;
   function readQueue(projectId: string, editingPaused: boolean) {
-    const { tasks: snapshot, changes, lookup } = projectQueueSnapshot(ctx, projectId);
+    const { tasks: snapshot, changes, lookup, mapSpot } = projectQueueSnapshot(ctx, projectId);
     const tasks = editingPaused ? snapshot.filter(task => !editsDialogue(task.kind) || FINISHED_TASK.has(task.state)) : snapshot;
-    return { blocker: queueBlocker(tasks, editingPaused ? [] : changes, lookup),
+    return { blocker: queueBlocker(tasks, editingPaused ? [] : changes, lookup, mapSpot),
       byId: new Map(tasks.map(task => [task.id, task])) };
   }
   const queues = new Map<string, ReturnType<typeof readQueue>>();

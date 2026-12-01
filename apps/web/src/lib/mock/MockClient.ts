@@ -507,12 +507,13 @@ export class MockClient implements ScarletApi {
     this.store.emitProject(projectId);
     return this.latency({ project: { ...project } }, 80);
   }
-  private moveBranchHistory(projectId: string, from: string, to = archivedMixName(from)) {
-    const moved = relocateBranchHistory(this.store.db, projectId, from, to);
+  private moveBranchHistory(projectId: string, from: string, to = archivedMixName(from), branchId?: string) {
+    const onlyUnscoped = to.length > 80 && !branchId;
+    const moved = relocateBranchHistory(this.store.db, projectId, from, to, branchId, { onlyUnscoped });
     this.store.db.tasks = moved.tasks;
     this.store.db.changes = moved.changes;
     this.store.db.notes = moved.notes;
-    this.store.emit({ type: "branch.historyMoved", projectId, from, to });
+    this.store.emit({ type: "branch.historyMoved", projectId, ...(branchId && { branchId }), from, to });
   }
   async renameBranch(projectId: string, currentName: string, nextName: string): Promise<{ project: Project }> {
     this.requireAuth();
@@ -527,7 +528,7 @@ export class MockClient implements ScarletApi {
     entry.name = trimmed;
     if ((project.branch ?? "main") === currentName) project.branch = trimmed;
     this.moveBranchHistory(projectId, trimmed);
-    this.moveBranchHistory(projectId, currentName, trimmed);
+    this.moveBranchHistory(projectId, currentName, trimmed, entry.branchId);
     project.updatedAt = now();
     this.store.emitProject(projectId);
     return this.latency({ project: { ...project } }, 80);
@@ -539,7 +540,7 @@ export class MockClient implements ScarletApi {
     const idx = list.findIndex(b => b.name === name);
     if (idx < 0) throw notFound("Mix");
     if (list.length <= 1) throw new Error("A project needs at least one mix.");
-    this.moveBranchHistory(projectId, name);
+    this.moveBranchHistory(projectId, name, archivedMixName(name), list[idx]!.branchId);
     list.splice(idx, 1);
     if ((project.branch ?? "main") === name) {
       const fallback = list.find(b => b.name === "main") ?? list[0]!;

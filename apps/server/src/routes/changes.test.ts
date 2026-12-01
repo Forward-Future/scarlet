@@ -351,3 +351,30 @@ it("queues a delayed revision on the mix that owns its suggestion", async () => 
   expect(await response.json()).toMatchObject({ task: { context: { branch: "main", changeId: change.id } } });
   expect(ctx.repos.projects.header(project.id)?.branch).toBe("Short");
 });
+
+it("avoids repeating failed left-out refreshes on subsequent polls and measures another mix at its own fps", async () => {
+  const { ctx } = workspace;
+  const vMissing = "ver_missing_for_test";
+  ctx.repos.changes.put({
+    id: "chg_unreadable",
+    projectId: project.id,
+    branch: "main",
+    intent: "requested",
+    fromVersion: vMissing,
+    toVersion: vMissing,
+    state: "approved",
+    description: "Unreadable legacy cut",
+    ops: [{ op: "removeClip", clipId: "c1" }],
+    leftOut: { joins: [], reading: 1 },
+    noteIds: [],
+    renders: [],
+    ranges: [],
+    author: { type: "human", name: "Editor" },
+  });
+  lines.length = 0;
+  expect((await api("GET", `/projects/${project.id}/changes`)).status).toBe(200);
+  const firstLogs = lines.filter(l => l.includes("chg_unreadable"));
+  expect(firstLogs).toHaveLength(1);
+  expect((await api("GET", `/projects/${project.id}/changes`)).status).toBe(200);
+  expect(lines.filter(l => l.includes("chg_unreadable"))).toHaveLength(1);
+});

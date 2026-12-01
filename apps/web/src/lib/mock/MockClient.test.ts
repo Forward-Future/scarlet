@@ -68,7 +68,10 @@ it("keeps a background mix's ID and its notes through a rename and rejects a rep
   await finish(api.renameBranch(PRJ, "Other", "Draft"));
   expect((await api.branches(PRJ)).branches.find(b => b.name === "Draft")?.branchId).toBe(alternate.branchId);
   expect((await finish(api.notes(PRJ))).notes.find(n => n.id === note.id)?.branch).toBe("Draft");
-  await expect(api.createNote(PRJ, { ...aim, time: 0, text: "Old name" })).rejects.toMatchObject({ code: "branch_deleted" });
+  // An in-flight send carrying the old name + persistent ID follows the rename; a bare old name is refused.
+  expect((await finish(api.createNote(PRJ, { ...aim, time: 0, text: "In flight" }))).note)
+    .toMatchObject({ branch: "Draft", branchId: alternate.branchId });
+  await expect(api.createNote(PRJ, { branch: "Other", time: 0, text: "Old name only" })).rejects.toMatchObject({ code: "branch_deleted" });
   const stale = { ...aim, branch: "Draft" };
   const late = expect(api.createVoiceNote(PRJ, new Blob(["audio"]), { ...stale, time: 0 })).rejects.toMatchObject({ code: "branch_changed" });
   await finish(api.deleteBranch(PRJ, "Draft"), 90);

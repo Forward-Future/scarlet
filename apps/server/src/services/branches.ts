@@ -116,17 +116,34 @@ export function resolveBranchHeader(ctx: Ctx, projectId: string, branchName?: st
     checkId(header.branchId);
     return header;
   }
-  const row = ctx.db.prepare("SELECT head, settings, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
-    .get(projectId, branchName) as { head: string | null; settings: string | null; branch_id: string } | undefined;
-  if (!row) throw conflict("branch_deleted", `Mix “${branchName}” no longer exists.`);
-  checkId(row.branch_id);
-  return {
-    ...header,
-    branch: branchName,
-    branchId: row.branch_id,
-    head: row.head,
-    settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : header.settings,
-  };
+  const row = ctx.db.prepare("SELECT name, head, settings, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
+    .get(projectId, branchName) as { name: string; head: string | null; settings: string | null; branch_id: string } | undefined;
+  if (row) {
+    checkId(row.branch_id);
+    return {
+      ...header,
+      branch: row.name,
+      branchId: row.branch_id,
+      head: row.head,
+      settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : header.settings,
+    };
+  }
+  // If the mix was renamed while this request was in flight, follow its persistent identity to the new name.
+  if (expectedId) {
+    if (header.branchId === expectedId) return header;
+    const byId = ctx.db.prepare("SELECT name, head, settings, branch_id FROM cut_branches WHERE project_id = ? AND branch_id = ?")
+      .get(projectId, expectedId) as { name: string; head: string | null; settings: string | null; branch_id: string } | undefined;
+    if (byId) {
+      return {
+        ...header,
+        branch: byId.name,
+        branchId: byId.branch_id,
+        head: byId.head,
+        settings: byId.settings ? ProjectSettings.parse(JSON.parse(byId.settings)) : header.settings,
+      };
+    }
+  }
+  throw conflict("branch_deleted", `Mix “${branchName}” no longer exists.`);
 }
 
 /** Full project record resolved for `branchName` (defaulting to the currently open version). */
@@ -141,13 +158,13 @@ export function ensureBranchHead(ctx: Ctx, projectId: string, branchName?: strin
   if (header.head && ctx.repos.versions.exists(projectId, header.head)) return { ...header, head: header.head };
   const active = ctx.repos.projects.header(projectId);
   if (!active) throw notFound("project");
-  if (!branchName || branchName === active.branch) return ensureProjectHead(ctx, projectId);
+  if (!branchName || header.branch === active.branch) return ensureProjectHead(ctx, projectId);
   const empty = storeVersion(ctx, projectId, emptyTimeline(projectId), {
     parent: null,
     author: { type: "scarlet", name: "Scarlet" },
     description: "Empty timeline",
   });
-  ctx.db.prepare("UPDATE cut_branches SET head = ? WHERE project_id = ? AND name = ?").run(empty.version, projectId, branchName);
+  ctx.db.prepare("UPDATE cut_branches SET head = ? WHERE project_id = ? AND name = ?").run(empty.version, projectId, header.branch);
   return { ...header, head: empty.version };
 }
 

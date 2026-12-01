@@ -44,6 +44,18 @@ it("moves a retired mix's loaded requests and taskless suggestions before its na
   recordUndo({ kind: "revision", projectId: PRJ, branch: "Promo", branchId: "replacement", version: "v_new" });
   initial.applyEvent({ type: "branch.historyMoved", projectId: PRJ, from: "Promo", to: archived, branchId: "old" });
   expect(lastStep(useUndoStore.getState().steps, PRJ, "Promo")).toMatchObject({ version: "v_new" });
+  // A late orphan archive event without a branchId (e.g. from leftover pre-identity history under a reused name)
+  // moves only unscoped legacy items and leaves the live mix's identified history and Undo steps intact.
+  const liveTask = { ...seed, id: "task_live_short", context: { ...seed.context, branch: "Short", branchId: "promo_id" } };
+  const legacyOrphan = { ...seed, id: "task_legacy_short", context: { ...seed.context, branch: "Short", branchId: undefined } };
+  useProjectStore.setState(s => ({ current: s.current && { ...s.current, tasks: [liveTask, legacyOrphan] } }));
+  recordUndo({ kind: "revision", projectId: PRJ, branch: "Short", branchId: "promo_id", version: "v_live" });
+  const shortArchived = archivedMixName("Short");
+  initial.applyEvent({ type: "branch.historyMoved", projectId: PRJ, from: "Short", to: shortArchived });
+  const afterOrphan = useProjectStore.getState().current!;
+  expect(filterBranchReview(afterOrphan, "Short").tasks.map(t => t.id)).toEqual(["task_live_short"]);
+  expect(filterBranchReview(afterOrphan, shortArchived).tasks.map(t => t.id)).toEqual(["task_legacy_short"]);
+  expect(lastStep(useUndoStore.getState().steps, PRJ, "Short")).toMatchObject({ version: "v_live" });
   useUndoStore.setState({ steps: [] });
 });
 

@@ -270,7 +270,14 @@ export class AgentHost {
       await delay(pollMs, undefined, { signal }).catch(() => undefined);
     }
     for (;;) {
-      if (signal.aborted) return (await this.client.cancelTask(task.id)).task;
+      if (signal.aborted) {
+        try {
+          return (await this.client.cancelTask(task.id)).task;
+        } catch (err) {
+          this.log(`could not cancel task ${task.id}: ${errMsg(err)}`);
+          return (await this.client.task(task.id, "none").catch(() => ({ task }))).task;
+        }
+      }
       const { task: now } = await this.client.task(task.id, "none");
       if (!["queued", "claimed", "running"].includes(now.state)) return now;
       await delay(pollMs, undefined, { signal }).catch(() => undefined);

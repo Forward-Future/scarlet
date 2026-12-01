@@ -58,7 +58,7 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
   return ctx.db.transaction(() => {
     const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch, opts.branchId) : ensureBranchHead(ctx, projectId, undefined, opts.branchId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
-    if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
+    if (head !== expectedHead || (!opts.branchId && project.branch !== branch)) throw conflict("cut_changed", "The video changed. Try again.");
     const selected = ctx.repos.versions.get(projectId, target);
     if (!selected) throw notFound("version");
     let result = selected.timeline;
@@ -75,7 +75,7 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
     const author = actorFor(user);
     const id = newId("chg");
     const saved = storeVersion(ctx, projectId, result, { parent: head, author, description, changeId: id });
-    const change: Change = { id, projectId, branch, branchId: project.branchId, description, author, decidedBy: author, state: "approved",
+    const change: Change = { id, projectId, branch: project.branch, branchId: project.branchId, description, author, decidedBy: author, state: "approved",
       fromVersion: head, toVersion: saved.version, appliedOnto: head, appliedVersion: saved.version,
       revertsVersion: action === "revert" ? target : undefined, noteIds: [], renders: [],
       ranges: diffTimelines(timeline, saved, project.settings.fps).ranges, createdAt: now(), updatedAt: now() };
@@ -86,7 +86,7 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
     publishBranches(ctx, projectId);
     logActivity(ctx, { projectId, actor: author, type: action === "revert" ? "change.undone" : "version.restored",
       summary: description, data: {
-        changeId: id, target, from: head, version: saved.version, branch,
+        changeId: id, target, from: head, version: saved.version, branch: project.branch,
         durationBefore: timelineDuration(timeline), durationAfter: timelineDuration(saved), rangesCount: change.ranges.length,
       } });
     // The new timeline comes back with the answer, so the window shows it without reading it again.
@@ -119,7 +119,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
   return ctx.db.savepoint(() => {
     const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch, opts.branchId) : ensureBranchHead(ctx, projectId, undefined, opts.branchId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
-    if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
+    if (head !== expectedHead || (!opts.branchId && project.branch !== branch)) throw conflict("cut_changed", "The video changed. Try again.");
     const fps = project.settings.fps;
     const unclear = () => conflict("needs_scarlet", "This edit can’t be put back as it was.");
     const cuts = rejected.filter((e): e is RejectedEdit & { at: number; before: NonNullable<RejectedEdit["before"]> } => e.at !== undefined && !!e.before);
@@ -211,7 +211,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
     const author = actorFor(user);
     const id = newId("chg");
     const saved = storeVersion(ctx, projectId, result, { parent: head, author, description, changeId: id });
-    const change: Change = { id, projectId, branch, branchId: project.branchId, description, author, decidedBy: author, state: "approved", threadId, rejects: true,
+    const change: Change = { id, projectId, branch: project.branch, branchId: project.branchId, description, author, decidedBy: author, state: "approved", threadId, rejects: true,
       fromVersion: head, toVersion: saved.version, appliedOnto: head, appliedVersion: saved.version, timelineEdits: edits,
       noteIds: [], renders: [], ranges: diffTimelines(timeline, saved, fps).ranges, createdAt: now(), updatedAt: now() };
     ctx.repos.changes.put(change);
@@ -223,7 +223,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       summary: description, data: {
         changeId: id, threadId,
         rejected: rejected.map(c => ({ changeId: c.changeId, spot: c.spot, label: c.label, range: c.range })),
-        from: head, version: saved.version, branch,
+        from: head, version: saved.version, branch: project.branch,
         durationBefore: timelineDuration(timeline), durationAfter: timelineDuration(saved),
       } });
     return { project: updated, change, timeline: saved };
@@ -286,7 +286,7 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
   return ctx.db.savepoint(() => {
     const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch, opts.branchId) : ensureBranchHead(ctx, projectId, undefined, opts.branchId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
-    if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
+    if (head !== expectedHead || (!opts.branchId && project.branch !== branch)) throw conflict("cut_changed", "The video changed. Try again.");
     const rate = project.settings.fps;
     const unclear = () => conflict("needs_scarlet", "This cut can’t be adjusted directly. Use Revise instead.");
     const before = ctx.repos.versions.get(projectId, cut.before.version)?.timeline;
@@ -364,7 +364,7 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
     const change: Change = {
       id,
       projectId,
-      branch,
+      branch: project.branch,
       branchId: project.branchId,
       description,
       author,
@@ -407,7 +407,7 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
         replaces: { changeId: cut.changeId, spot: cut.spot },
         from: head,
         version: saved.version,
-        branch,
+        branch: project.branch,
         removedBefore: oldRemoved,
         removedAfter: target,
         durationBefore: timelineDuration(timeline),
@@ -450,7 +450,7 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
   return ctx.db.savepoint(() => {
     const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch, opts.branchId) : ensureBranchHead(ctx, projectId, undefined, opts.branchId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
-    if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
+    if (head !== expectedHead || (!opts.branchId && project.branch !== branch)) throw conflict("cut_changed", "The video changed. Try again.");
     const rate = project.settings.fps;
     const unclear = () => conflict("needs_scarlet", "This edit can’t be adjusted directly. Use Revise instead.");
     const target = alignMovedEdges(edit.range, nextRange, rate);
@@ -469,7 +469,7 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
     const change: Change = {
       id,
       projectId,
-      branch,
+      branch: project.branch,
       branchId: project.branchId,
       description,
       author,
@@ -512,7 +512,7 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
         replaces: { changeId: edit.changeId, spot: edit.spot },
         from: head,
         version: saved.version,
-        branch,
+        branch: project.branch,
         rangeBefore: edit.range,
         rangeAfter: result.range,
         durationBefore: timelineDuration(timeline),

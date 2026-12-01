@@ -136,11 +136,13 @@ const pendingKey = (projectId: string, branch: string, branchId = visibleBranchI
   JSON.stringify(branchId ? [projectId, "id", branchId] : [projectId, "name", branch]);
 
 /** Keep session undo history with its mix when it is renamed, or forget it when it is deleted. */
-export function moveUndoHistory(projectId: string, branch: string, nextBranch?: string, branchId?: string) {
+export function moveUndoHistory(projectId: string, branch: string, nextBranch?: string, branchId?: string, opts?: { onlyUnscoped?: boolean }) {
+  const matches = (step: { projectId: string; branch?: string; branchId?: string }) =>
+    sameMix(step, projectId, branch) && (opts?.onlyUnscoped ? !step.branchId : !(branchId && step.branchId && branchId !== step.branchId));
   useUndoStore.setState(s => ({
-    steps: s.steps.flatMap(step => !sameMix(step, projectId, branch) || (branchId && step.branchId && branchId !== step.branchId) ? [step] : nextBranch ? [{ ...step, branch: nextBranch }] : []),
-    notice: s.notice && sameMix(s.notice, projectId, branch) ? undefined : s.notice,
-    error: s.error && sameMix(s.error, projectId, branch) ? undefined : s.error,
+    steps: s.steps.flatMap(step => !matches(step) ? [step] : nextBranch ? [{ ...step, branch: nextBranch }] : []),
+    notice: s.notice && sameMix(s.notice, projectId, branch) && !opts?.onlyUnscoped ? undefined : s.notice,
+    error: s.error && sameMix(s.error, projectId, branch) && !opts?.onlyUnscoped ? undefined : s.error,
   }));
 }
 

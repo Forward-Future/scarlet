@@ -308,8 +308,15 @@ export function archivedMixName(name: string): string {
 }
 
 /** Mirror a mix rename or retirement in a loaded snapshot, including older unscoped requests on main. */
-export function relocateBranchHistory(source: Source, projectId: string, from: string, to: string, branchId?: string) {
-  const matchesId = (id?: string) => !branchId || !id || id === branchId;
+export function relocateBranchHistory(
+  source: Source,
+  projectId: string,
+  from: string,
+  to: string,
+  branchId?: string,
+  opts?: { onlyUnscoped?: boolean },
+) {
+  const matchesId = (id?: string) => opts?.onlyUnscoped ? !id : (!branchId || !id || id === branchId);
   const linkedNotes = from === "main" ? new Set(source.tasks.flatMap(t => t.context.noteIds ?? [])) : undefined;
   return {
     notes: source.notes.map(n => {
