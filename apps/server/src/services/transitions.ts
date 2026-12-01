@@ -189,3 +189,7 @@ export async function deleteTransitionPack(ctx: Pick<Ctx, "paths" | "log">, pack
   await updateManifest(ctx, packs => packs.filter(p => p.id !== packId));
   ctx.log(`[transitions] deleted pack ${packId}`);
 }
+
+export function setLinkedTransition(ctx: Pick<Ctx, "paths">, pack: TransitionPack) {
+  return updateManifest(ctx, current => [pack, ...current.filter(item => item.id !== pack.id)]);
+}

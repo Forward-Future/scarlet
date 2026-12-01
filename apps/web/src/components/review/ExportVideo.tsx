@@ -1,3 +1,5 @@
+import { activeDevice } from "../../lib/client";
+import { deviceName } from "../../lib/deviceScope";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia } from "@scarlet/timeline";
@@ -130,6 +132,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   }, [duration]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
+  const [saveOn,setSaveOn]=useState("here");
   const [quality, setQuality] = useState<ExportQuality>(previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? "delivery");
   const [revealError, setRevealError] = useState("");
   const tabRefs = useRef<Partial<Record<ExportTab, HTMLButtonElement | null>>>({});
@@ -204,7 +207,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
       : "";
     const stem = `${baseStem}${versionSuffix}`;
     const name = format === "folder" ? stem : `${stem}.${format}`;
-    void exportFile(current, { format, name, video, ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
+    void exportFile(current, { format, name, video, ...(activeDevice && saveOn==="host" && format==="mp4" && {onHost:true}), ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
 
   const outDuration = range ? (invalidRange ? undefined : range.end - range.start) : duration;
@@ -322,15 +325,19 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
         </div>
       ) : (
         <div role="tabpanel" id="export-panel" aria-labelledby={`export-tab-${tab}`}>
+          {activeDevice && tab==="video" && <div className="export-row">
+            <label className="export-row-label" htmlFor="export-device">Save on</label>
+            <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[{value:"here",label:"This device"},{value:"host",label:deviceName(activeDevice),detail:"Movies or Videos / Scarlet Exports"}]} />
+          </div>}
           {exported && (
             <div className="export-result" role="status">
               {exportedCurrentEdit && <span className="shrink-0 text-ok"><Icon name="check" /></span>}
               <span className="min-w-0 flex-1 truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
               {!exportedCurrentEdit && <span className="shrink-0 text-dim">Earlier version</span>}
-              <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
+              {exported.device ? <small>{exported.device}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
                 onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>
                 Show in folder
-              </button>
+              </button>}
             </div>
           )}
           <form id="export-working-cut" onSubmit={event => { event.preventDefault(); submit(); }}>

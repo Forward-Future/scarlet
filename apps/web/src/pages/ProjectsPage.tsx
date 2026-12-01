@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeviceList, useProjectMoves } from "../lib/linkedDevices";
+import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
+import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import type { ProjectSummary } from "@scarlet/shared";
-import { errorMessage, IS_MOCK } from "../lib/client";
+import type { DeviceIdentity, ProjectMove } from "@scarlet/shared";
+import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths";
 import { plural } from "../lib/format";
@@ -23,8 +26,8 @@ import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn
 import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 
-function ProjectCollection({ projects, view, archived, notice, selectionSlot, selectAllSlot }: {
-  projects: ProjectSummary[]; view: "list" | "grid"; archived: boolean; notice: string;
+function ProjectCollection({ projects, view, archived, notice, selectionSlot, selectAllSlot, homes, here, moves, refresh, reloadMoves }: {
+  projects: LibraryProject[]; homes: DeviceIdentity[]; here?: DeviceIdentity; moves: (ProjectMove & {source:string})[]; refresh:()=>void; reloadMoves:()=>void; view: "list" | "grid"; archived: boolean; notice: string;
   selectionSlot: HTMLElement | null; selectAllSlot: HTMLElement | null;
 }) {
   const update = useProjectStore(s => s.updateProject);
@@ -35,11 +38,11 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const busy = batchSize > 0;
   const [trashOpen, setTrashOpen] = useState(false);
   const [error, setError] = useState("");
-  const targets = useMemo(() => projects.filter(p => selected.has(p.id)), [projects, selected]);
+  const targets = useMemo(() => projects.filter(p => selected.has(libraryKey(p))), [projects, selected]);
   const count = targets.length;
 
   useEffect(() => {
-    if (selected.size !== count) setSelected(new Set(targets.map(p => p.id)));
+    if (selected.size !== count) setSelected(new Set(targets.map(libraryKey)));
     if (!count) {
       anchor.current = null;
       setTrashOpen(false);
@@ -49,10 +52,10 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   function select(id: string, range: boolean) {
     if (busy) return;
     const next = new Set(selected);
-    const from = projects.findIndex(p => p.id === anchor.current);
+    const from = projects.findIndex(p => libraryKey(p) === anchor.current);
     if (range && from >= 0) {
-      const to = projects.findIndex(p => p.id === id);
-      for (const p of projects.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(p.id);
+      const to = projects.findIndex(p => libraryKey(p) === id);
+      for (const p of projects.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(libraryKey(p));
     } else {
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -65,7 +68,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   function selectVisible(all: boolean) {
     anchor.current = null;
     setError("");
-    setSelected(new Set(all ? projects.map(p => p.id) : []));
+    setSelected(new Set(all ? projects.map(libraryKey) : []));
   }
 
   useEffect(() => {
@@ -93,17 +96,21 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     const errors: string[] = [];
     for (const project of targets) {
       try {
-        if (action === "trash") await remove(project.id);
+        if (project.device) {
+          const client=clientForDevice(project.device.id);
+          if (action === "trash") await client.deleteProject(project.id);
+          else await client.updateProject(project.id,{archived:!archived});
+        } else if (action === "trash") await remove(project.id);
         else await update({ archived: !archived }, project.id);
       } catch (e) {
-        failed.add(project.id);
+        failed.add(libraryKey(project));
         errors.push(`${project.name}: ${errorMessage(e)}`);
       }
     }
     setSelected(failed);
     setError(errors.join(" · "));
     setBatchSize(0);
-    void useProjectStore.getState().loadList();
+    refresh();
   }
 
   // The box that selects every project shown. The list has it in its heading row, in line with each row's own box. The
@@ -136,8 +143,9 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           <span aria-hidden>Project</span><span /><span aria-hidden>Last edited</span>
           {selection}
         </div>}
-        {projects.map(p => <ProjectCard key={p.id} p={p} notice={notice} selected={selected.has(p.id)}
-          selecting={count > 0 || busy} onSelect={range => select(p.id, range)} />)}
+        {projects.map(p => <ProjectCard key={libraryKey(p)} p={p} here={here} homes={homes} refresh={refresh}
+          move={moves.find(m=>m.projectId===p.id && m.source===(p.device?.id??here?.id))} onMove={reloadMoves} notice={notice} selected={selected.has(libraryKey(p))}
+          selecting={count > 0 || busy} onSelect={range => select(libraryKey(p), range)} />)}
       </div>
     </fieldset>
     {trashOpen && count > 0 && <ConfirmDialog open danger onClose={() => { if (!busy) setTrashOpen(false); }}
@@ -153,7 +161,14 @@ export function ProjectsPage() {
     rememberProject(null);
     clearVersionPlaces();
   }, []);
-  const list = useProjectStore((s) => s.list);
+  const localList = useProjectStore(s => s.list);
+  const {view:devices,peers,refresh:refreshDevices} = useDeviceList(true);
+  const [filter,setFilter]=useState("all");
+  const list = useMemo<LibraryProject[]>(()=>peers.length ? [...localList,...peers.flatMap(d=>d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:!d.online})))]
+    .sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "")) : localList,[localList,peers]);
+  const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
+  const homes=devices?.state === "on" && devices.peers.length ? [devices.device,...peers.filter(p=>p.online)] : [];
+  const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const status = useProjectStore((s) => s.listStatus);
   const error = useProjectStore((s) => s.listError);
   const loadList = useProjectStore((s) => s.loadList);
@@ -180,7 +195,7 @@ export function ProjectsPage() {
     return () => window.clearInterval(timer);
   }, []);
   const [archived, setArchived] = useState(false);
-  const projects = useMemo(() => list.filter(p => Boolean(p.archived) === archived), [list, archived]);
+  const projects = useMemo(() => list.filter(p => Boolean(p.archived) === archived && (filter === "all" || (p.device?.id ?? "local") === filter)), [list, archived, filter]);
   const [view, setView] = useState<"list" | "grid">(() => {
     try { return localStorage.getItem("scarlet.projectView") === "grid" ? "grid" : "list"; }
     catch { return "list"; }
@@ -296,6 +311,10 @@ export function ProjectsPage() {
               {!signIn && !empty && newProject}
               <WindowActions />
             </header>
+            {!!devices?.peers.length && <div className="device-filter">
+              <PreferenceSelect compact label="Show projects from" value={filter} onChange={setFilter}
+                options={[{value:"all",label:"All devices"},{value:"local",label:"This device"},...devices.peers.map(d=>({value:d.id,label:d.name}))]} />
+            </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>
             {signIn ? (
@@ -306,6 +325,8 @@ export function ProjectsPage() {
               <Loading />
             ) : status === "error" && !list.length ? (
               <ErrorState body={error ?? undefined} onRetry={() => void loadList(true)} />
+            ) : filter !== "all" && !projects.length ? (
+              <EmptyState title="No projects on this device" action={<button className="btn-ghost" onClick={()=>setFilter("all")}>Show all devices</button>} />
             ) : archived && !projects.length ? (
               <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setArchived(false)}>View active projects</button>} />
             ) : list.length > 0 && !projects.length ? (
@@ -321,7 +342,7 @@ export function ProjectsPage() {
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>
             ) : (
-              <ProjectCollection key={String(archived)} projects={projects} view={view} archived={archived} notice={notice}
+              <ProjectCollection homes={homes} here={devices?.peers.length ? devices.device : undefined} moves={moves} reloadMoves={reloadMoves} refresh={refresh} key={String(archived)+filter} projects={projects} view={view} archived={archived} notice={notice}
                 selectionSlot={selectionSlot} selectAllSlot={selectAllSlot} />
             )}
           </main>
@@ -329,7 +350,7 @@ export function ProjectsPage() {
       </Dropzone>
 
       {createDialog && (
-        <NewProjectModal initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
+        <NewProjectModal homes={homes} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
       )}
     </div>
   );

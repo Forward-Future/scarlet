@@ -291,7 +291,7 @@ export interface ExpandMediaPathsResponse {
 }
 
 /** The folder for finishing the edit in DaVinci Resolve, Final Cut Pro or Premiere Pro, and the bytes of footage it copies. */
-export interface HandoffResponse { files: HandoffFile[]; mediaBytes: number }
+export interface HandoffResponse { files: HandoffFile[]; mediaBytes: number; staging?: string }
 
 // ---------------------------------------------------------------------------
 // Renders
@@ -381,6 +381,9 @@ const ExportOptions = z.object({
 
 /** Where a desktop export saves its file. The ticket names a destination only the desktop app can resolve. */
 const ExportSave = z.object({
+  /** The linked desktop that owns this save ticket. A host save goes into its Movies or Videos folder. */
+  deviceId: z.string().uuid().optional(),
+  onHost: z.boolean().optional(),
   name: z.string().min(1).max(255),
   ticket: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   path: z.string().max(4096).optional(),

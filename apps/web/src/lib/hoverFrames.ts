@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ProjectSummary } from "@scarlet/shared";
-import { api } from "./client";
+import { api, clientForDevice } from "./client";
 import { interactiveFrameUrl } from "../components/review/thumbs";
 
 /** How many frames a card shows, how long each stays, and how wide they are fetched. */
@@ -23,17 +23,18 @@ const sources = new Map<string, Promise<string[]>>();
 let owner = api;
 
 /** The frame URLs for a project's card: from the video its poster comes from, else its first video. */
-function framesFor(projectId: string, posterMedia?: string) {
+function framesFor(projectId: string, posterMedia?: string, device?: string) {
   if (owner !== api) {
     owner = api;
     sources.clear();
   }
-  const key = `${projectId}/${posterMedia ?? ""}`;
+  const client = device ? clientForDevice(device) : api;
+  const key = `${device ?? ""}/${projectId}/${posterMedia ?? ""}`;
   let urls = sources.get(key);
   if (!urls) {
-    const read: Promise<string[]> = api.media(projectId).then(({ media }) => {
+    const read: Promise<string[]> = client.media(projectId).then(({ media }) => {
       const video = media.find(m => m.kind === "video" && m.id === posterMedia) ?? media.find(m => m.kind === "video");
-      const found = video?.duration ? hoverTimes(video.duration).map(time => interactiveFrameUrl(api.frameUrl(video.id, time, WIDTH))!) : [];
+      const found = video?.duration ? hoverTimes(video.duration).map(time => interactiveFrameUrl(client.frameUrl(video.id, time, WIDTH))!) : [];
       // A video still importing has no length yet: the next rest asks again, once it may have one.
       if (!found.length && sources.get(key) === read) sources.delete(key);
       return found;
@@ -52,7 +53,7 @@ function framesFor(projectId: string, posterMedia?: string) {
  * footage, in order, and goes back to its poster when the pointer leaves. A frame shows only once it has loaded. With
  * motion reduced, the poster stays.
  */
-export function useHoverFrames(projectId: string, poster: ProjectSummary["poster"], hasVideo: boolean) {
+export function useHoverFrames(projectId: string, poster: ProjectSummary["poster"], hasVideo: boolean, device?: string) {
   const posterMedia = poster?.mediaId;
   const [hovering, setHovering] = useState(false);
   const [frame, setFrame] = useState<string>();
@@ -61,7 +62,7 @@ export function useHoverFrames(projectId: string, poster: ProjectSummary["poster
     let live = true, timer = 0, shown = -1;
     const loaded: boolean[] = [];
     const images: HTMLImageElement[] = [];
-    const rest = window.setTimeout(() => void framesFor(projectId, posterMedia).then(urls => {
+    const rest = window.setTimeout(() => void framesFor(projectId, posterMedia, device).then(urls => {
       if (!live || !urls.length) return;
       urls.forEach((url, i) => {
         const image = new Image();
@@ -90,6 +91,6 @@ export function useHoverFrames(projectId: string, poster: ProjectSummary["poster
       images.forEach((image, i) => { if (!loaded[i]) { image.onload = null; image.removeAttribute("src"); } });
       setFrame(undefined);
     };
-  }, [hovering, hasVideo, projectId, posterMedia]);
+  }, [hovering, hasVideo, projectId, posterMedia, device]);
   return { frame, onPointerEnter: () => setHovering(true), onPointerLeave: () => setHovering(false) };
 }

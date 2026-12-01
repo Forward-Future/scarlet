@@ -1,3 +1,5 @@
+import { activeDevice } from "../../lib/client";
+import { deviceName } from "../../lib/deviceScope";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
@@ -72,6 +74,8 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
     {close => <>
       {projectName && <>
         <div className="simple-menu-project" title={projectName}>{projectName}</div>
+        {/* A project from a linked Mac says where it lives here, keeping the header's room for the model's name. */}
+        {activeDevice && <div className="simple-menu-device">On {deviceName(activeDevice)}</div>}
         <div role="separator" className="my-1 border-t border-line" />
       </>}
       <CachingMenuItem close={close} />

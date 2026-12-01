@@ -1,6 +1,10 @@
+import type { DeviceIdentity } from "@scarlet/shared";
+import { projectAddress } from "../../lib/deviceScope";
+import { addDeviceFiles } from "./deviceProjects";
+import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { errorMessage, IS_DESKTOP } from "../../lib/client";
+import { clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { matchFirstClip } from "../../lib/firstClipFormat";
@@ -15,9 +19,14 @@ const sourceKey = (source: ImportSource) => typeof source === "string" ? source 
 /** A project is named for its first video until the editor names it. */
 const nameFrom = (sources: ImportSource[]) => filename(sources[0]!).replace(/\.[^.]+$/, "") || "Untitled project";
 
-export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose }: {
+export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [] }: {
+  homes?: DeviceIdentity[];
   initialFiles: ImportSource[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
 }) {
+  const [home,setHome]=useState(()=>{try {
+    const saved=localStorage.getItem("scarlet.newProjectDevice");
+    return homes.find(d=>d.id===saved)?.id??homes[0]?.id??"";
+  } catch { return homes[0]?.id??""; }});
   const createProject = useProjectStore((s) => s.createProject);
   const navigate = useNavigate();
   const initialName = initialFiles.length ? nameFrom(initialFiles) : "";
@@ -86,6 +95,12 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     setBusy(true);
     setErr(null);
     try {
+      if (home && homes[0]?.id!==home) {
+        const { project }=await clientForDevice(home).createProject({name:name.trim()||"Untitled project"});
+        if(files.length) await addDeviceFiles(home,project.id,files);
+        window.location.assign(projectAddress(project.id,home,!!files.length));
+        return;
+      }
       const project = await createProject({ name: name.trim() || "Untitled project" });
       if (empty) useUiStore.getState().offerFirstEditHint(project.id);
       if (files.length) void enqueueImports(project.id, files, matchFirstClip(project));
@@ -117,6 +132,8 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
           <Field label="Project name" htmlFor="np-name">
             <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
+          {homes.length>1 && <Field label="Save on" htmlFor="np-home"><PreferenceSelect id="np-home" value={home} disabled={busy}
+            options={homes.map((d,i)=>({value:d.id,label:i?d.name:"This device"}))} onChange={id=>{setHome(id);try{localStorage.setItem("scarlet.newProjectDevice",id);}catch{}}} /></Field>}
           <fieldset>
             <legend className="label">Files</legend>
             <input ref={fileInput} type="file" hidden multiple accept={ACCEPTED_MEDIA} onChange={e => {

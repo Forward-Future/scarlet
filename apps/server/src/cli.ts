@@ -12,6 +12,7 @@
  *
  *   SCARLET_READY {"port":N,"url":"http://127.0.0.1:N","token":"sct_...","userId":"usr_...","dataDir":"..."}
  */
+import { DeviceLinks, devices } from "./devices/links.js";
 import { existsSync, fstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isSea } from "node:sea";
@@ -132,6 +133,7 @@ async function runServe(argv: string[]) {
     try { ctx.log(`[lifecycle] settings ${settingsLine(ctx.settings())}`); } catch { /* Unreadable settings are said in the ready line. */ }
   };
   const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
+    new DeviceLinks(ctx, info.port);
     const user = localUser(ctx);
     const token = accessToken(ctx);
     if (solo) {
@@ -156,7 +158,7 @@ async function runServe(argv: string[]) {
   // seven times in a week of logs). The engine keeps a connection longer than any of its clients does.
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 125_000;
-  attachWebSocket(server, ctx);
+  attachWebSocket(server, ctx, (req,socket,head) => { void devices(ctx).websocket(req,socket,head); });
 
   let stopping = false;
   const shutdown = async (via: string) => {

@@ -91,7 +91,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 }
 
 export type IngestSource =
-  | { type: "upload"; path: string; hash: string }
+  | { type: "upload"; path: string; hash: string; importId?: string }
   | { type: "path"; path: string; importId?: string }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string };
 
@@ -297,7 +297,7 @@ export async function ingestMedia(
     signal.throwIfAborted();
     asset = {
       id: mediaId,
-      importId: source.type === "upload" ? undefined : source.importId,
+      importId: source.importId,
       kind,
       name,
       path: linked ? dest : relPath,

@@ -1,3 +1,4 @@
+import { projectDevice } from "./deviceScope";
 import { appLog, errorName } from "./appLog";
 import { MediaAsset } from "@scarlet/timeline";
 
@@ -18,7 +19,7 @@ export interface PendingImport { projectId: string; source: string; at: string; 
  */
 const INTERRUPTIONS = 5;
 
-const KEY = "scarlet.imports.v1";
+const storageKey = () => "scarlet.imports.v1" + (projectDevice() ? "." + projectDevice() : "");
 
 let lastReadFailure: string | undefined;
 
@@ -26,7 +27,7 @@ function read(): PendingImport[] {
   let failure: string | undefined;
   let valid: PendingImport[] = [];
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    const saved: unknown = JSON.parse(localStorage.getItem(storageKey()) ?? "[]");
     if (!Array.isArray(saved)) failure = "InvalidShape";
     else {
       valid = saved.filter((i): i is PendingImport =>
@@ -48,8 +49,8 @@ function read(): PendingImport[] {
 
 function write(list: PendingImport[], project: string, operation: string) {
   try {
-    if (list.length) localStorage.setItem(KEY, JSON.stringify(list));
-    else localStorage.removeItem(KEY);
+    if (list.length) localStorage.setItem(storageKey(), JSON.stringify(list));
+    else localStorage.removeItem(storageKey());
   } catch (error) {
     appLog("import", "queue-persist-failed", { project, operation, count: list.length, name: errorName(error) }, { level: "warn" });
   }

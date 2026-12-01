@@ -164,6 +164,7 @@ function sameTarget(now: ComposerDraft["agentContext"], sent: ComposerDraft["age
 }
 
 export interface ExportNotice {
+  device?: string;
   path: string;
   format: "mp4" | "otio" | "srt" | "vtt" | "folder";
 }

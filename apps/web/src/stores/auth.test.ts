@@ -11,6 +11,9 @@ const fixture = vi.hoisted(() => ({
 vi.mock("../lib/desktop", () => ({ desktop: { engineStatus: fixture.engineStatus } }));
 vi.mock("../lib/client", () => ({
   IS_MOCK: false,
+  IS_DESKTOP: false,
+  activeDevice: "",
+  localApi: () => ({ token: "workspace-token", me: fixture.me, exports: fixture.exports }),
   serverUrl: "http://127.0.0.1:4000",
   api: { token: "workspace-token", me: fixture.me, exports: fixture.exports },
   connectDesktopEngine: fixture.connect,

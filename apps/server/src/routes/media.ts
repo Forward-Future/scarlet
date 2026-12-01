@@ -166,6 +166,9 @@ export function mediaRoutes(ctx: Ctx) {
     const transcription = await importTranscriptionPolicy(ctx);
     ctx.paths.ensureProject(project.id);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    const importId = z.string().uuid().optional().parse(c.req.query("importId"));
+    const existing = importId && ctx.repos.projects.importedMedia(project.id, importId);
+    if (existing) return c.json({ media: existing }, 201);
     const staged = join(ctx.paths.media(project.id), `.${randomUUID()}.part`);
     // The page as captured, from the project's folder, until the file it belongs to is in the project.
     let capture: string | undefined;
@@ -223,7 +226,7 @@ export function mediaRoutes(ctx: Ctx) {
       }
       if (!name || !hash) throw badRequest("missing_file", "multipart field `file` is required");
       if (capture && !source) throw badRequest("bad_capture", "A captured page comes with the address it was captured from.");
-      const media = await ingestMedia(ctx, project, { type: "upload", path: staged, hash }, {
+      const media = await ingestMedia(ctx, project, { type: "upload", path: staged, hash, importId }, {
         checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
         name, transcription, deferFormat: c.req.query("deferFormat") === "true",
         kind: kind ? MediaKind.parse(kind) : undefined,

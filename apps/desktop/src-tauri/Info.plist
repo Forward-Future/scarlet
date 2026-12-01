@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Scarlet connects to your other computers to open and move your projects.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Scarlet uses the microphone to record voice notes for your AI editing agent.</string>
   <key>NSAppTransportSecurity</key>

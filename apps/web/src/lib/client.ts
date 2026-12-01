@@ -1,5 +1,6 @@
 import { newRequestId, REQUEST_ID_HEADER, ScarletClient, ScarletApiError } from "@scarlet/shared";
 import type { ScarletApi } from "./api";
+import { projectDevice } from "./deviceScope";
 import { MockClient } from "./mock/MockClient";
 import { isDesktop, markDesktop } from "./desktop";
 import { appLog, errorName, logPath, withoutAddresses } from "./appLog";
@@ -114,9 +115,27 @@ export let api: ScarletApi = IS_MOCK
   ? (mockInstance = new MockClient(() => "mock-token", true))
   : new ScarletClient({ baseUrl: serverUrl, previewFrames: true, ...clientTransport });
 
+let localClient: ScarletApi | undefined;
+export const localApi = () => localClient ?? api;
+export let activeDevice = "";
+const peerClients = new Map<string, ScarletApi>();
+export function clientForDevice(id?: string): ScarletApi {
+  if (!id) return localApi();
+  let client = peerClients.get(id);
+  if (!client) {
+    client = new ScarletClient({ baseUrl: serverUrl + "/api/devices/to/" + encodeURIComponent(id), token: localApi().token, previewFrames: true, ...clientTransport });
+    peerClients.set(id,client);
+  }
+  return client;
+}
+
 export function connectDesktopEngine(url: string, token: string) {
   serverUrl = url;
   api = new ScarletClient({ baseUrl: url, token, previewFrames: true, ...clientTransport });
+  localClient = api;
+  activeDevice = projectDevice();
+  peerClients.clear();
+  if (activeDevice) api = clientForDevice(activeDevice);
   markDesktop(url);
 }
 

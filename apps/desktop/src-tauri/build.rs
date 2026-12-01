@@ -50,7 +50,7 @@ fn main() {
             let _ = std::fs::write(gpu.join("README.txt"), format!("Scarlet tries {note} in this folder before the CPU one.\n"));
         }
     }
-    for name in ["scarlet-engine", "ffmpeg", "ffprobe", "whisper-cli"] {
+    for name in ["scarlet-engine", "ffmpeg", "ffprobe", "whisper-cli", "scarlet-net"] {
         let sidecar = dir.join(format!("{name}-{target}{ext}"));
         if !sidecar.exists() {
             println!("cargo:warning=sidecar {} not found; writing an empty placeholder (README.md, Desktop app: `pnpm desktop:ffmpeg` and `build:sea`)", sidecar.display());

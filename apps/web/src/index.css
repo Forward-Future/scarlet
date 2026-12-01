@@ -312,3 +312,15 @@ input[type="range"] {
   }
 }
 
+
+.device-filter, .linked-setting-row, .project-move { display: flex; align-items: center; gap: 10px; }
+.device-filter { margin: 4px 0 16px; }
+.device-pill { display: inline-block; max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font-size: 11px; line-height: 1.5; }
+.device-offline .project-link { opacity: .55; }
+.project-move { padding: 6px 12px; font-size: 12px; }
+.linked-computers { margin: -6px 20px 14px; }
+.linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.linked-setting-row small { display: block; color: var(--color-muted); font-size: 12px; }
+.linked-setting-row strong { font-weight: 500; }
+.linked-setting-row.is-offline { color: var(--color-muted); }
+.linked-hint { padding-top: 12px; font-size: 12px; color: var(--color-muted); }

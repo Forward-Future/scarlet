@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { listenForFileDrops } from "./lib/dropTargets";
 import type { DesktopPlatform } from "./lib/desktop";
-import { captureProjectPlace } from "./lib/updatePlace";
+import { projectDevice } from "./lib/deviceScope";
+import { rememberProject, captureProjectPlace } from "./lib/updatePlace";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/shell/AppShell";
 import { BootSplash } from "./components/shell/BootSplash";
@@ -57,7 +58,25 @@ const router = createBrowserRouter(createRoutesFromElements(
 
 // Capture the playhead before the router unmounts the workspace, whichever control opened Settings.
 let previousLocation = router.state.location;
+const initialDevice = projectDevice(previousLocation.pathname,previousLocation.search);
+if (previousLocation.pathname.startsWith("/settings")) {
+  try {
+    const place = sessionStorage.getItem("scarlet.deviceSettingsReturn");
+    sessionStorage.removeItem("scarlet.deviceSettingsReturn");
+    if (place?.startsWith("/p/")) useUiStore.setState({settingsReturnTo:place});
+  } catch { /* Optional navigation state. */ }
+}
 router.subscribe(({ location }) => {
+  const nextDevice = projectDevice(location.pathname, location.search);
+  if (nextDevice !== initialDevice && (nextDevice || !location.pathname.startsWith("/p/") || location.pathname !== previousLocation.pathname)) {
+    if (location.pathname === "/") rememberProject(null);
+    if (location.pathname.startsWith("/settings")) {
+      const place = captureProjectPlace(previousLocation);
+      if (place) try { sessionStorage.setItem("scarlet.deviceSettingsReturn",place); } catch { /* Optional navigation state. */ }
+    }
+    window.location.replace(location.pathname + location.search + location.hash);
+    return;
+  }
   if (location.pathname.startsWith("/settings") && !previousLocation.pathname.startsWith("/settings")) {
     useUiStore.setState({ settingsReturnTo: captureProjectPlace(previousLocation) });
   }

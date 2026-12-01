@@ -14,6 +14,7 @@ import { editorFirst } from "./services/editorFirst.js";
 import { graphicsLoad, recentLoad, watchMachine } from "./services/machine.js";
 import { startFileLog } from "./files.js";
 import { logStateChanges } from "./eventLog.js";
+import { deviceRoutes } from "./routes/devices.js";
 import { authRoutes } from "./routes/auth.js";
 import { changeRoutes } from "./routes/changes.js";
 import { hostRoutes } from "./routes/hosts.js";
@@ -325,6 +326,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     if (feature) ctx.telemetry.record("feature.used", { feature });
   });
 
+  api.route("/devices", deviceRoutes(ctx));
   api.route("/", authRoutes());
   api.route("/", projectRoutes(ctx));
   api.route("/", timelineRoutes(ctx));
