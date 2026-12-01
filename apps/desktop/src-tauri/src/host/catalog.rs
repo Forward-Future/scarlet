@@ -27,6 +27,15 @@ pub(super) const CATALOG_RETRY_WAITS: [Duration; 4] = [
     Duration::from_secs(300),
 ];
 
+/// Outcome of a single provider's subscription-quota probe.
+pub(super) enum QuotaProbeOutcome {
+    Quota(SubscriptionQuota),
+    /// The probe exited cleanly and reported no metered quota (e.g. a plan without quota reporting).
+    Empty,
+    /// The CLI was missing, exited non-zero, timed out, or printed unreadable JSON.
+    Failed,
+}
+
 /// How to launch the Scarlet MCP stdio server: `<program> <prefix…> mcp --server … --project …`.
 #[derive(Debug, Clone)]
 pub struct McpLauncher {
@@ -115,35 +124,41 @@ impl McpLauncher {
         }
     }
 
-    /// Query zero-token subscription quota for eligible providers via the engine CLI.
-    pub(super) async fn load_quotas(&self, agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, SubscriptionQuota)> {
-        let probes = agents.iter().filter(|a| is_quota_eligible(a)).map(|a| async move {
-            let file = spawn::resolve_cli(detect::cli_binary(&a.id), env).ok()?;
-            let mut args = self.prefix_args.clone();
-            args.extend(["subscription-quota".into(), a.id.clone(), file]);
-            let probe_env = detect::runner_env(&a.id, std::slice::from_ref(a), env);
-            let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(18)).await;
-            if result.code != Some(0) {
-                let detail = result.stderr.trim();
-                if detail.is_empty() {
-                    log::debug!("[host] subscription-quota provider={} code={:?}", a.id, result.code);
-                } else {
-                    log::debug!("[host] subscription-quota provider={} code={:?} ({detail})", a.id, result.code);
-                }
-                return None;
+    /// Query zero-token subscription quota for one eligible provider via the engine CLI.
+    pub(super) async fn load_quota(&self, agent: &AgentAvailability, env: &HashMap<String, String>) -> QuotaProbeOutcome {
+        if !is_quota_eligible(agent) {
+            return QuotaProbeOutcome::Empty;
+        }
+        let Ok(file) = spawn::resolve_cli(detect::cli_binary(&agent.id), env) else {
+            return QuotaProbeOutcome::Failed;
+        };
+        let mut args = self.prefix_args.clone();
+        args.extend(["subscription-quota".into(), agent.id.clone(), file]);
+        let probe_env = detect::runner_env(&agent.id, std::slice::from_ref(agent), env);
+        let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(18)).await;
+        if result.code != Some(0) {
+            let detail = result.stderr.trim();
+            if detail.is_empty() {
+                log::debug!("[host] subscription-quota provider={} code={:?}", agent.id, result.code);
+            } else {
+                log::debug!("[host] subscription-quota provider={} code={:?} ({detail})", agent.id, result.code);
             }
-            let trimmed = result.stdout.trim();
-            if trimmed.is_empty() || trimmed == "null" {
-                let detail = result.stderr.trim();
-                if !detail.is_empty() {
-                    log::debug!("[host] subscription-quota provider={} empty ({detail})", a.id);
-                }
-                return None;
+            return QuotaProbeOutcome::Failed;
+        }
+        let trimmed = result.stdout.trim();
+        if trimmed.is_empty() || trimmed == "null" {
+            let detail = result.stderr.trim();
+            if !detail.is_empty() {
+                log::debug!("[host] subscription-quota provider={} empty ({detail})", agent.id);
+                // The probe itself logged a failure (timeout, bad exit, or unreadable CLI output) before printing null.
+                return QuotaProbeOutcome::Failed;
             }
-            let quota = serde_json::from_str::<SubscriptionQuota>(trimmed).ok()?;
-            Some((a.id.clone(), quota))
-        });
-        futures_util::future::join_all(probes).await.into_iter().flatten().collect()
+            return QuotaProbeOutcome::Empty;
+        }
+        match serde_json::from_str::<SubscriptionQuota>(trimmed) {
+            Ok(quota) => QuotaProbeOutcome::Quota(quota),
+            Err(_) => QuotaProbeOutcome::Failed,
+        }
     }
 
     /// Build the per-task MCP spec written into the CLI's MCP config.

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Gemini's remaining quota no longer drops because of separate Claude/GPT usage on the same Antigravity account, the hover label now shows both the 5-hour and weekly limits, and quota updates appear as soon as each provider answers instead of waiting for slower ones.
 - Style guides are now called Styles across Settings, the chat `@` menu, and project settings.
 - Timestamps, ranges, and named edits inside Scarlet’s questions are now clickable: clicking zooms to that section on the timeline with an amber highlight and plays it while keeping the question open to answer (press Esc to clear).
 - `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.

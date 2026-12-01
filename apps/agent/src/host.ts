@@ -133,7 +133,7 @@ export class AgentHost {
   private loopPromise: Promise<void> | null = null;
   private quotaRefreshPromise: Promise<void> | null = null;
   private quotaQueued: { agents: Set<AgentId> | null; promise: Promise<void> } | null = null;
-  private lastQuotaAt = 0;
+  private lastQuotaAt = new Map<AgentId, number>();
   /** The last quota refresh's outcome per runtime, so a refresh that changed nothing isn't logged again. */
   private lastQuotaOutcome = "";
   /** For a failure that can repeat each refresh or reconnect: one line a minute for each key. */
@@ -319,13 +319,25 @@ export class AgentHost {
     }
   }
 
+  private isAgentQuotaFresh(agent: AgentAvailability, nowMs: number): boolean {
+    const lastAt = this.lastQuotaAt.get(agent.id);
+    if (lastAt === undefined || nowMs - lastAt >= QUOTA_TTL_MS) return false;
+    if (!agent.quota) return true;
+    // A bucket whose reset window already elapsed needs a fresh read immediately.
+    return !agent.quota.buckets.some((b) => {
+      if (!b.resetsAt) return false;
+      const ms = Date.parse(b.resetsAt);
+      return Number.isFinite(ms) && ms > 0 && ms <= nowMs;
+    });
+  }
+
   /** Refresh subscription quota in the background without blocking task claims or picker opens. */
   async refreshQuotas(opts: { force?: boolean; agents?: readonly AgentId[] } = {}): Promise<void> {
     if (this.stopped) return;
     // Skip real CLI probing when tests supply a mocked `detect` without an explicit `probeQuota`.
     if (this.opts.detect && !this.opts.probeQuota) return;
     const force = Boolean(opts.force);
-    if (!force && this.lastQuotaAt > 0 && Date.now() - this.lastQuotaAt < QUOTA_TTL_MS) return;
+    const only = opts.agents ? new Set(opts.agents) : null;
     if (this.quotaRefreshPromise) {
       if (!force) return this.quotaRefreshPromise;
       // Runs that finish together share the one refresh that follows the probe in flight, rather than a CLI each.
@@ -345,28 +357,55 @@ export class AgentHost {
     }
     const probe = this.opts.probeQuota ?? probeSubscriptionQuota;
     const env = this.env;
-    const only = opts.agents ? new Set(opts.agents) : null;
     const run = (async () => {
-      const targets = this.agents.filter((a) => isQuotaEligible(a) && (!only || only.has(a.id)));
+      let stripped = false;
+      this.agents = this.agents.map((agent) => {
+        if (agent.auth === "api_key" && agent.quota) {
+          stripped = true;
+          this.lastQuotaAt.delete(agent.id);
+          const { quota: _drop, ...rest } = agent;
+          return rest;
+        }
+        return agent;
+      });
+      if (stripped && !this.stopped) await this.heartbeat();
+
+      const nowMs = Date.now();
+      const targets = this.agents.filter((a) =>
+        isQuotaEligible(a)
+        && (!only || only.has(a.id))
+        && (force || !this.isAgentQuotaFresh(a, nowMs)),
+      );
       if (!targets.length) return;
       const started = performance.now();
       const outcomes: string[] = [];
-      const results = await Promise.all(targets.map(async (agent) => {
+      // Publish each provider's quota as soon as its own probe resolves instead of blocking on slower CLIs.
+      await Promise.all(targets.map(async (agent) => {
         const file = this.opts.probeQuota ? cliBinary(agent.id) : await findOnPath(cliBinary(agent.id), env);
         if (!file) {
           outcomes.push(`${agent.id}=not_found`);
-          return null;
+          return;
         }
         // A probe that fails says why, at most once a minute for each runtime.
         const probeLog = (msg: string) => this.throttled(`quota:${agent.id}`, `quota: ${agent.id} ${msg}`);
         try {
           const quota = await probe(agent.id as CliAgent, file, runnerEnv(agent.id, this.agents, env), probeLog);
           outcomes.push(`${agent.id}=${quota ? "ok" : "none"}`);
-          return quota ? { id: agent.id, quota } : null;
+          if (this.stopped) return;
+          if (quota) {
+            this.lastQuotaAt.set(agent.id, Date.now());
+            const idx = this.agents.findIndex((a) => a.id === agent.id && isQuotaEligible(a));
+            if (idx >= 0) {
+              this.agents = this.agents.map((a, i) => (i === idx ? withQuota(a, quota) : a));
+              await this.heartbeat();
+            }
+          } else if (!agent.quota) {
+            // Only cache a clean empty reply when the provider has never reported quota; keep retrying after failures.
+            this.lastQuotaAt.set(agent.id, Date.now());
+          }
         } catch (err) {
           outcomes.push(`${agent.id}=error`);
           this.throttled(`quota:${agent.id}:threw`, `quota: ${agent.id} probe failed: ${clip(errMsg(err))}`);
-          return null;
         }
       }));
       // Logged when the outcome changes: a refresh follows every run, and one that found the same says nothing new.
@@ -374,24 +413,6 @@ export class AgentHost {
       if (outcome !== this.lastQuotaOutcome) {
         this.lastQuotaOutcome = outcome;
         this.log(`[host] quota-refresh ${outcome} elapsedMs=${Math.round(performance.now() - started)}`);
-      }
-      if (this.stopped) return;
-      let changed = false;
-      const next = this.agents.map((agent) => {
-        if (agent.auth === "api_key" && agent.quota) {
-          changed = true;
-          const { quota: _drop, ...rest } = agent;
-          return rest;
-        }
-        const hit = results.find((r) => r?.id === agent.id);
-        if (!hit) return agent;
-        changed = true;
-        return withQuota(agent, hit.quota);
-      });
-      this.lastQuotaAt = Date.now();
-      if (changed) {
-        this.agents = next;
-        await this.heartbeat();
       }
     })().finally(() => {
       if (this.quotaRefreshPromise === run) this.quotaRefreshPromise = null;
@@ -404,6 +425,7 @@ export class AgentHost {
     if (this.stopped) return;
     const idx = this.agents.findIndex((a) => a.id === agentId);
     if (idx < 0 || !isQuotaEligible(this.agents[idx]!)) return;
+    this.lastQuotaAt.set(agentId, Date.now());
     const updated = withQuota(this.agents[idx]!, quota);
     this.agents = this.agents.map((a, i) => (i === idx ? updated : a));
     void this.heartbeat();

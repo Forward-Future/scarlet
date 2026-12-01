@@ -487,6 +487,61 @@ pub(crate) fn civil_from_unix(t: i64) -> (i64, u32, u32, u32, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d, h, mi, s)
 }
 
+/// Parse an RFC 3339 / ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`) into Unix seconds.
+pub(crate) fn unix_secs_from_iso(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let hour: u32 = s[11..13].parse().ok()?;
+    let minute: u32 = s[14..16].parse().ok()?;
+    let second: u32 = s[17..19].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &frac[digits..];
+    }
+    let tz_offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
+        0
+    } else if rest.len() == 6 && matches!(rest.as_bytes()[0], b'+' | b'-') && rest.as_bytes()[3] == b':' {
+        let sign = if rest.as_bytes()[0] == b'-' { -1 } else { 1 };
+        let tz_h: i64 = rest[1..3].parse().ok()?;
+        let tz_m: i64 = rest[4..6].parse().ok()?;
+        if tz_h > 23 || tz_m > 59 {
+            return None;
+        }
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        return None;
+    };
+    // Howard Hinnant's days_from_civil (exact inverse of civil_from_unix).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i64;
+    let d = day as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) - tz_offset_secs)
+}
+
 /// What the code under test logged, for the tests that check a log line. Every test shares one process and one
 /// logger, so a test looks for a line that only it could have caused.
 #[cfg(test)]
@@ -730,5 +785,10 @@ mod tests {
         assert_eq!(civil_from_unix(951_782_400), (2000, 2, 29, 0, 0, 0));
         assert_eq!(civil_from_unix(1_709_251_199), (2024, 2, 29, 23, 59, 59));
         assert_eq!(civil_from_unix(4_102_444_800), (2100, 1, 1, 0, 0, 0));
+        assert_eq!(unix_secs_from_iso("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_secs_from_iso("2000-02-29T00:00:00.000Z"), Some(951_782_400));
+        assert_eq!(unix_secs_from_iso("2024-02-29T23:59:59Z"), Some(1_709_251_199));
+        assert_eq!(unix_secs_from_iso("2024-02-29T15:59:59-08:00"), Some(1_709_251_199));
+        assert_eq!(unix_secs_from_iso("not-a-date"), None);
     }
 }

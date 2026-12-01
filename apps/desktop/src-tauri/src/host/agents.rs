@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::oneshot;
 
-use super::catalog::{describe_agents, is_quota_eligible, lacks_models, take_catalog};
+use super::catalog::{describe_agents, is_quota_eligible, lacks_models, take_catalog, QuotaProbeOutcome};
 use super::types::{AgentAvailability, SubscriptionQuota};
 use super::{detect, providers, update, HostRuntime, HostStatus};
-use crate::util::child_env;
+use crate::util::{child_env, unix_now, unix_secs_from_iso};
 
 /// How long cached subscription quota stays fresh before a non-forced refresh re-probes.
 const QUOTA_TTL: Duration = Duration::from_secs(60);
@@ -27,6 +28,16 @@ pub(super) struct LiveQuotaBeat {
 /// The same limits, whenever they were read.
 fn same_quota(old: Option<&SubscriptionQuota>, new: &SubscriptionQuota) -> bool {
     old.is_some_and(|old| SubscriptionQuota { fetched_at: String::new(), ..old.clone() } == SubscriptionQuota { fetched_at: String::new(), ..new.clone() })
+}
+
+/// True when any bucket carries a valid reset timestamp that has already passed.
+pub(super) fn quota_has_expired_bucket(quota: &SubscriptionQuota, now_secs: i64) -> bool {
+    quota.buckets.iter().any(|b| {
+        b.resets_at
+            .as_deref()
+            .and_then(unix_secs_from_iso)
+            .is_some_and(|secs| secs > 0 && secs <= now_secs)
+    })
 }
 
 impl HostRuntime {
@@ -94,58 +105,100 @@ impl HostRuntime {
         error
     }
 
-    /// Probe subscription quota for eligible providers (cached with a 60 s TTL unless `force` is true).
+    /// Whether this provider's cached quota is within `QUOTA_TTL` and none of its reset windows have elapsed.
+    fn is_agent_quota_fresh(&self, agent: &AgentAvailability, now_secs: i64) -> bool {
+        let fresh_at = self.last_quota_at.lock().unwrap().get(&agent.id).is_some_and(|at| at.elapsed() < QUOTA_TTL);
+        if !fresh_at {
+            return false;
+        }
+        match agent.quota.as_ref() {
+            Some(quota) => !quota_has_expired_bucket(quota, now_secs),
+            None => true,
+        }
+    }
+
+    /// Probe subscription quota for eligible providers (cached per provider for 60 s unless `force` is true or a bucket
+    /// reset has elapsed). Each provider publishes its update as soon as its own probe finishes instead of waiting on
+    /// slower CLIs, and failed probes do not mark the provider fresh.
     pub(super) async fn refresh_quota(&self, force: bool, only: Option<&[&str]>) -> HostStatus {
         let _refreshing = self.quota_refreshing.lock().await;
         if self.cancel.is_cancelled() {
             return self.full_status().await;
         }
-        let current = self.agents.read().await.clone();
+        let mut stripped = false;
+        let current = {
+            let mut agents = self.agents.write().await;
+            let mut times = self.last_quota_at.lock().unwrap();
+            for agent in agents.iter_mut() {
+                if !is_quota_eligible(agent) {
+                    times.remove(&agent.id);
+                    if agent.quota.take().is_some() {
+                        stripped = true;
+                    }
+                }
+            }
+            agents.clone()
+        };
+        if stripped {
+            self.heartbeat().await;
+            self.emit_status();
+        }
+        let now_secs = unix_now().as_secs() as i64;
         let targets: Vec<AgentAvailability> = current
             .iter()
-            .filter(|a| is_quota_eligible(a) && only.is_none_or(|ids| ids.contains(&a.id.as_str())))
+            .filter(|a| {
+                is_quota_eligible(a)
+                    && only.is_none_or(|ids| ids.contains(&a.id.as_str()))
+                    && (force || !self.is_agent_quota_fresh(a, now_secs))
+            })
             .cloned()
             .collect();
-        if !force && only.is_none() {
-            let fresh = self.last_quota_at.lock().unwrap().is_some_and(|at| at.elapsed() < QUOTA_TTL);
-            let all_loaded = targets.iter().all(|a| a.quota.is_some());
-            if fresh && all_loaded {
-                return self.full_status().await;
-            }
-        }
         if targets.is_empty() {
             return self.full_status().await;
         }
         let env = child_env(&self.paths.home);
-        let results = self.mcp.load_quotas(&targets, &env).await;
-        if self.cancel.is_cancelled() {
-            return self.full_status().await;
-        }
-        let mut changed = false;
-        {
-            let mut agents = self.agents.write().await;
-            for agent in agents.iter_mut() {
-                if !is_quota_eligible(agent) {
-                    if agent.quota.take().is_some() {
-                        changed = true;
-                    }
-                    continue;
+        let mut probes: FuturesUnordered<_> = targets
+            .into_iter()
+            .map(|agent| {
+                let env = &env;
+                async move {
+                    let had_quota = agent.quota.is_some();
+                    let id = agent.id.clone();
+                    let outcome = self.mcp.load_quota(&agent, env).await;
+                    (id, had_quota, outcome)
                 }
-                if let Some((_, quota)) = results.iter().find(|(id, _)| id == &agent.id) {
-                    if agent.plan.is_none() {
-                        agent.plan = quota.plan.clone();
-                    }
-                    agent.quota = Some(quota.clone());
-                    changed = true;
-                }
+            })
+            .collect();
+        while let Some((id, had_quota, outcome)) = probes.next().await {
+            if self.cancel.is_cancelled() {
+                break;
             }
-        }
-        if only.is_none() {
-            *self.last_quota_at.lock().unwrap() = Some(std::time::Instant::now());
-        }
-        if changed {
-            self.heartbeat().await;
-            self.emit_status();
+            match outcome {
+                QuotaProbeOutcome::Quota(quota) => {
+                    let mut updated = false;
+                    {
+                        let mut agents = self.agents.write().await;
+                        if let Some(agent) = agents.iter_mut().find(|a| a.id == id && is_quota_eligible(a)) {
+                            if agent.plan.is_none() {
+                                agent.plan = quota.plan.clone();
+                            }
+                            agent.quota = Some(quota);
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        self.last_quota_at.lock().unwrap().insert(id, Instant::now());
+                        self.heartbeat().await;
+                        self.emit_status();
+                    }
+                }
+                QuotaProbeOutcome::Empty => {
+                    if !had_quota {
+                        self.last_quota_at.lock().unwrap().insert(id, Instant::now());
+                    }
+                }
+                QuotaProbeOutcome::Failed => {}
+            }
         }
         self.full_status().await
     }
@@ -212,6 +265,7 @@ impl HostRuntime {
                 agent.plan = quota.plan.clone();
             }
             agent.quota = Some(quota);
+            self.last_quota_at.lock().unwrap().insert(id.to_string(), Instant::now());
             if unchanged {
                 return;
             }

@@ -26,7 +26,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         agents: RwLock::new(Vec::new()),
         detecting: Mutex::new(()),
         quota_refreshing: Mutex::new(()),
-        last_quota_at: StdMutex::new(None),
+        last_quota_at: StdMutex::new(HashMap::new()),
         live_quota: StdMutex::default(),
         running: StdMutex::new(HashMap::new()),
         host_id: StdMutex::new(Some("host_1".into())),
@@ -1115,6 +1115,112 @@ async fn the_same_limits_read_again_tell_nobody_and_changes_reach_the_engine_at_
     assert_eq!(heartbeats()[1]["agents"][0]["quota"]["buckets"][0]["remainingPercent"], json!(50.0));
     let times = times.lock().unwrap();
     assert!(times[1].duration_since(times[0]) >= Duration::from_millis(350), "{:?}", times[1].duration_since(times[0]));
+}
+
+#[test]
+fn expired_quota_buckets_ignore_epoch_zero_and_future_resets() {
+    let now = 1_796_160_000; // 2026-12-01T21:20:00Z
+    let mk = |resets_at: Option<&str>| SubscriptionQuota {
+        plan: None,
+        buckets: vec![QuotaBucket {
+            id: "g-5h".into(),
+            label: "Gemini · 5h".into(),
+            window: Some("5h".into()),
+            remaining_percent: 51.0,
+            resets_at: resets_at.map(String::from),
+        }],
+        unlimited: None,
+        fetched_at: "2026-12-01T21:19:00Z".into(),
+    };
+    assert!(!agents::quota_has_expired_bucket(&mk(None), now));
+    assert!(!agents::quota_has_expired_bucket(&mk(Some("1970-01-01T00:00:00Z")), now));
+    assert!(!agents::quota_has_expired_bucket(&mk(Some("2026-12-01T22:00:00Z")), now));
+    assert!(agents::quota_has_expired_bucket(&mk(Some("2026-12-01T21:19:59Z")), now));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_quota_publishes_fast_providers_before_slow_ones_and_retries_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    let engine = api::fake::engine(|_, _| (200, r#"{"cancelled":[]}"#.into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("home").join(".local").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for cli in ["claude", "agy"] {
+        let p = bin.join(cli);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let log_file = dir.path().join("probes.log");
+    let claude_gate = dir.path().join("release_claude");
+    let claude_ok = dir.path().join("claude_ok");
+    let script = format!(
+        r#"printf '%s\n' "$1" >> '{log}'
+if [ "$1" = "gemini" ]; then
+  printf '{{"fetchedAt":"2026-12-01T21:20:00.000Z","buckets":[{{"id":"gemini-5h","label":"Gemini · 5h","window":"5h","remainingPercent":99,"resetsAt":"2099-01-01T00:00:00.000Z"}}]}}'
+  exit 0
+fi
+if [ "$1" = "claude" ]; then
+  while [ ! -f '{gate}' ]; do sleep 0.02; done
+  if [ -f '{ok}' ]; then
+    printf '{{"fetchedAt":"2026-12-01T21:20:00.000Z","buckets":[{{"id":"five_hour","label":"5-hour","window":"5h","remainingPercent":80,"resetsAt":"2099-01-01T00:00:00.000Z"}}]}}'
+    exit 0
+  fi
+  echo "[quota] claude: probe timed out" >&2
+  printf 'null'
+  exit 0
+fi
+"#,
+        log = log_file.display(),
+        gate = claude_gate.display(),
+        ok = claude_ok.display(),
+    );
+    let (mut rt, _) = runtime(&engine.url, dir.path());
+    Arc::get_mut(&mut rt).unwrap().mcp = McpLauncher { program: "/bin/sh".into(), prefix_args: vec!["-c".into(), script] };
+    *rt.agents.write().await = vec![
+        AgentAvailability { id: "claude".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), ..Default::default() },
+        AgentAvailability { id: "gemini".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), ..Default::default() },
+    ];
+
+    let first = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.refresh_quota(false, None).await }
+    });
+    // Gemini publishes via heartbeat while Claude is still blocked on its gate.
+    until("gemini quota published before claude finishes", || {
+        engine.bodies("POST /api/hosts/host_1/heartbeat").iter().any(|b| {
+            b["agents"].as_array().is_some_and(|a| {
+                a.iter().any(|x| x["id"] == "gemini" && x["quota"]["buckets"][0]["remainingPercent"] == json!(99.0))
+            })
+        })
+    })
+    .await;
+    // Release Claude to fail cleanly with stderr diagnostic (null stdout).
+    std::fs::write(&claude_gate, "go").unwrap();
+    first.await.unwrap();
+    assert!(rt.agents.read().await.iter().find(|a| a.id == "claude").unwrap().quota.is_none());
+
+    // A non-forced refresh retries ONLY failed Claude; fresh Gemini is skipped.
+    std::fs::write(&log_file, "").unwrap();
+    std::fs::write(&claude_ok, "ok").unwrap();
+    rt.refresh_quota(false, None).await;
+    let second_probes = std::fs::read_to_string(&log_file).unwrap();
+    assert_eq!(second_probes.lines().collect::<Vec<_>>(), vec!["claude"]);
+    assert_eq!(
+        rt.agents.read().await.iter().find(|a| a.id == "claude").unwrap().quota.as_ref().unwrap().buckets[0].remaining_percent,
+        80.0
+    );
+
+    // An elapsed resets_at forces a non-forced refresh for that provider even within the 60 s TTL.
+    {
+        let mut agents = rt.agents.write().await;
+        agents.iter_mut().find(|a| a.id == "gemini").unwrap().quota.as_mut().unwrap().buckets[0].resets_at =
+            Some("2020-01-01T00:00:00.000Z".into());
+    }
+    std::fs::write(&log_file, "").unwrap();
+    rt.refresh_quota(false, None).await;
+    let third_probes = std::fs::read_to_string(&log_file).unwrap();
+    assert_eq!(third_probes.lines().collect::<Vec<_>>(), vec!["gemini"]);
 }
 
 #[test]

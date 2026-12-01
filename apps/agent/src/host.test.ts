@@ -1326,3 +1326,69 @@ it("gives up a heartbeat that hangs, so the next one still reaches the engine", 
     await started;
   }
 });
+
+it("publishes each provider's quota as soon as its probe finishes and retries failed or reset-elapsed providers", async () => {
+  const srv = await startServer();
+  srv.queue.length = 0;
+  let releaseClaude!: () => void;
+  const claudeGate = new Promise<void>((resolve) => { releaseClaude = resolve; });
+  const probed: string[] = [];
+  let claudeCalls = 0;
+  let geminiPct = 99;
+  let geminiReset = new Date(Date.now() + 60_000).toISOString();
+  const { host } = makeHost(srv, async () => ({ ok: true, summary: "" }), undefined, {
+    heartbeatMs: 60_000,
+    detect: async () => [
+      { id: "claude", installed: true, loggedIn: true, auth: "subscription" },
+      { id: "gemini", installed: true, loggedIn: true, auth: "subscription" },
+    ],
+    probeQuota: async (agent) => {
+      probed.push(agent);
+      if (agent === "claude") {
+        claudeCalls++;
+        if (claudeCalls === 1) {
+          await claudeGate;
+          throw new Error("timed out");
+        }
+        return { fetchedAt: new Date().toISOString(), buckets: [{ id: "five_hour", label: "5-hour", window: "5h", remainingPercent: 80 }] };
+      }
+      return {
+        fetchedAt: new Date().toISOString(),
+        buckets: [{ id: "gemini-5h", label: "Gemini · 5h", window: "5h", remainingPercent: geminiPct, resetsAt: geminiReset }],
+      };
+    },
+  });
+  const started = host.start();
+  try {
+    // Gemini publishes via heartbeat before Claude's slower probe even finishes.
+    await vi.waitFor(() => {
+      const last = [...srv.server.requests].reverse().find((r) => r.path === "/hosts/host_1/heartbeat");
+      const agents = (last?.body as { agents?: Array<{ id: string; quota?: { buckets: Array<{ remainingPercent: number }> } }> })?.agents;
+      expect(agents?.find((a) => a.id === "gemini")?.quota?.buckets[0]?.remainingPercent).toBe(99);
+    }, { timeout: 2_000, interval: 10 });
+    expect(probed).toEqual(["claude", "gemini"]);
+
+    // Grab the in-flight launch refresh before releasing Claude so it doesn't start a second refresh early.
+    const launchRefresh = host.refreshQuotas();
+    releaseClaude();
+    await launchRefresh;
+
+    // Non-forced refresh retries failed Claude without re-probing fresh Gemini.
+    probed.length = 0;
+    await host.refreshQuotas({ force: false });
+    expect(probed).toEqual(["claude"]);
+
+    // Once Gemini's reset window passes, a non-forced refresh re-probes Gemini even within the 60 s TTL.
+    geminiReset = new Date(Date.now() - 1_000).toISOString();
+    geminiPct = 100;
+    await host.refreshQuotas({ force: true, agents: ["gemini"] });
+    probed.length = 0;
+    geminiReset = new Date(Date.now() + 60_000).toISOString();
+    await host.refreshQuotas({ force: false });
+    expect(probed).toEqual(["gemini"]);
+  } finally {
+    releaseClaude();
+    await host.stop();
+    await started;
+  }
+});

@@ -88,7 +88,7 @@ impl HostManager {
             agents: RwLock::new(Vec::new()),
             detecting: Mutex::new(()),
             quota_refreshing: Mutex::new(()),
-            last_quota_at: StdMutex::new(None),
+            last_quota_at: StdMutex::new(HashMap::new()),
             live_quota: StdMutex::default(),
             running: StdMutex::new(HashMap::new()),
             host_id: StdMutex::new(None),

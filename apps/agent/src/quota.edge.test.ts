@@ -247,12 +247,23 @@ describe("parseGeminiQuota", () => {
     ] });
   });
 
-  it("shows a used third-party group beside the Gemini one", () => {
+  it("shows a used third-party group beside the Gemini one and drops epoch-zero reset times", () => {
     const quota = parseGeminiQuota({ groups: [
-      { name: "Claude and GPT models", buckets: [{ window: "7d", remaining_fraction: 0.4 }] },
-      { name: "Gemini Models", buckets: [{ name: "5-hour", remaining_fraction: 0.9 }] },
+      { name: "Claude and GPT models", buckets: [
+        { id: "3p-5h", window: "5h", remaining_fraction: 0.4, reset_time: "2026-11-22T05:00:00Z" },
+        { id: "3p-weekly", window: "7d", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+      ] },
+      { name: "Gemini Models", buckets: [{ name: "5-hour", remaining_fraction: 0.9, reset_time: "2026-11-22T05:00:00Z" }] },
     ] }, NOW, "pro");
-    expect(quota).toMatchObject({ plan: "Pro", buckets: [{ id: "gemini-5h", label: "Gemini · 5h" }, { id: "claude/gpt-7d", label: "Claude/GPT · 7d" }] });
+    expect(quota).toEqual({
+      plan: "Pro",
+      fetchedAt: NOW,
+      buckets: [
+        { id: "gemini-5h", label: "Gemini · 5h", window: "5h", remainingPercent: 90, resetsAt: "2026-11-22T05:00:00.000Z" },
+        { id: "3p-5h", label: "Claude/GPT · 5h", window: "5h", remainingPercent: 40, resetsAt: "2026-11-22T05:00:00.000Z" },
+        { id: "3p-weekly", label: "Claude/GPT · 7d", window: "weekly", remainingPercent: 100 },
+      ],
+    });
   });
 
   it("names a group with no name Gemini and a bucket with no name or window a limit", () => {

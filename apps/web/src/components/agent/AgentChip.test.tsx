@@ -1109,6 +1109,102 @@ it("shows Option A subscription quota micro-bars, bottom dock pill, mutually exc
   }
 });
 
+it("keeps Antigravity Claude/GPT limits from pulling down Gemini's pill, shows window breakdowns on hover, and refreshes elapsed resets", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const oldUi = useUiStore.getState();
+  const oldHosts = useHostsStore.getState();
+  const oldPrefs = useModelPreferences.getState();
+  const savedPick = localStorage.getItem("scarlet.agent");
+  const now = Date.now();
+  const freshIso = new Date(now - 5_000).toISOString();
+  const pastReset = new Date(now - 1_000).toISOString();
+  const futureReset = new Date(now + 120 * 60_000).toISOString();
+
+  const refreshQuotaSpy = vi.fn().mockResolvedValue(undefined);
+  const host = { ...buildDb().hosts[0]!, online: true };
+  useHostsStore.setState({
+    status: "ready",
+    refreshingQuota: false,
+    refreshQuota: refreshQuotaSpy,
+    hosts: [{
+      ...host,
+      agents: [{
+        id: "gemini",
+        installed: true,
+        loggedIn: true,
+        auth: "subscription",
+        plan: "Google AI Ultra",
+        models: ["gemini-4-neon", "claude-opus-5-5-high"],
+        modelLabels: { "gemini-4-neon": "Gemini 4 Neon", "claude-opus-5-5-high": "Claude Opus 5.5 (High)" },
+        modelOptions: {
+          "gemini-4-neon": { efforts: [{ id: "high" }], speeds: [] },
+          "claude-opus-5-5-high": { efforts: [{ id: "high" }], speeds: [] },
+        },
+        quota: {
+          plan: "Google AI Ultra",
+          fetchedAt: freshIso,
+          buckets: [
+            { id: "gemini-5h", label: "Gemini · 5h", window: "5h", remainingPercent: 99, resetsAt: futureReset },
+            { id: "gemini-weekly", label: "Gemini · 7d", window: "weekly", remainingPercent: 99, resetsAt: futureReset },
+            { id: "3p-5h", label: "Claude/GPT · 5h", window: "5h", remainingPercent: 15, resetsAt: pastReset },
+            { id: "3p-weekly", label: "Claude/GPT · 7d", window: "weekly", remainingPercent: 51, resetsAt: futureReset },
+          ],
+        },
+      }],
+    }],
+  });
+  useModelPreferences.setState({ hidden: [], shown: ["gemini:claude-opus-5-5-high"], favorites: [], tuningByModel: {} });
+  useUiStore.setState({ agent: { agent: "gemini", model: "gemini-4-neon" } });
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = (el: HTMLElement) => act(() => el.click());
+  const byLabel = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+
+  try {
+    await act(() => root.render(<MemoryRouter><AgentChip /></MemoryRouter>));
+    await click(container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!);
+
+    // Even with fetchedAt 5s ago, an elapsed bucket reset triggers a background refresh.
+    expect(refreshQuotaSpy).toHaveBeenCalledWith({ force: false });
+
+    // Gemini provider pill and Gemini 4 Neon dock gauge report Gemini's 99% (not Claude/GPT's 15% or 51%) and name both windows.
+    const geminiPill = byLabel("Gemini");
+    expect(geminiPill.title).toBe("Gemini · 5h 99% · Weekly 99% left");
+    expect(container.querySelector('[data-quota-bar="gemini"]')?.getAttribute("data-low")).toBe("false");
+    const quotaPill = byLabel("Subscription quota");
+    expect(quotaPill.textContent).toContain("99%");
+    expect(quotaPill.getAttribute("data-low")).toBe("false");
+    expect(quotaPill.title).toBe("Gemini · 5h 99% · Weekly 99% left");
+
+    // Expanding Quota details still shows all four rows, without flagging the whole Gemini card Low.
+    await click(quotaPill);
+    const details = container.querySelector('[aria-label="Subscription quota details"]')!;
+    expect(details.querySelector('[data-quota-card="gemini"]')?.getAttribute("data-low")).toBe("false");
+    expect(details.textContent).toContain("Claude/GPT · 5h");
+    expect(details.textContent).toContain("15%");
+
+    // Selecting a Claude model hosted through Antigravity switches the dock gauge to the Claude/GPT pool.
+    await act(() => { useUiStore.setState({ agent: { agent: "gemini", model: "claude-opus-5-5-high" } }); });
+    const doneBtn = [...details.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Done"))!;
+    await click(doneBtn);
+    const updatedPill = byLabel("Subscription quota");
+    expect(updatedPill.textContent).toContain("15%");
+    expect(updatedPill.getAttribute("data-low")).toBe("true");
+    expect(updatedPill.title).toBe("Claude/GPT · 5h 15% · Weekly 51% left");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useUiStore.setState(oldUi, true);
+    useHostsStore.setState(oldHosts, true);
+    useModelPreferences.setState(oldPrefs, true);
+    if (savedPick === null) localStorage.removeItem("scarlet.agent");
+    else localStorage.setItem("scarlet.agent", savedPick);
+    vi.unstubAllGlobals();
+  }
+});
+
 it("marks the header's model button when a newer Codex is out and updates it from the selector", async () => {
   const host = modelHost(["gpt-6.1-sol"]);
   host.agents = [{ ...host.agents[0]!, version: "0.50.0", latestVersion: "0.171.0" }];
