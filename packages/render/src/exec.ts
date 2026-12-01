@@ -3,7 +3,7 @@
  * them with abort support, parsing `-progress` output, and a spawn counter
  * that tests use to prove the segment cache avoided work.
  */
-import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
@@ -83,10 +83,10 @@ const binaryCache = new Map<string, string | null>();
  * Public installers use the separately installed media tools on PATH.
  * Empty files are dev-build placeholders and don't count.
  */
-function findBinary(name: string): string | null {
+function findBinary(name: string, first?: string): string | null {
   const cached = binaryCache.get(name);
   if (cached) return cached;
-  const dirs = [process.env.SCARLET_BIN_DIR, dirname(process.execPath)].filter((d): d is string => !!d);
+  const dirs = [first, process.env.SCARLET_BIN_DIR, dirname(process.execPath)].filter((d): d is string => !!d);
   // Scarlet's in-app installer (and the Mac setup helper) places verified ffmpeg/ffprobe in ~/.local/bin.
   if ((process.platform === "darwin" && isSea()) || process.platform === "win32") {
     dirs.push(join(homedir(), ".local", "bin"));
@@ -96,19 +96,40 @@ function findBinary(name: string): string | null {
   if (process.platform === "win32") {
     dirs.push(...(process.env.PATH ?? "").split(delimiter).map(dir => dir.replace(/^"|"$/g, "")).filter(isAbsolute));
   }
+  let tooOld: string | undefined;
   for (const dir of dirs) {
     const candidate = join(dir, name + EXE);
     try {
       const info = statSync(candidate);
       if (!info.isFile() || !info.size) continue;
       accessSync(candidate, constants.X_OK);
-      binaryCache.set(name, candidate);
-      return candidate;
     } catch {
       // A missing or unusable candidate leaves this tool to the next directory.
+      continue;
     }
+    // An FFprobe too old for the options every file is opened with passes over to the next one.
+    if (name === "ffprobe" && !opensLocalMedia(candidate)) { tooOld ??= candidate; continue; }
+    binaryCache.set(name, candidate);
+    return candidate;
   }
-  return null;
+  // With nothing newer, the old one runs, and its failure says what to do (`outdatedMediaToolMessage`).
+  if (tooOld) binaryCache.set(name, tooOld);
+  return tooOld ?? null;
+}
+
+/**
+ * Whether a media tool accepts the options Scarlet opens every file with (`LOCAL_MEDIA_INPUT`). Copies from before
+ * FFmpeg 3.0 (2016) don't, and fail every import with "Failed to set value 'file' for option 'protocol_whitelist':
+ * Option not found". On 2026-12-01 an editor's Windows PC had FFmpeg 8.1 and, earlier on its PATH, an old FFprobe
+ * another program had left there: every video they imported failed.
+ */
+function opensLocalMedia(bin: string): boolean {
+  try {
+    return spawnSync(bin, ["-hide_banner", "-loglevel", "error", ...LOCAL_MEDIA_INPUT, "-version"],
+      { stdio: "ignore", timeout: 15_000, windowsHide: true }).status === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Explicit arguments and environment overrides precede local binaries, Scarlet's ~/.local/bin install and PATH. */
@@ -116,8 +137,25 @@ export function resolveFfmpeg(explicit?: string): string {
   return explicit ?? process.env.SCARLET_FFMPEG ?? process.env.FFMPEG_PATH ?? findBinary("ffmpeg") ?? "ffmpeg";
 }
 
+/** As `resolveFfmpeg`, looking first beside the FFmpeg in use, so the two come from the same install. */
 export function resolveFfprobe(explicit?: string): string {
-  return explicit ?? process.env.SCARLET_FFPROBE ?? process.env.FFPROBE_PATH ?? findBinary("ffprobe") ?? "ffprobe";
+  const explicitly = explicit ?? process.env.SCARLET_FFPROBE ?? process.env.FFPROBE_PATH;
+  if (explicitly) return explicitly;
+  const ffmpeg = resolveFfmpeg();
+  return findBinary("ffprobe", isAbsolute(ffmpeg) ? dirname(ffmpeg) : undefined) ?? "ffprobe";
+}
+
+/** FFmpeg's words when it doesn't know an option Scarlet opens every file with (`LOCAL_MEDIA_INPUT`). */
+const OLD_TOOL = /option '(?:protocol|format)_whitelist'[^\n]*Option not found|Unrecognized option '(?:protocol|format)_whitelist'/i;
+
+/**
+ * What to do when the FFmpeg or FFprobe Scarlet found is too old to open files the way Scarlet does, or nothing when
+ * `stderr` says something else. No path: the editor reads this.
+ */
+export function outdatedMediaToolMessage(bin: string, stderr: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (!OLD_TOOL.test(stderr)) return undefined;
+  const tool = /ffprobe/i.test(basename(bin)) ? "FFprobe" : "FFmpeg";
+  return `The copy of ${tool} Scarlet found is too old to open videos (it’s from before 2016). ${installFfmpeg(platform)} Then restart Scarlet and try again.`;
 }
 
 /** How to install the FFmpeg Scarlet supports on this platform, as one sentence. */
@@ -458,7 +496,7 @@ export function runCapture(bin: string, args: string[], opts: CaptureOptions = {
       if (failure) throw failure;
       if (partialLine) opts.onStderrLine?.(partialLine);
       if (code !== 0) {
-        throw new FfmpegError(`${bin} exited with code ${code}:\n${stderrTail(err)}`, bin, args, code, err);
+        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `${bin} exited with code ${code}:\n${stderrTail(err)}`, bin, args, code, err);
       }
       return { stdout: Buffer.concat(out), stderr: err, code: 0 };
     },
@@ -504,7 +542,7 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
     },
     onClose(code) {
       if (code !== 0) {
-        throw new FfmpegError(`ffmpeg exited with code ${code}:\n${stderrTail(err)}`, bin, full, code, err);
+        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `ffmpeg exited with code ${code}:\n${stderrTail(err)}`, bin, full, code, err);
       }
       return { stderr: err };
     },

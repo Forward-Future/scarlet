@@ -133,11 +133,48 @@ pub struct FfmpegStatus {
     pub ffprobe_path: Option<String>,
 }
 
+/// Whether an FFprobe accepts the options the engine opens every file with. Copies from before FFmpeg 3.0 (2016)
+/// don't, and fail every import with "Failed to set value 'file' for option 'protocol_whitelist': Option not found"
+/// (an editor's Windows PC on 2026-12-01: FFmpeg 8.1, and an old FFprobe earlier on PATH). Such a copy counts as
+/// missing, so Install FFmpeg shows and puts a working pair in `~/.local/bin`, which the engine looks in first.
+fn opens_local_media(path: &Path) -> bool {
+    let mut cmd = std::process::Command::new(path);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,mp4", "-version"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::util::CREATE_NO_WINDOW);
+    }
+    cmd.status().is_ok_and(|status| status.success())
+}
+
+/// Runs the FFprobe it finds, so call it off the async runtime (`ffmpeg_status` uses `spawn_blocking`).
 pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
     let ffmpeg_path = find_tool("ffmpeg", home, resources);
-    let ffprobe_path = find_tool("ffprobe", home, resources);
+    let found = find_tool("ffprobe", home, resources);
+    // The engine looks beside the FFmpeg it uses first, and passes over an FFprobe that is too old.
+    let (ffprobe_path, ffprobe_works) = match found {
+        Some(p) if opens_local_media(&p) => (Some(p), true),
+        other => match ffmpeg_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join(exe_name("ffprobe")))
+            .filter(|p| is_usable_file(p) && opens_local_media(p))
+        {
+            Some(beside) => (Some(beside), true),
+            None => {
+                if let Some(old) = &other {
+                    log::warn!("FFprobe at {} is too old to open videos; offering to install FFmpeg", old.display());
+                }
+                (other, false)
+            }
+        },
+    };
     FfmpegStatus {
-        installed: ffmpeg_path.is_some() && ffprobe_path.is_some(),
+        installed: ffmpeg_path.is_some() && ffprobe_works,
         can_install: platform_archives().is_some(),
         install_dir: install_dir(home).to_string_lossy().into_owned(),
         ffmpeg_path: ffmpeg_path.map(|p| p.to_string_lossy().into_owned()),
@@ -244,10 +281,25 @@ async fn copy_to_staging(extracted: &Path, staging: &Path, name: &str) -> Result
     })
 }
 
+/// `status` on a blocking thread, since it runs FFprobe.
+async fn status_off_runtime(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
+    let dir = install_dir(home).to_string_lossy().into_owned();
+    let (home, resources) = (home.to_path_buf(), resources.map(Path::to_path_buf));
+    tokio::task::spawn_blocking(move || status(&home, resources.as_deref()))
+        .await
+        .unwrap_or_else(|_| FfmpegStatus {
+            installed: false,
+            can_install: platform_archives().is_some(),
+            install_dir: dir,
+            ffmpeg_path: None,
+            ffprobe_path: None,
+        })
+}
+
 /// Download, verify, unpack, and install FFmpeg and FFprobe into `~/.local/bin`.
 pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStatus, String> {
     let _guard = INSTALL_LOCK.lock().await;
-    let current = status(home, resources);
+    let current = status_off_runtime(home, resources).await;
     if current.installed {
         return Ok(current);
     }
@@ -326,7 +378,7 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
         log::info!("installed {tool} to {}", target.display());
     }
 
-    let final_status = status(home, resources);
+    let final_status = status_off_runtime(home, resources).await;
     if !final_status.installed {
         log::warn!("FFmpeg was installed in {} but is not found afterwards", crate::util::human_duration(started.elapsed()));
         return Err("FFmpeg was installed, but Scarlet could not verify it. Restart Scarlet and try again.".into());
@@ -387,6 +439,36 @@ mod tests {
         }
         assert!(is_usable_file(&placeholder));
         assert_eq!(find_tool("ffmpeg", home.path(), None), Some(placeholder));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ffprobe_too_old_for_the_engine_counts_as_missing_unless_one_beside_ffmpeg_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = install_dir(home.path());
+        std::fs::create_dir_all(&bin).unwrap();
+        let write = |path: &Path, script: &str| {
+            std::fs::write(path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // What an FFprobe from before 2016 says, and the exit it fails with.
+        let old = "#!/bin/sh\ncase \"$*\" in *protocol_whitelist*) echo \"Failed to set value 'file' for option 'protocol_whitelist': Option not found\" >&2; exit 1;; esac\nexit 0\n";
+        write(&bin.join("ffmpeg"), "#!/bin/sh\nexit 0\n");
+        write(&bin.join("ffprobe"), old);
+        let found = status(home.path(), None);
+        assert!(!found.installed, "an FFprobe that can't open files leaves Install FFmpeg on offer");
+        assert!(found.ffprobe_path.is_some());
+
+        // The old one found first elsewhere, and a working one beside FFmpeg: that's the one the engine uses.
+        let resources = tempfile::tempdir().unwrap();
+        let bundled = resources.path().join("bin");
+        std::fs::create_dir_all(&bundled).unwrap();
+        write(&bundled.join("ffprobe"), old);
+        write(&bin.join("ffprobe"), "#!/bin/sh\nexit 0\n");
+        let found = status(home.path(), Some(resources.path()));
+        assert!(found.installed);
+        assert_eq!(found.ffprobe_path.as_deref(), Some(bin.join("ffprobe").to_string_lossy().as_ref()));
     }
 
     #[tokio::test]
