@@ -128,6 +128,38 @@ describe("style guide assets", () => {
     const doc = await readRes.json() as { text: string };
     expect(doc.text).toContain("Always use matte black.");
   });
+
+  it("copies a file of a project's media into a guide by its id, under the media's name", async () => {
+    const created = (await (await api("POST", "/style-guides", { name: "brand-sounds" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
+    const mediaDir = workspace.ctx.paths.media(project.id);
+    mkdirSync(mediaDir, { recursive: true });
+    writeFileSync(join(mediaDir, "med_whoosh.txt"), "whoosh");
+    workspace.ctx.repos.projects.putMedia(project.id, { id: "med_whoosh", name: "Whoosh notes.txt", kind: "audio", path: "med_whoosh.txt", duration: 1, hasAudio: true } as MediaAsset, "ready");
+
+    const res = await api("POST", `/style-guides/${created.id}/assets`, { mediaId: "med_whoosh" });
+    expect(res.status).toBe(201);
+    const { asset } = await res.json() as { asset: StyleGuideAsset };
+    expect(asset.name).toBe("Whoosh notes.txt");
+    expect(readFileSync(join(workspace.ctx.paths.styleGuideAssets(created.id), asset.id, asset.name), "utf8")).toBe("whoosh");
+    expect((await api("POST", `/style-guides/${created.id}/assets`, { mediaId: "med_missing" })).status).toBe(404);
+  });
+
+  it("copies a project LUT file into a guide by lutFile, strips its content hash, and refuses non-LUT files", async () => {
+    const created = (await (await api("POST", "/style-guides", { name: "brand-lut" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
+    const looksDir = join(workspace.ctx.paths.media(project.id), "looks");
+    mkdirSync(looksDir, { recursive: true });
+    writeFileSync(join(looksDir, "Warm-soft-0123456789.cube"), "TITLE \"Warm soft\"\nLUT_3D_SIZE 2\n");
+    writeFileSync(join(looksDir, "notes.txt"), "not a lut");
+
+    const res = await api("POST", `/style-guides/${created.id}/assets`, { projectId: project.id, lutFile: "looks/Warm-soft-0123456789.cube" });
+    expect(res.status).toBe(201);
+    const { asset } = await res.json() as { asset: StyleGuideAsset };
+    expect(asset.name).toBe("Warm-soft.cube");
+    expect(readFileSync(join(workspace.ctx.paths.styleGuideAssets(created.id), asset.id, asset.name), "utf8")).toContain("Warm soft");
+
+    expect((await api("POST", `/style-guides/${created.id}/assets`, { projectId: project.id, lutFile: "looks/notes.txt" })).status).toBe(404);
+    expect((await api("POST", `/style-guides/${created.id}/assets`, { projectId: project.id, lutFile: "../outside.cube" })).status).toBe(404);
+  });
 });
 
 describe("1-click save as style from graphic", () => {

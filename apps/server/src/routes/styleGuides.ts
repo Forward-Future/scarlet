@@ -17,6 +17,7 @@ import {
   styleGuideEditTarget,
   type StyleGuideRecord,
 } from "@scarlet/shared";
+import { resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
@@ -48,7 +49,7 @@ import {
 } from "../services/styleGuides.js";
 import { requestAttempt, requireActiveAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
-import { jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
+import { jsonBody, multipartError, requireMedia, requireProjectHeader, requireScoped } from "./util.js";
 
 export function styleGuideRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -335,11 +336,26 @@ export function styleGuideRoutes(ctx: Ctx) {
     requireStyleGuide(id);
     const tooLarge = () => new HttpError(413, "attachment_too_large", `A file can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
     if (c.req.header("content-type")?.startsWith("application/json")) {
-      const { path } = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }));
+      const body = await jsonBody(c, z.union([
+        z.object({ path: z.string().min(1).max(4096) }),
+        z.object({ mediaId: z.string().min(1) }),
+        z.object({ projectId: z.string().min(1), lutFile: z.string().min(1).max(4096) }),
+      ]));
+      // A file of a project's media by id, or a project/library LUT: a request saving a sound or look it used to a style.
+      const media = "mediaId" in body ? requireMedia(ctx, body.mediaId) : undefined;
+      const lut = "lutFile" in body
+        ? resolveLutFile(body.lutFile, ctx.paths.media(requireProjectHeader(ctx, body.projectId).id), ctx.paths.lutRoots)
+        : undefined;
+      if ("lutFile" in body && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw notFound("LUT file");
+      const path = media
+        ? await resolveMediaFileAsync(ctx.paths.media(media.projectId), media)
+        : lut ?? ("path" in body ? body.path : undefined);
+      if (!path) throw notFound("source file");
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
-      const saved = await saveStyleGuideAsset(ctx, id, basename(path), createReadStream(path), mimeFor(path), c.req.raw.signal);
+      const assetFileName = media?.name ?? (lut ? basename(lut).replace(/-[0-9a-f]{10}(\.(?:cube|3dl))$/i, "$1") : basename(path));
+      const saved = await saveStyleGuideAsset(ctx, id, assetFileName, createReadStream(path), mimeFor(path) ?? (media ? mimeFor(media.name) : undefined), c.req.raw.signal);
       return c.json(saved, 201);
     }
     if (Number(c.req.header("content-length")) > MAX_ATTACHMENT_BYTES + 64 * 1024) throw tooLarge();

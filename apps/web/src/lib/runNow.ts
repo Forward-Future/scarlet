@@ -181,6 +181,8 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "note_manage": return "Updating a note";
     case "learning_manage": return "Updating a learning rule";
     case "skill_manage": return "Updating a skill";
+    case "style_guide_manage": return "Updating a style";
+    case "settings_update": return "Updating your preferences";
     case "export_manage": return "Exporting";
     case "captions_generate": return "Making captions";
     case "captions_import_srt": return "Importing captions";

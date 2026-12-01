@@ -151,6 +151,8 @@ const FILE_KINDS: Array<[RegExp, string]> = [
   [/^text\/|json|xml|yaml|\.(?:srt|vtt|ass|ssa|lrc)$/i, "text"],
 ];
 const fileKind = (mime: string | undefined, name: string) => FILE_KINDS.find(([test]) => test.test(mime ?? "") || test.test(name.toLowerCase()))?.[1] ?? "file";
+/** Transitions whose picture travels one way, so a saved one keeps its direction (`Transition.direction`). */
+const TRAVELLING_TRANSITIONS: ReadonlySet<string> = new Set(["push", "slide", "whip", "wipe", "spin", "zoom"]);
 
 function formatColorAdjustments(a: StyleGuideColorLook["adjustments"]): string {
   const entries: string[] = [];
@@ -206,12 +208,13 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
         "",
         "### Preferred transitions",
         ...g.transitions.map(t => {
-          const dir = (t.type === "push" || t.type === "slide" || t.type === "whip") ? ` ${t.direction}` : "";
+          const dir = TRAVELLING_TRANSITIONS.has(t.type) ? ` ${t.direction}` : "";
           const col = t.type === "dip" && t.color ? ` through ${t.color}` : "";
           const stingGraphic = t.type === "sting" && t.graphicId ? g.graphics?.find(gr => gr.id === t.graphicId) : undefined;
+          const pack = t.type === "pack" && t.packId ? ` "${t.packName ?? t.packId}" (packId="${t.packId}"${t.packMode ? `, ${t.packMode}` : ""})` : "";
           const kindText = t.type === "sting"
             ? `sting${stingGraphic ? ` (${stingGraphic.name}, graphicId="${stingGraphic.id}")` : t.graphicId ? ` (graphicId="${t.graphicId}")` : ""}`
-            : `${t.type}${dir}${col}`;
+            : `${t.type}${dir}${col}${pack}`;
           const paired = soundName(t.soundId);
           const audioBit = paired
             ? `paired sound: ${paired}`
@@ -307,7 +310,7 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
   const graphics = guide.graphics ?? [];
   const sounds = guide.sounds ?? [];
   const currentTransitions = transitions.length
-    ? transitions.map(t => `- id="${t.id}" "${t.name}": ${t.type} ${t.duration}s${t.type === "sting" ? (t.graphicId ? ` graphic=${t.graphicId}` : "") : ` ${t.direction}`}${t.color ? ` ${t.color}` : ""}${t.soundId ? ` sound=${t.soundId}` : ""}${t.isDefault ? " [default]" : ""}${t.usageRule ? ` — ${t.usageRule}` : ""}`).join("\n")
+    ? transitions.map(t => `- id="${t.id}" "${t.name}": ${t.type} ${t.duration}s${t.type === "sting" ? (t.graphicId ? ` graphic=${t.graphicId}` : "") : ` ${t.direction}`}${t.color ? ` ${t.color}` : ""}${t.packId ? ` pack="${t.packName ?? t.packId}" (packId="${t.packId}"${t.packMode ? `, ${t.packMode}` : ""})` : ""}${t.soundId ? ` sound=${t.soundId}` : ""}${t.isDefault ? " [default]" : ""}${t.usageRule ? ` — ${t.usageRule}` : ""}`).join("\n")
     : "(none yet)";
   const currentGraphics = graphics.length
     ? graphics.map(g => {
@@ -416,7 +419,7 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 ## Editing and communicating
 
 - \`timeline_propose\` accepts typed operations or a replacement timeline. Specialized tools can assemble chosen source ranges, submit cut/keep/review decisions, crossfade specified joins, and build editable captions. Preserve the editor’s selected scope, protected material, and intended sync.
-- You also have control over Scarlet’s workspace when the editor asks: \`edit_manage\` (keep/unkeep/reject/adjust edits, approve/reject/reopen changes, decide dialogue-pass calls), \`mix_manage\` (switch, rename, delete, update format, or enqueue work on mixes), \`version_restore\` (restore or revert versions), \`task_manage\` (cancel, retry, reword, steer, start-now, pause/resume editing, or queue tasks), \`project_update\`, \`media_manage\`, \`note_manage\`, \`learning_manage\`, \`skill_manage\`, and \`export_manage\`. Only change review decisions, mixes, tasks, settings, learnings, skills, or exports when the editor asks.
+- You also have control over Scarlet’s workspace when the editor asks: \`edit_manage\` (keep/unkeep/reject/adjust edits, approve/reject/reopen changes, decide dialogue-pass calls), \`mix_manage\` (switch, rename, delete, update format, or enqueue work on mixes), \`version_restore\` (restore or revert versions), \`task_manage\` (cancel, retry, reword, steer, start-now, pause/resume editing, or queue tasks), \`project_update\`, \`media_manage\`, \`note_manage\`, \`learning_manage\`, \`skill_manage\`, \`style_guide_manage\` (the editor's @ style guides), \`settings_update\` (how Scarlet writes to them and how much it asks), and \`export_manage\`. Only change review decisions, mixes, tasks, settings, learnings, skills, style guides or exports when the editor asks. Asked to save something from this video to a style guide or a skill (“save this transition in @brand”), save what you made as it is on the timeline, so it repeats on the next video, and say where you saved it.
 - Save as you go. The editor reviews saved parts while you keep working, and a run stops at its time limit with only saved edits kept.
 - When the editor only asks a question (why something is there, what you did, where something is, whether something works), answer it in your closing sentences and change nothing: no edit, suggestion or alternative. When an edit would fix what they asked about, offer it with \`task_question\`, one short sentence on what you would do with choices such as "Yes, do it" and "Leave it", and make it as a requested edit only once they say yes. Words that ask for a change, even as a question ("can you tighten this?"), are a request: make it.
 - When Scarlet adjusts a submitted edit, such as moving an edge onto measured silence, the result lists each adjustment with its evidence: check the returned state when reporting what applied.
@@ -577,7 +580,7 @@ It does in only these cases:
 - The same kind of fix keeps coming back: at least two of their earlier requests below asked for the same kind of change to what a skill made as this one does. That fix is how they want the skill to work. Offer it for that skill and name the requests it comes from.
 - Their decisions keep pointing the same way: they kept, rejected or revised the same kind of cut or edit a skill made, the same way each time, so the skill keeps getting it wrong for them. Weigh what Scarlet measured and why it made each one: a pattern is the same choice on cuts or edits that are alike, not a few that happen to share a word, and a choice that what was measured explains otherwise is no pattern. Offer it for the skill that made them, with the decisions it comes from in \`from\`.
 
-Anything else is not a rule, so call nothing: a note about this video, this moment or this cut that hasn’t come up before, however general it could be made; a rule the skill or a rule listed below already says, in any wording; a rule the editor declined, in any wording; and a rule that only tells the agent to do its work well (check, play back, adjust as needed) without saying what the editor wants.
+Anything else is not a rule, so call nothing: a note about this video, this moment or this cut that hasn’t come up before, however general it could be made; a rule the skill or a rule listed below already says, in any wording; a rule the editor declined, in any wording; a request to save something to a skill or a style guide (“save this in @brand”, “add this to my intro skill”), which the run doing the request saves itself from what it made; and a rule that only tells the agent to do its work well (check, play back, adjust as needed) without saying what the editor wants.
 
 When it is a rule, read the skill it belongs in, in full, with \`skills_list\`, then offer it with \`learning_suggest\`. The editor reviews what you offer beside what the skill says that it would change, and nothing changes in a skill unless they approve it.
 

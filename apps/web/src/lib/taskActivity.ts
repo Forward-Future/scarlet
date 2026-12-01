@@ -64,6 +64,8 @@ const toolActivity: Record<string, string> = {
   note_manage: "Updating a note",
   learning_manage: "Updating a learning rule",
   skill_manage: "Updating a skill",
+  style_guide_manage: "Updating a style",
+  settings_update: "Updating your preferences",
   export_manage: "Exporting",
   edit_flag: "Flagging an edit for you",
   notes_list: "Reading notes",
