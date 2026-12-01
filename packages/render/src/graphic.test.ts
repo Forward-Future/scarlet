@@ -208,8 +208,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     await expect(fs.stat(output)).rejects.toThrow();
   });
 
-  it("autoFormat writes lossless PNG for stills, BT.709 crf-10 MP4 for full-screen opaque animations, and keeps ProRes 4444 for transparent animations", async () => {
-    // 1. Static graphic -> lossless PNG with alpha preserved.
+  it("autoFormat writes lossless PNG with alpha for static graphics", async () => {
     const staticHtml = path.join(dir, "auto-still.html");
     await fs.writeFile(staticHtml, `<!doctype html><html><body style="margin:0;background:transparent">
       <div style="position:absolute;left:10%;top:20%;width:40%;height:60%;background:#ff0000"></div></body></html>`);
@@ -228,8 +227,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const [sr, sg, sb] = await pixel(overPng, 96, 90);
     expect(sr).toBeGreaterThan(230);
     expect(Math.max(sg, sb)).toBeLessThan(30);
+  });
 
-    // 2. Full-screen opaque animated graphic (e.g. scrolling webpage) -> compact visually lossless BT.709 MP4.
+  it("autoFormat writes BT.709 crf-10 MP4 for full-screen opaque animations", async () => {
     const opaqueHtml = path.join(dir, "auto-opaque.html");
     await fs.writeFile(opaqueHtml, `<!doctype html><html><head><style>
       html,body{margin:0;width:100%;height:100%;background:#ffffff;overflow:hidden}
@@ -243,8 +243,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(opaqueProbe).toMatchObject({ hasAlpha: false, width: 320, height: 180, fps: 10 });
     const opaqueCov = await graphicCoverage(opaqueRes.output, [0.5], { width: 320, height: 180 });
     expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 });
+  });
 
-    // 3. Full-screen graphic that fades in through alpha -> MUST stay ProRes 4444 with alpha!
+  it("autoFormat keeps ProRes 4444 with alpha for transparent animations", async () => {
     const fadeHtml = path.join(dir, "auto-fade.html");
     await fs.writeFile(fadeHtml, `<!doctype html><html><head><style>
       html,body{margin:0;width:100%;height:100%;background:#111;animation:fade 1s linear both}

@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
+import { ensureBranchHead, publishBranches, updateBranchHead } from "./branches.js";
 import { ensureProjectHead, resolveTimeline, storeVersion } from "./timeline.js";
 
 export function checkoutVersion(ctx: Ctx, user: User, projectId: string, target: string) {
@@ -51,9 +52,9 @@ export function checkoutVersion(ctx: Ctx, user: User, projectId: string, target:
 }
 
 export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, target: string,
-  action: "revert" | "restore", expectedHead: string, branch: string) {
+  action: "revert" | "restore", expectedHead: string, branch: string, opts: { allowBackgroundBranch?: boolean } = {}) {
   return ctx.db.transaction(() => {
-    const project = ensureProjectHead(ctx, projectId);
+    const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch) : ensureProjectHead(ctx, projectId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
     if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
     const selected = ctx.repos.versions.get(projectId, target);
@@ -77,9 +78,10 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
       revertsVersion: action === "revert" ? target : undefined, noteIds: [], renders: [],
       ranges: diffTimelines(timeline, saved, project.settings.fps).ranges, createdAt: now(), updatedAt: now() };
     ctx.repos.changes.put(change);
-    const updated = ctx.repos.projects.update(projectId, { head: saved.version });
+    const { project: updated, isActive } = updateBranchHead(ctx, projectId, project.branch, saved.version);
     ctx.bus.publish({ type: "change.updated", projectId, change });
-    ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    if (isActive) ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    publishBranches(ctx, projectId);
     logActivity(ctx, { projectId, actor: author, type: action === "revert" ? "change.undone" : "version.restored",
       summary: description, data: {
         changeId: id, target, from: head, version: saved.version, branch,
@@ -111,9 +113,9 @@ export interface RejectedEdit {
  * It is refused (`needs_scarlet`) where the engine can't tell what an edit changed, where a later edit changed it
  * since, or where the result doesn't play a cut's footage whole: the editor's × asks Scarlet then.
  */
-export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: string, rejected: RejectedEdit[], expectedHead: string, branch: string) {
+export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: string, rejected: RejectedEdit[], expectedHead: string, branch: string, opts: { allowBackgroundBranch?: boolean } = {}) {
   return ctx.db.transaction(() => {
-    const project = ensureProjectHead(ctx, projectId);
+    const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch) : ensureProjectHead(ctx, projectId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
     if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
     const fps = project.settings.fps;
@@ -211,9 +213,10 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       fromVersion: head, toVersion: saved.version, appliedOnto: head, appliedVersion: saved.version, timelineEdits: edits,
       noteIds: [], renders: [], ranges: diffTimelines(timeline, saved, fps).ranges, createdAt: now(), updatedAt: now() };
     ctx.repos.changes.put(change);
-    const updated = ctx.repos.projects.update(projectId, { head: saved.version });
+    const { project: updated, isActive } = updateBranchHead(ctx, projectId, project.branch, saved.version);
     ctx.bus.publish({ type: "change.updated", projectId, change });
-    ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    if (isActive) ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    publishBranches(ctx, projectId);
     logActivity(ctx, { projectId, actor: author, type: "change.undone",
       summary: description, data: {
         changeId: id, threadId,
@@ -277,9 +280,9 @@ export interface AdjustedCutTarget {
  * Refuses (`needs_scarlet`) when another edit spans the join or the footage no longer matches cleanly.
  */
 export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, threadId: string, cut: AdjustedCutTarget,
-  nextRemoved: TimeRange, expectedHead: string, branch: string) {
+  nextRemoved: TimeRange, expectedHead: string, branch: string, opts: { allowBackgroundBranch?: boolean } = {}) {
   return ctx.db.transaction(() => {
-    const project = ensureProjectHead(ctx, projectId);
+    const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch) : ensureProjectHead(ctx, projectId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
     if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
     const rate = project.settings.fps;
@@ -385,9 +388,10 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
       updatedAt: now(),
     };
     ctx.repos.changes.put(change);
-    const updated = ctx.repos.projects.update(projectId, { head: saved.version });
+    const { project: updated, isActive } = updateBranchHead(ctx, projectId, project.branch, saved.version);
     ctx.bus.publish({ type: "change.updated", projectId, change });
-    ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    if (isActive) ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    publishBranches(ctx, projectId);
     logActivity(ctx, {
       projectId,
       actor: author,
@@ -438,9 +442,9 @@ function changeClipIds(change: Change | null | undefined): string[] | undefined 
  * Refuses (`needs_scarlet`) where the edit cannot be adjusted cleanly without Scarlet.
  */
 export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threadId: string, edit: AdjustedEditTarget,
-  nextRange: TimeRange, expectedHead: string, branch: string) {
+  nextRange: TimeRange, expectedHead: string, branch: string, opts: { allowBackgroundBranch?: boolean } = {}) {
   return ctx.db.transaction(() => {
-    const project = ensureProjectHead(ctx, projectId);
+    const project = opts.allowBackgroundBranch ? ensureBranchHead(ctx, projectId, branch) : ensureProjectHead(ctx, projectId);
     const { head } = project, timeline = resolveTimeline(ctx, project);
     if (head !== expectedHead || project.branch !== branch) throw conflict("cut_changed", "The video changed. Try again.");
     const rate = project.settings.fps;
@@ -487,9 +491,10 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
       updatedAt: now(),
     };
     ctx.repos.changes.put(change);
-    const updated = ctx.repos.projects.update(projectId, { head: saved.version });
+    const { project: updated, isActive } = updateBranchHead(ctx, projectId, project.branch, saved.version);
     ctx.bus.publish({ type: "change.updated", projectId, change });
-    ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    if (isActive) ctx.bus.publish({ type: "project.updated", projectId, project: updated });
+    publishBranches(ctx, projectId);
     logActivity(ctx, {
       projectId,
       actor: author,

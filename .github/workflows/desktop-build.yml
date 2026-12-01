@@ -106,12 +106,37 @@ jobs:
           ./.github/scripts/use-windows-test-owner.ps1
           node apps/desktop/scripts/smoke-engine-startup.mjs "apps/desktop/src-tauri/binaries/scarlet-engine-${{ matrix.triple }}.exe"
 
+      - name: Restore pinned FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/ffmpeg-${{ matrix.triple }}*
+            apps/desktop/src-tauri/binaries/ffprobe-${{ matrix.triple }}*
+            apps/desktop/src-tauri/binaries/.pinned-media-${{ matrix.triple }}.json
+          key: pinned-ffmpeg-${{ matrix.triple }}-${{ hashFiles('apps/desktop/scripts/fetch-ffmpeg.mjs') }}
+
       - name: Fetch external media tools for the smoke test
         run: node apps/desktop/scripts/fetch-ffmpeg.mjs --target ${{ matrix.triple }}
 
       # Bundled in every package. The installer build checks it again before bundling.
+      - name: Restore pinned headless browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/chrome-headless-shell
+            apps/desktop/src-tauri/binaries/.pinned-chrome.json
+          key: pinned-chrome-${{ matrix.triple }}-signing-${{ inputs.release && inputs.platform_signing }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+
       - name: Fetch the headless browser for motion graphics
         run: node apps/desktop/scripts/fetch-chrome.mjs --target ${{ matrix.triple }}
+
+      # Cache Tauri's verified WiX and NSIS tools on Windows so transient GitHub download hiccups don't break bundling.
+      - name: Restore Tauri Windows bundler tools
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/tauri
+          key: tauri-windows-tools-${{ hashFiles('apps/desktop/package.json', 'pnpm-lock.yaml') }}
 
       # Windows also gets a Vulkan whisper-cli for the GPU, built against the SDK's headers, loader and glslc.
       - name: Install the Vulkan SDK

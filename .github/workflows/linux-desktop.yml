@@ -64,6 +64,14 @@ jobs:
             apps/desktop/src-tauri/binaries/whisper-cpu
           key: whisper-cli-${{ env.TARGET }}-ubuntu-24.04-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
 
+      - name: Restore pinned headless browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/chrome-headless-shell
+            apps/desktop/src-tauri/binaries/.pinned-chrome.json
+          key: pinned-chrome-${{ env.TARGET }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+
       - name: Build packages and engine sidecar
         run: |
           pnpm install --frozen-lockfile

@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -77,6 +77,8 @@ export interface PromptContext {
   earlier?: EarlierRequest[];
   /** Count of other versions in this project, so a multi-version project hints that `project_get` lists them without adding their details to every prompt. */
   otherVersions?: { current: string; count: number; editing?: number };
+  /** Compact workspace status summary (Needs review / Safe edits / Working / Done, mixes, tasks, pauses, pending learnings, exports, media processing). */
+  workspace?: WorkspaceStateSummary;
   skills: Skill[];
   /** Imported custom video transition packs available when the Transitions alpha feature is on. */
   transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
@@ -354,10 +356,12 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 - \`transcript_get\`, \`transcript_search\`, \`dialogue_scan\`, \`media_profile\`, waveform data, and the available picture and audio inspection tools give different views of the footage. Source times refer to the recording. Timeline times refer to a version of the edit. \`timeline_at\` maps between them. Requesting missing transcript or waveform data starts or joins preparation. Transcript word times are approximate. Waveform silences, dialogue scan pauses and \`dialogue_check_join\` measure the recorded audio.
 - \`timeline_transcript\`, \`timeline_join_audit\` and \`timeline_diff\` show what a version plays, measure how each join sounds and compare versions, so you can check an edit from measurements.
 - \`notes_list\`, \`change_list\`, and \`change_get\` give feedback, change states and affected versions. \`change_review_cut\` compares a saved edit.
+- \`edits_list\` lists edits across Needs review, Safe edits, Working, and Done (for this mix or across all mixes). \`mix_list\` lists all mixes and their states, \`version_history\` reads saved versions, \`tasks_list\` reads running/queued/failed tasks and wait reasons, and \`scarlet_status\` reads renders, YouTube, pending learnings, activity, usage, settings, hosts, LUTs, transition packs, storage, media caches, and other projects.
 
 ## Editing and communicating
 
 - \`timeline_propose\` accepts typed operations or a replacement timeline. Specialized tools can assemble chosen source ranges, submit cut/keep/review decisions, crossfade specified joins, and build editable captions. Preserve the editor’s selected scope, protected material, and intended sync.
+- You also have control over Scarlet’s workspace when the editor asks: \`edit_manage\` (keep/unkeep/reject/adjust edits, approve/reject/reopen changes, decide dialogue-pass calls), \`mix_manage\` (switch, rename, delete, update format, or enqueue work on mixes), \`version_restore\` (restore or revert versions), \`task_manage\` (cancel, retry, reword, steer, start-now, pause/resume editing, or queue tasks), \`project_update\`, \`media_manage\`, \`note_manage\`, \`learning_manage\`, \`skill_manage\`, and \`export_manage\`. Only change review decisions, mixes, tasks, settings, learnings, skills, or exports when the editor asks.
 - Save as you go. The editor reviews saved parts while you keep working, and a run stops at its time limit with only saved edits kept.
 - When the editor only asks a question (why something is there, what you did, where something is, whether something works), answer it in your closing sentences and change nothing: no edit, suggestion or alternative. When an edit would fix what they asked about, offer it with \`task_question\`, one short sentence on what you would do with choices such as "Yes, do it" and "Leave it", and make it as a requested edit only once they say yes. Words that ask for a change, even as a question ("can you tighten this?"), are a request: make it.
 - When Scarlet adjusts a submitted edit, such as moving an edge onto measured silence, the result lists each adjustment with its evidence: check the returned state when reporting what applied.
@@ -610,7 +614,8 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   const otherVersionsHint = ctx.otherVersions?.count
     ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project${ctx.otherVersions.editing ? `, ${ctx.otherVersions.editing} currently being edited` : ""}; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
     : "";
-  parts.push(`# Project\n\n${[summary, otherVersionsHint].filter(Boolean).join("\n\n")}`);
+  const workspaceHint = ctx.workspace ? formatWorkspaceStatus(ctx.workspace) : "";
+  parts.push(`# Project\n\n${[summary, otherVersionsHint, workspaceHint].filter(Boolean).join("\n\n")}`);
 
   // Task
   if (ctx.task) {
@@ -833,4 +838,53 @@ export function fileNotesSection(notes: Note[], media: Array<{ id: string; name:
     ...list.map(n => `  - at ${at(n)}: "${n.text.trim()}"`),
   ]);
   return `# The editor's notes on the raw files\n\nThe editor watched these raw files and left these notes while watching, for when they ask for an edit. Times are seconds in the file itself, not on the timeline. They hold for every request until the editor removes them.\n${lines.join("\n")}`;
+}
+
+function formatMixDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return "empty";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Compact snapshot of Scarlet's workspace state for `# Project`: edit review sections, mixes, tasks, and alerts. */
+export function formatWorkspaceStatus(ws: WorkspaceStateSummary): string {
+  const lines: string[] = [];
+  const { counts, tasks, mediaProcessing } = ws;
+  const totalEdits = counts.needsReview + counts.safeEdits + counts.working + counts.done;
+  if (totalEdits > 0) {
+    lines.push(
+      `Edits on "${ws.currentBranch}": ${counts.needsReview} in Needs review · ${counts.safeEdits} Safe edits · ${counts.working} Working · ${counts.done} Done (\`edits_list\` lists them; \`edit_manage\` acts on them).`,
+    );
+  }
+  const otherMixes = ws.mixes.filter(m => m.name !== ws.currentBranch);
+  if (otherMixes.length > 0) {
+    const described = otherMixes.slice(0, 8).map(m => {
+      const bits = [m.settings.aspect, formatMixDuration(m.duration)];
+      if (m.isActiveInUi) bits.push("open in window");
+      if (m.taskState) bits.push(m.taskState === "waiting_for_user" ? "needs answer" : m.taskState);
+      if (m.counts.needsReview > 0) bits.push(`${m.counts.needsReview} in Needs review`);
+      return `"${m.name}" (${bits.join(", ")})`;
+    });
+    const extra = otherMixes.length > described.length ? `, +${otherMixes.length - described.length} more` : "";
+    lines.push(`All mixes (\`mix_list\`): current "${ws.currentBranch}"${ws.currentBranch !== ws.activeBranchInUi ? ` (window is on "${ws.activeBranchInUi}")` : ""}; also ${described.join(", ")}${extra}.`);
+  }
+  const alerts: string[] = [];
+  if (ws.editingPaused) alerts.push("editing paused");
+  if (ws.mediaPaused) alerts.push("media processing paused");
+  if (tasks.queued > 0) alerts.push(`${tasks.queued} queued ${tasks.queued === 1 ? "request" : "requests"}`);
+  if (tasks.waitingForAnswer > 0) alerts.push(`${tasks.waitingForAnswer} waiting for editor's answer`);
+  if (tasks.handOffs > 0) alerts.push(`${tasks.handOffs} active ${tasks.handOffs === 1 ? "helper" : "helpers"}`);
+  if (tasks.failed > 0) alerts.push(`${tasks.failed} failed ${tasks.failed === 1 ? "request" : "requests"}`);
+  if (ws.pendingLearnings > 0) alerts.push(`${ws.pendingLearnings} pending ${ws.pendingLearnings === 1 ? "learning" : "learnings"}`);
+  if (ws.activeExports > 0) alerts.push(`${ws.activeExports} active ${ws.activeExports === 1 ? "export" : "exports"}`);
+  if (ws.activeYoutubeUploads > 0) alerts.push(`${ws.activeYoutubeUploads} active YouTube ${ws.activeYoutubeUploads === 1 ? "upload" : "uploads"}`);
+  if (mediaProcessing.ingesting > 0) alerts.push(`${mediaProcessing.ingesting} media ingesting`);
+  if (mediaProcessing.transcribing > 0) alerts.push(`${mediaProcessing.transcribing} transcribing`);
+  if (mediaProcessing.missing > 0) alerts.push(`${mediaProcessing.missing} missing media`);
+  if (mediaProcessing.failed > 0) alerts.push(`${mediaProcessing.failed} unreadable media`);
+  if (alerts.length > 0) {
+    lines.push(`Workspace status: ${alerts.join(" · ")} (\`tasks_list\` / \`scarlet_status\` for detail).`);
+  }
+  return lines.join("\n");
 }

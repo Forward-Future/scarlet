@@ -370,9 +370,23 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   tool(
     "skills_list",
-    "List the workflows available for this editing request, or read one by passing its id or exact name as skillId (the name after its slash). Reading a workflow changes no tool behavior.",
-    { skillId: z.string().min(1).optional() },
-    async ({ skillId }) => {
+    "List the workflows available for this editing request, or read one by passing its id or exact name as skillId (the name after its slash). Pass includeDisabled: true to include disabled skills too. Reading a workflow changes no tool behavior.",
+    {
+      skillId: z.string().min(1).optional(),
+      includeDisabled: z.boolean().optional().describe("Include disabled skills in the list or lookup (default false)"),
+    },
+    async ({ skillId, includeDisabled }) => {
+      if (includeDisabled) {
+        const { skills } = await client.skills({ projectId });
+        if (skillId) {
+          const skill = skills.find(s => s.id === skillId) ?? skills.find(s => s.name === skillId);
+          if (!skill) throw new Error("This skill was not found. Use skills_list with includeDisabled: true to list all skills.");
+          return text(skill.content);
+        }
+        return text(skills.length
+          ? skills.map((s) => `${s.id} ${s.name} (${s.scope}${s.enabled ? "" : ", disabled"}): ${s.description}`).join("\n")
+          : "No skills found.");
+      }
       const { skills } = await client.skills({ projectId, view: "assistant",
         ...(taskId && { taskId }) });
       const applicable = skills.filter((s: Skill) => s.enabled);

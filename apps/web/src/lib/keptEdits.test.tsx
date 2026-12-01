@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
-import { editKey, keepEdits, notYetKept, reviewKey, unkeepEdits, useKeptEdits } from "./keptEdits";
+import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeptEdits } from "./keptEdits";
 import { useReviewed } from "../components/review/threadEditState";
 import { api } from "./client";
 import type { Thread } from "@scarlet/shared";
@@ -132,4 +132,24 @@ it("sends a Keep that didn't reach the engine again at the thread's next update,
     expect(send).toHaveBeenCalledTimes(calls);
   }
   expect(send.mock.calls[1]![1]).toEqual({ threadId: "resend", edits: [{ changeId: "chg", spot: 4 }] });
+});
+
+it("prunes localStorage when the server unkeeps an edit and does not re-send the old keep", () => {
+  keepEdits("prj", "server-unkeep", [{ changeId: "chg", spot: 0 }, { changeId: "chg", spot: 1 }]);
+  vi.mocked(api.keepEdits).mockClear();
+  const prev = {
+    id: "chg",
+    kept: [
+      { spot: 0, threadId: "server-unkeep", at: "2026-12-01T00:00:00Z" },
+      { spot: 1, threadId: "server-unkeep", at: "2026-12-01T00:00:00Z" },
+    ],
+  };
+  const next = {
+    id: "chg",
+    kept: [{ spot: 1, threadId: "server-unkeep", at: "2026-12-01T00:00:00Z" }],
+  };
+  syncServerUnkept("prj", prev, next);
+  const kept = readKept("prj", "server-unkeep", [next] as unknown as Thread["changes"]);
+  expect([...kept]).toEqual(["chg/1"]);
+  expect(api.keepEdits).not.toHaveBeenCalled();
 });

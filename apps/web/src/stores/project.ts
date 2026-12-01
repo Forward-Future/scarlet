@@ -24,6 +24,7 @@ import type {
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline } from "@scarlet/timeline";
 import { api, errorMessage } from "../lib/client";
 import { parseTimestamp } from "../lib/format";
+import { syncServerUnkept } from "../lib/keptEdits";
 import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
@@ -587,9 +588,12 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
             return [id, last?.phase === progress.phase && last.percent === progress.percent ? last : { ...progress, updatedAt: Date.now() }];
           })) }));
           break;
-        case "change.updated":
+        case "change.updated": {
+          const prev = cur.changes.find(c => c.id === ev.change.id);
+          syncServerUnkept(cur.id, prev, ev.change);
           replaceChange(ev.change);
           break;
+        }
         case "note.updated":
           patch(cur.id, (d) => ({ notes: upsert(d.notes, ev.note) }));
           break;
