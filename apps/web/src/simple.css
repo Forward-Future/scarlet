@@ -698,8 +698,8 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 /* Over the note, one bright line says exactly what the edit did, and Scarlet's reason reads under it as a caption. */
 .edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 3px; }
 .edit-card-what { margin: 0; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration-color: var(--color-bad); }
-.edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); text-decoration-color: var(--color-warn); }
+.edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
+.edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }
 .edit-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }
 .edit-card-side { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--color-muted); }
 /* The card's controls are a row of their own under the note: Before/After and the transcript at the left, the
@@ -756,10 +756,10 @@ button.edit-source-url { display: block; text-align: left; }
 /* The passage leads: the words as they'll play, at reading size. */
 .edit-passage .review-spoken { margin: 0; font-size: 15px; line-height: 1.6; color: var(--color-fg); overflow-wrap: anywhere; }
 .edit-passage .review-kept { color: var(--color-fg); }
-.edit-passage .review-removed { padding: 1px 2px; border-radius: 3px; background: rgba(255, 160, 156, .12); color: var(--color-bad);
+.edit-passage .review-removed { padding: 1px 2px; border-radius: 3px; background: rgba(255, 160, 156, .12); color: var(--color-bad); text-decoration: none;
   -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-/* Words another edit removes from the same passage: struck, but quieter than this edit's. */
-.edit-passage .review-removed.is-other { padding: 0; background: none; color: var(--color-dim); text-decoration-color: color-mix(in srgb, var(--color-bad) 55%, transparent); }
+/* Words another edit removes from the same passage: quieter red than this edit's, with no highlight. */
+.edit-passage .review-removed.is-other { padding: 0; background: none; color: color-mix(in srgb, var(--color-bad) 60%, transparent); }
 /* Where the cut joins: ✂ and its length, or ✂ and the few words it took. A long one opens its words beside it. */
 .edit-passage-cut { display: inline-flex; align-items: center; gap: 5px; margin: 0 1px; padding: 0 7px; border: 0; border-radius: 6px;
   background: rgba(255, 160, 156, .12); color: var(--color-bad); font: inherit; font-size: 13px; font-weight: 500; line-height: 21px;
@@ -783,7 +783,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 /* A call hasn't come out yet, so its mark and words are amber, not red. */
 .thread-passage.is-call .edit-passage-cut { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call button.edit-passage-cut:hover, .thread-passage.is-call button.edit-passage-cut[aria-expanded="true"] { background: rgba(237, 194, 133, .2); }
-.thread-passage.is-call .edit-passage .review-removed { background: rgba(237, 194, 133, .12); color: var(--color-warn); text-decoration-color: var(--color-warn); }
+.thread-passage.is-call .edit-passage .review-removed { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call .edit-passage .edit-passage-cut .review-removed { background: none; }
 /* Where the decisions were, on a call that's with Scarlet. */
 .edit-card-status { margin-left: auto; padding: 0 4px; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; }

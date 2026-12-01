@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline, type Transcript } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { EditPassage } from "./CutTranscript";
+import { CutWordsLine, EditPassage } from "./CutTranscript";
 import { OtherTakes } from "./OtherTakes";
 import { cutSource, otherTakes } from "./retakeLookup";
 
@@ -56,13 +57,52 @@ it("reads an edit card's cut as the words either side of one mark, which opens a
   await act(async () => mark().click());
   expect(group().querySelector("del")).toBeNull();
 
-  // A short cut shows its words struck in the mark, with its length on hover.
+  // A short cut shows its words inline in the mark, with its length on hover.
   await act(async () => root.render(<EditPassage key="short" timeline={timeline()} media={[mic]} range={{ start: 11.55, end: 12.35 }} length="0.8 s" />));
   await settle();
   const short = group().querySelector(".edit-passage-cut")!;
   expect(short.matches(".is-words")).toBe(true);
   expect(short.getAttribute("title")).toBe("0.8 s");
   expect(short.querySelector("del")?.textContent).toBe("click the");
+});
+
+it("styles cut words in red (and calls in amber) without a strikethrough", async () => {
+  const segment = spoken("Cryptography is the thing that lets the entire internet operate.", 10);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+  const style = document.createElement("style");
+  style.textContent = [
+    ":root { --color-fg: #f1f1f1; --color-bad: #ffa09c; --color-warn: #edc285; }",
+    readFileSync(`${import.meta.dirname}/../../workspace.css`, "utf8"),
+    readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8"),
+  ].join("\n");
+  document.head.appendChild(style);
+  document.body.appendChild(container);
+  try {
+    await act(async () => root.render(<>
+      <section className="edit-card">
+        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" verb="Cut" />
+        <div className="thread-passage">
+          <EditPassage timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 11.5 }} length="1.6 s" />
+        </div>
+      </section>
+      <section className="edit-card is-call">
+        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" verb="Cut" />
+      </section>
+    </>));
+    await settle();
+    const cardCut = container.querySelector<HTMLElement>(".edit-card:not(.is-call) .edit-card-what .review-removed")!;
+    const passageCut = container.querySelector<HTMLElement>(".edit-card:not(.is-call) .edit-passage .review-removed")!;
+    const callCut = container.querySelector<HTMLElement>(".edit-card.is-call .edit-card-what .review-removed")!;
+    for (const el of [cardCut, passageCut, callCut]) {
+      expect(getComputedStyle(el).textDecoration).toBe("none");
+    }
+    expect(getComputedStyle(cardCut).color).toBe("#ffa09c");
+    expect(getComputedStyle(passageCut).color).toBe("#ffa09c");
+    expect(getComputedStyle(callCut).color).toBe("#edc285");
+  } finally {
+    style.remove();
+    container.remove();
+  }
 });
 
 it("finds the other attempts at the line a cut removes and where each plays", () => {
