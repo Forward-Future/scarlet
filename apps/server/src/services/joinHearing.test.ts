@@ -41,6 +41,37 @@ describe("hearing a join", () => {
     expect(hearJoin(out, inn)).toEqual([]);
   });
 
+  it("hears a stray vocal filler from the verbatim scan when CTC only emits a brief vowel frame", () => {
+    // A held "uhhh" stripped from the main transcript emitted only a 20 ms "i" in CTC (< 60 ms),
+    // while the aligned verbatim scan recorded "uh," right before the outgoing cut edge.
+    const out = side({ source: { start: 1509.87, end: 1512.28 }, timelineEnd: 586.02,
+      said: [{ text: "Charles", start: 1510.42, end: 1510.9 }, { text: "Hawkinson,", start: 1510.9, end: 1511.64 }],
+      heard: [{ text: "charles", start: 1510.44, end: 1510.84 }, { text: "hawkinson", start: 1510.9, end: 1511.52 }, { text: "i", start: 1512.04, end: 1512.06 }],
+      scanned: [{ text: "Charles", start: 1510.42, end: 1510.9 }, { text: "Hawkinson,", start: 1510.9, end: 1511.64 }, { text: "uh,", start: 1511.64, end: 1512.3 }] });
+    const inn = side({ clipId: "b", timelineStart: 586.02, source: { start: 1516.48, end: 1520.89 },
+      said: [{ text: "who", start: 1516.52, end: 1516.68 }], heard: [{ text: "who", start: 1516.52, end: 1516.68 }] });
+    expect(hearJoin(out, inn)).toEqual([{
+      at: 586.02, mediaId: "mic", side: "out", issue: "fragment", heard: "uh,", keptWord: "Hawkinson,", keptWordAt: 1511.64, source: 1511.64,
+    }]);
+
+    // Same check on the incoming edge, and no finding when the filler is already in the main transcript (kept intentionally) or when the scan word is not a filler.
+    const innWithFiller = side({ clipId: "b", timelineStart: 586.02, source: { start: 1515.9, end: 1520.89 },
+      said: [{ text: "who", start: 1516.52, end: 1516.68 }],
+      heard: [{ text: "who", start: 1516.52, end: 1516.68 }],
+      scanned: [{ text: "um,", start: 1516.0, end: 1516.38 }, { text: "who", start: 1516.52, end: 1516.68 }] });
+    const cleanOut = side({ source: { start: 1509.87, end: 1511.78 }, timelineEnd: 586.02,
+      said: [{ text: "Hawkinson,", start: 1510.9, end: 1511.64 }], heard: [{ text: "hawkinson", start: 1510.9, end: 1511.52 }] });
+    expect(hearJoin(cleanOut, innWithFiller)).toEqual([{
+      at: 586.02, mediaId: "mic", side: "in", issue: "fragment", heard: "um,", keptWord: "who", keptWordAt: 1516.52, source: 1516.0,
+    }]);
+
+    const keptFillerOut = { ...out, said: [...out.said, { text: "uh,", start: 1511.64, end: 1512.3 }] };
+    expect(hearJoin(keptFillerOut, inn)).toEqual([]);
+
+    const nonFillerIn = { ...innWithFiller, scanned: [{ text: "he's", start: 1516.0, end: 1516.38 }, { text: "who", start: 1516.52, end: 1516.68 }] };
+    expect(hearJoin(cleanOut, nonFillerIn)).toEqual([]);
+  });
+
   it("pairs the parts that meet on a track, not a split that plays on", () => {
     const a = side({ timelineEnd: 5, source: { start: 0, end: 5 } });
     const b = side({ clipId: "b", timelineStart: 5, timelineEnd: 8, source: { start: 7, end: 10 } });

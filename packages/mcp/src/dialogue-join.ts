@@ -543,7 +543,7 @@ export function joinAudio(tl: Timeline, project: Project, range: TimeRange, page
       const page = pageAt(pages, clip.mediaId, stream, t);
       if (!page) continue;
       const levels = page.levels && levelStrip(page.levels, t);
-      const confirmed = (q: TimeRange) => q.end - q.start >= 2 * quietMargin;
+      const confirmed = (q: TimeRange) => q.end - q.start >= 2 * quietMargin - 1e-6;
       const before = gaps(page).filter(q => confirmed(q) && q.start + quietMargin <= t).at(-1);
       const after = gaps(page).find(q => confirmed(q) && q.end - quietMargin >= t);
       // Measured quiet or room tone under the edge means the word is not sounding there (e.g. a scan timing

@@ -49,7 +49,7 @@ export function joinEvidence(words: Word[], wf: Waveform): JoinPage["edges"] {
     if (wf.rms[i]! <= valleyRms && wf.peaks[i]! <= valleyPeak) appendInterval(valleys, start, end);
   }
   const db = wf.rms.map(dbfs), levels = { from: wf.from, step, db };
-  return { voice: wf.speechActivity, valleys, words: onTheirSound(spoken, [...quiet, ...valleys.filter(v => v.end - v.start >= silentValley)], levels),
+  return { voice: wf.speechActivity, valleys, words: onTheirSound(spoken, [...quiet, ...valleys.filter(v => v.end - v.start >= silentValley - 1e-6)], levels),
     quiet, levels, ...(breaths.length && { breaths }) };
 }
 
@@ -71,7 +71,7 @@ function onTheirSound(words: Word[], silent: TimeRange[], levels: AudioLevels): 
   // a pause is inside a word or between two said in one breath: “five point five” has one.
   const runs: TimeRange[] = [];
   let at = levels.from;
-  for (const q of [...silent].filter(q => q.end - q.start >= silentValley).sort((a, b) => a.start - b.start)) {
+  for (const q of [...silent].filter(q => q.end - q.start >= silentValley - 1e-6).sort((a, b) => a.start - b.start)) {
     if (q.start > at) runs.push({ start: at, end: q.start });
     at = Math.max(at, q.end);
   }
@@ -227,7 +227,7 @@ export function onsetLimit(page: JoinPage["edges"] | undefined, runEnd: number):
 }
 /** Whether an edge at `t` that starts a clip is on the first sound after a measured silence: nothing of the word is cut off. */
 export function onWordOnset(page: NonNullable<JoinPage["edges"]>, t: number): boolean {
-  return gaps(page).some(q => q.end - q.start >= 2 * quietMargin && q.end - quietMargin < t && t <= onsetLimit(page, q.end) + 1e-6);
+  return gaps(page).some(q => q.end - q.start >= 2 * quietMargin - 1e-6 && q.end - quietMargin < t && t <= onsetLimit(page, q.end) + 1e-6);
 }
 
 /**
@@ -262,7 +262,9 @@ const gapCache = new WeakMap<object, TimeRange[]>();
 export function gaps(page: SourceEdge["page"]) {
   let runs = gapCache.get(page);
   if (!runs) {
-    runs = [...page.quiet, ...page.valleys.filter(v => v.end - v.start >= silentValley)].sort((a, b) => a.start - b.start);
+    // 10 ms buckets at high source timestamps (e.g. 1511.85 - 1511.75) can evaluate to 0.099999999999909 in IEEE 754;
+    // keep the 1e-6 tolerance so exact 100 ms valleys aren't dropped by float drift.
+    runs = [...page.quiet, ...page.valleys.filter(v => v.end - v.start >= silentValley - 1e-6)].sort((a, b) => a.start - b.start);
     gapCache.set(page, runs);
   }
   return runs;
@@ -270,11 +272,11 @@ export function gaps(page: SourceEdge["page"]) {
 
 /** What the recording itself contains at a source instant. Word timings and the speech detector never override it. */
 export function soundAt(page: SourceEdge["page"], t: number): Sound {
-  const inside = (q: TimeRange) => q.start + quietMargin <= t && t <= q.end - quietMargin;
+  const inside = (q: TimeRange) => q.start + quietMargin - 1e-6 <= t && t <= q.end - quietMargin + 1e-6;
   const run = gaps(page).find(inside);
   if (run) {
     const spoken = page.words.some(w => inWord(w, t));
-    return spoken && run.end - run.start < inWordGap ? "valley" : "quiet";
+    return spoken && run.end - run.start < inWordGap - 1e-6 ? "valley" : "quiet";
   }
   return page.valleys.some(inside) ? "valley" : "sound";
 }
@@ -595,7 +597,7 @@ export function roomBeforeBreath(page: NonNullable<JoinPage["edges"]>, kept: Wor
   }
   if (first < 0) return;
   const quiet = { start: levels.from + first * levels.step, end: levels.from + (last + 1) * levels.step };
-  if (quiet.end - quiet.start < 2 * quietMargin || quiet.end >= run.start - 1e-6 || keptSoundsPast(page, quiet, kept, "start")) return;
+  if (quiet.end - quiet.start < 2 * quietMargin - 1e-6 || quiet.end >= run.start - 1e-6 || keptSoundsPast(page, quiet, kept, "start")) return;
   const found = breathBetween(page, kept, quiet, run);
   return found && { ...found, room: quiet };
 }
@@ -617,7 +619,7 @@ export function roomAfterBreath(page: NonNullable<JoinPage["edges"]>, kept: Word
   }
   if (last < 0) return;
   const quiet = { start: levels.from + first * levels.step, end: levels.from + (last + 1) * levels.step };
-  if (quiet.end - quiet.start < 2 * quietMargin || quiet.start <= run.end + 1e-6 || keptSoundsPast(page, quiet, kept, "end")) return;
+  if (quiet.end - quiet.start < 2 * quietMargin - 1e-6 || quiet.start <= run.end + 1e-6 || keptSoundsPast(page, quiet, kept, "end")) return;
   const found = breathBetween(page, kept, run, quiet);
   return found && { ...found, room: quiet };
 }

@@ -2,10 +2,11 @@
  * Word-addressed and pause-addressed source-range placement on measured silence.
  */
 import type { TimeRange } from "@scarlet/timeline";
-import { normalizeTranscriptToken } from "@scarlet/shared";
+import { isVocalFiller, normalizeTranscriptToken } from "@scarlet/shared";
 import { round3 } from "./analysis.js";
 import {
   DEFAULT_PACE,
+  extremeLevel,
   levelBars,
   PAUSE_BEAT,
   besideWord,
@@ -86,6 +87,55 @@ function betweenWords(page: NonNullable<JoinPage["edges"]>, kept: Word, removed:
 export const RUN_ON_GAP = .06;
 
 /**
+ * A spoken filler the verbatim scan heard strictly between `kept` and `removed` (dropped from the main transcript),
+ * adjacent to `kept` with no other scan word in between. A word-addressed cut cannot name a filler the transcript
+ * omits; placing the edge against the filler keeps a quiet run on its far side from leaving the filler at the join.
+ */
+function unwrittenFiller(page: JoinPage["edges"] | undefined, kept: Word, removed: Word, side: "start" | "end"): Word | undefined {
+  if (!page) return;
+  const lo = side === "start" ? kept.end : removed.end;
+  const hi = side === "start" ? removed.start : kept.start;
+  if (hi <= lo + 1e-6) return;
+  const between = page.words
+    .filter(w => {
+      if (w.end <= w.start) return false;
+      const mid = (w.start + w.end) / 2;
+      if (mid <= lo + 1e-6 || mid >= hi - 1e-6) return false;
+      return side === "start" ? w.start >= lo - keptSlack : w.end <= hi + keptSlack;
+    })
+    .sort((a, b) => a.start - b.start);
+  const candidate = side === "start" ? between[0] : between.at(-1);
+  if (!candidate || !isVocalFiller(candidate.text)) return;
+  if (page.levels) {
+    const { from, step, db } = page.levels;
+    const bars = levelBars(page.levels);
+    const i0 = Math.max(0, Math.floor((candidate.start - from) / step + 1e-6));
+    const i1 = Math.min(db.length, Math.ceil((candidate.end - from) / step - 1e-6));
+    // Whisper/CTC often begins a filler's timing at the kept word's end, spanning its tail and the room-tone dip before
+    // the filler actually sounds. Trim past a room-tone dip on the kept side when the filler sounds on the far side.
+    if (side === "start") {
+      let sawDip = false, start = candidate.start;
+      for (let i = i0; i < i1; i++) {
+        if (db[i]! <= bars.dip) sawDip = true;
+        else if (sawDip && db[i]! > bars.speech) { start = from + i * step; break; }
+      }
+      const peak = extremeLevel(page, start, candidate.end, "highest");
+      if (!peak || peak.db <= bars.speech) return;
+      return start > candidate.start ? { ...candidate, start } : candidate;
+    }
+    let sawDip = false, end = candidate.end;
+    for (let i = i1 - 1; i >= i0; i--) {
+      if (db[i]! <= bars.dip) sawDip = true;
+      else if (sawDip && db[i]! > bars.speech) { end = from + (i + 1) * step; break; }
+    }
+    const peak = extremeLevel(page, candidate.start, end, "highest");
+    if (!peak || peak.db <= bars.speech) return;
+    return end < candidate.end ? { ...candidate, end } : candidate;
+  }
+  return candidate;
+}
+
+/**
  * The source range that removes words[from..to] (indices into one transcript, sorted by start).
  * Each edge goes in the measured silence between a removed word and its kept neighbor, padded by
  * the default edge padding. `pageAt` returns measured evidence covering a source time. Without a kept
@@ -117,12 +167,15 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
     room[side] = undefined;
     breathNotes[side] = undefined;
     if (!kept) return side === "start" ? 0 : Infinity;
-    const lo = side === "start" ? kept.end : removed.end, hi = side === "start" ? removed.start : kept.start;
+    const rawLo = side === "start" ? kept.end : removed.end, rawHi = side === "start" ? removed.start : kept.start;
+    const besideKept = side === "start" ? kept.end : kept.start;
+    const target = (!timed && unwrittenFiller(pageAt(besideKept) ?? pageAt((rawLo + rawHi) / 2), kept, removed, side)) || removed;
+    const lo = side === "start" ? kept.end : target.end, hi = side === "start" ? target.start : kept.start;
     const inGap = (page: JoinPage["edges"]) => {
       if (!page || timed) return [];
-      const bounds = betweenWords(page, kept, removed, side);
+      const bounds = betweenWords(page, kept, target, side);
       return gaps(page).filter(q => {
-        if (q.end - q.start < 2 * quietMargin) return false;
+        if (q.end - q.start < 2 * quietMargin - 1e-6) return false;
         const fits = side === "start" ? q.end > lo - keptSlack && q.start < hi + removedSlack : q.start < hi + keptSlack && q.end > lo - removedSlack;
         const at = padEdge(q, side, air);
         return fits && bounds.start < at && at < bounds.end;
@@ -148,7 +201,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
       const outside = runPage && (side === "start" ? roomBeforeBreath(runPage, kept, run) : roomAfterBreath(runPage, kept, run));
       const inside = runPage && !outside ? breathInRun(runPage, kept, run, side) : undefined;
       const keptSide = inside && (side === "start" ? { start: inside.breath.end, end: run.end } : { start: run.start, end: inside.breath.start });
-      const roomKeep = keptSide && keptSide.end - keptSide.start >= 2 * quietMargin ? keptSide : undefined;
+      const roomKeep = keptSide && keptSide.end - keptSide.start >= 2 * quietMargin - 1e-6 ? keptSide : undefined;
       const quiet = outside && breath === "cut" ? outside.room : roomKeep && breath === "keep" ? roomKeep : run;
       const found = outside ?? inside;
       // Asked for less than the margin before the voice, the edge goes to the end of the quiet, where the word starts.
@@ -166,7 +219,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
     }
     // No run of silence: the two words run together. The lowest level between them, reaching a little way into each
     // word's timing and no further into the kept one than a quiet run may.
-    const bounds = page && betweenWords(page, kept, removed, side);
+    const bounds = page && betweenWords(page, kept, target, side);
     // Near where the transcript parts the words first. A word stretched over the pause after it hides the pause from
     // that window: of 31 word edges one pass had handed back in sound, 9 had a trough at -48 dBFS or lower between the
     // two words' sounds, some of them silence, outside it (2026-11-16). So the whole span between their loudest points
@@ -174,7 +227,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
     const near = page && bounds && dipBetween(page, Math.max(bounds.start, Math.min(lo, hi) - keptSlack), Math.min(bounds.end, Math.max(lo, hi) + keptSlack), (lo + hi) / 2, { side, kept });
     const low = near?.dip ? near : (page && bounds && bounds.end > bounds.start && dipBetween(page, bounds.start, bounds.end, undefined, { side, kept })) || near;
     if (low?.dip) {
-      dips.push(`No pause between “${plain(side === "start" ? kept : removed)}” and “${plain(side === "start" ? removed : kept)}”: the ${side} is at the lowest level between them (${Math.round(low.db)} dBFS).`);
+      dips.push(`No pause between “${plain(side === "start" ? kept : target)}” and “${plain(side === "start" ? target : kept)}”: the ${side} is at the lowest level between them (${Math.round(low.db)} dBFS).`);
       // The room right after the kept word, then a breath up to the next room tone before the removed word's sound: the
       // default is the skill's, this room; kept (`breath`), the start goes to the middle of the room after the breath,
       // as it does in any stretch at room tone (2026-11-21).
@@ -185,7 +238,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
       if (found) breathNotes[side] = breathNote(kept, found, at, breath, undefined, side);
       return at;
     }
-    const at = lo <= hi ? (lo + hi) / 2 : side === "start" ? removed.start : removed.end;
+    const at = lo <= hi ? (lo + hi) / 2 : side === "start" ? target.start : target.end;
     // Spoken straight through, the words part where the transcript parts them: the published editor's cuts in running
     // speech on Muse were 13–35 ms from it, all five, and the editor's own pick on another recording 12 ms, where the
     // lowest level and the sharpest change in the sound were up to 96 ms off (2026-11-18). Held there instead, a pass
@@ -193,10 +246,10 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
     // reading, isn't placed from the recording, and stays the agent's to settle. So does a gap the transcript leaves
     // between them that the recording fills with sound: that is not two words said as one.
     if (page?.levels && !timed && hi - lo <= RUN_ON_GAP) {
-      dips.push(`No pause or low point between “${plain(side === "start" ? kept : removed)}” and “${plain(side === "start" ? removed : kept)}”: they run together, and the ${side} is where the transcript parts them.`);
+      dips.push(`No pause or low point between “${plain(side === "start" ? kept : target)}” and “${plain(side === "start" ? target : kept)}”: they run together, and the ${side} is where the transcript parts them.`);
       return at;
     }
-    problems.push(`No measured silence between “${plain(side === "start" ? kept : removed)}” and “${plain(side === "start" ? removed : kept)}”${
+    problems.push(`No measured silence between “${plain(side === "start" ? kept : target)}” and “${plain(side === "start" ? target : kept)}”${
       page ? "" : " (no level reading)"}. The ${side} uses the word timing.`);
     return at;
   };
@@ -237,7 +290,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
 export function pauseCutRange(before: Word, after: Word, pageAt: (t: number) => JoinPage["edges"] | undefined, leave = PAUSE_BEAT, pace: JoinPace = DEFAULT_PACE, voiceIn?: number): TimeRange & { problems: string[]; plays: number; room: WordCut["room"] } {
   const air = splitLeave(leave, pace, voiceIn);
   const problems: string[] = [];
-  const long = (q: TimeRange) => q.end - q.start >= 2 * quietMargin;
+  const long = (q: TimeRange) => q.end - q.start >= 2 * quietMargin - 1e-6;
   const inside = (run: TimeRange, t: number) => Math.min(Math.max(t, run.start + quietMargin), run.end - quietMargin);
   // The edge a run gives must fall between the two words' loudest points, as a word range's must (betweenWords): a word
   // timed a little late let the quiet after it pass for the pause before it, and the trim took the whole word out.

@@ -5,7 +5,7 @@
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
 import { clipEnd, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
-import { normalizeTranscriptToken } from "@scarlet/shared";
+import { isVocalFiller, normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
 // Waveform
@@ -597,7 +597,7 @@ export function firstCutEvidence(transcript: Transcript | null, wf: {
       if (interval.text.trim()) covered.push({ start: interval.start - 0.1, end: interval.end + 0.1 });
     }
     for (const word of words) {
-      if (word.end > word.start && /^(?:u+h+|a+h+|u+m+|e+rm+|e+hm+)$/.test(normalizeTranscriptToken(word.text))) fillers.push(word);
+      if (word.end > word.start && isVocalFiller(word.text)) fillers.push(word);
     }
   }
 

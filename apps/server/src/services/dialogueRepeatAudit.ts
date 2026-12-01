@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { heardAudio, resolveMediaFile } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
-import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken, sameJoin,
+import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken, sameJoin,
   SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing, type SaidWord, type ShortPiece, type SilenceLeft,
   type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -26,6 +26,8 @@ const span = (words: Heard[]) => ({ start: round3(words[0]!.start), end: round3(
 export interface JoinSide { mediaId: string; clipId: string; trackId: string; timelineStart: number; timelineEnd: number; source: TimeRange; heard: Word[]; said: Word[];
   /** False for non-speech recordings (music beds, SFX), which never form or block dialogue hand-offs. */
   speech?: boolean;
+  /** Verbatim scan words covering this side when dialogue_scan read it: catches vocal fillers stripped from the transcript. */
+  scanned?: Word[];
   /** Why its sound wasn't read: the recording's language can't be read letter by letter. */
   unheard?: string }
 
@@ -50,22 +52,39 @@ export function hearJoin(out: JoinSide, inn: JoinSide): JoinHearing[] {
     const heard = side.heard.filter(w => letters(w.text)).sort((a, b) => a.start - b.start);
     const word = which === "out" ? said.at(-1) : said[0];
     const edgeWord = which === "out" ? heard.at(-1) : heard[0];
-    if (!edgeWord) return;
-    const edge = which === "out" ? side.source.end : side.source.start;
-    const reaches = which === "out" ? edgeWord.end >= edge - AT_EDGE : edgeWord.start <= edge + AT_EDGE;
-    // Letters past the last word the transcript plays, or before the first: a fragment the cut left in.
-    const stray = !word || (which === "out" ? edgeWord.start > word.end + BEYOND : edgeWord.end < word.start - BEYOND);
-    if (stray) {
-      if (letters(edgeWord.text) >= 1 && edgeWord.end - edgeWord.start >= .06)
-        // The kept word beside it plays whole. It was reported as `expected`, and a pass read a sigh before “This” as
-        // “This” cut short: it moved the edge out to take in the whole sigh, where the edge goes past it (2026-11-13).
-        found.push({ at, mediaId: side.mediaId, side: which, issue: "fragment", heard: edgeWord.text,
-          ...(word && { keptWord: word.text, keptWordAt: round3(which === "out" ? word.end : word.start) }), source: round3(edgeWord.start) });
-      return;
+    if (edgeWord) {
+      const edge = which === "out" ? side.source.end : side.source.start;
+      const reaches = which === "out" ? edgeWord.end >= edge - AT_EDGE : edgeWord.start <= edge + AT_EDGE;
+      // Letters past the last word the transcript plays, or before the first: a fragment the cut left in.
+      const stray = !word || (which === "out" ? edgeWord.start > word.end + BEYOND : edgeWord.end < word.start - BEYOND);
+      if (stray) {
+        if (letters(edgeWord.text) >= 1 && edgeWord.end - edgeWord.start >= .06) {
+          // The kept word beside it plays whole. It was reported as `expected`, and a pass read a sigh before “This” as
+          // “This” cut short: it moved the edge out to take in the whole sigh, where the edge goes past it (2026-11-13).
+          found.push({ at, mediaId: side.mediaId, side: which, issue: "fragment", heard: edgeWord.text,
+            ...(word && { keptWord: word.text, keptWordAt: round3(which === "out" ? word.end : word.start) }), source: round3(edgeWord.start) });
+          return;
+        }
+      } else if (reaches && letters(edgeWord.text) <= .7 * letters(word!.text) && letters(word!.text) - letters(edgeWord.text) >= 2) {
+        // The kept word itself, sounding at the edge and heard short: the cut goes through it.
+        found.push({ at, mediaId: side.mediaId, side: which, issue: "clipped", heard: edgeWord.text, expected: word!.text, source: round3(edgeWord.start) });
+        return;
+      }
     }
-    // The kept word itself, sounding at the edge and heard short: the cut goes through it.
-    if (reaches && letters(edgeWord.text) <= .7 * letters(word!.text) && letters(word!.text) - letters(edgeWord.text) >= 2)
-      found.push({ at, mediaId: side.mediaId, side: which, issue: "clipped", heard: edgeWord.text, expected: word!.text, source: round3(edgeWord.start) });
+    // A held vocal filler ("uhhh") stripped from the main transcript can produce only a 20 ms CTC vowel frame (< 60 ms)
+    // and escape the acoustic fragment check above, while the aligned verbatim scan still carries it right at the join edge.
+    const scan = side.scanned?.filter(w => inside(side, w) && w.end > w.start && letters(w.text)).sort((a, b) => a.start - b.start);
+    const scanEdge = which === "out" ? scan?.at(-1) : scan?.[0];
+    if (scanEdge && isVocalFiller(scanEdge.text) && scanEdge.end - scanEdge.start >= .06) {
+      const mid = (scanEdge.start + scanEdge.end) / 2;
+      const strayScan = !word || (which === "out"
+        ? scanEdge.start >= word.end - .02 && mid > word.end + BEYOND
+        : scanEdge.end <= word.start + .02 && mid < word.start - BEYOND);
+      if (strayScan) {
+        found.push({ at, mediaId: side.mediaId, side: which, issue: "fragment", heard: scanEdge.text,
+          ...(word && { keptWord: word.text, keptWordAt: round3(which === "out" ? word.end : word.start) }), source: round3(scanEdge.start) });
+      }
+    }
   };
   check(out, "out");
   check(inn, "in");
@@ -539,7 +558,8 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
             const middle = (word.start + word.end) / 2;
             if (middle >= part.source.start && middle < part.source.end && !names(word.text)) add(part, word, spoken);
           }
-          mediaSides.push({ ...side(part), heard: read, said: said.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1) });
+          mediaSides.push({ ...side(part), heard: read, said: said.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1),
+            ...(scanned?.words.length && { scanned: scanned.words.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1) }) });
         }
         const hasSpeech = spoken.length > 0 || heard.length > 0 || said.length > 0;
         for (const s of mediaSides) sides.push(hasSpeech ? s : { ...s, speech: false });
