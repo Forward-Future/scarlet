@@ -10,6 +10,7 @@ import { isEditableTarget } from "../lib/hotkeys";
 import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
 import { rememberProject } from "../lib/updatePlace";
+import { clearVersionPlaces } from "../stores/versionPlaces";
 import { Dropzone, type ImportSource } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
@@ -148,7 +149,10 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
 
 export function ProjectsPage() {
   // Back at the library: a quit from here reopens the library, not the last project.
-  useEffect(() => rememberProject(null), []);
+  useEffect(() => {
+    rememberProject(null);
+    clearVersionPlaces();
+  }, []);
   const list = useProjectStore((s) => s.list);
   const status = useProjectStore((s) => s.listStatus);
   const error = useProjectStore((s) => s.listError);

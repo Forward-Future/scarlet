@@ -28,6 +28,7 @@ import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
+import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -384,6 +385,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       await api.deleteProject(id);
       listRevision++;
       set({ list: get().list.filter((p) => p.id !== id) });
+      clearVersionPlaces(id);
       if (get().current?.id === id) set({ current: null, status: "idle" });
     },
 
@@ -731,46 +733,64 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!cur) throw new Error("No project is open.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
-      const { project } = await api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings);
-      showRewritten(cur.id, project);
-      const list = get().list, was = list.find(p => p.id === cur.id);
-      if (was) {
-        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-        set({ list: list.map(p => p === was ? saved : p) });
+      const endCreate = opts?.from !== undefined ? beginBranchCreate(cur.id, name.trim()) : undefined;
+      try {
+        const { project } = await api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings);
+        showRewritten(cur.id, project);
+        const list = get().list, was = list.find(p => p.id === cur.id);
+        if (was) {
+          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+          set({ list: list.map(p => p === was ? saved : p) });
+        }
+        void get().loadBranches().catch(() => {});
+        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        return project;
+      } finally {
+        endCreate?.();
       }
-      void get().loadBranches().catch(() => {});
-      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
-      return project;
     },
     async renameBranch(currentName, nextName) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project } = await api.renameBranch(cur.id, currentName, nextName);
-      showRewritten(cur.id, project);
-      patch(cur.id, d => ({
-        tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
-          ? { ...t, context: { ...t.context, branch: nextName.trim() } } : t),
-      }));
-      void get().loadBranches().catch(() => {});
-      return project;
+      const trimmed = nextName.trim();
+      const endRename = beginBranchRename(cur.id, currentName, trimmed);
+      try {
+        const { project } = await api.renameBranch(cur.id, currentName, nextName);
+        renameVersionPlace(cur.id, currentName, trimmed);
+        showRewritten(cur.id, project);
+        patch(cur.id, d => ({
+          tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
+            ? { ...t, context: { ...t.context, branch: trimmed } } : t),
+        }));
+        void get().loadBranches().catch(() => {});
+        return project;
+      } finally {
+        endRename();
+      }
     },
     async deleteBranch(name) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
-      const { project } = await api.deleteBranch(cur.id, name);
-      showRewritten(cur.id, project);
-      const list = get().list, was = list.find(p => p.id === cur.id);
-      if (was) {
-        const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
-        set({ list: list.map(p => p === was ? saved : p) });
+      const endDelete = beginBranchDelete(cur.id, name);
+      try {
+        const { project } = await api.deleteBranch(cur.id, name);
+        deleteVersionPlace(cur.id, name);
+        showRewritten(cur.id, project);
+        const list = get().list, was = list.find(p => p.id === cur.id);
+        if (was) {
+          const saved = { ...was, head: project.head, settings: project.settings, updatedAt: project.updatedAt };
+          set({ list: list.map(p => p === was ? saved : p) });
+        }
+        void get().loadBranches().catch(() => {});
+        if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
+        else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
+        return project;
+      } finally {
+        endDelete();
       }
-      void get().loadBranches().catch(() => {});
-      if (project.head !== prevHead) await get().refreshHead(cur.id).catch(headUnread(cur.id, project.head));
-      else if (JSON.stringify(project.settings) !== prevSettings) void get().refreshFullRenders();
-      return project;
     },
     async historyEdit(version, action) {
       const cur = get().current;
