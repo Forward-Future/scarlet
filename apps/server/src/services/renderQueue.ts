@@ -36,6 +36,7 @@ import {
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { activeProjectUpload } from "./youtubePublish.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
 
@@ -56,6 +57,10 @@ async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): 
   }
 }
 enum Priority { Playback, Requested, Preparation, FullCache }
+
+function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
+  return render.kind === "full" && render.quality === "preview";
+}
 
 /**
  * In-process render queue. Concurrency comes from settings.render.concurrency.
@@ -124,10 +129,11 @@ export class RenderQueue {
         let render = this.ctx.repos.renders.get(candidate.id);
         if (!render || (render.state !== "queued" && render.state !== "running") || alive(workerPid(render))) continue;
         const project = this.ctx.repos.projects.header(render.projectId);
-        if (!project || (project.mediaPaused && render.kind === "full" && render.quality === "preview") || (render.demandPid && !render.export)) {
+        const pausedCache = project?.mediaPaused && isFullPreview(render) && !render.export;
+        if (!project || pausedCache || (render.demandPid && !render.export)) {
           this.cancel(render.id, true);
           const target = `render=${logId(render.id)} project=${logId(render.projectId)}`;
-          const reason = !project ? "project_unavailable" : project.mediaPaused && render.kind === "full" && render.quality === "preview" ? "media_paused" : "viewer_gone";
+          const reason = !project ? "project_unavailable" : pausedCache ? "media_paused" : "viewer_gone";
           this.ctx.db.afterCommit(() => this.ctx.log(`[render] recovered ${target} outcome=cancelled reason=${reason}`));
           // A killed engine leaves the file its encoder was writing.
           if (render.demandPid) {
@@ -295,14 +301,14 @@ export class RenderQueue {
   }
 
   /** Enqueue (or return the existing equivalent render). */
-  request(input: RenderInput, owner?: string, save?: Omit<NonNullable<Render["export"]>, "owner">): Render {
+  request(input: RenderInput, owner?: string, destination?: Omit<NonNullable<Render["export"]>, "owner"> | "youtube"): Render {
     const project = this.projectFor(input);
     if (!project) throw new Error(`project ${input.projectId} not found`);
-    if (project.mediaPaused && input.kind === "full" && input.quality === "preview") throw conflict("media_paused", "Resume caching to cache this edit.");
+    const kept = owner && destination && destination !== "youtube" ? { ...destination, owner } : undefined;
+    if (project.mediaPaused && isFullPreview(input) && !(owner && destination)) throw conflict("media_paused", "Resume caching to cache this edit.");
     const format = renderOutputFormat(this.ctx, project, input);
     const key = this.keyFor(project, input, format);
     const previewContentKey = this.renderContentKey(project, input, format);
-    const kept = owner && save ? { ...save, owner } : undefined;
     const enqueue = () => this.enqueue(project, input, format, key, previewContentKey, owner, kept);
     return this.ctx.db.inTransaction ? enqueue() : this.ctx.db.transaction(enqueue, "immediate")();
   }
@@ -319,6 +325,7 @@ export class RenderQueue {
       // The export follows whichever render supplies its file, including one already finished.
       const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
       const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
+      if (kept) this.ctx.db.afterCommit(() => this.backgroundCaches.delete(found.id));
       // A finished local export can acquire a verified hash after the import completes.
       const updated = same.previewContentKey !== previewContentKey
         ? this.ctx.repos.renders.put({ ...same, previewContentKey })
@@ -393,7 +400,7 @@ export class RenderQueue {
     }
     this.ctx.db.afterCommit(() => {
       if (owner) this.owners.set(render.id, new Map([[owner, input.speculative ? "preparation" : "viewer"]]));
-      if (owner && input.kind === "full" && input.quality === "preview") this.backgroundCaches.add(render.id);
+      if (owner && !kept && isFullPreview(input)) this.backgroundCaches.add(render.id);
       const playback = !!owner && input.kind === "playback" && !input.speculative;
       if (playback) editorFirst.touch();
       this.queue.push({ id: render.id, projectId: render.projectId, key: render.previewContentKey ?? render.key, playback });
@@ -413,7 +420,8 @@ export class RenderQueue {
         return;
       }
       if (hadExportOwner) {
-        this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+        const remaining = this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+        if (remaining && isFullPreview(remaining)) this.backgroundCaches.add(id);
       }
       if (this.preparingOnly(id)) this.pump();
       return;
@@ -429,9 +437,10 @@ export class RenderQueue {
   }
 
   stopProject(projectId: string, previewsOnly = false) {
+    const uploadRender = previewsOnly ? activeProjectUpload(this.ctx, projectId)?.renderId : undefined;
     const jobs = this.ctx.repos.renders.select("project_id = ? AND state IN ('queued','running')", [projectId]);
     for (const job of jobs) {
-      if (!previewsOnly || (job.kind === "full" && job.quality === "preview")) this.cancel(job.id);
+      if (!previewsOnly || (isFullPreview(job) && !job.export && job.id !== uploadRender)) this.cancel(job.id);
     }
   }
 

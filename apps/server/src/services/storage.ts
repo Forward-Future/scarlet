@@ -6,6 +6,7 @@ import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, 
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { sweepLeftovers } from "./leftovers.js";
+import { activeProjectUpload } from "./youtubePublish.js";
 
 const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
@@ -127,11 +128,12 @@ const proxyDirName = /^(?:source-[a-f0-9]{64}|parts-v1-[a-f0-9]{64}(?:-\d+)?)$/;
 const singleFileName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const graphicSourcePath = /^graphics\/(gfx_[A-Za-z0-9]+)\/index\.html$/;
 
-/** Render output filenames in `renders/` that are still queued, running, or waiting to be saved to a user export destination. */
+/** Render output filenames still needed to finish a render, a save, or an upload. */
 function protectedRenderNames(ctx: Ctx, id: string): Set<string> {
+  const uploading = activeProjectUpload(ctx, id)?.renderId ?? null;
   const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
     FROM renders
-    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL)`).all(id) as
+    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR id = ?)`).all(id, uploading) as
     Array<{ id: string; key: string; path: string | null }>;
   const keep = new Set<string>();
   for (const row of rows) {
@@ -387,10 +389,10 @@ export async function clearClaimedCache(ctx: Ctx, id: string, paths: string[]): 
   let removed = 0;
   let bytes = 0;
   await Promise.all(paths.map(async entry => {
-    const info = await lstatOf(entry);
-    if (!info) return;
-    const size = info.isFile() ? info.size : await dirSize(entry);
     try {
+      const info = await lstatOf(entry);
+      if (!info) return;
+      const size = info.isFile() ? info.size : await dirSize(entry);
       await rm(entry, { recursive: true, force: true });
       removed++;
       bytes += size;
@@ -492,6 +494,16 @@ function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowM
 
 const activePrunes = new WeakMap<Ctx, Promise<PruneResult>>();
 
+/** A drive that cannot be checked may hold the only original. Keep this project's caches until it is available. */
+async function sourcesAvailableForPruning(ctx: Ctx, id: string): Promise<boolean> {
+  try {
+    return !await missingSource(ctx, id);
+  } catch (error) {
+    ctx.log(`[storage] kept the cache of ${id}: couldn't check the originals: ${(error as Error).message}`);
+    return false;
+  }
+}
+
 /**
  * Safely prune stale temporary files, old previews/already-saved exports, and unreferenced graphic drafts.
  * When disk space is critically low (< `minFreeBytes`), also evicts rebuildable caches from least-recently-used
@@ -512,28 +524,35 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
       removed += sweepLeftovers(ctx, nowMs);
     } catch { /* Non-fatal. */ }
 
-    const projects = ctx.db.prepare(`SELECT id, head, updated_at AS updatedAt
-      FROM projects WHERE deleted_at IS NULL ORDER BY updated_at ASC`).all() as
-      Array<{ id: string; head: string | null; updatedAt: string }>;
+    const projects = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at ASC").all() as { id: string }[];
+    const liveProject = ctx.db.prepare("SELECT head FROM projects WHERE id = ? AND deleted_at IS NULL");
 
     // Phase 1: Routine age-based safe pruning (stale previews, old saved exports, unreferenced graphic drafts > 1h).
     for (const p of projects) {
-      const activeOnly = p.id === opts.activeProjectId;
-      if (!activeOnly && projectBusy(ctx, p.id)) continue;
-      if (activeOnly && projectHasActiveMediaWork(ctx, p.id)) continue;
+      const busy = p.id === opts.activeProjectId ? projectHasActiveMediaWork : projectBusy;
+      if (busy(ctx, p.id)) continue;
+      const staleFiles = () => {
+        const project = liveProject.get(p.id) as { head: string | null } | undefined;
+        if (!project) return;
+        const renders = staleRenderNames(ctx, p.id, project.head, nowMs);
+        const drafts = unusedGraphics(ctx, p.id, { olderThanMs: HOUR, nowMs });
+        if (renders.size || drafts.length) return { renders, drafts };
+      };
       let claimed: string[] = [];
       try {
+        // Only wake external drives if there is something to clear. A render or a draft can go back
+        // into use while the drive answers, so check the current edit again under the write lock.
+        if (!staleFiles() || !await sourcesAvailableForPruning(ctx, p.id)) continue;
         claimed = ctx.db.transaction(() => {
-          if (!activeOnly && projectBusy(ctx, p.id)) return [];
-          if (activeOnly && projectHasActiveMediaWork(ctx, p.id)) return [];
-          const staleRenders = staleRenderNames(ctx, p.id, p.head, nowMs);
+          if (busy(ctx, p.id)) return [];
+          const stale = staleFiles();
+          if (!stale) return [];
           const out: string[] = [];
-          if (staleRenders.size) {
-            out.push(...claimFromDir(ctx, p.id, checkedSubdir(ctx, p.id, "renders"), "stale render", name => staleRenders.has(name)));
+          if (stale.renders.size) {
+            out.push(...claimFromDir(ctx, p.id, checkedSubdir(ctx, p.id, "renders"), "stale render", name => stale.renders.has(name)));
           }
-          const oldDrafts = unusedGraphics(ctx, p.id, { olderThanMs: HOUR, nowMs });
-          if (oldDrafts.length) {
-            out.push(...claimUnusedGraphics(ctx, p.id, oldDrafts));
+          if (stale.drafts.length) {
+            out.push(...claimUnusedGraphics(ctx, p.id, stale.drafts));
           }
           return out;
         }, "immediate")();
@@ -564,11 +583,11 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
         for (const p of idleOthers) {
           if (free !== undefined && free >= minFree) break;
           if (projectBusy(ctx, p.id)) continue;
-          if (await missingSource(ctx, p.id)) continue;
+          if (!await sourcesAvailableForPruning(ctx, p.id)) continue;
           let claimed: string[] = [];
           try {
             claimed = ctx.db.transaction(() => {
-              if (projectBusy(ctx, p.id)) return [];
+              if (!liveProject.get(p.id) || projectBusy(ctx, p.id)) return [];
               return claimProjectCache(ctx, p.id, pass);
             }, "immediate")();
           } catch {
@@ -586,11 +605,11 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
       // Still critically low: trim rebuildable segments and finished unowned renders of the active project if no render is running.
       if (free !== undefined && free < minFree && opts.activeProjectId) {
         const activeId = opts.activeProjectId;
-        if (!projectHasActiveMediaWork(ctx, activeId) && !(await missingSource(ctx, activeId))) {
+        if (!projectHasActiveMediaWork(ctx, activeId) && await sourcesAvailableForPruning(ctx, activeId)) {
           let claimed: string[] = [];
           try {
             claimed = ctx.db.transaction(() => {
-              if (projectHasActiveMediaWork(ctx, activeId)) return [];
+              if (!liveProject.get(activeId) || projectHasActiveMediaWork(ctx, activeId)) return [];
               return claimProjectCache(ctx, activeId, ["segments", "renders"]);
             }, "immediate")();
           } catch {
@@ -614,10 +633,11 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
   })();
 
   if (opts.freeBytes === undefined && opts.nowMs === undefined) {
-    activePrunes.set(ctx, job);
-    void job.finally(() => {
-      if (activePrunes.get(ctx) === job) activePrunes.delete(ctx);
+    const tracked = job.finally(() => {
+      if (activePrunes.get(ctx) === tracked) activePrunes.delete(ctx);
     });
+    activePrunes.set(ctx, tracked);
+    return tracked;
   }
   return job;
 }

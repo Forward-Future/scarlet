@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { adoptLinkedFiles, attachmentName, saveStyleGuide, swapInFolder } from "./graphics.js";
+import { adoptLinkedFiles, attachmentName, GraphicLane, saveStyleGuide, swapInFolder } from "./graphics.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -25,6 +25,23 @@ afterEach(async () => {
 function linked(folder: string) {
   return existsSync(join(folder, "linked")) ? readdirSync(join(folder, "linked")) : [];
 }
+
+it("gives the next graphic its turn when a queued draw is cancelled as its turn arrives", async () => {
+  const lane = new GraphicLane();
+  const held = Promise.withResolvers<void>();
+  const stopped = new AbortController();
+  const signal = new AbortController().signal;
+  const ran: string[] = [];
+  const first = lane.run(signal, () => held.promise);
+  const second = lane.run(stopped.signal, async () => { ran.push("cancelled"); });
+  const third = lane.run(signal, async () => { ran.push("next"); });
+  held.resolve();
+  queueMicrotask(() => stopped.abort());
+  await first;
+  await expect(second).rejects.toMatchObject({ name: "AbortError" });
+  expect(ran).toEqual(["next"]);
+  await third;
+});
 
 it("brings in a linked file whose name has a space, a percent sign or a %-escape, and links its copy", async () => {
   const root = workspace.ctx.paths.project(project.id);

@@ -289,7 +289,7 @@ const GRAPHIC_MIN_FREE_BYTES = 256 * 1024 * 1024;
  * Serialize heavy motion-graphic renders per engine: each render spins up headless Chrome tabs and a ProRes 4444
  * ffmpeg encode, so running several at once saturates CPU, blocks the event loop, and multiplies peak temp disk usage.
  */
-class GraphicLane {
+export class GraphicLane {
   private active = false;
   private readonly waiting: Array<{ start(): void }> = [];
 
@@ -311,11 +311,11 @@ class GraphicLane {
         signal.addEventListener("abort", cancel, { once: true });
         this.waiting.push(entry);
       });
-      signal.throwIfAborted();
     } else {
       this.active = true;
     }
     try {
+      signal.throwIfAborted();
       return await job();
     } finally {
       const next = this.waiting.shift();

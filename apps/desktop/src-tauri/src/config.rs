@@ -346,37 +346,17 @@ impl Paths {
         // This also protects runner configs left by older versions.
         private_directory(&self.work_dir)?;
         let data_dir = self.data_dir();
-        if self.is_custom_data_dir() {
-            match std::fs::symlink_metadata(&data_dir) {
-                Ok(meta) => {
-                    anyhow::ensure!(
-                        meta.is_dir() && !meta.file_type().is_symlink(),
-                        "Custom library folder unavailable: {} is not a folder.",
-                        data_dir.display()
-                    );
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Never create a phantom mount point if an external drive is unplugged.
-                    let parent_ready = data_dir.parent().is_some_and(|p| p.is_dir());
-                    anyhow::ensure!(
-                        parent_ready,
-                        "Custom library folder unavailable: {} (its drive may be disconnected). Reconnect the drive or switch back to the default library.",
-                        data_dir.display()
-                    );
-                }
-                Err(e) => {
-                    return Err(anyhow::Error::new(e)).with_context(|| {
-                        format!(
-                            "Custom library folder unavailable: {} (its drive may be disconnected)",
-                            data_dir.display()
-                        )
-                    });
-                }
-            }
+        if data_dir != self.default_data_dir {
+            // Settings creates the folder before saving its location. Opening a new one here would hide a missing library.
+            let meta = std::fs::symlink_metadata(&data_dir).with_context(|| format!(
+                "Custom library folder unavailable: {}. Reconnect the drive or switch back to the default library.", data_dir.display()
+            ))?;
+            anyhow::ensure!(meta.is_dir() && !meta.file_type().is_symlink(),
+                "Custom library folder unavailable: {} is not a folder.", data_dir.display());
+        } else {
+            std::fs::create_dir_all(&data_dir).with_context(|| format!("create {}", data_dir.display()))?;
         }
-        for d in [&data_dir, &self.log_dir] {
-            std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
-        }
+        std::fs::create_dir_all(&self.log_dir).with_context(|| format!("create {}", self.log_dir.display()))?;
         if let Some(p) = self.config_file.parent() {
             std::fs::create_dir_all(p)?;
         }
@@ -674,5 +654,11 @@ mod tests {
         assert!(p.is_custom_data_dir());
         let err = p.ensure().unwrap_err().to_string();
         assert!(err.contains("Custom library folder unavailable"), "{err}");
+        // The drive is there, but the library was renamed or moved.
+        std::fs::create_dir(p.data_dir().parent().unwrap()).unwrap();
+        assert!(p.ensure().is_err());
+        assert!(!p.data_dir().exists());
+        std::fs::create_dir(p.data_dir()).unwrap();
+        p.ensure().unwrap();
     }
 }

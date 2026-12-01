@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
+import { clearClaimedCache, clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -40,6 +40,19 @@ it("deletes a claimed render an earlier clear left behind", async () => {
   writeFileSync(join(dir, "export.mp4"), "not a cached render");
   await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
   expect(readdirSync(dir)).toEqual(["export.mp4"]);
+});
+
+it("clears the other files when a claimed file's directory is no longer accessible", async () => {
+  const { ctx } = workspace;
+  const dir = ctx.paths.segments(id);
+  const changed = join(dir, "changed");
+  const other = join(dir, ".clearing-other");
+  writeFileSync(changed, "now a file");
+  writeFileSync(other, "cache");
+  const result = await clearClaimedCache(ctx, id, [join(changed, "file"), other]);
+  expect(result).toEqual({ removed: 1, bytes: 5 });
+  expect(existsSync(other)).toBe(false);
+  expect(readFileSync(changed, "utf8")).toBe("now a file");
 });
 
 it("counts and clears the playback copy kept beside a section with the section", async () => {
@@ -132,6 +145,33 @@ it("auto-prunes stale previews, old exports, and old unused graphics while keepi
   expect(existsSync(join(ctx.paths.media(id), "med_old_gfx.mov"))).toBe(false);
   expect(existsSync(join(ctx.paths.graphics(id), "gfx_old1"))).toBe(false);
   expect(existsSync(join(ctx.paths.media(id), "med_new_gfx.mov"))).toBe(true);
+});
+
+it("keeps old previews while the originals are offline and can prune them once the drive is back", async () => {
+  const { ctx } = workspace;
+  const source = join(root, "external-camera.mov");
+  ctx.repos.projects.putMedia(id, { id: "camera", name: "Camera", kind: "video", storage: "linked", path: source }, "ready");
+  const preview = join(ctx.paths.renders(id), "rnd_previous.mp4");
+  writeFileSync(preview, "only available preview");
+  utimesSync(preview, new Date(0), new Date(0));
+
+  await pruneCaches(ctx);
+  expect(existsSync(preview)).toBe(true);
+  await pruneCaches(ctx, { freeBytes: 0, activeProjectId: id });
+  expect(existsSync(preview)).toBe(true);
+
+  writeFileSync(source, "original footage");
+  await pruneCaches(ctx);
+  expect(existsSync(preview)).toBe(false);
+});
+
+it("can retry a failed scheduled cleanup without leaving a second rejected promise", async () => {
+  const { ctx } = workspace;
+  const failure = vi.spyOn(ctx.db, "prepare").mockImplementation(() => { throw new Error("database is busy"); });
+  try {
+    await expect(pruneCaches(ctx)).rejects.toThrow("database is busy");
+  } finally { failure.mockRestore(); }
+  await expect(pruneCaches(ctx)).resolves.toMatchObject({ removed: 0 });
 });
 
 it("evicts least-recently-used idle project caches when disk space is critically low", async () => {
