@@ -253,7 +253,13 @@ export class Browser {
   }
 }
 
-export async function openPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
+export async function openPage(
+  browser: Browser,
+  url: string,
+  size: { width: number; height: number; scale: number },
+  signal?: AbortSignal,
+  opts?: { beforeNavigateScript?: string },
+): Promise<CdpPage> {
   const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" }) as { targetId: string };
   const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
   const problems: string[] = [];
@@ -286,6 +292,7 @@ export async function openPage(browser: Browser, url: string, size: { width: num
       browser.send("Runtime.enable", {}, sessionId), browser.send("Log.enable", {}, sessionId),
       browser.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false }, sessionId),
       browser.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId),
+      ...(opts?.beforeNavigateScript ? [browser.send("Page.addScriptToEvaluateOnNewDocument", { source: opts.beforeNavigateScript }, sessionId)] : []),
     ]);
     signal?.throwIfAborted();
     const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
@@ -300,6 +307,12 @@ export async function openPage(browser: Browser, url: string, size: { width: num
     unlisten();
     throw error;
   }
+}
+
+/** Dispose listeners and close a page target so probe tabs don't linger beside render workers. */
+export async function closePage(browser: Browser, page: CdpPage): Promise<void> {
+  page.dispose?.();
+  await browser.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
 }
 
 export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string): Promise<T> {
