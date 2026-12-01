@@ -71,6 +71,14 @@ function serverPlan(value: unknown): PlanStep[] | undefined {
   });
 }
 
+export function isMxcUnavailable(message: string | undefined): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return lower.includes("native mxc is unavailable")
+    || lower.includes("failed to prepare mxc sandbox")
+    || (lower.includes("unknown variant") && lower.includes("mxc"));
+}
+
 function serverError(value: unknown) {
   const error = asRecord(value);
   const message = string(error?.message);
@@ -82,7 +90,7 @@ function serverError(value: unknown) {
  * Run the turn through `file args` (an `app-server` command line, `codexServerArgs`) with `home` as its Codex home.
  * Undefined when App Server couldn't start the turn and nothing ran, so `codex exec` may run it instead.
  */
-export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessEnv, file: string, args: string[], home: string): Promise<RunAgentResult | undefined> {
+export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessEnv, file: string, args: string[], home: string, withoutMxc = false): Promise<RunAgentResult | "mxc_unavailable" | undefined> {
   const state = newCodexState();
   const runLog = runnerLog(opts, "codex");
   const serviceTier = opts.serviceTier ?? (opts.fast ? "fast" : undefined);
@@ -90,6 +98,7 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
   let turnId: string | undefined;
   let turnRequested = false;
   let startupFailure: CodexFallbackReason | undefined;
+  let startupMessage: string | undefined;
   let interrupted = false;
   let completed = false;
   let model = opts.model;
@@ -229,6 +238,7 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
       }
       if (id !== pending) return;
       const result = asRecord(message.result);
+      if (!result && !turnRequested) startupMessage = serverError(message.error);
       if (id === 1) {
         if (!result) {
           startupFailure = "initialize_failed";
@@ -237,9 +247,10 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
         send({ method: "initialized" });
         pending = 2;
         // The thread is kept in the run's private Codex home, so a run cut short or paused on a question resumes it.
+        const instructions = withoutMxc ? { developerInstructions: opts.systemPrompt } : {};
         send(opts.resumeSession
-          ? { id: 2, method: "thread/resume", params: { threadId: opts.resumeSession, model, serviceTier } }
-          : { id: 2, method: "thread/start", params: { ephemeral: false, model, serviceTier } });
+          ? { id: 2, method: "thread/resume", params: { threadId: opts.resumeSession, model, serviceTier, ...instructions } }
+          : { id: 2, method: "thread/start", params: { ephemeral: false, model, serviceTier, ...instructions, ...(withoutMxc && { environments: [] }) } });
       } else if (id === 2) {
         const thread = asRecord(result?.thread);
         threadId = string(thread?.id);
@@ -254,7 +265,7 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
         opts.onEvent({ type: "log", text: `Codex session started (${threadId})`, data: { kind: "init", threadId, sessionId: threadId } });
         turnRequested = true;
         pending = 3;
-        send({ id: 3, method: "turn/start", params: { threadId, input: [{ type: "text", text: opts.instruction, text_elements: [] }] } });
+        send({ id: 3, method: "turn/start", params: { threadId, input: [{ type: "text", text: opts.instruction, text_elements: [] }], ...(withoutMxc && { environments: [] }) } });
       } else if (id === 3) {
         turnId = string(asRecord(result?.turn)?.id);
         if (!turnId) {
@@ -273,6 +284,7 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
   if (notJson) runLog(`app-server wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
   // Startup can fail on older CLIs. Never retry a turn that may already have edited the project.
   if (!turnRequested && !outcome.aborted && !outcome.timedOut) {
+    if (!withoutMxc && (isMxcUnavailable(startupMessage) || isMxcUnavailable(outcome.stderr))) return "mxc_unavailable";
     opts.onCodexFallback?.(startupFailure ?? "app_server_unavailable");
     // A thread that can't be resumed, here or by `codex exec`, which keeps none: the host starts a fresh run.
     if (opts.resumeSession) return { ok: false, summary: "", resumeFailed: true, error: `Codex could not resume its thread (${startupFailure ?? "app_server_unavailable"})` };

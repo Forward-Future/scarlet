@@ -18,7 +18,7 @@ import { DEFAULT_STALL_MS, workspaceEnv, type CodexFallbackReason, type RunAgent
 import { errMsg, resolveCli, runnerLog, spawnLines } from "./spawn.js";
 import { clip } from "../logText.js";
 import { codexResult, newCodexState, parseCodexLine } from "./codexParse.js";
-import { runCodexServer } from "./codexAppServer.js";
+import { isMxcUnavailable, runCodexServer } from "./codexAppServer.js";
 
 /** TOML basic string. */
 export function tomlString(s: string): string {
@@ -54,7 +54,7 @@ export function buildCodexCommand(
       // The task folder is the project: an AGENTS.md in a git repository around it (a work root inside a checkout)
       // would otherwise load beside Scarlet's, as App Server is already told.
       ...codexConfig(opts, executable, mxcFallback), "-c", "project_root_markers=[]", "--output-last-message", lastMessagePath, ...(opts.model ? ["--model", opts.model] : []), ...codexModelConfig(opts), "-"],
-    stdin: opts.instruction,
+    stdin: mxcFallback ? [opts.systemPrompt, opts.instruction].join("\n\n") : opts.instruction,
     files: { [join(opts.cwd, "AGENTS.md")]: opts.systemPrompt },
     lastMessagePath,
   };
@@ -72,14 +72,6 @@ function codexExecutable(bin: string): string | undefined {
 
 /** Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made. */
 const CODEX_OFF = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
-
-function isMxcUnavailable(message: string | undefined): boolean {
-  if (!message) return false;
-  const lower = message.toLowerCase();
-  return lower.includes("native mxc is unavailable")
-    || lower.includes("failed to prepare mxc sandbox")
-    || (lower.includes("unknown variant") && lower.includes("mxc"));
-}
 
 function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined, mxcFallback = false): string[] {
   // Forward slashes keep the TOML readable and work for node on Windows.
@@ -107,7 +99,7 @@ function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, 
     "-c", `web_search=${ws ? '"live"' : '"disabled"'}`,
     // Codex otherwise reads only the first 32 KiB of AGENTS.md. The prompt lists every clip ahead of the task, the
     // editor's notes, their earlier answers and their skills, so on a long timeline those would be cut off.
-    "-c", "project_doc_max_bytes=4194304",
+    "-c", mxcFallback ? "project_doc_max_bytes=0" : "project_doc_max_bytes=4194304",
     // Codex's own to-do tool, which it reports as `todo_list` items. A Codex without this key refuses it under --strict-config.
     ...(opts.plan ? ["-c", "tools.update_plan.enabled=true"] : []),
     "-c", 'default_permissions="scarlet"',
@@ -256,14 +248,32 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   const bin = await resolveCli("codex", opts.bin, env);
   await writePrivateFile(join(opts.cwd, "AGENTS.md"), opts.systemPrompt);
   const runLog = runnerLog(opts, "codex");
+  let withoutMxc = false;
+  const switchToNoShell = async () => {
+    withoutMxc = true;
+    runLog("native MXC sandbox unavailable; retrying without shell tools");
+    const told = await opts.promptWithoutShell?.().catch((err) => {
+      runLog(`kept its prompt, which says it has a shell: ${clip(errMsg(err))}`);
+      return undefined;
+    });
+    if (told) {
+      opts = { ...opts, ...told };
+      await writePrivateFile(join(opts.cwd, "AGENTS.md"), told.systemPrompt);
+    }
+  };
   const isolation = await isolatedCodexHome(opts.cwd, env, runLog).catch((err) => {
     runLog(`could not check for its own home: ${clip(errMsg(err))}`);
     return { reason: "isolation_unavailable" as const };
   });
   if ("home" in isolation) {
     const executable = codexExecutable(bin);
-    const result = await runCodexServer(opts, env, executable ?? bin, codexServerArgs(opts, executable), isolation.home);
-    if (result) return result;
+    const start = () => runCodexServer(opts, env, executable ?? bin, codexServerArgs(opts, executable, withoutMxc), isolation.home, withoutMxc);
+    let result = await start();
+    if (result === "mxc_unavailable") {
+      await switchToNoShell();
+      result = await start();
+    }
+    if (result && result !== "mxc_unavailable") return result;
   } else {
     opts.onCodexFallback?.(isolation.reason);
     if (opts.resumeSession) return { ok: false, summary: "", resumeFailed: true, error: `Codex could not resume here (${isolation.reason})` };
@@ -274,8 +284,9 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   const execHome = await execCodexHome(opts.cwd, env, runLog);
   const execEnv = execHome ? { ...stripVars(env, ["CODEX_HOME", "CODEX_SQLITE_HOME"]), CODEX_HOME: execHome } : env;
 
-  const runExec = async (mxcFallback: boolean, told?: { systemPrompt: string; instruction: string }): Promise<RunAgentResult> => {
-    const cmd = buildCodexCommand({ ...opts, ...told }, bin, tmpDir, mxcFallback);
+  let execStarted = false;
+  const runExec = async (): Promise<RunAgentResult> => {
+    const cmd = buildCodexCommand(opts, bin, tmpDir, withoutMxc);
     const st = newCodexState();
     // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
     let notJson = 0;
@@ -308,20 +319,14 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
     } catch {
       /* not written */
     }
+    execStarted = !!st.turnStarted;
     return codexResult(st, outcome, last, opts.model, outcome.code === 0 || st.turnCompleted);
   };
 
-  const result = await runExec(false);
-  if (!result.ok && !opts.signal?.aborted && isMxcUnavailable(result.error)) {
-    runLog("native MXC sandbox unavailable; retrying without shell tools");
-    // The prompt it had says the run has a shell. Relaunched without one, it is told what it has. An engine that can't
-    // say leaves the prompt as it was, as before.
-    const told = await opts.promptWithoutShell?.().catch((err) => {
-      runLog(`kept its prompt, which says it has a shell: ${clip(errMsg(err))}`);
-      return undefined;
-    });
-    if (told) await writePrivateFile(join(opts.cwd, "AGENTS.md"), told.systemPrompt);
-    return runExec(true, told);
+  const result = await runExec();
+  if (!withoutMxc && !execStarted && !result.ok && !opts.signal?.aborted && isMxcUnavailable(result.error)) {
+    await switchToNoShell();
+    return runExec();
   }
   return result;
 }

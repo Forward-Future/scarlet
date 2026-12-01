@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isLinkedMedia, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
+import type { ProjectSummary } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { atomicWriteFileSync } from "../util.js";
 
@@ -18,6 +19,20 @@ export async function annotateMissingAsset<T extends MediaPathRef & { missing?: 
   const found = await resolveMediaFileAsync(ctx.paths.media(projectId), asset);
   if (found) return asset.missing ? { ...asset, missing: undefined } : asset;
   return { ...asset, missing: true };
+}
+
+/** Most projects only need the first poster candidate checked. Search the rest only if that file is gone. */
+export async function withAvailablePoster(ctx: Ctx, summary: ProjectSummary): Promise<ProjectSummary> {
+  if (!summary.poster) return summary;
+  const root = ctx.paths.media(summary.id);
+  const first = ctx.repos.projects.getMedia(summary.poster.mediaId);
+  if (first && await resolveMediaFileAsync(root, first)) return summary;
+  for (const media of ctx.repos.projects.listMedia(summary.id)) {
+    if (media.id !== summary.poster.mediaId && media.kind === "video" && await resolveMediaFileAsync(root, media)) {
+      return { ...summary, poster: { mediaId: media.id, time: Math.min(2, (media.duration ?? 4) / 2) } };
+    }
+  }
+  return { ...summary, poster: null };
 }
 
 /** Annotate a list of media assets for a project, avoiding any disk stat when no asset is linked. */

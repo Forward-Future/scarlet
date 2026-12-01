@@ -3,7 +3,7 @@ import { nameCutRowsByWords } from "../services/cutRowWords.js";
 import { reviewOnLatest } from "../services/reviewOnLatest.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
-import { annotateMissingMedia } from "../services/mediaPath.js";
+import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath.js";
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { withActivity } from "../services/projectActivity.js";
@@ -36,7 +36,10 @@ export function projectRoutes(ctx: Ctx) {
     return c.body(null, 204);
   });
 
-  r.get("/projects", async (c) => c.json({ projects: await withActivity(ctx, ctx.repos.projects.summaries()) }));
+  r.get("/projects", async (c) => {
+    const summaries = await withActivity(ctx, ctx.repos.projects.summaries());
+    return c.json({ projects: await Promise.all(summaries.map(summary => withAvailablePoster(ctx, summary))) });
+  });
 
   r.post("/projects", async (c) => {
     const body = await jsonBody(c, CreateProjectRequest);
@@ -128,7 +131,7 @@ export function projectRoutes(ctx: Ctx) {
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };
     const detail: ProjectDetail = {
       project: annotated,
-      summary: ctx.repos.projects.summaries(project.id)[0]!,
+      summary: await withAvailablePoster(ctx, ctx.repos.projects.summaries(project.id)[0]!),
       timeline: project.head ? resolveTimeline(ctx, project, "head") : null,
     };
     return c.json(detail);

@@ -14,6 +14,7 @@ export interface CodexParseState extends QuestionCallState {
   failed?: string;
   /** The latest reconnect notice. Codex recovers from most, so it fails the run only if nothing else explains a failure. */
   retryNotice?: string;
+  turnStarted?: boolean;
   turnCompleted: boolean;
   usage?: AgentUsage;
   /** The plan last passed on, so one Codex repeats isn't sent twice. */
@@ -78,10 +79,12 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
       events.push({ type: "log", text: `Codex session started${msg.thread_id ? ` (${String(msg.thread_id)})` : ""}`, data: { kind: "init", threadId: msg.thread_id } });
       break;
     case "turn.started":
+      st.turnStarted = true;
       break;
     case "item.started":
     case "item.updated":
     case "item.completed": {
+      st.turnStarted = true;
       if (!item) break;
       const completed = type === "item.completed";
       switch (item.type) {

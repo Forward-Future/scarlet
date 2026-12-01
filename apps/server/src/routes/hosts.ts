@@ -30,6 +30,12 @@ export function hostRoutes(ctx: Ctx) {
     return out;
   }
 
+  function seen(host: AgentHost): AgentHost {
+    const fresh = ctx.repos.hosts.seen(host);
+    if (!withOnline(host).online) ctx.bus.publish({ type: "host.updated", host: fresh });
+    return fresh;
+  }
+
   r.post("/hosts/register", async (c) => {
     const body = await jsonBody(c, RegisterHostRequest);
     // Re-registering the same host name for the same user reuses the id.
@@ -47,12 +53,15 @@ export function hostRoutes(ctx: Ctx) {
   });
 
   r.post("/hosts/:hostId/heartbeat", async (c) => {
-    const host = requireHost(c.req.param("hostId"));
     const body = await jsonBody(c, z.object({ agents: z.array(AgentAvailability).optional(), running: z.array(z.string()).optional() }));
-    const agents = body.agents ?? host.agents;
+    const host = requireHost(c.req.param("hostId"));
     // The window reads a host's assistants and whether it is online. A heartbeat every 30 s that changes neither
     // was half of everything the socket sent it (5,238 of 10,937 events over two days, 2026-11-25).
-    save({ ...host, agents, lastSeenAt: now(), online: true }, !withOnline(host).online || JSON.stringify(agents) !== JSON.stringify(host.agents));
+    if (body.agents) {
+      save({ ...host, agents: body.agents, lastSeenAt: now(), online: true }, !withOnline(host).online || JSON.stringify(body.agents) !== JSON.stringify(host.agents));
+    } else {
+      seen(host);
+    }
     // An older host only reports its presence. Current hosts renew exactly the jobs they own.
     const running = body.running ? JSON.stringify(body.running) : null;
     ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
@@ -65,13 +74,13 @@ export function hostRoutes(ctx: Ctx) {
   });
 
   r.post("/hosts/:hostId/claim", async (c) => {
-    const host = requireHost(c.req.param("hostId"));
     // `checkAgents`: runtimes with a free side-check slot, from a host that runs side checks in slots of their own.
     const body = await jsonBody(c, z.object({ taskId: z.string().optional(), agents: z.array(z.string()).optional(),
       checkAgents: z.array(z.string()).optional(), desktopPid: z.number().int().positive().optional() }));
+    const host = requireHost(c.req.param("hostId"));
     const desktopPid = body.desktopPid === ctx.options.desktopPid ? body.desktopPid : undefined;
     // A host back from being away often claims before its next heartbeat: the window hears it is back from whichever comes first.
-    const fresh = save({ ...host, lastSeenAt: now(), online: true }, !withOnline(host).online);
+    const fresh = seen(host);
     const waitSeconds = Math.min(60, Math.max(0, Number(c.req.query("wait") ?? 0) || 0));
     const deadline = Date.now() + waitSeconds * 1000;
     // A host that hung up can't receive a claim. Its task would sit claimed until recovery failed it.

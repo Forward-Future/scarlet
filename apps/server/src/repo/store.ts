@@ -8,7 +8,7 @@ import type { Db } from "../db.js";
  */
 export class JsonStore<T extends { id: string }> {
   constructor(
-    private readonly db: Db,
+    protected readonly db: Db,
     readonly table: string,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     private readonly schema: ZodType<T, ZodTypeDef, any>,
@@ -17,6 +17,10 @@ export class JsonStore<T extends { id: string }> {
 
   parse(json: string): T {
     return this.schema.parse(JSON.parse(json));
+  }
+
+  protected serialize(doc: T): string {
+    return JSON.stringify(doc);
   }
 
   get(id: string): T | null {
@@ -34,7 +38,7 @@ export class JsonStore<T extends { id: string }> {
     const parsed = this.schema.parse(doc);
     const cols = this.index(parsed);
     const names = ["id", "json", ...Object.keys(cols)];
-    const values = [parsed.id, JSON.stringify(parsed), ...Object.values(cols)];
+    const values = [parsed.id, this.serialize(parsed), ...Object.values(cols)];
     const updates = names
       .filter((n) => n !== "id")
       .map((n) => `${n} = excluded.${n}`)

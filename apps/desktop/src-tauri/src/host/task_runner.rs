@@ -71,7 +71,7 @@ impl HostRuntime {
             })
         };
         let sink: runner::EventSink = Arc::new(move |ev| {
-            let _ = tx.send((now_iso(), ev));
+            let _ = tx.send((now_iso(), ev.for_engine()));
         });
         (sink, consumer)
     }
@@ -353,6 +353,9 @@ impl HostRuntime {
                 false
             }
             Outcome::Failed { error, summary, stopped } => {
+                let code = crate::logs::safe_error_code(&error).unwrap_or_else(|| "unknown".into());
+                let exit = result.exit_code.map(|n| format!(" exitCode={n}")).unwrap_or_default();
+                log::warn!("[host] task-failed task={} provider={} code={code}{exit}", task.id, task.agent);
                 let model_unavailable = is_model_unavailable_error(&error);
                 self.post_event(&task, "error", error.clone(), None).await;
                 self.finish_attempt(&task, "failed", summary, Some(error), stopped, run.as_ref()).await;

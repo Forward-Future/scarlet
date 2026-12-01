@@ -8,15 +8,31 @@ import { humanDuration } from "./logText.js";
 import { errMsg } from "./runners/spawn.js";
 import { addUsage } from "./runners/usage.js";
 
+// Only the diagnostic copy is queued. Tool execution and the task's answer keep their full input.
+function progressForEngine(event: TaskEvent): TaskEvent {
+  if (event.type !== "tool" && event.type !== "log" && event.type !== "error") return event;
+  const text = event.text.length > 64 * 1024 ? event.text.slice(0, 8192) + "…" : event.text;
+  let data = event.data;
+  if (event.type === "tool" && data) {
+    for (const key of ["input", "command"]) {
+      const value = data[key];
+      if (value !== undefined && Buffer.byteLength(JSON.stringify(value)) > 64 * 1024) {
+        data = { ...data, [key]: undefined, truncated: true };
+      }
+    }
+  }
+  return { ...event, text, data };
+}
+
 /** Forward events in stream order and bound how long completion waits for a stuck engine. */
 export function createEventForwarder(client: ScarletClient, task: Task, signal: AbortSignal, log: (msg: string) => void, flushLimitMs: number) {
   let posting: Promise<void> = Promise.resolve();
   const post = (ev: TaskEvent): Promise<void> => {
-    const at = new Date().toISOString();
+    const report = { ...progressForEngine(ev), taskId: task.id, at: new Date().toISOString() };
     return (posting = posting.then(async () => {
       if (signal.aborted) return;
       try {
-        await client.postTaskEvent(task.id, { ...ev, taskId: task.id, at }, task.startedAt);
+        await client.postTaskEvent(task.id, report, task.startedAt);
       } catch (err) {
         log(`task ${task.id}: post event failed: ${errMsg(err)}`);
       }

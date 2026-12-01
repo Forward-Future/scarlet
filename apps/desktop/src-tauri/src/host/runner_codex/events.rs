@@ -60,8 +60,9 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
             }
             events.push(RunnerEvent::with("log", text, Value::Object(data)));
         }
-        "turn.started" => {}
+        "turn.started" => st.turn_requested = true,
         "item.started" | "item.updated" | "item.completed" => {
+            st.turn_requested = true;
             let Some(item) = item else { return events };
             let completed = kind == "item.completed";
             let started = kind == "item.started";
