@@ -3,10 +3,11 @@
  * and a copy of the footage. The engine says what goes in it; the desktop app writes it where the editor chose.
  */
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isLinkedMedia, isStillAsset, resolveMediaFileAsync } from "@scarlet/render";
+import { cachedMediaHeaders, isLinkedMedia, isStillAsset, resolveMediaFileAsync, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -19,23 +20,15 @@ import { ffmpeg, ffprobe } from "../render/ffmpeg.js";
 import { safeFileName } from "./fileName.js";
 import { getTransitionPack } from "./transitions.js";
 
-interface ProbedStream {
-  codec_type?: string;
-  avg_frame_rate?: string;
-  r_frame_rate?: string;
-  width?: number;
-  height?: number;
-  channels?: number;
-  sample_rate?: string;
-  disposition?: { attached_pic?: number };
-  tags?: Record<string, string>;
-}
-
 /** What another app needs to know about a file that Scarlet's own record leaves out: its timecode and its sound. */
-async function probeForHandoff(file: string, signal?: AbortSignal, unreadable?: (reason: string) => void) {
+async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSignal, unreadable?: (reason: string) => void) {
   try {
-    const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", file], { signal });
-    const json = JSON.parse(out.toString("utf8")) as { format?: { tags?: Record<string, string> }; streams?: ProbedStream[] };
+    signal?.throwIfAborted();
+    let json = cachedMediaHeaders(file, info);
+    if (!json?.format || !json.streams?.length) {
+      const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", file], { signal });
+      json = JSON.parse(out.toString("utf8")) as FfprobeOutput;
+    }
     const streams = json.streams ?? [];
     const audio = streams.filter(s => s.codec_type === "audio");
     const video = streams.find(s => s.codec_type === "video" && s.disposition?.attached_pic !== 1);
@@ -89,14 +82,15 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const root = ctx.paths.media(project.id);
   for (const [i, asset] of assets.entries()) {
     const file = await resolveMediaFileAsync(root, asset);
-    const size = file ? await stat(file).then(s => s.size, () => undefined) : undefined;
-    if (!file || size === undefined) {
+    const info = file ? await stat(file, { bigint: true }).catch(() => undefined) : undefined;
+    if (!file || !info) {
       throw badRequest("handoff_media_missing", isLinkedMedia(asset)
         ? `Scarlet can’t find “${asset.name}” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it.`
         : `“${asset.name}” isn't in the project's media any more.`);
     }
+    const size = Number(info.size);
     mediaBytes += size;
-    const probed = await probeForHandoff(file, signal, reason => {
+    const probed = await probeForHandoff(file, info, signal, reason => {
       unreadable++;
       ctx.log(`[export] hand-off of ${logId(project.id)}: ffprobe couldn’t read ${logId(asset.id)}, so it starts at zero: ${clip(reason)}`);
     });

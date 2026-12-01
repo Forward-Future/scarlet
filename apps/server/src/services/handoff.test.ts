@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runCapture } from "@scarlet/render";
+import { probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as mediaTools from "../render/ffmpeg.js";
 import type { Ctx } from "../context.js";
 import { buildHandoff } from "./handoff.js";
 
@@ -46,4 +47,34 @@ it("gives each source, generated solid and subtitle file a distinct name in the 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("reuses imported timecode and audio headers until a linked recording is replaced", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-headers-")));
+  const file = join(root, "camera.mov");
+  const encode = (path: string, timecode: string, channels: string) => runCapture(resolveFfmpeg(), [
+    "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=0.2", "-f", "lavfi", "-i", "sine=duration=0.2",
+    "-c:v", "libx264", "-threads", "1", "-c:a", "pcm_s16le", "-ac", channels, "-timecode", timecode, path,
+  ]);
+  const read = vi.spyOn(mediaTools, "ffprobe");
+  try {
+    await encode(file, "01:00:00:00", "1");
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: file, storage: "linked", fps: 25, duration: 0.2 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 0.2, 0)];
+    const handoff = () => buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const cold = await handoff();
+    expect(read).toHaveBeenCalledTimes(1);
+    await probeMedia(file);
+    expect(await handoff()).toEqual(cold);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(cold.files.find(f => f.path.endsWith(".fcpxml"))).toMatchObject({ text: expect.stringMatching(/start="3600s"[^>]*audioChannels="1"/) });
+    await encode(join(root, "other.mov"), "02:00:00:00", "2");
+    await rename(join(root, "other.mov"), file);
+    const replaced = await handoff();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(replaced.files.find(f => f.path.endsWith(".fcpxml"))).toMatchObject({ text: expect.stringMatching(/start="7200s"[^>]*audioChannels="2"/) });
+  } finally { read.mockRestore(); await rm(root, { recursive: true, force: true }); }
 });
