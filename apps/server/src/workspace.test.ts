@@ -6237,6 +6237,8 @@ it("carries a run's CLI session to the attempt that resumes it after a quit, and
   const prompt = await (await api("GET", `/tasks/${resumed!.id}/prompt`)).json();
   expect(prompt.resumeSession).toBe("session-1");
   expect(prompt.instruction).toMatch(/^Scarlet closed while you were working/);
+  // The session holds the request, its plan and its progress: it is told only what changed since it stopped.
+  for (const held of ["Tighten the intro", "Your plan when it stopped", "Resume this interrupted request."]) expect(prompt.instruction).not.toContain(held);
   // The host found no such session: the full recap goes to a fresh one.
   const fresh = await (await api("GET", `/tasks/${resumed!.id}/prompt?fresh=1`)).json();
   expect(fresh.resumeSession).toBeUndefined();

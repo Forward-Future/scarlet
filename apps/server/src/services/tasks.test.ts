@@ -8,7 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
 import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
-import { pairQuestionsAndAnswers } from "./taskPrompts.js";
+import { pairQuestionsAndAnswers, taskPrompt } from "./taskPrompts.js";
 import { recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
@@ -920,4 +920,27 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   // A check that reads a request for a rule edits no video and is told none of the chat.
   const check = app.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [last.id])[0]!;
   expect((await prompt(check)).systemPrompt).not.toContain("# Earlier in this chat");
+});
+
+it("names the staged cut a request is about from the pass that waits when it runs, after the editor's words as said", () => {
+  const editor = { type: "human" as const, name: "Editor" };
+  const ts = new Date().toISOString();
+  const pass = (id: string, reason: string, extra: object) => app.ctx.repos.changes.put({ id, projectId: project.id, fromVersion: "ver_a", toVersion: `ver_${id}`,
+    description: "Dialogue pass", author: { type: "agent", name: "Claude" }, intent: "suggestion", noteIds: [], timelineEdits: [], ranges: [], renders: [],
+    cutReasons: [{ start: 10, end: 12, reason, summary: "Took out a false start" }], createdAt: ts, updatedAt: ts, ...extra } as unknown as Change);
+  // The editor sent the words about the pass they saw. A revision of another call replaced that pass before this ran.
+  pass("chg_seen", "The first take stumbles.", { state: "rejected", rejectReason: "Replaced by a later revision of the same cut.", replacedBy: "chg_now" });
+  pass("chg_now", "The second take is cleaner.", { state: "ready" });
+  const sent = createTask(app.ctx, { projectId: project.id, kind: "revise", agent: "claude", instruction: "Leave more air before it",
+    context: { changeId: "chg_seen", cutIndex: 0, time: 10, end: 12, message: "Leave more air before it" }, createdBy: editor });
+  expect(sent.instruction).toBe("Leave more air before it");
+  const told = taskPrompt(app.ctx, sent).instruction;
+  expect(told).toMatch(/^Leave more air before it\n\nThis feedback is about one staged cut only: cut index 0 of change chg_now, removing 10\.00–12\.00 s\./);
+  expect(told).toContain('Why this cut was proposed: "The second take is cleaner."');
+  expect(told).not.toContain("chg_seen");
+  // A request saved before the reference was built at run time has it in its words already, and keeps it as it was.
+  const frozen = createTask(app.ctx, { projectId: project.id, kind: "revise", agent: "claude",
+    instruction: "Leave more air before it\n\nThis feedback is about one staged cut only: cut index 0 of change chg_seen.",
+    context: { changeId: "chg_seen", cutIndex: 0, time: 10, end: 12, message: "Leave more air before it" }, createdBy: editor });
+  expect(taskPrompt(app.ctx, frozen).instruction.match(/This feedback is about/g)).toHaveLength(1);
 });

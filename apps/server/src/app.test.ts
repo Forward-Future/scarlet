@@ -421,7 +421,11 @@ describe("scarlet server", () => {
     const asked = await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, {
       body: { agent: "gemini", instruction: "Keep it at 4 seconds instead", context: { changeId: r.json.change.id, cutIndex: 0, time: 1.75, end: 2.25, clipIds: [], editNumber: 3 } } });
     expect(asked.status).toBe(201);
-    expect(asked.json.task.instruction).toContain(`Keep it at 4 seconds instead\n\nThis feedback is about one staged cut only: cut index 0 of change ${r.json.change.id}, removing 1.75–2.25 s.`);
+    // The editor's words are saved as said. The cut they are about is named as the request's prompt is built.
+    expect(asked.json.task.instruction).toBe("Keep it at 4 seconds instead");
+    expect(revised.json.task.instruction).toBe("Keep it at 4 seconds instead");
+    const told = (await api<{ instruction: string }>("GET", `/tasks/${asked.json.task.id}/prompt`)).json.instruction;
+    expect(told).toContain(`Keep it at 4 seconds instead\n\nThis feedback is about one staged cut only: cut index 0 of change ${r.json.change.id}, removing 1.75–2.25 s.`);
     expect(asked.json.task.context.editNumber).toBe(3);
     // It was only asked to read its wording: taken out again, it is nobody's to claim.
     expect((await api("POST", `/tasks/${asked.json.task.id}/cancel`, { body: {} })).status).toBe(200);

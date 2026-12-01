@@ -8,7 +8,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
-import { aboutStagedCut, followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
+import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -78,8 +78,10 @@ export function taskRoutes(ctx: Ctx) {
     const user = c.var.user;
     const threadId = body.context?.threadId;
     const { changeId, cutIndex } = body.context ?? {};
-    const aboutCut = aboutStagedCut(ctx, project.id, body.context ?? {});
-    const instruction = (threadId ? followUpInstruction(ctx, project.id, threadId, body.instruction) : body.instruction) + aboutCut;
+    // A request about one staged cut is told that cut as its prompt is built, from the pass that waits then, and its
+    // words are kept apart as for a follow-up.
+    const aboutCut = !!changeId && cutIndex !== undefined && body.context?.time !== undefined && ctx.repos.changes.get(changeId)?.projectId === project.id;
+    const instruction = threadId ? followUpInstruction(ctx, project.id, threadId, body.instruction) : body.instruction;
     // What the person said is the request itself, unless the app sent their words apart from what it asks of the
     // agent: Undo edit, pressed on an edit's card, reads "Undo" in the chat and tells the agent which edit to put back.
     // What was asked is then kept too, for the thread's later requests: "Undo" alone doesn't say which edit.

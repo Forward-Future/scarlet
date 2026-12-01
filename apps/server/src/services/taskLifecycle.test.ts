@@ -320,9 +320,14 @@ it("carries a paused run on in its CLI session on the same model, and a run the 
   await claim(next.id);
   const resumed = await prompt(next.id);
   expect(resumed.resumeSession).toBe("session-1");
-  // The session carries on, told of the pause and where the run stands now: it never had the recap.
-  expect(resumed.instruction).toMatch(/^The editor paused editing while you were working on this request, and has resumed it\.[^\n]*\n\nTighten the intro\n\nResume this interrupted request\./);
+  // The session carries on, told of the pause and only what changed since: the session holds the request and its own
+  // work, and never had the editor's decision on what it saved.
+  expect(resumed.instruction).toMatch(/^The editor paused editing while you were working on this request, and has resumed it\.[^\n]*\n\nSince you stopped:\n/);
   expect(resumed.instruction).toContain("Saved change chg_intro [approved]");
+  for (const held of ["Tighten the intro", "Resume this interrupted request."]) expect(resumed.instruction).not.toContain(held);
+  // Its system prompt carries the request as first asked, as the session's first prompt did, not the recap.
+  expect(resumed.systemPrompt).toContain("Tighten the intro");
+  expect(resumed.systemPrompt).not.toContain("Resume this interrupted request.");
   // The host found no such session: the recap goes to a fresh one.
   expect((await prompt(next.id, true)).instruction).toContain("Resume this interrupted request.");
 
