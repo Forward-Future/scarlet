@@ -178,6 +178,20 @@ describe("leftOutJoins", () => {
     }
   });
 
+  it("finds nothing left out when an existing later segment is moved earlier on the timeline", () => {
+    // Moving a sponsor segue from the end (270..295, after a 140 s unused stretch 130..270 that `before` already
+    // never played) up to right after 20 s creates a new pair (20, 270) without cutting any footage (2026-12-01).
+    const before = screenAndCamera([[0, 20], [20, 50], [100, 130], [270, 280], [285, 295]]);
+    const moved = screenAndCamera([[0, 20], [270, 280], [285, 295], [20, 50], [100, 130]]);
+    expect(leftOutJoins(before, moved)).toBeNull();
+    // Swapping two existing clips leaves nothing out either.
+    const swapped = screenAndCamera([[0, 20], [100, 130], [20, 50], [270, 280], [285, 295]]);
+    expect(leftOutJoins(before, swapped)).toBeNull();
+    // Moving a clip AND trimming 2 s that `before` played off its start still reports the removed footage.
+    const movedAndTrimmed = screenAndCamera([[0, 20], [272, 280], [285, 295], [20, 50], [100, 130]]);
+    expect(leftOutJoins(before, movedAndTrimmed)).not.toBeNull();
+  });
+
   it("opens multiple adjacent crossfaded joins in sync and treats already-crossfaded joins as known", () => {
     const plain = screenAndCamera([[10, 20], [25, 40], [50, 60]], { offset: 2 });
     const faded = replayJoinFades(plain, [{ at: 10, trackId: "a1" }, { at: 25, trackId: "a1" }], 0.0667);
