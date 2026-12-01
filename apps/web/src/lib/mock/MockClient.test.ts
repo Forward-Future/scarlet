@@ -44,3 +44,45 @@ it("hands back the media an import already made rather than importing it twice",
   expect(again.media.id).toBe(media.id);
   expect((await Promise.all([api.media(PRJ), vi.advanceTimersByTimeAsync(120)]))[0].media.filter(m => m.importId === "imp_1")).toHaveLength(1);
 });
+
+it("keeps a background mix's ID and its notes through a rename and rejects a replacement with the same head", async () => {
+  const api = new MockClient(() => "mock");
+  async function finish<T>(request: Promise<T>, ms = 350) {
+    await vi.advanceTimersByTimeAsync(ms);
+    return request;
+  }
+  const main = (await finish(api.workspace(PRJ))).project;
+  const alternate = (await finish(api.switchBranch(PRJ, "Other", main.head, "main", "ver_3"))).project;
+  expect(alternate.branchId).toBeTruthy();
+  expect(alternate.branchId).not.toBe(main.branchId);
+  const back = await finish(api.switchBranch(PRJ, "main", alternate.head, "Other"));
+  expect(back.project.branchId).toBe(main.branchId);
+  expect((await api.branches(PRJ)).branches.find(b => b.name === "Other")?.branchId).toBe(alternate.branchId);
+  const aim = { branch: "Other", branchId: alternate.branchId };
+  const { note } = await finish(api.createNote(PRJ, { ...aim, text: "File this here", time: 2 }));
+  expect(note).toMatchObject({ branch: "Other", version: "ver_3" });
+  const { task } = await finish(api.createTask(PRJ, { kind: "edit", agent: "claude", instruction: "Tighten", context: { ...aim, time: 1, version: "head" } }));
+  expect(task.context).toMatchObject({ ...aim, version: "ver_3" });
+  const voice = await finish(api.createVoiceNote(PRJ, new Blob(["audio"]), { ...aim, time: 3, assignTo: "claude" }), 1200);
+  expect(voice.task?.context).toMatchObject({ ...aim, version: "ver_3", time: 3 });
+  await finish(api.renameBranch(PRJ, "Other", "Draft"));
+  expect((await api.branches(PRJ)).branches.find(b => b.name === "Draft")?.branchId).toBe(alternate.branchId);
+  expect((await finish(api.notes(PRJ))).notes.find(n => n.id === note.id)?.branch).toBe("Draft");
+  // An in-flight send carrying the old name + persistent ID follows the rename; a bare old name is refused.
+  expect((await finish(api.createNote(PRJ, { ...aim, time: 0, text: "In flight" }))).note)
+    .toMatchObject({ branch: "Draft", branchId: alternate.branchId });
+  await expect(api.createNote(PRJ, { branch: "Other", time: 0, text: "Old name only" })).rejects.toMatchObject({ code: "branch_deleted" });
+  const stale = { ...aim, branch: "Draft" };
+  const late = expect(api.createVoiceNote(PRJ, new Blob(["audio"]), { ...stale, time: 0 })).rejects.toMatchObject({ code: "branch_changed" });
+  await finish(api.deleteBranch(PRJ, "Draft"), 90);
+  const replacement = (await finish(api.switchBranch(PRJ, "Draft", main.head, "main", "ver_3"), 90)).project;
+  expect(replacement.branchId).not.toBe(alternate.branchId);
+  const staleError = { status: 409, code: "branch_changed" };
+  await expect(api.createNote(PRJ, { ...stale, time: 0, text: "Old ID" })).rejects.toMatchObject(staleError);
+  await expect(api.createTask(PRJ, { kind: "edit", agent: "claude", instruction: "Stale", context: stale })).rejects.toMatchObject(staleError);
+  await vi.advanceTimersByTimeAsync(1000);
+  await late;
+  await expect(api.reviseChange("chg_ready", { branch: "main", branchId: alternate.branchId, text: "Stale" })).rejects.toMatchObject(staleError);
+  expect((await finish(api.reviseChange("chg_ready", { branch: "main", branchId: main.branchId, text: "Try again" }))).task?.context)
+    .toMatchObject({ branch: "main", branchId: main.branchId });
+});

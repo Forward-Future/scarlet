@@ -10,6 +10,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, HttpError } from "../errors.js";
 import { actorFor } from "../services/activity.js";
+import { resolveBranchHeader } from "../services/branches.js";
 import { createNote, validateSourceNote } from "../services/notes.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { notify } from "../services/notify.js";
@@ -89,9 +90,12 @@ export function noteRoutes(ctx: Ctx) {
         throw badRequest("invalid_clip_ids", "Voice note clip IDs must be a list of strings.");
       }
     };
+    const mediaId = formString(form.mediaId);
+    const branchName = formString(form.branch) ?? project.branch;
+    const captured = mediaId ? project : resolveBranchHeader(ctx, project.id, branchName, formString(form.branchId) ?? (branchName === project.branch ? project.branchId : undefined));
     const fields = CreateNoteRequest.omit({ text: true, voiceTranscript: true }).parse({
-      version, time, end, assignTo, changeId, ...tuning.data,
-      mediaId: formString(form.mediaId), clipIds: ids("clipIds"), skillIds: ids("skillIds"),
+      version, branch: captured.branch, branchId: captured.branchId, time, end, assignTo, changeId, ...tuning.data,
+      mediaId, clipIds: ids("clipIds"), skillIds: ids("skillIds"),
     });
     validateSourceNote(ctx, project.id, fields);
     ctx.paths.ensureProject(project.id);

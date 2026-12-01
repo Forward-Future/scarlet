@@ -323,6 +323,40 @@ describe("fromOtio", () => {
     expect(audioClips.map((c) => (c as MediaClip).mediaId)).toEqual(["m2"]);
   });
 
+  it.each(["trim", "mute", "remove clip", "remove track"])("honors a %s on an exported camera sound lane", edit => {
+    const { project, tl } = setup();
+    tl.tracks = [tl.tracks[0]!];
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0, { id: "take", audioTrack: 1 })];
+    const pan = { type: "pan", params: { value: -1 }, enabled: true };
+    tl.tracks[0]!.effects = [pan];
+    const doc = toOtio(project, tl) as Json;
+    const sound = doc.tracks.children[1];
+    if (edit === "trim") sound.children[0].source_range.duration.value /= 2;
+    if (edit === "mute") sound.enabled = false;
+    if (edit === "remove clip") sound.children = [];
+    if (edit === "remove track") doc.tracks.children.pop();
+    for (const input of edit === "remove track" ? [doc] : [doc, stripScarlet(doc)]) {
+      const restored = fromOtio(input, project, tl);
+      expect(restored.tracks[0]!.clips[0]).toMatchObject({ volume: 0 });
+      expect(restored.tracks[0]!.effects).toEqual([pan]);
+      if (edit === "trim") expect(restored.tracks[1]!.effects).toEqual([pan]);
+      const audible = restored.tracks.filter(t => t.kind === "audio" && !t.muted).flatMap(t => t.clips);
+      expect(audible).toMatchObject(edit === "trim" ? [{ sourceIn: 0, sourceOut: 5, volume: 1, audioTrack: 1 }] : []);
+    }
+  });
+
+  it("matches generated sound across overlapping picture lanes after Resolve strips metadata", () => {
+    const { project, tl } = setup();
+    tl.tracks = [tl.tracks[0]!];
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 5, 0), makeMediaClip("m1", 20, 25, 1)];
+    const doc = stripScarlet(toOtio(project, tl) as Json);
+    const last = doc.tracks.children.at(-1);
+    last.children.at(-1).source_range.duration.value /= 2;
+    const restored = fromOtio(doc, project, tl);
+    expect(restored.tracks.filter(t => t.kind === "video").flatMap(t => t.clips)).toMatchObject([{ volume: 1 }, { volume: 0 }]);
+    expect(restored.tracks.filter(t => t.kind === "audio").flatMap(t => t.clips)).toMatchObject([{ sourceIn: 20, sourceOut: 22.5 }]);
+  });
+
   it("recovers reordered, overlapping and repeated takes after Resolve renames them all", () => {
     const { project, tl } = setup();
     tl.tracks = [tl.tracks[0]!];

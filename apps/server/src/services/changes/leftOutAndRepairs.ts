@@ -3,6 +3,7 @@ import { LEFT_OUT_READING, leftOutJoins, type Change, type Project } from "@scar
 import type { Ctx } from "../../context.js";
 import { errorMessage } from "../../util.js";
 import { runAttemptIds, runRoot } from "../runAttempts.js";
+import { resolveBranchHeader } from "../branches.js";
 import { resolveTimeline, storeVersion } from "../timeline.js";
 import { putAway, SAVED_AGAIN, STALE_SAVE, threadOfChange } from "./common.js";
 import { submitDialogueCuts } from "./dialoguePass.js";
@@ -45,13 +46,50 @@ export function leftOutOf(ctx: Ctx, project: Omit<Project, "media">, change: Cha
     const sources = new Set(whole ? after.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" ? [clip.mediaId] : [])) : []);
     const lengths = new Map(ctx.repos.projects.assets(project.id, sources).flatMap(asset => asset.duration ? [[asset.id, asset.duration] as const] : []));
     const found = leftOutJoins(before, after, project.settings.fps, whole ? lengths : undefined);
-    if (!found) return { joins: [] };
+    if (!found) return { joins: [], reading: LEFT_OUT_READING };
     const original = storeVersion(ctx, project.id, found.original, { parent: change.fromVersion, description: "Footage left out, for review" });
     return { version: original.version, joins: found.joins, reading: LEFT_OUT_READING };
   } catch (err) {
     ctx.log(`[edit] couldn’t read the footage ${change.id} left out: ${errorMessage(err)}`);
     return undefined;
   }
+}
+
+const timingFields = new Set(["mediaId", "sourceIn", "sourceOut", "timelineIn", "timelineOut", "speed", "speedKeyframes", "freezeFrame", "reverse", "enabled", "audioFadeIn", "audioFadeOut"]);
+const placementOps = new Set(["addClip", "removeClip", "moveClip", "splitClip", "rippleDelete", "rippleInsertGap", "addTrack", "removeTrack"]);
+/** Remember unreadable legacy changes for this engine run so polling doesn't re-read and log them every time. */
+const failedLeftOutReads = new WeakMap<Ctx, Set<string>>();
+
+function changeProjectHeader(ctx: Ctx, fallback: Omit<Project, "media">, change: Change): Omit<Project, "media"> {
+  const branch = change.branch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined);
+  if (!branch || branch === fallback.branch) return fallback;
+  try {
+    return resolveBranchHeader(ctx, fallback.id, branch);
+  } catch {
+    return fallback;
+  }
+}
+
+/** A previous reading could mark a real cut as empty. Revisit it when the editor opens this project or edit;
+ * successful readings are stamped, so opening it again needs no timeline read. */
+export function refreshEmptyLeftOut(ctx: Ctx, project: Omit<Project, "media">, change: Change): Change {
+  if (change.state !== "approved" || !change.leftOut || change.leftOut.joins.length ||
+      (change.leftOut.reading ?? 1) >= LEFT_OUT_READING || change.firstCut || change.cutReasons?.length || !change.ops?.length ||
+      change.ops.every(op => op.op === "rippleDelete")) return change;
+  if (failedLeftOutReads.get(ctx)?.has(change.id)) return change;
+  // Levels, looks and markers cannot remove footage. Avoid loading both historical versions for these older edits.
+  const couldCut = change.ops.some(op => op.op === "updateClip"
+    ? op.patch && typeof op.patch === "object" && Object.keys(op.patch).some(k => timingFields.has(k))
+    : placementOps.has(String(op.op)));
+  if (!couldCut) return change;
+  const leftOut = leftOutOf(ctx, changeProjectHeader(ctx, project, change), change);
+  if (!leftOut) {
+    let failed = failedLeftOutReads.get(ctx);
+    if (!failed) failedLeftOutReads.set(ctx, failed = new Set());
+    failed.add(change.id);
+    return change;
+  }
+  return ctx.repos.changes.put({ ...change, leftOut });
 }
 
 /**
@@ -67,7 +105,7 @@ export function recordLeftOutFootage(ctx: Ctx): void {
     ORDER BY created_at`).all() as { json: string }[]).map(row => ctx.repos.changes.parse(row.json));
   for (const change of stale) {
     const project = ctx.repos.projects.header(change.projectId);
-    const leftOut = project && leftOutOf(ctx, project, change);
+    const leftOut = project && leftOutOf(ctx, changeProjectHeader(ctx, project, change), change);
     if (!leftOut) continue;
     ctx.repos.changes.put({ ...change, leftOut });
     const was = change.leftOut!.joins.length;
@@ -89,7 +127,7 @@ export function recordLeftOutFootage(ctx: Ctx): void {
     // A first cut made of steps, or a change that only rippled footage out, has nothing to read. That is saved as
     // well, so the change isn't picked again at the next start.
     const nothing = !!change.ops?.length && (change.firstCut || change.ops.every(op => op.op === "rippleDelete"));
-    const leftOut = nothing ? { joins: [] } : project && leftOutOf(ctx, project, change);
+    const leftOut = nothing ? { joins: [] } : project && leftOutOf(ctx, changeProjectHeader(ctx, project, change), change);
     if (!leftOut) continue;
     ctx.repos.changes.put({ ...change, leftOut });
     if (leftOut.joins.length) ctx.log(`[edit] ${change.id} left out ${leftOut.joins.length} stretches of footage as it built the video: now shown as cuts`);

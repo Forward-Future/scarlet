@@ -72,6 +72,24 @@ const selectPoint = (point: AgentContext) => act(async () => {
 });
 const submit = () => act(async () => container.querySelector<HTMLButtonElement>(".composer-input button.btn-primary")!.click());
 
+it.each(["whole", "timestamp"])("keeps a delayed %s send on the mix it was written on", async aim => {
+  let release!: () => void;
+  useSkillsStore.setState({ status: "idle", skills: [{ ...db.skills[0]!, id: "sk_look", name: "look", enabled: true }],
+    load: () => new Promise<void>(resolve => { release = resolve; }) });
+  useProjectStore.setState({ current: { ...current, project: { ...project, branchId: "original_mix" } } });
+  await show();
+  if (aim === "timestamp") await selectPoint({ time: 3, version: project.head!, clipIds: [] });
+  await type("/look trim the opening");
+  await submit();
+  await act(async () => useProjectStore.setState({ current: { ...current, project: { ...project, branch: "Short", branchId: "different_mix", head: "other" } } }));
+  await act(async () => release());
+  const { createTask, createNote } = useProjectStore.getState();
+  if (aim === "whole") expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    context: expect.objectContaining({ version: project.head, branch: "main", branchId: "original_mix" }),
+  }));
+  else expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ version: project.head, branch: "main", branchId: "original_mix", time: 3 }));
+});
+
 it.each(["typing", "voice"])("dismisses the first-project glow for good on first use by %s", async (input) => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
@@ -201,7 +219,7 @@ it("allows Shift+Enter for a new line and sends the multiline request with Enter
   const message = "Lower the music.\nKeep the dialogue level.";
   await type(message);
   await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: message, context: { version: project.head } }));
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: message, context: { branch: "main", version: project.head } }));
   expect(field.value).toBe("");
 });
 
@@ -234,7 +252,7 @@ it("opens the skill library with / and sends the chosen skill for the whole vide
   await type("/dialogue Keep natural pauses.");
   await key("Enter");
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "/dialogue Keep natural pauses.", context: { version: project.head, skillIds: ["global"] },
+    instruction: "/dialogue Keep natural pauses.", context: { branch: "main", version: project.head, skillIds: ["global"] },
   }));
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
   await selectPoint({ time: 11, clipIds: [] });
@@ -314,7 +332,7 @@ it.each(["missing", "disabled"])("sends and rewords explicit dialogue shortcuts 
   await type(request);
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: request, context: { version: project.head, skillIds: undefined },
+    instruction: request, context: { branch: "main", version: project.head, skillIds: undefined },
   }));
   const rewording = { id: "queued", text: "Now do the /dialogue-pass pass.", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() };
   await show({ rewording });
@@ -601,7 +619,7 @@ it("sends raw-media time in source coordinates and lets the next edit start with
   expect(container.querySelector('[aria-label="Remove timestamp"]')).toBeNull();
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
-    instruction: "Make it shorter", context: { version: project.head },
+    instruction: "Make it shorter", context: { branch: "main", version: project.head },
   }));
 });
 
@@ -627,14 +645,15 @@ it("uses the same input for a selected transcript, revision, or agent question",
   await show({ thread: asking });
   await type("Yes, keep it");
   await submit();
-  expect(useProjectStore.getState().answerTask).toHaveBeenCalledWith(asking.question!.id, "Yes, keep it", undefined);
+  expect(useProjectStore.getState().answerTask).toHaveBeenCalledWith(asking.question!.id, "Yes, keep it", undefined, undefined, { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } });
 
   await show({ thread: asking, selectedEdit: { changeId: ready.latest!.id, editIndex: 0,
     label: "Sponsor transition", time: 8.75, end: 11.75, clipIds: [] } });
   await type("Keep the words on both sides");
   await submit();
   expect(useProjectStore.getState().answerTask).toHaveBeenLastCalledWith(asking.question!.id,
-    "Edit at 0:08 · Sponsor transition — Keep the words on both sides", undefined);
+    "Edit at 0:08 · Sponsor transition — Keep the words on both sides", undefined, undefined,
+    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } });
 });
 
 it("prompts for a fix and sends feedback on the failed attempt", async () => {
@@ -1280,6 +1299,29 @@ it("names and clears the cut beside the draft", async () => {
   expect([aimName(), container.querySelector(".composer-tag-name")?.textContent]).toEqual([null, "Reply"]);
 });
 
+it.each([false, true])("keeps the marked range's working-clock wording and original frame coordinates (times in words: %s)", async timesInWords => {
+  const range = { start: 132, end: 133, version: "v_before",
+    display: { words: "1:51 – 1:52", precise: "1:51.200 – 1:52.200" } };
+  await show({ timesInWords });
+  await act(async () => {
+    useUiStore.getState().setAgentContext({ time: range.start, end: range.end, version: range.version, clipIds: [], markedRange: range });
+    useUiStore.getState().setAgentDraft("Tighten 1:51 – 1:52");
+  });
+  if (timesInWords) {
+    await type("Tighten the whole scene");
+    expect(useUiStore.getState().agentContext).toBeNull();
+    await submit();
+    expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Tighten the whole scene" }));
+    expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
+  } else {
+    expect(aimName()?.textContent).toBe("Range 1:51 – 1:52");
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-time")!.click());
+    expect(aimName()?.textContent).toBe("Range 1:51.200 – 1:52.200");
+    await submit();
+    expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 132, end: 133, version: "v_before" }));
+  }
+});
+
 it("shows only the chosen range with no tooltip or popover, and clears it independently of an open cut", async () => {
   const cut: AgentContext = { changeId: "chg_1", cutIndex: 0, version: "v1", time: 125, end: 127, clipIds: [], label: "Cut at 2:05" };
   await act(async () => useUiStore.getState().setAgentContext({ ...cut, markedRange: { start: 42, end: 51.5, version: "v2" } }));
@@ -1485,7 +1527,7 @@ it("shows the Range tag for words chosen in the transcript (Ask about this), and
   await submit();
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
-    instruction: "Add a title card", context: { version: project.head },
+    instruction: "Add a title card", context: { branch: "main", version: project.head },
   }));
   // Same-second chosen words automatically show dimmed milliseconds.
   await act(async () => useUiStore.getState().setAgentContext({ version: project.head!, time: 14.2, end: 14.5, clipIds: [], label: "“is”" }));
@@ -1513,6 +1555,7 @@ it("answers Scarlet's question with words chosen in the transcript beside Answer
     expect.stringMatching(/^At 0:42.*0:51 — Yes, this part$/),
     undefined,
     expect.objectContaining({ agent: "claude" }),
+    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
   );
   // Backspace in an empty box clears the chosen range first, leaving Answer.
   await act(async () => useUiStore.getState().setAgentContext(words));
@@ -1539,7 +1582,7 @@ it("keeps a picked moment, and a whole-video choice, through a time typed in the
   expect(useUiStore.getState().agentContext).toBe("whole");
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
-    instruction: "Match the look at 1:30", context: { version: project.head },
+    instruction: "Match the look at 1:30", context: { branch: "main", version: project.head },
   }));
 });
 
@@ -1556,6 +1599,7 @@ it("answers Scarlet's question with a stretch marked on the ruler beside it, sti
     expect.stringMatching(/^At 0:42.*0:51 — Yes, this part$/),
     undefined,
     expect.objectContaining({ agent: "claude" }),
+    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
   );
   // When the picker matches the asking task's model, no model switch is sent so the existing session continues.
   const sameModel = { ...asking, question: { ...asking.question!, agent: "claude" as const, model: "opus" } };
@@ -1566,7 +1610,8 @@ it("answers Scarlet's question with a stretch marked on the ruler beside it, sti
   expect(useProjectStore.getState().answerTask).toHaveBeenLastCalledWith(
     asking.question!.id,
     "Keep the purple",
-    undefined,
+    undefined, undefined,
+    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
   );
 });
 
@@ -1682,7 +1727,7 @@ it("keeps the attached moment while the editor writes, and offers a whole-video 
   await type("Zoom in on every chart");
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "Zoom in on every chart", context: { version: project.head },
+    instruction: "Zoom in on every chart", context: { branch: "main", version: project.head },
   }));
 });
 
@@ -1718,7 +1763,7 @@ it("dictates for the whole video with no moment picked, including after an aband
   expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "Fix the levels throughout", context: { version: project.head },
+    instruction: "Fix the levels throughout", context: { branch: "main", version: project.head },
   }));
   expect(createVoiceNote).not.toHaveBeenCalled();
 });
@@ -2136,7 +2181,7 @@ it("sends the files and the marked frame attached to an answer with it, and take
   // (The box is set to another model than the one that asked here, so the answer names it, as it does without a file.)
   const model = expect.objectContaining({ agent: "claude" });
   expect(useProjectStore.getState().answerTask).toHaveBeenCalledExactlyOnceWith(asking.question!.id, "By a third, and use this logo instead.", undefined, model,
-    { attachments: [{ id: "att_logo", name: "logo-white.png", size: 10 }] });
+    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt }, attachments: [{ id: "att_logo", name: "logo-white.png", size: 10 }] });
   expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
   expect(container.querySelector(".composer-files")).toBeNull();
   expect(useAttachmentsStore.getState().byProject[PRJ] ?? []).toEqual([]);
@@ -2147,6 +2192,7 @@ it("sends the files and the marked frame attached to an answer with it, and take
   await type("This one");
   await submit();
   expect(useProjectStore.getState().answerTask).toHaveBeenLastCalledWith(asking.question!.id, "This one", undefined, model, {
+    expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt },
     attachments: [expect.objectContaining({ id: "att_frame" })],
     pictureMarks: { attachmentId: "att_frame", time: 7, version: project.head, marks: [box] },
   });
@@ -2356,7 +2402,7 @@ it("reads 9:16 as the picture's shape, not a time, unless the words before it po
   await submit();
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "Make a 9:16 short of the best part", context: { version: project.head },
+    instruction: "Make a 9:16 short of the best part", context: { branch: "main", version: project.head },
   }));
 });
 

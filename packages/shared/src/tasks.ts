@@ -100,6 +100,7 @@ export const Task = z.object({
   context: z
     .object({
       branch: z.string().optional(),
+      branchId: Id.optional(),
       /** Include the transcript actually read by editing tools in this evaluation task's evidence. */
       recordTranscriptDigests: z.boolean().optional(),
       version: Id.optional(),
@@ -298,6 +299,25 @@ export const Task = z.object({
 });
 export type Task = z.infer<typeof Task>;
 
+export const ExpectedQuestion = z.object({ question: z.string(), questionAt: Task.shape.questionAt });
+export type ExpectedQuestion = z.infer<typeof ExpectedQuestion>;
+
+export interface AnswerOptions {
+  expectedQuestion?: ExpectedQuestion;
+  attachments?: TaskAttachment[];
+  pictureMarks?: PictureMarks;
+  mediaIds?: string[];
+}
+
+/** Capture the question shown when the editor pressed Send, before uploads or another window can move it on. */
+export function expectedQuestionOf(task: Task): ExpectedQuestion | undefined {
+  return task.question ? { question: task.question, questionAt: task.questionAt } : undefined;
+}
+
+export function matchesExpectedQuestion(task: Pick<Task, "question" | "questionAt">, expected: Pick<Task, "question" | "questionAt">): boolean {
+  return task.question === expected.question && (!expected.questionAt || task.questionAt === expected.questionAt);
+}
+
 /** Retrying is safe only if an editing worker failed before saving an output. */
 export function canRetryTask(task: Task): boolean {
   return task.state === "failed" && task.kind !== "transcribe" && !task.changeIds.length && !task.resultSkillId && !task.resultStyleGuideId;
@@ -435,6 +455,8 @@ export const TaskSkillDraft = z.object({
 export type TaskSkillDraft = z.infer<typeof TaskSkillDraft>;
 
 export const CreateTaskRequest = z.object({
+  /** Dismiss this raw-file note in the same transaction that creates its edit request. */
+  fromNoteId: Id.optional(),
   kind: TaskKind.default("edit"),
   agent: AgentId,
   model: z.string().optional(),

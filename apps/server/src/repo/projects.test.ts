@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Task } from "@scarlet/shared";
 import { Change, createProject, timelineFromKeepRanges } from "@scarlet/timeline";
+import { ensureBranchSettings } from "../dbMigrations.js";
 import { openDb, type Db } from "../db.js";
 import { createRepos, type Repos } from "./index.js";
 
@@ -14,6 +15,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   db.close();
+});
+
+it("backfills existing mix identities once and assigns one to inserts from an older engine", () => {
+  const project = repos.projects.insert(createProject("Interview"));
+  db.exec("DROP TRIGGER identify_cut_branch; DROP INDEX cut_branch_identity; ALTER TABLE cut_branches DROP COLUMN branch_id;");
+  db.prepare("INSERT INTO cut_branches (project_id, name) VALUES (?, ?)").run(project.id, "Promo");
+  ensureBranchSettings(db);
+  const ids = () => db.prepare("SELECT branch_id FROM cut_branches ORDER BY name").all().map(row => row.branch_id);
+  const original = ids();
+  expect(original).toHaveLength(2);
+  expect(original.every(id => typeof id === "string" && id.length === 32)).toBe(true);
+  expect(new Set(original).size).toBe(2);
+  ensureBranchSettings(db);
+  expect(ids()).toEqual(original);
+  db.prepare("INSERT INTO cut_branches (project_id, name) VALUES (?, ?)").run(project.id, "Short");
+  expect(new Set(ids()).size).toBe(3);
 });
 
 it("orders project snapshots even for writes by an older engine that leave Last edited alone", () => {

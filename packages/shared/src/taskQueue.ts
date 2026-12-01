@@ -1,6 +1,6 @@
 /** Project edit queue ordering, admission policy, and wait-reason computation. */
 import { isAsideTask, isProjectEditTask, type Task } from "./tasks.js";
-import type { Change, TimeRange } from "@scarlet/timeline";
+import { makeTimeMap, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 
 export const IN_PROGRESS_STATES = new Set<string>(["claimed", "running", "waiting_for_user"]);
 export const PENDING_STATES = new Set<string>(["queued", ...IN_PROGRESS_STATES]);
@@ -11,11 +11,12 @@ export const SPOT_CONFLICT_MARGIN_S = 5;
 export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
   instruction?: string;
   changeIds?: readonly string[];
-  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
+  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
 };
 
 type EditLineage = Pick<Change, "id" | "timelineEdits"> & {
   ranges?: readonly TimeRange[];
+  toVersion?: string;
   cutReasons?: { readonly length: number };
 };
 
@@ -135,41 +136,88 @@ export function taskSpotRange(task: Pick<QueueTask, "context">): TimeRange | und
   return undefined;
 }
 
-function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimeRange | undefined {
-  const spot = taskSpotRange(task);
+type TimedSpot = TimeRange & { version?: string };
+
+export function locatedSpot(task: Pick<QueueTask, "context">): TimedSpot | undefined {
+  const range = taskSpotRange(task);
+  const marked = task.context.markedRange;
+  return range && { ...range, version: (marked && !marked.mediaId ? marked.version : undefined) ?? task.context.version };
+}
+
+function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimedSpot | undefined {
+  const spot = locatedSpot(task);
   if (spot) return spot;
   const { changeId, editIndex, mediaId, markedRange, time, end } = task.context;
   if (mediaId) return undefined;
-  if (markedRange && !markedRange.mediaId) return normalizeRange(markedRange.start, markedRange.end);
+  if (markedRange && !markedRange.mediaId) return { ...normalizeRange(markedRange.start, markedRange.end), version: markedRange.version ?? task.context.version };
   if (changeId && editIndex !== undefined) {
-    const range = changeById(changeId)?.timelineEdits?.[editIndex]?.range;
-    if (range) return normalizeRange(range.start, range.end);
+    const change = changeById(changeId);
+    const range = change?.timelineEdits?.[editIndex]?.range;
+    if (range) return { ...normalizeRange(range.start, range.end), version: change?.toVersion };
   }
-  if (time !== undefined) return normalizeRange(time, end ?? time);
+  if (time !== undefined) return { ...normalizeRange(time, end ?? time), version: task.context.version };
   return undefined;
 }
 
-function rangesConflict(a: TimeRange, b: TimeRange, margin = SPOT_CONFLICT_MARGIN_S): boolean {
+export type SpotRangeMapper = (range: TimeRange, fromVersion: string, toVersion: string) => TimeRange | null | undefined;
+
+/** Project a timeline spot/range from one saved cut onto another through surviving footage. */
+export function mapSpotAcrossTimelines(
+  readTimeline: (version: string) => Timeline | undefined,
+  fps = 30,
+): SpotRangeMapper {
+  const maps = new Map<string, ReturnType<typeof makeTimeMap> | null>();
+  return (range, fromVersion, toVersion) => {
+    if (fromVersion === toVersion) return normalizeRange(range.start, range.end);
+    const key = `${fromVersion}\0${toVersion}`;
+    let map = maps.get(key);
+    if (map === undefined) {
+      const from = readTimeline(fromVersion), to = readTimeline(toVersion);
+      map = from && to ? makeTimeMap(from, to, fps) : null;
+      maps.set(key, map);
+    }
+    if (!map) return undefined;
+    const start = map(range.start, "right") ?? map(range.start, "left");
+    const end = range.start === range.end ? start : map(range.end, "left") ?? map(range.end, "right");
+    if (start === null || end === null || start > end) return null;
+    return { start, end };
+  };
+}
+
+function overlap(a: TimeRange, b: TimeRange, margin: number): boolean {
   return a.start <= b.end + margin && b.start <= a.end + margin;
 }
 
-function changeOverlapsRange(change: EditLineage | undefined, range: TimeRange): boolean {
+function rangesConflict(a: TimedSpot, b: TimedSpot, margin = SPOT_CONFLICT_MARGIN_S, mapSpot?: SpotRangeMapper): boolean {
+  // Seconds from different saved cuts must map cleanly in both directions to prove two pieces of footage are disjoint.
+  if (a.version && b.version && a.version !== b.version) {
+    if (!mapSpot) return true;
+    const aOnB = mapSpot(a, a.version, b.version);
+    const bOnA = mapSpot(b, b.version, a.version);
+    if (!aOnB || !bOnA) return true;
+    return overlap(aOnB, b, margin) || overlap(a, bOnA, margin);
+  }
+  return overlap(a, b, margin);
+}
+
+function changeOverlapsRange(change: EditLineage | undefined, range: TimedSpot, mapSpot?: SpotRangeMapper): boolean {
   if (!change) return false;
-  if (change.ranges?.some(r => rangesConflict(normalizeRange(r.start, r.end), range))) return true;
-  if (change.timelineEdits?.some(e => rangesConflict(normalizeRange(e.range.start, e.range.end), range))) return true;
+  if (change.ranges?.some(r => rangesConflict({ ...normalizeRange(r.start, r.end), version: change.toVersion }, range, SPOT_CONFLICT_MARGIN_S, mapSpot))) return true;
+  if (change.timelineEdits?.some(e => rangesConflict({ ...normalizeRange(e.range.start, e.range.end), version: change.toVersion }, range, SPOT_CONFLICT_MARGIN_S, mapSpot))) return true;
   return false;
 }
 
 function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>(
   whole: T,
-  spot: TimeRange,
+  spot: TimedSpot,
   tasksById: ReadonlyMap<string, T>,
   changes: readonly C[],
   changeById: (id: string) => EditLineage | undefined,
+  mapSpot?: SpotRangeMapper,
 ): boolean {
   const { dialogueOperation, dialogueRange, message } = whole.context;
   if (dialogueRange) {
-    if (rangesConflict(normalizeRange(dialogueRange.start, dialogueRange.end), spot)) return true;
+    if (rangesConflict(dialogueRange, spot, SPOT_CONFLICT_MARGIN_S, mapSpot)) return true;
   } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {
     return true;
   }
@@ -179,12 +227,16 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
     if (!c.taskId) return false;
     const maker = tasksById.get(c.taskId);
     if (!maker || !sameRun(whole, maker)) return false;
-    return !!c.cutReasons?.length || changeOverlapsRange(changeById(c.id), spot);
+    return !!c.cutReasons?.length || changeOverlapsRange(changeById(c.id), spot, mapSpot);
   })) return true;
-  if (whole.changeIds?.some(id => {
-    const ch = changeById(id);
-    return !!ch?.cutReasons?.length || changeOverlapsRange(ch, spot);
-  })) return true;
+  // A resumed attempt has its own empty changeIds. Its earlier saves still belong to the same request.
+  for (const attempt of tasksById.values()) {
+    if (!sameRun(whole, attempt)) continue;
+    for (const id of attempt.changeIds ?? []) {
+      const change = changeById(id);
+      if (change?.cutReasons?.length || changeOverlapsRange(change, spot, mapSpot)) return true;
+    }
+  }
   return false;
 }
 
@@ -203,26 +255,27 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
  * same cut or edit comes from requestTargetKey.
  */
 function takeTurns<T extends QueueTask, C extends QueueChange>(
-  a: T, aKey: string | undefined, aSpot: TimeRange | undefined,
-  b: T, bKey: string | undefined, bSpot: TimeRange | undefined,
+  a: T, aKey: string | undefined, aSpot: TimedSpot | undefined,
+  b: T, bKey: string | undefined, bSpot: TimedSpot | undefined,
   tasksById: ReadonlyMap<string, T>,
   changes: readonly C[],
   changeById: (id: string) => EditLineage | undefined,
+  mapSpot?: SpotRangeMapper,
 ): boolean {
   if (aKey !== undefined && bKey !== undefined) return aKey === bKey;
   if (aSpot !== undefined && bSpot !== undefined) {
-    return threadOfRequest(a) === threadOfRequest(b) || rangesConflict(aSpot, bSpot);
+    return threadOfRequest(a) === threadOfRequest(b) || rangesConflict(aSpot, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
   }
   if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) return true;
   if (aKey !== undefined && bSpot !== undefined) {
     if (threadOfRequest(a) === threadOfRequest(b)) return true;
     const range = taskTimelineRange(a, changeById);
-    return !!range && rangesConflict(range, bSpot);
+    return !!range && rangesConflict(range, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
   }
   if (bKey !== undefined && aSpot !== undefined) {
     if (threadOfRequest(a) === threadOfRequest(b)) return true;
     const range = taskTimelineRange(b, changeById);
-    return !!range && rangesConflict(range, aSpot);
+    return !!range && rangesConflict(range, aSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
   }
   if (aKey !== undefined || bKey !== undefined) {
     const [one, key, whole] = aKey !== undefined ? [a, aKey, b] : [b, bKey!, a];
@@ -232,7 +285,7 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   const [spotTask, spotRange, whole] = aSpot !== undefined ? [a, aSpot, b] : [b, bSpot!, a];
   if (threadOfRequest(spotTask) === threadOfRequest(whole)) return true;
   if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return true;
-  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById);
+  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot);
 }
 
 /** The thread a request belongs to; a resumed run keeps its first run's thread. */
@@ -273,7 +326,7 @@ function lineageOf(changes: readonly EditLineage[]) {
 }
 
 function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly T[], changes: readonly C[],
-  lookup: (id: string) => EditLineage | undefined) {
+  lookup: (id: string) => EditLineage | undefined, mapSpot?: SpotRangeMapper) {
   const reviews = reviewIndex(tasks, changes);
   const order = inLine(tasks);
   const edits = tasks.filter(editsVideo);
@@ -285,14 +338,14 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
     if (!keys.has(task)) keys.set(task, targetKey(task, lookup));
     return keys.get(task);
   };
-  const spots = new Map<T, TimeRange | undefined>();
+  const spots = new Map<T, TimedSpot | undefined>();
   const spotOf = (task: T) => {
-    if (!spots.has(task)) spots.set(task, keyOf(task) === undefined ? taskSpotRange(task) : undefined);
+    if (!spots.has(task)) spots.set(task, keyOf(task) === undefined ? locatedSpot(task) : undefined);
     return spots.get(task);
   };
   const others = (task: T, other: T) => task.id !== other.id && task.projectId === other.projectId
     && (task.context.branch ?? "main") === (other.context.branch ?? "main")
-    && takeTurns(task, keyOf(task), spotOf(task), other, keyOf(other), spotOf(other), tasksById, changes, lookup);
+    && takeTurns(task, keyOf(task), spotOf(task), other, keyOf(other), spotOf(other), tasksById, changes, lookup, mapSpot);
   // A pass's calls hold back requests built on the video before they're decided. An applied edit's revision isn't one:
   // the pass's cuts are anchored in the footage and carry onto the video it leaves, one at a time, as the editor's own
   // put-backs do, and a cut whose footage it changed goes back to Scarlet for a new look.
@@ -319,14 +372,14 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
  * and the makers of open reviews, and the columns of each change the queue reads; `lookup` reads an edit's lineage
  * only for a request about an applied edit.
  */
-export function queueAdmission(tasks: readonly QueueTask[], changes: readonly QueueChange[], lookup: (id: string) => EditLineage | undefined) {
-  const policy = queuePolicy(tasks, changes, lookup);
+export function queueAdmission(tasks: readonly QueueTask[], changes: readonly QueueChange[], lookup: (id: string) => EditLineage | undefined, mapSpot?: SpotRangeMapper) {
+  const policy = queuePolicy(tasks, changes, lookup, mapSpot);
   return policy.canClaim;
 }
 
 /** The first reason admission would hold this request, using the same policy as the editor's queue. */
-export function queueBlocker(tasks: readonly QueueTask[], changes: readonly QueueChange[], lookup: (id: string) => EditLineage | undefined) {
-  return queuePolicy(tasks, changes, lookup).blocker;
+export function queueBlocker(tasks: readonly QueueTask[], changes: readonly QueueChange[], lookup: (id: string) => EditLineage | undefined, mapSpot?: SpotRangeMapper) {
+  return queuePolicy(tasks, changes, lookup, mapSpot).blocker;
 }
 
 /** A pass being staged is described as a run while Scarlet is making it. */
@@ -338,8 +391,8 @@ function heldBy(reviews: readonly Change[], active: readonly Task[], tasks: read
  * Why each queued request hasn't started, for one snapshot of a project's tasks and changes. The rules are worked out
  * once for the snapshot, so asking about every queued request costs one pass, not one per request.
  */
-export function queueWaits(tasks: readonly Task[], changes: readonly Change[]): (task: Task) => QueueWait | undefined {
-  const policy = queuePolicy(tasks, changes, lineageOf(changes));
+export function queueWaits(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): (task: Task) => QueueWait | undefined {
+  const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
   const answers = new Map<Task, QueueWait | undefined>();
   const wait = (task: Task): QueueWait | undefined => {
     if (task.state !== "queued" || !editsVideo(task)) return undefined;
@@ -362,8 +415,8 @@ export function queueWaits(tasks: readonly Task[], changes: readonly Change[]): 
 }
 
 /** Why a queued request hasn't started. To ask about several requests in one snapshot, use queueWaits. */
-export function queueWait(task: Task, tasks: readonly Task[], changes: readonly Change[]): QueueWait | undefined {
-  return queueWaits(tasks, changes)(task);
+export function queueWait(task: Task, tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): QueueWait | undefined {
+  return queueWaits(tasks, changes, mapSpot)(task);
 }
 
 /**
@@ -371,9 +424,9 @@ export function queueWait(task: Task, tasks: readonly Task[], changes: readonly 
  * its turn behind (the same edit, or both about the whole video). Steered, the words go to that run as the editor's
  * latest word instead of waiting for it to end. A request Scarlet made itself, or one already begun, has none.
  */
-export function steerTargets<T extends QueueTask & Pick<Task, "startedAt" | "createdBy">>(tasks: readonly T[], changes: readonly QueueChange[],
-  lookup: (id: string) => EditLineage | undefined = () => undefined): (task: T) => T | undefined {
-  const policy = queuePolicy(tasks, changes, lookup);
+export function steerTargets<T extends QueueTask>(tasks: readonly T[], changes: readonly QueueChange[],
+  lookup: (id: string) => EditLineage | undefined = lineageOf(changes), mapSpot?: SpotRangeMapper): (task: T & Pick<Task, "startedAt" | "createdBy">) => T | undefined {
+  const policy = queuePolicy(tasks, changes, lookup, mapSpot);
   return task => {
     if (task.state !== "queued" || task.startedAt || task.resumeRootId || task.createdBy.type !== "human" || !isProjectEditTask(task)) return undefined;
     const run = policy.running(task);
@@ -382,8 +435,8 @@ export function steerTargets<T extends QueueTask & Pick<Task, "startedAt" | "cre
 }
 
 /** Work eligible beside an active edit comes first, followed by the order once active work finishes. */
-export function queueOrder(tasks: readonly Task[], changes: readonly Change[]): Task[] {
-  const policy = queuePolicy(tasks, changes, lineageOf(changes));
+export function queueOrder(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): Task[] {
+  const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
   let waiting = policy.queued;
   const order: Task[] = [];
   for (;;) {

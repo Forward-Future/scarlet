@@ -5,4 +5,4 @@ import type { MediaClip, Track } from "./timelineSchema.js";
 export type Placed = { clip: MediaClip; track: Track };
 
 /** Whether a clip is heard: it is on, its volume is up, and its track plays sound and isn't muted. */
-export const plays = (track: Track, clip: MediaClip) => !track.muted && track.kind !== "caption" && clip.enabled && clip.volume > 0;
+export const plays = (track: Track, clip: MediaClip) => !track.muted && track.kind !== "caption" && clip.enabled && !clip.freezeFrame && clip.volume > 0;

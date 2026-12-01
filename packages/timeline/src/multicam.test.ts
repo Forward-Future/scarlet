@@ -231,6 +231,17 @@ describe("switchCameraOps", () => {
     ]);
   });
 
+  it("leaves unrelated footage and its sound on a mixed angle track", () => {
+    const tl = emptyTimeline("mixed");
+    tl.tracks[0]!.clips = [makeMediaClip("cam_wide", 0, 20, 0, { volume: 0 })];
+    const overlay = makeMediaClip("cam_guest", 2, 6, 12);
+    tl.tracks.push({ ...makeTrack("video", "Overlay", "v2"), clips: [makeMediaClip("cam_host", 0, 5, 0), overlay] });
+    const switched = applyOps(tl, switchCameraOps(tl, media, 30, [{ from: 1, to: 3, mediaId: "cam_host" }]).ops);
+    expect(switched.tracks.find(t => t.id === "v2")).toMatchObject({ hidden: false, muted: false, clips: [overlay] });
+    expect(switched.tracks.filter(t => t.kind === "audio").flatMap(t => t.clips)).toMatchObject([{ mediaId: "cam_host" }]);
+    expect(switchCameraOps(switched, media, 30, [{ from: 3, to: 5, mediaId: "cam_host" }]).ops.length).toBeGreaterThan(0);
+  });
+
   it("refuses switches where the chosen camera has no footage covering the interval", () => {
     const built = buildMulticamTimeline(
       "prj_1",

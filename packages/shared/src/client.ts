@@ -18,7 +18,7 @@ import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
-import type { CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
+import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
@@ -363,6 +363,7 @@ export class ScarletClient extends ClientTransport {
     const include = [opts?.duration && "duration", opts?.status && "status"].filter(Boolean).join(",");
     return this.get<{
       branches: {
+        branchId?: string;
         name: string;
         head: string | null;
         settings?: ProjectSettings;
@@ -388,7 +389,7 @@ export class ScarletClient extends ClientTransport {
     },
   ) {
     return this.post<{
-      branch: { name: string; head: string | null; settings: ProjectSettings };
+      branch: { name: string; branchId?: string; head: string | null; settings: ProjectSettings };
       task?: Task;
     }>(`/projects/${projectId}/branches`, { ...body, switch: false });
   }
@@ -401,26 +402,27 @@ export class ScarletClient extends ClientTransport {
   deleteBranch(projectId: string, name: string) {
     return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
   }
-  historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string, opts?: { allowBackgroundBranch?: boolean }) {
+  historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string, opts?: { allowBackgroundBranch?: boolean; branchId?: string }) {
     return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/versions/${version}/${action}`, {
       expectedHead,
       branch,
+      ...(opts?.branchId && { branchId: opts.branchId }),
       ...(opts?.allowBackgroundBranch && { allowBackgroundBranch: true }),
     });
   }
   /** Put back what applied edits the editor rejected changed, with no model. Refused (409) where the engine can't. */
-  rejectEdits(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
+  rejectEdits(projectId: string, body: { expectedHead: string; branch: string; branchId?: string; threadId: string;
     edits: { changeId: string; spot: number; label: string; range: TimeRange; revised?: boolean; marker?: boolean; at?: number; before?: { version: string; removed: TimeRange } }[] }) {
     return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/rejected-edits`, body);
   }
   /** Adjust an applied cut's edges directly with no model. Refused (409) where another edit spans the join. */
-  adjustCut(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
+  adjustCut(projectId: string, body: { expectedHead: string; branch: string; branchId?: string; threadId: string;
     cut: { changeId: string; spot: number; label: string; range: TimeRange; at: number; before: { version: string; removed: TimeRange } };
     removed: TimeRange }) {
     return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/adjusted-cut`, body);
   }
   /** Adjust a non-cut applied edit's start/end edges directly with no model (overlays, captions, zooms, dips, split edits). */
-  adjustEdit(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
+  adjustEdit(projectId: string, body: { expectedHead: string; branch: string; branchId?: string; threadId: string;
     edit: { changeId: string; spot: number; label: string; range: TimeRange; kind?: string };
     nextRange: TimeRange }) {
     return this.post<{ project: Project; change: Change }>(`/projects/${projectId}/adjusted-edit`, body);
@@ -568,6 +570,8 @@ export class ScarletClient extends ClientTransport {
       time: String(fields.time),
       end: fields.end !== undefined ? String(fields.end) : undefined,
       version: fields.version || undefined,
+      branch: fields.branch,
+      branchId: fields.branchId,
       mediaId: fields.mediaId,
       clipIds: fields.clipIds ? JSON.stringify(fields.clipIds) : undefined,
       skillIds: fields.skillIds ? JSON.stringify(fields.skillIds) : undefined,
@@ -636,7 +640,7 @@ export class ScarletClient extends ClientTransport {
 
   // Tasks
   createTask(projectId: string, body: CreateTaskRequest) {
-    return this.post<{ task: Task }>(`/projects/${projectId}/tasks`, body);
+    return this.post<{ task: Task; note?: Note }>(`/projects/${projectId}/tasks`, body);
   }
   tasks(projectId: string, state?: string, events?: "conversation") {
     // Not URLSearchParams.size: a WebView older than Safari 17 has none, and the whole query was dropped there.
@@ -665,8 +669,8 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ task: Task; resumed?: Task }>(`/tasks/${taskId}/continue-when-ready`, { on });
   }
   /** Answer Scarlet's question. Files and project media attached to the answer are kept with the request, as its own are. */
-  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: { attachments?: TaskAttachment[]; pictureMarks?: PictureMarks; mediaIds?: string[] }) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/answer`, { ...runWith, text, skillIds, ...files });
+  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, options?: AnswerOptions) {
+    return this.post<{ task: Task }>(`/tasks/${taskId}/answer`, { ...runWith, text, skillIds, ...options });
   }
   /** Keep a queued request from starting while the editor changes its words, or let it go. Renew it to keep holding. */
   holdForRewording(taskId: string, on: boolean) {

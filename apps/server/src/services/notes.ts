@@ -2,13 +2,15 @@ import { agentTarget, type Task, type User } from "@scarlet/shared";
 import { clock, newId, type Note } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest } from "../errors.js";
 import { createTask, parseAssignTo } from "./tasks.js";
-import { ensureProjectHead } from "./timeline.js";
+import { ensureBranchHead } from "./branches.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 
 export interface CreateNoteInput {
   version?: string;
+  branch?: string;
+  branchId?: string;
   /** The raw file the note is about (Notes mode): `time` and `end` are seconds in that file. */
   mediaId?: string;
   time: number;
@@ -34,34 +36,32 @@ export function validateSourceNote(ctx: Ctx, projectId: string, { mediaId, assig
 
 /** Create a review note; optionally dispatch it to an agent as a `note` task. Never touches the timeline. */
 export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput): Promise<{ note: Note; task?: Task }> {
-  const project = ensureProjectHead(ctx, projectId);
-  // What the editor said is sent as they said it: the model reads their own words, never a rewording of them.
-  const text = input.text;
-  const ts = now();
-  const target = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
-  let note: Note = {
-    id: newId("note"),
-    projectId: project.id,
-    version: input.version ?? project.head,
-    ...(input.mediaId && { mediaId: input.mediaId }),
-    time: input.time,
-    end: input.end,
-    clipIds: input.clipIds ?? [],
-    text,
-    voiceTranscript: input.voiceTranscript,
-    audioPath: input.audioPath,
-    author: actorFor(user),
-    assignedTo: target ? agentTarget(target.agent, target.model) : undefined,
-    changeId: input.changeId,
-    state: target ? "in_progress" : "open",
-    createdAt: ts,
-    updatedAt: ts,
-  };
-  // The task names the note, so a note that fails to save must not leave its task queued.
+  // The task names the note. Resolve its mix under the same write lock that queues it.
   return ctx.db.transaction(() => {
-    // A recording is read before its note is saved, and meanwhile the project may have gone to the Trash or been removed for good.
-    if (!ctx.repos.projects.header(project.id)) throw notFound("project");
+    const project = input.mediaId ? ensureBranchHead(ctx, projectId) : ensureBranchHead(ctx, projectId, input.branch, input.branchId);
     validateSourceNote(ctx, project.id, input);
+    // What the editor said is sent as they said it: the model reads their own words, never a rewording of them.
+    const text = input.text;
+    const ts = now();
+    const target = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
+    let note: Note = {
+      id: newId("note"),
+      projectId: project.id,
+      version: input.version ?? project.head,
+      ...(input.mediaId ? { mediaId: input.mediaId } : { branch: project.branch, branchId: project.branchId }),
+      time: input.time,
+      end: input.end,
+      clipIds: input.clipIds ?? [],
+      text,
+      voiceTranscript: input.voiceTranscript,
+      audioPath: input.audioPath,
+      author: actorFor(user),
+      assignedTo: target ? agentTarget(target.agent, target.model) : undefined,
+      changeId: input.changeId,
+      state: target ? "in_progress" : "open",
+      createdAt: ts,
+      updatedAt: ts,
+    };
     let task: Task | undefined;
     if (target) {
       task = createTask(ctx, {
@@ -73,6 +73,8 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
         serviceTier: input.serviceTier,
         instruction: text,
         context: {
+          branch: project.branch,
+          branchId: project.branchId,
           skillIds: input.skillIds,
           noteIds: [note.id],
           time: note.time,

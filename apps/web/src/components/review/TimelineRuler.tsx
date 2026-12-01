@@ -34,27 +34,27 @@ export const TimelineRuler = memo(function TimelineRuler({ start, duration, widt
     const { segments } = displayClock;
     const end = start + duration;
     let lastTickPx = -Infinity;
-    let lastStep = -Infinity;
-    let lastWorkEnd = -Infinity;
+    let lastStep: number | undefined;
     for (let idx = firstIndexBy(segments, s => s.viewEnd >= start - 1e-7); idx < segments.length; idx++) {
       const seg = segments[idx]!;
       if (seg.viewStart >= end - 1e-7) break;
       const viewSpan = seg.viewEnd - seg.viewStart;
       const workSpan = seg.workEnd - seg.workStart;
-      if (!(viewSpan > 0) || !(workSpan > 0)) continue;
+      if (!(viewSpan > 0) || workSpan === 0) continue;
       const rate = workSpan / viewSpan;
-      // Reset duplicate-step suppression on a genuine reorder jump; keep it across a cut join or short crossfade.
-      if (seg.workStart < lastWorkEnd - 2) lastStep = -Infinity;
+      const direction = Math.sign(workSpan);
       const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
-      const atCutJoin = !!prevSeg && Math.abs(seg.workStart - prevSeg.workEnd) <= 1e-4;
+      if (prevSeg && (Math.sign(prevSeg.workEnd - prevSeg.workStart) !== direction || Math.abs(seg.workStart - prevSeg.workEnd) > 1e-4)) lastStep = undefined;
+      const next = segments[idx + 1];
+      const endsAtNewShot = next && Math.abs(next.viewStart - seg.viewEnd) < 1e-6 && Math.abs(next.workStart - seg.workEnd) > 1e-4;
       const v0 = Math.max(seg.viewStart, start);
       const v1 = Math.min(seg.viewEnd, end);
       const w0 = seg.workStart + (v0 - seg.viewStart) * rate;
       const w1 = seg.workStart + (v1 - seg.viewStart) * rate;
-      for (let i = Math.ceil(w0 / step - 1e-7); i * step <= w1 + 1e-7; i++) {
+      const first = direction > 0 ? Math.ceil(w0 / step - 1e-7) : Math.floor(w0 / step + 1e-7);
+      for (let i = first; direction * (i * step - w1) <= 1e-7; i += direction) {
         const workTime = i * step;
-        if (atCutJoin && Math.abs(workTime - seg.workStart) <= 1e-6) continue;
-        if (i <= lastStep) continue;
+        if (i === lastStep || (endsAtNewShot && Math.abs(workTime - seg.workEnd) <= 1e-6)) continue;
         const viewTime = seg.viewStart + (workTime - seg.workStart) / rate;
         if (viewTime < start - 1e-7 || viewTime >= end - 1e-7) continue;
         const offset = (viewTime - start) / duration;
@@ -69,7 +69,6 @@ export const TimelineRuler = memo(function TimelineRuler({ start, duration, widt
           {(1 - offset) * width >= 76 + endInset && <span>{stamp}{fraction}</span>}
         </span>);
       }
-      lastWorkEnd = Math.max(lastWorkEnd, seg.workEnd);
     }
   }
   return <div className="timeline-ruler" aria-hidden="true">{ticks}</div>;

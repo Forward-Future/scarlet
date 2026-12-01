@@ -669,7 +669,7 @@ it("takes an answer to Scarlet's question whichever version is showing, and a ne
     expect(document.activeElement).toBe(box());
     await write(box(), "A quarter.");
     await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    expect(answer).toHaveBeenCalledWith("task_q", "A quarter.");
+    expect(answer).toHaveBeenCalledWith("task_q", "A quarter.", undefined, undefined, { expectedQuestion: { question: asked.question, questionAt: asked.questionAt } });
     expect(view.el.querySelector('[aria-label="Skill markdown, v1"]')!.textContent).toContain("(v1)");
     // With the answer sent, Scarlet has the request again and the box waits.
     expect(box().disabled).toBe(true);

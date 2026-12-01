@@ -3,12 +3,15 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
+import { projectSpotMapper } from "../services/taskQueue.js";
+import { resolveBranchHeader } from "../services/branches.js";
+import { now } from "../db.js";
 import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
@@ -72,6 +75,10 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "hand_off") throw badRequest("not_a_request", "Scarlet starts this itself, when a request hands work to the model chosen for it.");
     if (body.kind === "broll_make" || body.kind === "batch_summary") throw badRequest("not_a_request", "This kind of run is retired.");
     const { mediaId, version } = body.context ?? {};
+    const branch = body.context?.branch ?? project.branch;
+    // Save the identity before attachment validation yields. A new branch can reuse both the name and the timeline.
+    const expectedBranchId = body.context?.branchId ?? (branch === project.branch ? project.branchId : undefined);
+    const submissionBranch = expectedBranchId ?? resolveBranchHeader(ctx, project.id, branch).branchId;
     if (mediaId && !ctx.db.prepare("SELECT 1 FROM media WHERE id = ? AND project_id = ?").get(mediaId, project.id)) {
       throw badRequest("unknown_media", "The selected footage does not belong to this project.");
     }
@@ -99,7 +106,16 @@ export function taskRoutes(ctx: Ctx) {
     const said = body.context?.message ?? body.instruction;
     // The request, the pass that now waits for it and the note of it are saved together: a request saved alone
     // would leave its pass to apply over the call it sends back.
-    const task = ctx.db.transaction(() => {
+    const result = ctx.db.transaction(() => {
+      const note = body.fromNoteId ? requireScoped(ctx.repos.notes, "note", body.fromNoteId, project.id) : undefined;
+      if (note) {
+        const previous = note.convertedToTaskId && ctx.repos.tasks.get(note.convertedToTaskId);
+        if (previous) return { task: previous, note };
+        if (body.kind !== "edit" || note.state !== "open" || !note.mediaId || note.mediaId !== mediaId) {
+          throw conflict("note_changed", "That file note is no longer available to send as an edit.");
+        }
+      }
+      const target = resolveBranchHeader(ctx, project.id, branch, submissionBranch);
       const task = createTask(ctx, {
         projectId: project.id,
         kind: body.kind,
@@ -109,7 +125,7 @@ export function taskRoutes(ctx: Ctx) {
         fast: body.fast,
         serviceTier: body.serviceTier,
         instruction,
-        context: { ...(body.context ?? {}), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
+        context: { ...(body.context ?? {}), branch: target.branch, branchId: target.branchId, ...(body.context?.time !== undefined && (!version || version === "head") && { version: target.head ?? undefined }), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
         createdBy: actorFor(user),
       });
       // A pass set to apply when Scarlet finishes waits for a call the editor sends back, instead of applying over it.
@@ -125,9 +141,12 @@ export function taskRoutes(ctx: Ctx) {
         summary: `${user.name} asked ${agentName(task.agent)}: ${quote(task.context.message ?? body.instruction, 120)}${threadId ? " (follow-up)" : ""}`,
         data: { taskId: task.id, threadId: task.context.threadId },
       });
-      return task;
+      if (!note) return { task };
+      const dismissed = ctx.repos.notes.put({ ...note, state: "dismissed", convertedToTaskId: task.id, updatedAt: now() });
+      ctx.bus.publish({ type: "note.updated", projectId: project.id, note: dismissed });
+      return { task, note: dismissed };
     }, "immediate")();
-    return c.json({ task }, 201);
+    return c.json(result, 201);
   });
 
   r.get("/projects/:id/tasks", (c) => {
@@ -231,6 +250,7 @@ export function taskRoutes(ctx: Ctx) {
 
   r.post("/tasks/:taskId/answer", async (c) => {
     const body = await jsonBody(c, RunChoice.extend({
+      expectedQuestion: ExpectedQuestion.optional(),
       text: z.string().trim().max(8000).default(""),
       skillIds: z.array(z.string().min(1)).optional(),
       attachments: z.array(TaskAttachment).max(20).optional(),
@@ -264,6 +284,9 @@ export function taskRoutes(ctx: Ctx) {
       // Only the editor answers here, so these read as the chat does. Events from a host keep the engine's own wording.
       if (FINISHED_TASK.has(task.state)) throw conflict("task_finished", task.state === "done" ? "This request has already finished." : "This request has already stopped.");
       if (task.state !== "waiting_for_user") throw conflict("no_question", "Scarlet isn’t waiting for an answer any more.");
+      if (body.expectedQuestion && !matchesExpectedQuestion(task, body.expectedQuestion)) {
+        throw conflict("question_changed", "Scarlet is asking a different question now. Your answer is still in the box.");
+      }
       const switched = body.agent !== undefined && (body.agent !== task.agent || body.model !== task.model);
       const tuned = body.agent !== undefined && (switched || body.effort !== task.effort || body.fast !== task.fast || body.serviceTier !== task.serviceTier);
       const prepared: Task = tuned ? {
@@ -402,7 +425,7 @@ export function taskRoutes(ctx: Ctx) {
     for (const projectId of new Set(queued.map(t => t.projectId))) {
       const tasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at, rowid");
       const changes = ctx.repos.changes.select("project_id = ?", [projectId]);
-      const wait = queueWaits(tasks, changes);
+      const wait = queueWaits(tasks, changes, projectSpotMapper(ctx, projectId));
       waiting += queued.filter(t => t.projectId === projectId && !["question", "review"].includes(wait(t)?.kind ?? "")).length;
     }
     // An export that has rendered and is still being saved to its file is one too: its owner lets go once it is saved.

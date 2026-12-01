@@ -101,6 +101,36 @@ it("refuses a voice request it has no words for, and still keeps a voice note th
   expect(transcribe).toHaveBeenLastCalledWith(expect.objectContaining({ dictation: true }));
 });
 
+it("refuses a dictated request when its mix name was reused on the same timeline while transcribing", async () => {
+  const path = `/projects/${project.id}/branches`;
+  expect((await send(app, "POST", path, { name: "Backup", switch: false })).status).toBe(201);
+  const original = app.ctx.repos.projects.header(project.id)!;
+  expect(original.branchId).toBeTruthy();
+  app.ctx.env.openaiKey = "fixture";
+  app.ctx.repos.settings.update({ transcription: { provider: "openai" } });
+  let finish = () => {};
+  const heard = new Promise<void>(resolve => { finish = resolve; });
+  const transcribe = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockImplementation(async () => {
+    await heard;
+    return { segments: [{ start: 0, end: 1, text: "Remove the opening line." }] };
+  });
+  // A legacy voice client supplies neither a mix id nor a name.
+  const pending = voice("claude");
+  try {
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalled());
+    expect((await send(app, "DELETE", path + "/main")).status).toBe(200);
+    expect((await send(app, "POST", path, { name: "main", from: null, expectedHead: original.head, expectedBranch: "Backup" })).status).toBe(200);
+    const current = app.ctx.repos.projects.header(project.id)!;
+    expect(current).toMatchObject({ branch: original.branch, head: original.head });
+    expect(current.branchId).not.toBe(original.branchId);
+  } finally {
+    finish();
+  }
+  expect(await pending).toMatchObject({ status: 409, body: { error: { code: "branch_changed" } } });
+  expect(saved()).toEqual({ notes: 0, tasks: 0 });
+  expect(await recordings()).toEqual([]);
+});
+
 it("keeps recorded source notes on their file in the editor’s own words", async () => {
   const { ctx } = app;
   ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
@@ -218,4 +248,39 @@ it("treats silent /speech dictation that Whisper hallucinates as \"Thank you.\" 
   });
   expect(res.status).toBe(400);
   expect(await res.json()).toMatchObject({ error: { code: "no_speech" } });
+});
+
+it("converts a file note once and keeps it open if the edit cannot be queued", async () => {
+  const { ctx } = app;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  const { note } = await createNote(ctx, localUser(ctx), project.id, { mediaId: "camera", time: 4, end: 7, text: "Use this take" });
+  const send = (agent: string) => app.app.request(`/api/projects/${project.id}/tasks`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "edit", agent, instruction: note.text, fromNoteId: note.id,
+      context: { mediaId: "camera", time: note.time, end: note.end, version: note.version, branch: "main" } }),
+  });
+  expect((await send("api")).status).toBe(400);
+  expect(ctx.repos.notes.get(note.id)?.state).toBe("open");
+  const [first, retry] = await Promise.all([send("claude"), send("claude")]);
+  expect(first.status).toBe(201);
+  expect(retry.status).toBe(201);
+  const { task } = await first.json() as { task: Task };
+  expect(await retry.json()).toMatchObject({ task: { id: task.id }, note: { state: "dismissed", convertedToTaskId: task.id } });
+  expect(ctx.repos.tasks.select("kind = 'edit'")).toHaveLength(1);
+});
+
+it("keeps delayed edit and timed-note requests on their originating mix", async () => {
+  const { ctx } = app;
+  const first = await createNote(ctx, localUser(ctx), project.id, { time: 0, text: "Check this" });
+  const post = (path: string, body: object) => app.app.request(`/api/projects/${project.id}/${path}`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const version = first.note.version;
+  expect((await post("branches", { name: "Short", from: version, expectedHead: version, expectedBranch: "main" })).status).toBe(200);
+  const sent = await post("tasks", { agent: "claude", instruction: "Remove the pause", context: { branch: "main", version } });
+  expect(await sent.json()).toMatchObject({ task: { context: { branch: "main", version } } });
+  const timed = await post("notes", { time: 4, text: "Remove the pause", assignTo: "claude", branch: "main", version });
+  expect(await timed.json()).toMatchObject({ task: { context: { branch: "main", time: 4, version } } });
+  expect(ctx.repos.projects.header(project.id)?.branch).toBe("Short");
 });

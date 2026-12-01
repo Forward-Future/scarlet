@@ -281,3 +281,19 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(publishButton()).toBeDefined();
   });
 });
+
+it("publishes the current cut’s chapters when an older response arrives last", async () => {
+  vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+  vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+  const requests: Array<(chapters: YouTubeChaptersResponse) => void> = [];
+  vi.spyOn(api, "youtubeChapters").mockImplementation(() => new Promise(resolve => requests.push(resolve)));
+  const publish = vi.spyOn(api, "youtubePublish").mockRejectedValue(new Error("Fixture upload"));
+  await mount();
+  await act(async () => tabByText("YouTube")!.click());
+  await act(async () => useProjectStore.setState({ current: { ...current, project: { ...current.project, head: "later" } } }));
+  expect(requests).toHaveLength(2);
+  await act(async () => requests[1]!({ ...sampleChapters, version: "later", chaptersText: "0:00 Current" }));
+  await act(async () => requests[0]!(sampleChapters));
+  await act(async () => publishButton()!.click());
+  expect(publish).toHaveBeenCalledWith(current.id, expect.objectContaining({ version: "later", description: "0:00 Current" }));
+});

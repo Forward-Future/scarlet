@@ -1,6 +1,7 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
+import { firstIndex, intervalCandidates } from "./intervals.js";
 import { clipEnd, timelineDuration } from "./time.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { sourceTimeMap } from "./timeMap.js";
@@ -35,18 +36,19 @@ export function reviewCopy(base: Timeline, head: Timeline, fps: number): Timelin
   const near = 0.5 / fps;
   const source = structuredClone(head);
   // A crossfade on a join that comes apart goes back to the straight cut at its centre, as when the cut is put back.
-  for (const track of source.tracks) for (const s of segments) if (s.shift !== null) {
-    straightenCrossfades(track, s.start + s.shift, s.start + s.shift);
-    straightenCrossfades(track, s.end + s.shift, s.end + s.shift);
-  }
+  const edges = segments.flatMap(s => s.shift === null ? [] : [s.start + s.shift, s.end + s.shift]).sort((a, b) => a - b);
+  const reaches = (start: number, end: number) => (edges[firstIndex(edges, edge => edge >= start)] ?? Infinity) <= end;
   const copy: Timeline = { ...source, tracks: [], markers: [] };
+  const indexed = [];
   for (const track of source.tracks) {
+    straightenCrossfades(track, edges[0]!, edges.at(-1)!, reaches);
+    const overlaps = intervalCandidates(track.clips, c => c.timelineIn, clipEnd);
     const used = new Map<string, number>();
     const laid: { clip: Clip; origin: string }[] = [];
     for (const s of segments) {
       if (s.shift === null) continue;
       const from = s.start + s.shift, to = s.end + s.shift;
-      for (const clip of track.clips) {
+      for (const clip of overlaps(from, to)) {
         if (clipEnd(clip) <= from + EPS || clip.timelineIn >= to - EPS) continue;
         let piece: Clip = clip.timelineIn < from ? trimHead(clip, from) : clip;
         if (clipEnd(piece) > to + EPS) piece = trimTail(piece, to);
@@ -56,11 +58,14 @@ export function reviewCopy(base: Timeline, head: Timeline, fps: number): Timelin
         laid.push({ clip: n ? { ...piece, id: `${clip.id}~${n}` } : piece, origin: clip.id });
       }
     }
-    copy.tracks.push({ ...track, clips: laid.map(l => l.clip) });
-    origins.set(copy.tracks.at(-1)!, laid);
+    const target = { ...track, clips: laid.map(l => l.clip) };
+    copy.tracks.push(target);
+    indexed.push(indexReviewTrack(target, laid, near));
   }
-  for (const s of segments) if (s.shift === null) putBackPassage(copy, base, { start: s.start, end: s.end }, near);
-  for (const track of copy.tracks) track.clips = rejoin(track.clips.sort((a, b) => a.timelineIn - b.timelineIn), near);
+  const baseMedia = new Set(base.tracks.flatMap(track => track.clips.filter(playing).map(clip => clip.mediaId)));
+  const baseTracks = base.tracks.map(track => ({ track, over: intervalCandidates(track.clips.filter(playing), c => c.timelineIn, clipEnd) }));
+  for (const s of segments) if (s.shift === null) putBackPassage(indexed, baseTracks, baseMedia, { start: s.start, end: s.end });
+  for (const { track, removed } of indexed) track.clips = rejoin(track.clips.filter(c => !removed.has(c)).sort((a, b) => a.timelineIn - b.timelineIn), near);
   copy.markers = source.markers.flatMap(m => {
     const time = onBase(segments, m.time, "right");
     if (time === null) return [];
@@ -88,8 +93,47 @@ function rejoin(clips: Clip[], near: number): Clip[] {
   return out;
 }
 
-/** Which clip of `head` each clip laid on a track of the copy came from, so a colour split by a passage is one again. */
-const origins = new WeakMap<Track, { clip: Clip; origin: string }[]>();
+/** Edges remain searchable as a restored passage extends a caption or inserts media.
+ * Keep the original ordering for ties between clips within half a frame. */
+function indexReviewTrack(track: Track, laid: { clip: Clip; origin: string }[], near: number) {
+  const starts = new Map<number, Clip[]>(), ends = new Map<number, Clip[]>();
+  const endBucket = new Map<Clip, number>();
+  const origin = new Map(laid.map(l => [l.clip, l.origin]));
+  const removed = new Set<Clip>(), order = new Map<Clip, number>();
+  const bucket = (time: number) => Math.floor(time / near);
+  function put(index: Map<number, Clip[]>, time: number, clip: Clip) {
+    const key = bucket(time), clips = index.get(key);
+    if (clips) clips.push(clip); else index.set(key, [clip]);
+    return key;
+  }
+  function add(clip: Clip) {
+    order.set(clip, order.size);
+    put(starts, clip.timelineIn, clip);
+    endBucket.set(clip, put(ends, clipEnd(clip), clip));
+  }
+  track.clips.forEach(add);
+  function at(index: Map<number, Clip[]>, time: number, edge: (clip: Clip) => number) {
+    const key = bucket(time);
+    return [key - 1, key, key + 1].flatMap(k => index.get(k) ?? [])
+      .filter(c => !removed.has(c) && Math.abs(edge(c) - time) <= near).sort((a, b) => order.get(a)! - order.get(b)!);
+  }
+  return { track, origin, removed, add, starting: (time: number) => at(starts, time, c => c.timelineIn),
+    ending: (time: number) => at(ends, time, clipEnd),
+    extended: (clip: Clip) => {
+      const prevKey = endBucket.get(clip);
+      const nextKey = bucket(clipEnd(clip));
+      if (prevKey === nextKey) return;
+      const previous = prevKey !== undefined ? ends.get(prevKey) : undefined;
+      if (previous) {
+        const idx = previous.indexOf(clip);
+        if (idx >= 0) previous.splice(idx, 1);
+      }
+      endBucket.set(clip, put(ends, clipEnd(clip), clip));
+    } };
+}
+
+type ReviewTrack = ReturnType<typeof indexReviewTrack>;
+interface BaseTrack { track: Track; over: (start: number, end: number) => MediaClip[] }
 
 /** `base`'s clock in stretches, each with where `head` plays it now. */
 function segmentsOf(base: Timeline, head: Timeline, fps: number): Segment[] {
@@ -128,23 +172,18 @@ function onBase(segments: Segment[], t: number, side: "left" | "right"): number 
   return hit ? t - hit.shift! : null;
 }
 
-function putBackPassage(copy: Timeline, base: Timeline, removed: TimeRange, near: number) {
-  const baseMedia = new Set(base.tracks.flatMap(track => track.clips.filter(playing).map(clip => clip.mediaId)));
-  const sides = copy.tracks.map(track => {
-    let left: MediaClip | undefined, right: MediaClip | undefined;
-    for (const clip of track.clips) {
-      if (!playing(clip)) continue;
-      const end = clipEnd(clip);
-      if (Math.abs(end - removed.start) <= near && (!left || end >= clipEnd(left))) left = clip;
-      if (Math.abs(clip.timelineIn - removed.end) <= near && !right) right = clip;
-    }
-    return { track, left, right };
+function putBackPassage(tracks: ReviewTrack[], base: BaseTrack[], baseMedia: Set<string>, removed: TimeRange) {
+  const sides = tracks.map(index => {
+    const ending = index.ending(removed.start), starting = index.starting(removed.end);
+    let left: MediaClip | undefined;
+    for (const clip of ending) if (playing(clip) && (!left || clipEnd(clip) >= clipEnd(left))) left = clip;
+    return { index, track: index.track, left, right: starting.find(playing), ending, starting };
   });
   // Clips beside the passage that play recordings `base` has: footage on other tracks keeps in step with them.
   const beside = (pick: "left" | "right") => sides.flatMap(side => side[pick] && baseMedia.has(side[pick]!.mediaId) ? [{ track: side.track, clip: side[pick]! }] : []);
   const anchors = { left: beside("left"), right: beside("right") };
-  for (const { track, left, right } of sides) {
-    bridge(track, removed, near);
+  for (const { index, track, left, right, ending, starting } of sides) {
+    bridge(index, ending, starting);
     const look = left ?? right;
     const pieces = look ? piecesFor(track, look, look === left, base, baseMedia, look === left ? anchors.left : anchors.right, removed) : [];
     const fills = pieces.filter(p => p.sourceOut - p.sourceIn > EPS).map((p, i): MediaClip => {
@@ -154,31 +193,26 @@ function putBackPassage(copy: Timeline, base: Timeline, removed: TimeRange, near
     });
     if (!fills.length) continue;
     // The footage put back runs straight on from the clip before it and into the one after: no fade at either end.
-    track.clips = track.clips.map(clip => {
-      if (clip === left) return { ...left, audioFadeOut: 0, videoFadeOut: 0 };
-      if (clip !== right) return clip;
-      const { transitionIn: _transitionIn, ...plain } = right;
-      return { ...plain, audioFadeIn: 0, videoFadeIn: 0 };
-    });
-    track.clips.push(...fills);
+    if (left) { left.audioFadeOut = 0; left.videoFadeOut = 0; }
+    if (right && right !== left) { delete right.transitionIn; right.audioFadeIn = 0; right.videoFadeIn = 0; }
+    for (const fill of fills) { track.clips.push(fill); index.add(fill); }
   }
 }
 
 /** A colour or a caption that ran across the join runs on through the passage put back: its two halves are one again. */
-function bridge(track: Track, removed: TimeRange, near: number) {
-  const laid = origins.get(track);
-  const originOf = (clip: Clip) => laid?.find(l => l.clip === clip)?.origin;
-  const before = track.clips.find(c => c.kind !== "media" && Math.abs(c.timelineOut - removed.start) <= near);
-  if (!before || before.kind === "media") return;
-  const after = track.clips.find(c => c !== before && c.kind === before.kind && Math.abs(c.timelineIn - removed.end) <= near && originOf(c) === originOf(before));
-  if (!after || after.kind === "media" || !originOf(before)) return;
-  const words = before.kind === "caption" && after.kind === "caption" && (before.words || after.words) ? { words: [...before.words ?? [], ...after.words ?? []] } : {};
-  const joined = { ...before, timelineOut: after.timelineOut, ...words } as Clip;
-  track.clips = track.clips.filter(c => c !== after).map(c => c === before ? joined : c);
-  if (laid) {
-    const entry = laid.find(l => l.clip === before);
-    if (entry) entry.clip = joined;
+function bridge(index: ReviewTrack, ending: Clip[], starting: Clip[]) {
+  const before = ending.find(c => c.kind !== "media");
+  if (!before) return;
+  const origin = index.origin.get(before);
+  if (!origin) return;
+  const after = starting.find(c => c !== before && c.kind === before.kind && index.origin.get(c) === origin);
+  if (!after || after.kind === "media") return;
+  if (before.kind === "caption" && after.kind === "caption" && (before.words || after.words)) {
+    before.words = [...before.words ?? [], ...after.words ?? []];
   }
+  before.timelineOut = after.timelineOut;
+  index.extended(before);
+  index.removed.add(after);
 }
 
 /**
@@ -186,7 +220,7 @@ function bridge(track: Track, removed: TimeRange, near: number) {
  * `base` played there, and a picture slipped against it for lip sync, or a recording laid in since, plays as far from
  * it as it does beside the passage now.
  */
-function piecesFor(track: Track, look: MediaClip, isLeft: boolean, base: Timeline, baseMedia: Set<string>,
+function piecesFor(track: Track, look: MediaClip, isLeft: boolean, base: BaseTrack[], baseMedia: Set<string>,
   beside: { track: Track; clip: MediaClip }[], removed: TimeRange): Piece[] {
   const known = baseMedia.has(look.mediaId);
   // A recording laid in since: only footage that ran up to the passage can run on through it.
@@ -215,15 +249,16 @@ function piecesFor(track: Track, look: MediaClip, isLeft: boolean, base: Timelin
  * where that one had none of it (a voice that had a track of its own for part of the video, and played with the picture
  * for the rest).
  */
-function basePieces(base: Timeline, mediaId: string, track: Track, removed: TimeRange): Piece[] {
-  const over = (t: Track) => t.clips.filter((c): c is MediaClip => playing(c) && c.mediaId === mediaId && clipEnd(c) > removed.start + EPS && c.timelineIn < removed.end - EPS);
+function basePieces(base: BaseTrack[], mediaId: string, track: Track, removed: TimeRange): Piece[] {
   const rank = (t: Track) => t.id === track.id ? 0 : t.kind === track.kind ? 1 : 2;
-  const candidates = base.tracks.filter(t => over(t).length).sort((a, b) => rank(a) - rank(b));
+  const candidates = base.map(({ track, over }) => ({ track, clips: over(removed.start, removed.end)
+    .filter(c => c.mediaId === mediaId && clipEnd(c) > removed.start + EPS && c.timelineIn < removed.end - EPS) }))
+    .filter(candidate => candidate.clips.length).sort((a, b) => rank(a.track) - rank(b.track));
   const pieces: Piece[] = [];
   let covered: TimeRange[] = [];
   for (const from of candidates) {
     const found: TimeRange[] = [];
-    for (const clip of over(from)) {
+    for (const clip of from.clips) {
       const speed = clip.speed ?? 1;
       let open: TimeRange[] = [{ start: Math.max(clip.timelineIn, removed.start), end: Math.min(clipEnd(clip), removed.end) }];
       for (const c of covered) open = open.flatMap(o => c.end <= o.start || c.start >= o.end ? [o]

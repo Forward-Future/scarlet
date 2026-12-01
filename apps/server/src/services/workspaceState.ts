@@ -17,6 +17,7 @@ import {
   isProjectEditTask,
   isRejectRequest,
   isThreadDone,
+  mapSpotAcrossTimelines,
   matchesEdit,
   openDialogueReview,
   passRunOver,
@@ -33,6 +34,7 @@ import {
   type EditActionResponse,
   type EditRef,
   type Task,
+  type TaskAttempt,
   type Thread,
   type ThreadEdit,
   type User,
@@ -47,11 +49,13 @@ import {
 import { mergeRanges, type Change, type MediaAsset, type Note, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
+import { requireProjectEditAttempt } from "./taskAttempt.js";
 import { listBranches, resolveBranchHeader } from "./branches.js";
 import {
   approveChange,
   keepEdits,
   prepareCutReview,
+  refreshEmptyLeftOut,
   rejectChange,
   reopenChange,
   saveCutChoices,
@@ -59,6 +63,8 @@ import {
   unkeepEdits,
   withSpotCapability,
 } from "./changes.js";
+import { changeBranch } from "./changes/lifecycle.js";
+import { hasPendingCallRevision } from "./changes/stagedCutLineage.js";
 import { keptCuts } from "./changes/cutReview.js";
 import { adjustAppliedCut, adjustAppliedEdit, rejectEdits, type RejectedEdit } from "./cutHistory.js";
 import { nameCutRowsByWords } from "./cutRowWords.js";
@@ -112,7 +118,8 @@ function loadProjectSnapshot(ctx: Ctx, projectId: string): ProjectSnapshot {
   if (!project) throw notFound("project");
   const branches = listBranches(ctx, projectId, { duration: true, status: true });
   const allTasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
-  const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
+  const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC")
+    .map(change => refreshEmptyLeftOut(ctx, project, change));
   const allNotes = ctx.repos.notes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
   const media = ctx.repos.projects.listMedia(projectId);
   const links = ctx.repos.versions.links(projectId);
@@ -447,8 +454,9 @@ function buildTaskItems(
   changes: readonly Change[],
   editingPaused: boolean,
 ): WorkspaceTaskItem[] {
-  const waits = queueWaits(tasks, changes);
-  const steers = steerTargets(tasks, changes);
+  const mapSpot = mapSpotAcrossTimelines(snap.readVersion, snap.project.settings.fps);
+  const waits = queueWaits(tasks, changes, mapSpot);
+  const steers = steerTargets(tasks, changes, undefined, mapSpot);
   return tasks.map(t => {
     const wait = waits(t);
     let waitReason: WorkspaceTaskItem["waitReason"];
@@ -804,11 +812,24 @@ export async function performEditAction(
   user: User,
   projectId: string,
   body: EditActionRequest,
-  opts: { callerBranch?: string } = {},
+  opts: { callerBranch?: string; attempt?: TaskAttempt } = {},
 ): Promise<EditActionResponse> {
+  if (body.action === "approve_change" && body.spots?.length) {
+    const change = ctx.repos.changes.get(body.changeId);
+    if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+    await withSpotCapability(ctx, change);
+  }
+  return ctx.db.transaction(() => {
+    requireProjectEditAttempt(ctx, opts.attempt, projectId);
+    return applyEditAction(ctx, user, projectId, body, opts.callerBranch);
+  }, "immediate")();
+}
+
+/** Caller holds the write lock, from resolving the edit on the current mix to saving the decision. */
+function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActionRequest, callerBranch?: string): EditActionResponse {
   const header = ctx.repos.projects.header(projectId);
   if (!header) throw notFound("project");
-  const defaultBranch = opts.callerBranch ?? header.branch ?? "main";
+  const defaultBranch = callerBranch ?? header.branch ?? "main";
 
   switch (body.action) {
     case "keep": {
@@ -857,18 +878,16 @@ export async function performEditAction(
       }
 
       let keptCount = 0;
-      ctx.db.transaction(() => {
-        for (const [threadId, edits] of byThread) {
-          if (!edits.length) continue;
-          const res = keepEdits(ctx, projectId, {
-            threadId,
-            ...(branchInfo.head && { version: branchInfo.head }),
-            edits,
-          });
-          keptCount += res.added;
-          if (res.flagged) startDecisionCheck(ctx, projectId, threadId);
-        }
-      }, "immediate")();
+      for (const [threadId, edits] of byThread) {
+        if (!edits.length) continue;
+        const res = keepEdits(ctx, projectId, {
+          threadId,
+          ...(branchInfo.head && { version: branchInfo.head }),
+          edits,
+        });
+        keptCount += res.added;
+        if (res.flagged) startDecisionCheck(ctx, projectId, threadId);
+      }
 
       return { action: "keep", branch: targetBranch, head: branchInfo.head, keptCount };
     }
@@ -889,11 +908,9 @@ export async function performEditAction(
       }
 
       let unkeptCount = 0;
-      ctx.db.transaction(() => {
-        for (const [threadId, edits] of byThread) {
-          unkeptCount += unkeepEdits(ctx, projectId, { threadId, edits }).removed;
-        }
-      }, "immediate")();
+      for (const [threadId, edits] of byThread) {
+        unkeptCount += unkeepEdits(ctx, projectId, { threadId, edits }).removed;
+      }
 
       return { action: "unkeep", branch: targetBranch, head, unkeptCount };
     }
@@ -902,46 +919,38 @@ export async function performEditAction(
       const targetBranch = body.branch ?? defaultBranch;
       const { head, matched } = resolveLiveEdits(ctx, projectId, targetBranch, body.edits);
       if (!head) throw conflict("no_timeline", "This mix has no timeline edits to reject.");
-      const byThread = new Map<string, RejectedEdit[]>();
+      const byThread = new Map<string, ThreadEdit[]>();
       for (const { thread, edit } of matched) {
         if (edit.rejected) throw conflict("already_rejected", `Edit "${edit.label}" is already rejected.`);
-        const list = byThread.get(thread.id) ?? [];
-        list.push({
-          changeId: edit.changeId,
-          spot: edit.spot,
-          label: edit.label,
-          range: edit.range,
-          ...(editRevisionCount(edit) > 0 && { revised: true }),
-          ...(edit.marker && { marker: true }),
-          ...(edit.at !== undefined && { at: edit.at }),
-          ...(edit.beforeCut && { before: edit.beforeCut }),
-        });
-        byThread.set(thread.id, list);
+        const edits = byThread.get(thread.id) ?? [];
+        if (!edits.some(e => e.changeId === edit.changeId && e.spot === edit.spot)) edits.push(edit);
+        byThread.set(thread.id, edits);
       }
-
-      let currentHead = head;
-      let lastChangeId: string | undefined;
-      for (const [threadId, edits] of byThread) {
-        try {
-          const res = rejectEdits(ctx, user, projectId, threadId, edits, currentHead, targetBranch, { allowBackgroundBranch: true });
-          currentHead = res.project.head ?? currentHead;
-          lastChangeId = res.change.id;
-          startDecisionCheck(ctx, projectId, threadId);
-        } catch (err) {
-          if (err instanceof HttpError && err.code === "needs_scarlet") {
-            return {
-              action: "reject_edit",
-              branch: targetBranch,
-              head: currentHead,
-              needsManualEdit: true,
-              reason: err.message,
-              details: "The engine could not put this edit back automatically (for example, another edit changed the same footage). Inspect the timeline and undo it with timeline_propose instead.",
-            };
+      try {
+        return ctx.db.savepoint(() => {
+          let currentHead = head;
+          let lastChangeId: string | undefined;
+          for (const [threadId, selected] of byThread) {
+            // Putting back footage for one request can move every later request's cut.
+            const live = currentHead === head ? selected : resolveLiveEdits(ctx, projectId, targetBranch,
+              selected.map(({ changeId, spot }) => ({ changeId, spot, threadId }))).matched.map(m => m.edit);
+            const edits: RejectedEdit[] = live.map(edit => ({
+              changeId: edit.changeId, spot: edit.spot, label: edit.label, range: edit.range,
+              ...(editRevisionCount(edit) > 0 && { revised: true }), ...(edit.marker && { marker: true }),
+              ...(edit.at !== undefined && { at: edit.at }), ...(edit.beforeCut && { before: edit.beforeCut }),
+            }));
+            const res = rejectEdits(ctx, user, projectId, threadId, edits, currentHead, targetBranch, { allowBackgroundBranch: true });
+            currentHead = res.project.head ?? currentHead;
+            lastChangeId = res.change.id;
           }
-          throw err;
-        }
+          for (const threadId of byThread.keys()) startDecisionCheck(ctx, projectId, threadId);
+          return { action: "reject_edit", branch: targetBranch, head: currentHead, changeId: lastChangeId, outcome: "rejected" };
+        });
+      } catch (err) {
+        if (!(err instanceof HttpError && err.code === "needs_scarlet")) throw err;
+        return { action: "reject_edit", branch: targetBranch, head, needsManualEdit: true, reason: err.message,
+          details: "The engine could not put all requested edits back. They remain as they were. Inspect the timeline and undo them with timeline_propose." };
       }
-      return { action: "reject_edit", branch: targetBranch, head: currentHead, changeId: lastChangeId, outcome: "rejected" };
     }
 
     case "adjust_cut": {
@@ -1017,22 +1026,17 @@ export async function performEditAction(
     }
 
     case "approve_change": {
-      const existing = ctx.repos.changes.get(body.changeId);
-      if (!existing || existing.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-      if (body.spots?.length) await withSpotCapability(ctx, existing);
-      const changeBranch = body.branch ?? (existing.taskId ? ctx.repos.tasks.get(existing.taskId)?.context.branch : undefined) ?? defaultBranch;
-      const res = ctx.db.transaction(() => {
-        const change = ctx.repos.changes.get(body.changeId);
-        if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-        return approveChange(ctx, user, change, {
-          spots: body.spots,
-          restoredCuts: body.restoredCuts,
-          branch: changeBranch,
-        });
-      }, "immediate")();
+      const change = ctx.repos.changes.get(body.changeId);
+      if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+      const targetBranch = changeBranch(ctx, change, body.branch ?? callerBranch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : change.branch));
+      const res = approveChange(ctx, user, change, {
+        spots: body.spots,
+        restoredCuts: body.restoredCuts,
+        branch: targetBranch,
+      });
       return {
         action: "approve_change",
-        branch: res.project.branch ?? changeBranch,
+        branch: res.project.branch,
         head: res.project.head,
         changeId: res.change.id,
         outcome: res.outcome,
@@ -1041,20 +1045,16 @@ export async function performEditAction(
     }
 
     case "reject_change": {
-      const saved = ctx.db.transaction(() => {
-        const change = ctx.repos.changes.get(body.changeId);
-        if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-        return rejectChange(ctx, user, change, body.reason);
-      }, "immediate")();
+      const change = ctx.repos.changes.get(body.changeId);
+      if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+      const saved = rejectChange(ctx, user, change, body.reason);
       return { action: "reject_change", changeId: saved.id, outcome: saved.state };
     }
 
     case "unapprove_change": {
-      const res = ctx.db.transaction(() => {
-        const change = ctx.repos.changes.get(body.changeId);
-        if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-        return unapproveChange(ctx, user, change);
-      }, "immediate")();
+      const change = ctx.repos.changes.get(body.changeId);
+      if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+      const res = unapproveChange(ctx, user, change, { branch: callerBranch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : change.branch) });
       return {
         action: "unapprove_change",
         branch: res.project.branch ?? defaultBranch,
@@ -1065,62 +1065,59 @@ export async function performEditAction(
     }
 
     case "reopen_change": {
-      const saved = ctx.db.transaction(() => {
-        const change = ctx.repos.changes.get(body.changeId);
-        if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-        return reopenChange(ctx, user, change);
-      }, "immediate")();
+      const change = ctx.repos.changes.get(body.changeId);
+      if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+      const saved = reopenChange(ctx, user, change);
       return { action: "reopen_change", changeId: saved.id, outcome: saved.state };
     }
 
     case "decide_calls": {
-      const res = ctx.db.transaction(() => {
-        const change = ctx.repos.changes.get(body.changeId);
-        if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
-        const targetBranch = body.branch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined) ?? defaultBranch;
-        // Merge new decisions with any existing saved cutChoices so deciding one call doesn't erase others.
-        const merged = new Map<number, "cut" | "keep">();
-        for (const existing of change.cutChoices ?? []) merged.set(existing.index, existing.choice);
-        for (const item of body.choices) merged.set(item.index, item.choice);
-        const mergedList = [...merged.entries()].map(([index, choice]) => ({ index, choice }));
+      const change = ctx.repos.changes.get(body.changeId);
+      if (!change || change.projectId !== projectId) throw notFound(`change ${body.changeId}`);
+      const targetBranch = changeBranch(ctx, change, body.branch ?? callerBranch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : change.branch));
+      // Merge new decisions with any existing saved cutChoices so deciding one call doesn't erase others.
+      const merged = new Map<number, "cut" | "keep">();
+      for (const existing of change.cutChoices ?? []) merged.set(existing.index, existing.choice);
+      for (const item of body.choices) merged.set(item.index, item.choice);
+      const mergedList = [...merged.entries()].map(([index, choice]) => ({ index, choice }));
 
-        let updated = saveCutChoices(ctx, user, change, {
-          fromVersion: change.fromVersion,
-          toVersion: change.toVersion,
-          choices: mergedList,
-          ...(body.applyWhenDone !== undefined && { applyWhenDone: body.applyWhenDone }),
-        });
+      let updated = saveCutChoices(ctx, user, change, {
+        fromVersion: change.fromVersion,
+        toVersion: change.toVersion,
+        choices: mergedList,
+        ...(body.applyWhenDone !== undefined && { applyWhenDone: body.applyWhenDone }),
+      });
 
-        let applied = updated.state === "approved";
-        let head = resolveBranchHeader(ctx, projectId, targetBranch).head;
-        const allTasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
-        const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
-        let remainingCalls = applied ? 0 : waitingCalls(updated, { changes: allChanges, tasks: allTasks });
+      let applied = updated.state === "approved";
+      let head = resolveBranchHeader(ctx, projectId, targetBranch).head;
+      const allTasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
+      const allChanges = ctx.repos.changes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
+      let remainingCalls = applied ? 0 : waitingCalls(updated, { changes: allChanges, tasks: allTasks });
 
-        if (!applied && body.apply && remainingCalls === 0 && updated.state === "ready") {
-          const review = prepareCutReview(ctx, updated).review;
-          if (!review) throw badRequest("cuts_unsupported", "This pass has no individual cuts to apply.");
-          const approved = approveChange(ctx, user, updated, {
-            restoredCuts: keptCuts(updated, review),
-            branch: targetBranch,
-          });
-          updated = approved.change;
-          applied = approved.change.state === "approved";
-          head = approved.project.head;
-          remainingCalls = applied ? 0 : waitingCalls(updated, { changes: allChanges, tasks: allTasks });
-        }
-
-        return {
-          action: "decide_calls" as const,
+      const waitingOnRevision = !applied && !!body.apply && remainingCalls === 0 && updated.state === "ready" && hasPendingCallRevision(ctx, updated);
+      if (!applied && body.apply && remainingCalls === 0 && updated.state === "ready" && !waitingOnRevision) {
+        const review = prepareCutReview(ctx, updated).review;
+        if (!review) throw badRequest("cuts_unsupported", "This pass has no individual cuts to apply.");
+        const approved = approveChange(ctx, user, updated, {
+          restoredCuts: keptCuts(updated, review),
           branch: targetBranch,
-          head,
-          changeId: updated.id,
-          applied,
-          remainingCalls,
-          outcome: applied ? "applied" : "saved",
-        };
-      }, "immediate")();
-      return res;
+        });
+        updated = approved.change;
+        applied = approved.change.state === "approved";
+        head = approved.project.head;
+        remainingCalls = applied ? 0 : waitingCalls(updated, { changes: allChanges, tasks: allTasks });
+      }
+
+      return {
+        action: "decide_calls",
+        branch: targetBranch,
+        head,
+        changeId: updated.id,
+        applied,
+        remainingCalls,
+        outcome: applied ? "applied" : "saved",
+        ...(waitingOnRevision && { reason: "Waiting on a cut revision before this pass can be applied." }),
+      };
     }
   }
 }

@@ -5,6 +5,7 @@
  * and app/workspace status.
  */
 import { basename, join } from "node:path";
+import { historyLineage } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
@@ -432,7 +433,10 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       offset: z.number().int().nonnegative().optional().describe("Skip this many versions from the newest"),
     },
     async ({ branch, limit = 50, offset = 0 }) => {
-      const { versions } = await client.versions(projectId, branch);
+      const { versions: allVersions } = await client.versions(projectId, branch ?? currentBranch);
+      const head = allVersions.find(version => version.isHead)?.version ?? null;
+      const { lineage } = historyLineage(allVersions, head);
+      const versions = allVersions.filter(version => lineage.has(version.version));
       const total = versions.length;
       const page = versions.slice(offset, offset + limit);
       const remaining = Math.max(0, total - (offset + page.length));
@@ -1291,7 +1295,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
               }
             : undefined;
           const { render } = await client.requestRender(projectId, {
-            kind: range ? "segment" : "full",
+            kind: exportOptions ? "export" : range ? "segment" : "full",
             version,
             ...(range && { range }),
             quality: args.quality ?? "delivery",

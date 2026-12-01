@@ -473,9 +473,10 @@ describe("mix_list, mix_manage, version_history & version_restore", () => {
       if (req.method === "GET" && req.path === "/projects/prj_test/versions") {
         return reply(res, {
           versions: [
-            { id: "v3", parent: "v2", description: "Captions", isHead: true },
-            { id: "v2", parent: "v1", description: "Dialogue cut", isHead: false },
-            { id: "v1", parent: null, description: "Initial", isHead: false },
+            { version: "unrelated", parent: "v1", description: "Another mix", isHead: false },
+            { version: "v3", parent: "v2", description: "Captions", isHead: true },
+            { version: "v2", parent: "v1", description: "Dialogue cut", isHead: false },
+            { version: "v1", parent: null, description: "Initial", isHead: false },
           ],
         });
       }
@@ -816,7 +817,7 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       // export_manage
       await ok(c, "export_manage", { action: "render_video", quality: "delivery", height: 1080, omitCaptions: true, start: 0, end: 30 });
       const renderReq = mock.requests.find(r => r.method === "POST" && r.path === "/projects/prj_test/renders")!;
-      expect(renderReq.body).toMatchObject({ kind: "segment", version: "v2", range: { start: 0, end: 30 }, quality: "delivery", exportOptions: { height: 1080, omitCaptions: true } });
+      expect(renderReq.body).toMatchObject({ kind: "export", version: "v2", range: { start: 0, end: 30 }, quality: "delivery", exportOptions: { height: 1080, omitCaptions: true } });
 
       const cap = jsonOf<{ path: string; format: string; preview: string }>(
         await ok(c, "export_manage", { action: "export_captions", format: "srt" }),

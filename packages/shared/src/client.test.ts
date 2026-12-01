@@ -110,12 +110,12 @@ describe("a request", () => {
     }
     expect(names).toEqual(["speech.webm", "speech.m4a", "speech.m4a", "speech.ogg", "speech.wav", "speech.mp3", "speech.webm"]);
     expect(calls[0]!.headers).toEqual({ Authorization: "Bearer secret" });
-    await client.createVoiceNote("p1", new Blob(["x"], { type: "audio/mp4" }), { time: 12.5, end: 14, clipIds: ["c1"], skillIds: ["s1"], mediaId: "camera", changeId: "chg_1" });
+    await client.createVoiceNote("p1", new Blob(["x"], { type: "audio/mp4" }), { time: 12.5, end: 14, branch: "Short", branchId: "mix_short", clipIds: ["c1"], skillIds: ["s1"], mediaId: "camera", changeId: "chg_1" });
     const form = calls.at(-1)!.body as FormData;
     expect((form.get("audio") as File).name).toBe("note.m4a");
     const fields: Record<string, unknown> = {};
     form.forEach((value, key) => { if (key !== "audio") fields[key] = value; });
-    expect(fields).toEqual({ time: "12.5", end: "14", clipIds: '["c1"]', skillIds: '["s1"]', mediaId: "camera", changeId: "chg_1" });
+    expect(fields).toEqual({ time: "12.5", end: "14", branch: "Short", branchId: "mix_short", clipIds: '["c1"]', skillIds: '["s1"]', mediaId: "camera", changeId: "chg_1" });
   });
 
   it("returns nothing for a reply with no content", async () => {

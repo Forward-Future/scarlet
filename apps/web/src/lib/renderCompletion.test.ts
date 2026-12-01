@@ -82,3 +82,14 @@ it("doesn't take another project's render for this one", async () => {
   await vi.advanceTimersByTimeAsync(650);
   expect(answer).toBeUndefined();
 });
+
+it("keeps freshly polled progress until the matching render actually changes", async () => {
+  const progress = vi.fn();
+  const waiting = renderCompletion(PRJ, render.id, 750, new AbortController().signal, progress);
+  said("running", { id: "another", progress: 0.1 });
+  expect(progress).not.toHaveBeenCalled();
+  said("running", { progress: 0.7, remainingSeconds: 90 });
+  expect(progress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ progress: 0.7, remainingSeconds: 90 }));
+  said("done");
+  await waiting;
+});

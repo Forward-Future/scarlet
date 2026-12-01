@@ -183,7 +183,7 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
     const dialogueTrack = (picture: Track, span: TimeRange) => {
       for (let id = `${picture.id}_dialogue`; ; id += "_") {
         const found = tl.tracks.find(t => t.id === id);
-        if ((found && (found.kind !== "audio" || found.muted)) || !free(id, span)) continue;
+        if ((found && (found.kind !== "audio" || found.muted || found.effects?.some(e => e.enabled !== false))) || !free(id, span)) continue;
         if (!found && !step.some(op => op.op === "addTrack" && op.track.id === id))
           step.push({ op: "addTrack", track: makeTrack("audio", `${picture.name} dialogue`, id) });
         take(id, span);
@@ -207,7 +207,7 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
       const trackId = dialogueTrack(sound.track, span);
       const id = uniqueId(`${sound.clip.id}_audio`, ids);
       ids.add(id);
-      const copy: MediaClip = { ...detachedAudioClip(sound.clip, id, edge), ...(splitEdit && { splitEdit }) };
+      const copy: MediaClip = { ...detachedAudioClip(sound.clip, id, edge, sound.track.effects), ...(splitEdit && { splitEdit }) };
       step.push({ op: "addClip", trackId, clip: copy }, { op: "updateClip", clipId: sound.clip.id, patch: { volume: 0 } });
       return { clipId: id, mediaId: sound.clip.mediaId, trackId };
     };

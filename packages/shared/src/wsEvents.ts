@@ -17,6 +17,7 @@ export const SpeakerProgress = z.object({
 export type SpeakerProgress = z.infer<typeof SpeakerProgress>;
 
 export const BranchSummary = z.object({
+  branchId: Id.optional(),
   name: z.string(),
   head: Id.nullable(),
   settings: ProjectSettings.optional(),
@@ -26,6 +27,7 @@ export type BranchSummary = z.infer<typeof BranchSummary>;
 export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.subscribed"), projectId: Id, found: z.boolean() }),
   z.object({ type: z.literal("project.updated"), projectId: Id, project: Project }),
+  z.object({ type: z.literal("branch.historyMoved"), projectId: Id, branchId: Id.optional(), from: z.string(), to: z.string() }),
   z.object({ type: z.literal("branches.updated"), projectId: Id, branches: z.array(BranchSummary) }),
   z.object({ type: z.literal("media.updated"), projectId: Id, media: MediaAsset }),
   /** A file was taken out of the project. */

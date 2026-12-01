@@ -77,6 +77,9 @@ export const JoinFades = z.object({
 export type JoinFades = z.infer<typeof JoinFades>;
 
 export const Change = z.object({
+  /** The mix a change without a producing task belongs to. */
+  branch: z.string().optional(),
+  branchId: Id.optional(),
   intent: EditIntent.optional(),
   autoApplied: z.boolean().optional(),
   revertsVersion: Id.optional(),
@@ -232,6 +235,9 @@ export const Change = z.object({
 export type Change = z.infer<typeof Change>;
 
 export const Note = z.object({
+  /** Owning mix of a timeline note. Raw recording notes belong to the project. */
+  branch: z.string().optional(),
+  branchId: Id.optional(),
   id: Id,
   projectId: Id,
   /** Version the reviewer was watching. */
@@ -250,6 +256,8 @@ export const Note = z.object({
   voiceTranscript: z.string().optional(),
   audioPath: z.string().optional(),
   author: Author,
+  /** The edit request that replaced a raw-file note, retained for retries. */
+  convertedToTaskId: Id.optional(),
   /** Agent (and model) the note is assigned to, if any. */
   assignedTo: z.string().optional(),
   /** Change this note is about, when replying to a change clip. */

@@ -29,7 +29,11 @@ export interface AgentContext {
   markedRange?: MarkedRange;
 }
 
-export interface MarkedRange { start: number; end: number; version?: string; mediaId?: string; clipIds?: string[] }
+export interface MarkedRange {
+  start: number; end: number; version?: string; mediaId?: string; clipIds?: string[];
+  /** The working-clock text shown for a range drawn on an older cut. Kept with the local draft. */
+  display?: { words: string; precise: string };
+}
 
 /** The stretch marked on the ruler that the message in the box carries. */
 export function markedRangeOf(context: AgentContext | "whole" | null | undefined) {

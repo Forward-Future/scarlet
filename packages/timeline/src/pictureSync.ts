@@ -1,10 +1,10 @@
 import { detachedAudioClip, makeTrack } from "./builders.js";
 import { stableStringify } from "./ids.js";
-import type { TimelineOp } from "./ops.js";
+import { trimHead, trimTail, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipEnd, sourceAt, uniqueId } from "./time.js";
+import { clipEnd, sourceAt, sourceToTimeline, uniqueId } from "./time.js";
 import { plays, type Placed } from "./audible.js";
 
 /**
@@ -36,7 +36,7 @@ function soundTracks(timeline: Timeline) {
   return (track: Track, start: number, end: number): { id: string; added?: Track } => {
     for (let id = `${track.id}_dialogue`; ; id += "_") {
       const found = timeline.tracks.find(t => t.id === id);
-      if (found && (found.kind !== "audio" || found.muted)) continue;
+      if (found && (found.kind !== "audio" || found.muted || found.effects?.some(e => e.enabled !== false))) continue;
       const busy = [...(found?.clips ?? []).map(c => ({ start: c.timelineIn, end: clipEnd(c) })), ...(placed.get(id) ?? [])];
       if (busy.some(b => b.start < end - EPS && b.end > start + EPS)) continue;
       const fresh = !found && !added.has(id);
@@ -108,7 +108,7 @@ export function bySound(timeline: Timeline): Timeline {
     if (to.added) fresh.push(to.added);
     const id = uniqueId(`${clip.id}_audio`, ids);
     ids.add(id);
-    handed.set(to.id, [...(handed.get(to.id) ?? []), detachedAudioClip(clip, id)]);
+    handed.set(to.id, [...(handed.get(to.id) ?? []), detachedAudioClip(clip, id, {}, track.effects)]);
     return { ...clip, volume: 0 };
   }) });
   const apart = [...silent, ...fresh].map(track => handed.has(track.id)
@@ -247,13 +247,14 @@ export function pictureSyncOps(timeline: Timeline, media: readonly MediaAsset[],
   };
 
   for (const { clip, track } of pictures) {
+    if (clip.freezeFrame) { report.unchanged++; continue; }
     let current: number | undefined;
     if (plays(track, clip)) {
       // Its sound goes on a track of its own, from where it is now, and the picture goes silent.
       const to = soundTrackFor(track, clip.timelineIn, clipEnd(clip));
       const id = uniqueId(`${clip.id}_audio`, ids);
       ids.add(id);
-      ops.push({ op: "addClip", trackId: to, clip: detachedAudioClip(clip, id) });
+      ops.push({ op: "addClip", trackId: to, clip: detachedAudioClip(clip, id, {}, track.effects) });
       report.soundMoved.push(clip.id);
       current = 0;
     } else {
@@ -268,24 +269,26 @@ export function pictureSyncOps(timeline: Timeline, media: readonly MediaAsset[],
       else report.unchanged++;
       continue;
     }
-    let sourceIn = clip.sourceIn + by, sourceOut = clip.sourceOut + by, timelineIn = clip.timelineIn;
-    let keyframes = clip.keyframes, volumeKeyframes = clip.volumeKeyframes;
-    if (sourceIn < 0) {
-      // The recording's picture starts too late for the clip's first frames: the clip starts later.
-      const lost = -sourceIn / clip.speed;
-      report.shortened.push({ clipId: clip.id, seconds: lost, at: clip.timelineIn });
-      timelineIn += lost;
-      sourceIn = 0;
-      keyframes = keyframes?.map(k => ({ ...k, time: k.time - lost }));
-      volumeKeyframes = volumeKeyframes?.map(k => ({ ...k, time: k.time - lost }));
+    const shifted = { ...clip, sourceIn: clip.sourceIn + by, sourceOut: clip.sourceOut + by };
+    if (Math.min(duration, shifted.sourceOut) - Math.max(0, shifted.sourceIn) <= EPS) {
+      throw new Error(`Clip ${clip.id} would have no picture left once moved ${by.toFixed(3)} s.`);
     }
-    if (sourceOut > duration) {
-      report.shortened.push({ clipId: clip.id, seconds: (sourceOut - duration) / clip.speed, at: clipEnd(clip) });
-      sourceOut = duration;
+    let start = clip.timelineIn, end = clipEnd(clip);
+    // The recording's upper edge is the start of a reversed clip. Use its actual ramp clock to find either edge.
+    if (shifted.sourceIn < 0) {
+      const at = sourceToTimeline(shifted, 0);
+      if (clip.reverse) end = at; else start = at;
     }
-    if (!(sourceOut - sourceIn > EPS)) throw new Error(`Clip ${clip.id} would have no picture left once moved ${by.toFixed(3)} s.`);
-    ops.push({ op: "updateClip", clipId: clip.id, patch: { ...silent, sourceIn, sourceOut, timelineIn, ...(keyframes && { keyframes }),
-      ...(volumeKeyframes && timelineIn !== clip.timelineIn && { volumeKeyframes }) } });
+    if (shifted.sourceOut > duration) {
+      const at = sourceToTimeline(shifted, duration);
+      if (clip.reverse) start = at; else end = at;
+    }
+    if (start > clip.timelineIn) report.shortened.push({ clipId: clip.id, seconds: start - clip.timelineIn, at: clip.timelineIn });
+    if (end < clipEnd(clip)) report.shortened.push({ clipId: clip.id, seconds: clipEnd(clip) - end, at: clipEnd(clip) });
+    const cut = trimHead(trimTail(shifted, end), start);
+    ops.push({ op: "updateClip", clipId: clip.id, patch: { ...silent, sourceIn: Math.max(0, cut.sourceIn),
+      sourceOut: Math.min(duration, cut.sourceOut), timelineIn: cut.timelineIn, ...(cut.keyframes && { keyframes: cut.keyframes }),
+      ...(cut.speedKeyframes && { speedKeyframes: cut.speedKeyframes }), ...(cut.volumeKeyframes && { volumeKeyframes: cut.volumeKeyframes }) } });
     report.moved.push({ clipId: clip.id, by });
   }
   return { ops, report };

@@ -83,7 +83,7 @@ export function NotePopover() {
       setBusy(false);
     }
   };
-  const fields = { time: popover.time, end: popover.end, clipIds, version: current.project.head ?? undefined, assignTo, ...tuning };
+  const fields = { branch: current.project.branch ?? "main", branchId: current.project.branchId, time: popover.time, end: popover.end, clipIds, version: current.project.head ?? undefined, assignTo, ...tuning };
   const submit = () => {
     if (text.trim()) return save(() => createNote(current.id, { ...fields, text: text.trim() }));
   };

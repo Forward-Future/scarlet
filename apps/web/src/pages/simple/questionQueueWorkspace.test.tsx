@@ -8,6 +8,7 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 
@@ -21,6 +22,7 @@ describe("Workspace incoming question queue", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const oldUi = useUiStore.getState();
+  const oldHosts = useHostsStore.getState();
   const oldProject = useProjectStore.getState();
 
   beforeEach(() => {
@@ -37,6 +39,7 @@ describe("Workspace incoming question queue", () => {
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
+    useHostsStore.setState(oldHosts, true);
     useUiStore.setState(oldUi, true);
     useProjectStore.setState(oldProject, true);
     vi.restoreAllMocks();
@@ -126,19 +129,21 @@ describe("Workspace incoming question queue", () => {
     // Answering Question 1 advances to Question 2 (1 of 2).
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_q1", "Keep the setup", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_q1", "Keep the setup", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: t1.question }) });
     expect(askText()).toBe("Which music mood fits?");
     expect(askCount()).toBe("· 1 of 2");
 
     // Answering Question 2 advances to Question 3 (no count left).
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_q2", "Upbeat", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_q2", "Upbeat", undefined, undefined,
+      { expectedQuestion: { question: "Which music mood fits?", questionAt: "2026-12-01T10:02:00.000Z" } });
     expect(askText()).toBe("Keep chapter cards short?");
     expect(askCount()).toBeUndefined();
   });
 
-  it("does not switch away when a parallel task in the same thread asks a new question", async () => {
+  it.each(["a choice", "a typed answer", "another window", "a reconnect with a follow-up"])("keeps concurrent questions in one thread separate across %s", async where => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
@@ -199,9 +204,35 @@ describe("Workspace incoming question queue", () => {
     // Composer stays pinned to revB ("1 of 2") and answers revB when clicked!
     expect(askText()).toBe("Make captions larger or bolder?");
     expect(askCount()).toBe("· 1 of 2");
-    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
-    await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger", undefined);
+    if (where === "another window" || where === "a reconnect with a follow-up") {
+      const draft = "Use larger captions please";
+      const createTask = vi.fn().mockResolvedValue(revB);
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ createTask });
+      await act(async () => useUiStore.getState().setAgentDraft(draft));
+      const updated = where === "a reconnect with a follow-up"
+        ? { ...revB, question: "Which caption style should I use?", questionChoices: ["Modern", "Classic"] }
+        : { ...revB, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined };
+      data = { ...data, tasks: data.tasks.map(t => t.id === revB.id ? updated : t) };
+      await act(async () => useProjectStore.setState({ current: data }));
+      expect(useUiStore.getState().agentDraft).toBe(draft);
+      expect(askText()).toBeUndefined();
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(answerTask).not.toHaveBeenCalled();
+      expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: draft }));
+      return;
+    }
+    if (where === "a typed answer") {
+      await act(async () => useUiStore.getState().setAgentDraft("Larger please"));
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger please", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: revB.question }) });
+      expect(useUiStore.getState().agentDraft).toBe("");
+    } else {
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+      expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: revB.question }) });
+    }
 
     // Next up in the queue: revA!
     expect(askText()).toBe("Cut after the breath?");
@@ -272,7 +303,8 @@ describe("Workspace incoming question queue", () => {
     // Answering Question two returns to the front of the queue (Question one, "1 of 2").
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_sel_2", "Yes 2", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_sel_2", "Yes 2", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: t2.question }) });
     expect(askText()).toBe("Question one?");
     expect(askCount()).toBe("· 1 of 2");
   });
@@ -346,8 +378,102 @@ describe("Workspace incoming question queue", () => {
     // Once the music question is answered, the queued edit question comes up next.
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_other_q", "Upbeat", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_other_q", "Upbeat", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: otherQuestion.question }) });
     expect(askText()).toBe("Trim before the breath?");
     expect(askCount()).toBeUndefined();
+  });
+
+  it("answers a waiting question when a time range is attached in Classic layout and stays pinned when questionAt arrives", async () => {
+    useUiStore.setState({ newLayout: false });
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const q1 = Task.parse({
+      ...base, id: "task_range_q", instruction: "Tighten the section", state: "waiting_for_user",
+      question: "Which part should I tighten?", createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [q1, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockResolvedValue(undefined);
+    const createTask = vi.fn().mockResolvedValue(q1);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask, createTask });
+    stubWorkspaceApi(db);
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    // A later update fills in questionAt on the same waiting question; the pinned draft stays attached to it.
+    await act(async () => useUiStore.getState().setAgentDraft("This part"));
+    const stamped = { ...q1, questionAt: "2026-12-01T10:01:00.000Z" };
+    data = { ...data, tasks: data.tasks.map(t => t.id === q1.id ? stamped : t) };
+    await act(async () => useProjectStore.setState({ current: data }));
+    await act(async () => {});
+    // Attach a marked range on the ruler while answering.
+    await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51, clipIds: [], version: project.head ?? undefined }));
+    await act(async () => {});
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    await act(async () => {});
+    expect(createTask).not.toHaveBeenCalled();
+    expect(answerTask).toHaveBeenCalledWith(
+      "task_range_q",
+      expect.stringMatching(/^At 0:42.*0:51 — This part$/),
+      undefined,
+      expect.objectContaining({ agent: "claude" }),
+      { expectedQuestion: { question: "Which part should I tighten?", questionAt: "2026-12-01T10:01:00.000Z" } },
+    );
+  });
+
+  it("hides stale Answer tags in Notes mode when switching a note to a new edit", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const raw = project.media.find(m => m.kind === "video") ?? project.media[0]!;
+    const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };
+    const waiting = Task.parse({
+      ...base, id: "task_bg_q", instruction: "Tighten intro", state: "waiting_for_user",
+      question: "Keep the intro?", questionChoices: ["Yes", "No"],
+      createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z", questionAt: "2026-12-01T10:01:00.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [waiting, ...db.tasks.filter(t => t.state === "done")],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const answerTask = vi.fn().mockResolvedValue(undefined);
+    const createTask = vi.fn().mockResolvedValue(waiting);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), answerTask, createTask });
+    stubWorkspaceApi(db);
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    // Enter Notes mode for the raw clip by opening Media and clicking Take notes.
+    const mediaBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Media") || b.getAttribute("aria-label")?.includes("Media"))!;
+    await act(async () => mediaBtn.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const takeNotesBtn = await vi.waitFor(() => {
+      const b = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${raw.name}"]`);
+      if (!b) throw new Error("Take notes button not rendered yet");
+      return b;
+    });
+    await act(async () => takeNotesBtn.click());
+    await act(async () => {});
+    // Switch the note tag off ("Send as an edit instead") via its × button.
+    const editInstead = container.querySelector<HTMLButtonElement>('button[aria-label="Send as an edit instead"]')!;
+    expect(editInstead).toBeTruthy();
+    await act(async () => editInstead.click());
+    await act(async () => {});
+    expect(container.querySelector(".composer-ask")).toBeNull();
+    expect(container.querySelector(".composer-aim")?.textContent ?? "").not.toMatch(/Answer|Reply/);
+    await act(async () => useUiStore.getState().setAgentDraft("Trim the opening of this take"));
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    await act(async () => {});
+    expect(answerTask).not.toHaveBeenCalled();
+    expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Trim the opening of this take" }));
   });
 });

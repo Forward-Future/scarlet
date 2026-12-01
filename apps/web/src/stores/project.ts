@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { fullRenderContext, isAsideTask, isHandOff, isListenCheck, ScarletApiError } from "@scarlet/shared";
+import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isListenCheck, ScarletApiError } from "@scarlet/shared";
 import type {
   ActivityEntry,
   ApproveResponse,
@@ -7,14 +7,13 @@ import type {
   CreateTaskRequest,
   FullRenderKeys,
   Learning,
-  PictureMarks,
+  AnswerOptions,
   ProjectSummary,
   Render,
   RenderRequest,
   RunChoice,
   SpeakerProgress,
   Task,
-  TaskAttachment,
   TaskEvent,
   TrashedProject,
   UsageTotals,
@@ -29,6 +28,7 @@ import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
+import { moveUndoHistory } from "../lib/undo";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 
 type Status = "idle" | "loading" | "ready" | "error";
@@ -55,7 +55,7 @@ export interface ProjectData {
   speakerProgress?: Record<string, SpeakerProgress & { updatedAt?: number }>;
   taskEventScopes?: Record<string, "all" | "conversation">;
   versions?: VersionSummary[];
-  branches?: Array<{ name: string; head: string | null; settings?: Project["settings"] }>;
+  branches?: Array<{ name: string; branchId?: string; head: string | null; settings?: Project["settings"] }>;
   historyRevision?: number;
   /** Identity of the last full project read, including the one following an engine reconnect. */
   loadRevision?: number;
@@ -135,7 +135,7 @@ interface ProjectState {
   retryTask(taskId: string, runWith?: RunChoice): Promise<void>;
   /** Finish a run that ended without its transcripts once they are ready, or stop waiting to. */
   continueWhenReady(taskId: string, on: boolean): Promise<void>;
-  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: { attachments?: TaskAttachment[]; pictureMarks?: PictureMarks; mediaIds?: string[] }): Promise<void>;
+  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, options?: AnswerOptions): Promise<void>;
   /** Keep a queued request from starting while its words are changed, or let it go. */
   holdForRewording(taskId: string, on: boolean): Promise<void>;
   /** Change the words of a request still waiting its turn. */
@@ -569,6 +569,16 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
+        case "branch.historyMoved": {
+          // Archive keys are outside the 80-character mix-name limit. A retired mix has nothing left to undo here.
+          // An archive event with no branchId comes from retiring leftover pre-identity history; never touch a live mix.
+          const archiving = ev.to.length > 80;
+          const onlyUnscoped = archiving && !ev.branchId;
+          moveUndoHistory(cur.id, ev.from, archiving ? undefined : ev.to, ev.branchId, { onlyUnscoped });
+          patch(cur.id, d => relocateBranchHistory(d, cur.id, ev.from, ev.to, ev.branchId, { onlyUnscoped }));
+          if (cur.reviewStatus === "loading") void get().load(cur.id);
+          break;
+        }
         case "branches.updated":
           patch(cur.id, () => ({ branches: ev.branches }));
           break;
@@ -762,10 +772,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       try {
         const { project } = await api.renameBranch(cur.id, currentName, nextName);
         renameVersionPlace(cur.id, currentName, trimmed);
+        const branchId = currentName === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === currentName)?.branchId;
+        moveUndoHistory(cur.id, currentName, trimmed, branchId);
         showRewritten(cur.id, project);
+        const renamed = relocateBranchHistory(cur, cur.id, currentName, trimmed, branchId);
         patch(cur.id, d => ({
-          tasks: d.tasks.map(t => (t.context.branch ?? "main") === currentName
-            ? { ...t, context: { ...t.context, branch: trimmed } } : t),
+          ...(d.branches && { branches: d.branches.map(b => b.name === currentName ? { ...b, name: trimmed } : b) }),
+          tasks: mergeSinceLoad(renamed.tasks, cur.tasks, d.tasks),
+          changes: mergeSinceLoad(renamed.changes, cur.changes, d.changes),
+          notes: mergeSinceLoad(renamed.notes, cur.notes, d.notes),
         }));
         void get().loadBranches().catch(() => {});
         return project;
@@ -782,6 +797,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       try {
         const { project } = await api.deleteBranch(cur.id, name);
         deleteVersionPlace(cur.id, name);
+        const branchId = name === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === name)?.branchId;
+        moveUndoHistory(cur.id, name, undefined, branchId);
         showRewritten(cur.id, project);
         const list = get().list, was = list.find(p => p.id === cur.id);
         if (was) {
@@ -799,7 +816,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async historyEdit(version, action) {
       const cur = get().current;
       if (!cur?.project.head) return;
-      const { project, change, timeline } = await api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main");
+      const { project, change, timeline } = await api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main", { branchId: cur.project.branchId });
       replaceChange(change);
       showRewritten(cur.id, project);
       if (showReturnedTimeline(cur.id, timeline)) return;
@@ -809,7 +826,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async rejectEdits(threadId, head, edits) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change, timeline } = await api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", threadId, edits });
+      const { project, change, timeline } = await api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edits });
       replaceChange(change);
       showRewritten(cur.id, project);
       if (!showReturnedTimeline(cur.id, timeline)) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -818,7 +835,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async adjustCut(threadId, head, cut, removed) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await api.adjustCut(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", threadId, cut, removed });
+      const { project, change } = await api.adjustCut(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, cut, removed });
       replaceChange(change);
       showRewritten(cur.id, project);
       if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -828,7 +845,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async adjustEdit(threadId, head, edit, nextRange) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await api.adjustEdit(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", threadId, edit, nextRange });
+      const { project, change } = await api.adjustEdit(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edit, nextRange });
       replaceChange(change);
       showRewritten(cur.id, project);
       if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -934,13 +951,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
     async createTask(projectId, body) {
       const context = body.context as { threadId?: string; changeId?: string; attachments?: unknown[]; time?: number } | undefined;
-      const { task } = await logged("created", api.createTask(projectId, body), {
+      const { task, note } = await logged("created", api.createTask(projectId, body), {
         project: projectId, kind: body.kind ?? "edit", agent: body.agent, model: body.model, chars: body.instruction.length,
         thread: context?.threadId, change: context?.changeId, files: context?.attachments?.length || undefined,
         at: context?.time, voice: body.voiceTranscript ? true : undefined,
       });
       // A project switch or a newer worker event can precede the creation response.
-      patch(projectId, d => ({ tasks: d.tasks.some(t => t.id === task.id) ? d.tasks : [...d.tasks, task] }));
+      patch(projectId, d => ({ tasks: d.tasks.some(t => t.id === task.id) ? d.tasks : [...d.tasks, task], ...(note && { notes: upsert(d.notes, note) }) }));
       return task;
     },
     async cancelTask(taskId, queuedOnly) {
@@ -966,11 +983,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const { task, resumed } = await api.continueWhenReady(taskId, on);
       patch(task.projectId, (d) => ({ tasks: resumed ? upsertAnswered(upsert(d.tasks, task), resumed) : upsert(d.tasks, task) }));
     },
-    async answerTask(taskId, text, skillIds, runWith, files) {
-      // Files and project media attached to the answer go with it. Without any, the call is as it always was.
-      const fields = { task: taskId, chars: text.length, files: files?.attachments?.length || undefined, media: files?.mediaIds?.length || undefined, agent: runWith?.agent, model: runWith?.model };
-      if (files) return taskAnswered(api.answerTask(taskId, text, skillIds, runWith, files), "answered", fields);
-      return taskAnswered(runWith ? api.answerTask(taskId, text, skillIds, runWith) : api.answerTask(taskId, text, skillIds), "answered", fields);
+    async answerTask(taskId, text, skillIds, runWith, options) {
+      const fields = { task: taskId, chars: text.length, files: options?.attachments?.length || undefined, media: options?.mediaIds?.length || undefined, agent: runWith?.agent, model: runWith?.model };
+      return taskAnswered(api.answerTask(taskId, text, skillIds, runWith, options), "answered", fields);
     },
     async holdForRewording(taskId, on) {
       // Letting go of a hold lets Scarlet start the request, and so does saving its new words. The socket may have it

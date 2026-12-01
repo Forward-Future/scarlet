@@ -192,7 +192,7 @@ it.each([true, false])("drags video, audio, and image assets from the Media shel
     "Use this clip and logo instead",
     undefined,
     expect.objectContaining({ agent: "claude", model: "opus" }),
-    { mediaIds: [video.id, logo.id] },
+    { mediaIds: [video.id, logo.id], expectedQuestion: { question: waitingTask.question, questionAt: waitingTask.questionAt } },
   );
   expect(liveDock().querySelector(".composer-files")).toBeNull();
 

@@ -103,8 +103,8 @@ export function projectRoutes(ctx: Ctx) {
   r.post("/projects/:id/edits/action", async c => {
     const id = c.req.param("id");
     const body = await jsonBody(c, EditActionRequest);
-    const callerBranch = branchForAttempt(ctx, id, requestAttempt(c.req.raw));
-    return c.json(await performEditAction(ctx, c.var.user, id, body, { callerBranch }));
+    const attempt = requestAttempt(c.req.raw);
+    return c.json(await performEditAction(ctx, c.var.user, id, body, { callerBranch: branchForAttempt(ctx, id, attempt), attempt }));
   });
 
   r.get("/projects/:id", async (c) => {

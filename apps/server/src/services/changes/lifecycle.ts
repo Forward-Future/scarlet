@@ -26,7 +26,7 @@ import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
 import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
-import { ensureBranchHead, publishBranches, updateBranchHead } from "../branches.js";
+import { ensureBranchHead, publishBranches, resolveBranchProject, updateBranchHead } from "../branches.js";
 import { resolveTimeline, storeVersion } from "../timeline.js";
 import { ACTIVE_TASK, authorsAgent, latestAttempt, saveChange, STALE_SAVE, threadOfChange } from "./common.js";
 import { keptCuts, prepareCutReview, recheckApprovedCut, recordPlayableDecision } from "./cutReview.js";
@@ -34,7 +34,7 @@ import { fadeJoins, fadePlaced, noFades } from "./joinCrossfades.js";
 import { leftOutOf, retireOtherVersions } from "./leftOutAndRepairs.js";
 import { notifyReady } from "./propose.js";
 import { spotWindows } from "./spotChecks.js";
-import { assertStagedCallsStand } from "./stagedCutLineage.js";
+import { assertStagedCallsStand, hasPendingCallRevision } from "./stagedCutLineage.js";
 
 export type ApproveResult = Omit<ApproveResponse, "task"> & { task?: Task };
 
@@ -190,6 +190,16 @@ function resolvePlanApplyTarget(
   return { target: stored.version, outcome: plan.kind, appliedJoinFades };
 }
 
+/** The desktop acts on its open mix. Background operations explicitly name the mix they own. */
+export function changeBranch(ctx: Ctx, change: Change, requested?: string): string {
+  const active = ctx.repos.projects.header(change.projectId);
+  if (!active) throw notFound("project");
+  const target = requested ?? active.branch ?? "main";
+  const owner = change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : change.branch;
+  if (owner && owner !== target) throw conflict("branch_changed", "This edit belongs to a different mix. Open that mix to review it.");
+  return target;
+}
+
 /**
  * Put an approved change into the cut. If the cut moved since the agent
  * started (another change was approved), the change's edits are re-applied
@@ -197,9 +207,10 @@ function resolvePlanApplyTarget(
  * back to its agent to redo on the current cut instead of failing.
  */
 export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; branch?: string }): ApproveResult {
+  const automaticBranch = opts.automatic && change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : undefined;
+  const targetBranch = changeBranch(ctx, change, opts.branch ?? automaticBranch);
   if (change.state === "approved") {
-    const projectRow = ctx.repos.projects.get(change.projectId);
-    if (!projectRow) throw notFound("project");
+    const projectRow = resolveBranchProject(ctx, change.projectId, targetBranch);
     if (opts.restoredCuts && [...opts.restoredCuts].sort().join(",") !== change.restoredCuts?.slice().sort().join(",")) {
       throw conflict("cut_review_decided", "This pass already went in with different calls.");
     }
@@ -210,7 +221,6 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
     throw conflict("invalid_state", change.state === "rejected" ? "This edit was already rejected."
       : "Scarlet couldn’t prepare this edit, so it can’t go in. Ask for it again.");
   }
-  const targetBranch = opts.branch ?? (opts.automatic && change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined);
   const project = ensureBranchHead(ctx, change.projectId, targetBranch);
   const head = project.head;
   const headTl = resolveTimeline(ctx, project);
@@ -222,6 +232,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
     if (checking?.cutConflict && ACTIVE_TASK.has(checking.state))
       return { change, project: ctx.repos.projects.withMedia(project), outcome: "sent_back", task: checking };
   }
+  if (hasPendingCallRevision(ctx, change)) throw conflict("review_in_progress", "Scarlet is revising one of this pass’s calls.");
   if (reviewTask && ["running", "claimed", "queued"].includes(reviewTask.state))
     throw conflict("review_in_progress", "Scarlet is still checking this pass’s cuts. Try again when it finishes.");
   if (change.cutAssessments?.length && !opts.restoredCuts) {
@@ -374,7 +385,7 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
 
 /** Undo an approval, as long as nothing was approved on top of it. */
 export function unapproveChange(ctx: Ctx, user: User, change: Change, opts: { branch?: string } = {}): { change: Change; project: Project } {
-  const targetBranch = opts.branch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined);
+  const targetBranch = changeBranch(ctx, change, opts.branch);
   const project = targetBranch ? ensureBranchHead(ctx, change.projectId, targetBranch) : ctx.repos.projects.header(change.projectId);
   if (!project) throw notFound("project");
   if (change.state !== "approved") throw conflict("invalid_state", "only approved changes can be undone");

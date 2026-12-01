@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
-import { TASK_HEADER, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
+import { ATTEMPT_HEADER, queueWait, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { createVersionBranch } from "./branches.js";
@@ -61,6 +61,78 @@ async function api<T = unknown>(method: string, path: string, body?: unknown, he
 }
 
 const editorUser = () => workspace.ctx.repos.users.primary() ?? { id: "usr_editor", name: "Editor" };
+
+function stageTwoCalls() {
+  const { ctx } = workspace;
+  const user = editorUser();
+
+  const tPass = createTask(ctx, {
+    projectId: project.id,
+    kind: "edit",
+    agent: "claude",
+    instruction: "/first-cut-dialogue",
+    createdBy: { type: "human", name: "Editor" },
+    context: { branch: "main", message: "/first-cut-dialogue" },
+  });
+  saveTask(ctx, { ...tPass, state: "running" });
+
+  const head = ctx.repos.projects.header(project.id)!.head!;
+  const pass = proposeChange(ctx, user, project.id, {
+    fromVersion: head,
+    description: "Dialogue pass",
+    intent: "suggestion",
+    taskId: tPass.id,
+    skipRender: true,
+    ops: [
+      { op: "rippleDelete", start: 18, end: 20 },
+      { op: "rippleDelete", start: 5, end: 7 },
+    ],
+  });
+  // Attach cutReasons & publish two calls
+  const withReasons: Change = {
+    ...pass.change,
+    cutReasons: [
+      { start: 5, end: 7, reason: "False start", summary: "False start" },
+      { start: 18, end: 20, reason: "Long pause", summary: "Long pause" },
+    ],
+  };
+  ctx.repos.changes.put(withReasons);
+  saveCutAssessments(ctx, withReasons, tPass, {
+    fromVersion: withReasons.fromVersion,
+    toVersion: withReasons.toVersion,
+    assessments: [
+      { index: 0, start: 5, end: 7, verdict: "ask", reason: "Check false start", summary: "False start" },
+      { index: 1, start: 18, end: 20, verdict: "ask", reason: "Check pause", summary: "Long pause" },
+    ],
+  });
+  saveTask(ctx, { ...tPass, state: "done" });
+  return { pass, tPass };
+}
+
+function editTask(instruction: string, context: Task["context"] = { branch: "main" }) {
+  return createTask(workspace.ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction, context,
+    createdBy: { type: "human", name: "Editor" } });
+}
+
+function cut(start: number) {
+  const { ctx } = workspace;
+  const task = editTask(`Remove pause at ${start}`);
+  saveTask(ctx, { ...task, state: "running" });
+  const { change } = proposeChange(ctx, editorUser(), project.id, {
+    taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true,
+    fromVersion: ctx.repos.projects.header(project.id)!.head!, ops: [{ op: "rippleDelete", start, end: start + 2 }],
+    timelineEdits: [{ label: task.instruction, range: { start, end: start } }],
+  });
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+  return { threadId: task.id, changeId: change.id, spot: 0 };
+}
+
+async function hostClaims() {
+  const host = await api<{ host: { id: string } }>("POST", "/hosts/register", {
+    name: "Test", platform: "test", agents: [{ id: "codex", installed: true }],
+  });
+  return async (task: Task) => (await api<{ task: Task | null }>("POST", `/hosts/${host.json.host.id}/claim`, { taskId: task.id })).json.task;
+}
 
 describe("workspace state and edit control", () => {
   it("classifies Needs review, Safe edits, Working, and Done across edits, calls, suggestions, questions, and mixes", async () => {
@@ -301,49 +373,7 @@ describe("workspace state and edit control", () => {
   });
 
   it("supports deciding dialogue-pass calls and applying, plus approve/reject/reopen/unapprove changes", async () => {
-    const { ctx } = workspace;
-    const user = editorUser();
-
-    const tPass = createTask(ctx, {
-      projectId: project.id,
-      kind: "edit",
-      agent: "claude",
-      instruction: "/first-cut-dialogue",
-      createdBy: { type: "human", name: "Editor" },
-      context: { branch: "main", message: "/first-cut-dialogue" },
-    });
-    saveTask(ctx, { ...tPass, state: "running" });
-
-    const head = ctx.repos.projects.header(project.id)!.head!;
-    const pass = proposeChange(ctx, user, project.id, {
-      fromVersion: head,
-      description: "Dialogue pass",
-      intent: "suggestion",
-      taskId: tPass.id,
-      skipRender: true,
-      ops: [
-        { op: "rippleDelete", start: 18, end: 20 },
-        { op: "rippleDelete", start: 5, end: 7 },
-      ],
-    });
-    // Attach cutReasons & publish two calls
-    const withReasons: Change = {
-      ...pass.change,
-      cutReasons: [
-        { start: 5, end: 7, reason: "False start", summary: "False start" },
-        { start: 18, end: 20, reason: "Long pause", summary: "Long pause" },
-      ],
-    };
-    ctx.repos.changes.put(withReasons);
-    saveCutAssessments(ctx, withReasons, tPass, {
-      fromVersion: withReasons.fromVersion,
-      toVersion: withReasons.toVersion,
-      assessments: [
-        { index: 0, start: 5, end: 7, verdict: "ask", reason: "Check false start", summary: "False start" },
-        { index: 1, start: 18, end: 20, verdict: "ask", reason: "Check pause", summary: "Long pause" },
-      ],
-    });
-    saveTask(ctx, { ...tPass, state: "done" });
+    const { pass } = stageTwoCalls();
 
     // Workspace state should show both open staged calls in needs_review
     const before = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
@@ -481,4 +511,178 @@ describe("workspace state and edit control", () => {
     expect(ctx.repos.tasks.get(caller.id)!.state).toBe("running");
     expect(ctx.repos.tasks.get(other.id)!.state).toBe("cancelled");
   });
+  it("puts footage back across requests using the current location of each cut", async () => {
+    const { ctx } = workspace;
+    const edits = [cut(2), cut(12)];
+    const response = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, { action: "reject_edit", edits });
+    expect(response).toMatchObject({ status: 200, json: { outcome: "rejected" } });
+    const state = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
+    expect(state.json.edits!.items.filter(item => item.status === "rejected")).toHaveLength(2);
+    expect(ctx.repos.versions.duration(project.id, response.json.head!)).toBe(30);
+  });
+
+  it("rolls back a rejected batch and its notifications when a later edit needs Scarlet", async () => {
+    const { ctx } = workspace;
+    const first = cut(2);
+    const task = editTask("Caption two moments");
+    saveTask(ctx, { ...task, state: "running" });
+    const lines = [{ id: "a", text: "Hello", timelineIn: 8, timelineOut: 10 }, { id: "b", text: "Bye", timelineIn: 15, timelineOut: 17 }];
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, description: "Two captions", intent: "requested", skipRender: true, autoApprove: true,
+      ops: [{ op: "addTrack", track: { id: "captions", kind: "caption", name: "Captions",
+        clips: lines.map(line => ({ kind: "caption", ...line })) } }],
+      timelineEdits: lines.map(line => ({ label: line.text, range: { start: line.timelineIn, end: line.timelineOut } })),
+    });
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    const announced: string[] = [];
+    ctx.bus.on("ws", ev => announced.push(ev.type));
+    const response = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+      action: "reject_edit", edits: [first, { threadId: task.id, changeId: change.id, spot: 0 }],
+    });
+    expect(response).toMatchObject({ status: 200, json: { needsManualEdit: true, head: change.toVersion } });
+    expect(ctx.repos.projects.header(project.id)?.head).toBe(change.toVersion);
+    expect(ctx.repos.changes.select("project_id = ?", [project.id]).filter(c => c.rejects)).toHaveLength(0);
+    expect(announced).not.toContain("change.updated");
+    expect(announced).not.toContain("project.updated");
+  });
+
+  it("keeps a queued call revision open when the editor decides the other call", async () => {
+    const { pass, tPass } = stageTwoCalls();
+    const prefix = `/projects/${project.id}`;
+    const revise = await api("POST", prefix + "/tasks", { kind: "edit", agent: "codex", instruction: "Revise the first pause",
+      context: { branch: "main", threadId: tPass.id, changeId: pass.change.id, cutIndex: 0, time: 5 } });
+    expect(revise.status).toBe(201);
+    const response = await api<EditActionResponse>("POST", prefix + "/edits/action", { action: "decide_calls",
+      changeId: pass.change.id, choices: [{ index: 1, choice: "cut" }], apply: true, applyWhenDone: true });
+    expect(response).toMatchObject({ status: 200, json: { applied: false, remainingCalls: 0, reason: expect.stringContaining("Waiting on a cut revision") } });
+    expect(workspace.ctx.repos.changes.get(pass.change.id)).toMatchObject({ state: "ready", cutChoices: [{ index: 1, choice: "cut" }] });
+    expect(await api("POST", `/changes/${pass.change.id}/approve`, { restoredCuts: [] }))
+      .toMatchObject({ status: 409, json: { error: { code: "review_in_progress" } } });
+  });
+
+  it("rejects a delayed review action from a stopped attempt", async () => {
+    const { pass } = stageTwoCalls();
+    const claim = await hostClaims();
+    const task = await claim(editTask("Review the calls", { branch: "main", changeId: pass.change.id, cutIndex: 1 }));
+    expect(task?.startedAt).toBeTruthy();
+    expect((await api("POST", `/tasks/${task!.id}/cancel`)).status).toBe(200);
+    expect(await api("POST", `/projects/${project.id}/edits/action`, { action: "reject_change", changeId: pass.change.id },
+      { [TASK_HEADER]: task!.id, [ATTEMPT_HEADER]: task!.startedAt! }))
+      .toMatchObject({ status: 409, json: { error: { code: "inactive_task_attempt" } } });
+    expect(workspace.ctx.repos.changes.get(pass.change.id)?.state).toBe("ready");
+  });
+
+  it.each([true, false])("refuses an approval from the previous mix (with task: %s)", async withTask => {
+    const { ctx } = workspace;
+    const original = project.head!;
+    const task = withTask ? editTask("Try a shorter intro") : undefined;
+    if (task) saveTask(ctx, { ...task, state: "running" });
+    const { change } = proposeChange(ctx, editorUser(), project.id, { fromVersion: original, description: "Review the intro",
+      intent: "suggestion", taskId: task?.id, skipRender: true, ops: [{ op: "rippleDelete", start: 2, end: 4 }] });
+    if (task) saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    const prefix = `/projects/${project.id}`;
+    expect((await api("POST", prefix + "/branches", { name: "Preview", from: null, expectedHead: original, expectedBranch: "main" })).status).toBe(200);
+    expect(await api("POST", `/changes/${change.id}/approve`, {}))
+      .toMatchObject({ status: 409, json: { error: { code: "branch_changed" } } });
+    const branches = await api<{ branches: { head: string }[] }>("GET", prefix + "/branches");
+    expect(branches.json.branches.map(b => b.head)).toEqual([original, original]);
+    expect(ctx.repos.changes.get(change.id)?.state).toBe("ready");
+  });
+
+  it("retains deleted mix history without attaching it to a new mix of the same name", async () => {
+    const prefix = `/projects/${project.id}`;
+    const create = () => api("POST", prefix + "/branches", { switch: false, name: "Preview" });
+    expect((await create()).status).toBe(201);
+    const old = editTask("Check the old intro", { branch: "Preview" });
+    saveTask(workspace.ctx, { ...old, state: "done", summary: "Finished the old intro" });
+    expect((await api("DELETE", prefix + "/branches/Preview")).status).toBe(200);
+    expect((await create()).status).toBe(201);
+    const state = await api<WorkspaceStateResponse>("GET", prefix + "/workspace-state?branch=Preview");
+    expect(state.json.tasks!.some(t => t.id === old.id)).toBe(false);
+    const archived = workspace.ctx.repos.tasks.get(old.id)!;
+    expect(archived.summary).toBe("Finished the old intro");
+    expect(archived.context.branch!.length).toBeGreaterThan(80);
+  });
+
+  it("keeps a mix identity through rename and refuses stale sends and Undo after its name and head are reused", async () => {
+    const path = `/projects/${project.id}`;
+    const make = () => api<{ project: Project }>("POST", path + "/branches",
+      { name: "Preview", from: null, expectedHead: project.head, expectedBranch: "main" });
+    const original = (await make()).json.project;
+    const note = (await api<{ note: { id: string; branch: string } }>("POST", path + "/notes",
+      { time: 3, branch: original.branch, branchId: original.branchId, text: "Check the opening" })).json.note;
+    expect(note.branch).toBe("Preview");
+    const renamed = (await api<{ project: Project }>("PATCH", path + "/branches/Preview", { name: "Promo" })).json.project;
+    expect(renamed.branchId).toBe(original.branchId);
+    expect(workspace.ctx.repos.notes.get(note.id)?.branch).toBe("Promo");
+    // In-flight requests carrying the old name + persistent branchId follow the rename to "Promo".
+    const inflightNote = await api<{ note: { id: string; branch: string; branchId: string } }>("POST", path + "/notes",
+      { time: 4, branch: original.branch, branchId: original.branchId, text: "Captured before rename" });
+    expect(inflightNote).toMatchObject({ status: 201, json: { note: { branch: "Promo", branchId: original.branchId } } });
+    // A send using only the old name without branchId is still refused.
+    expect(await api("POST", path + "/notes", { time: 4, branch: original.branch, text: "Stale name only" }))
+      .toMatchObject({ status: 409, json: { error: { code: "branch_deleted" } } });
+    expect((await api("DELETE", path + "/branches/Promo")).status).toBe(200);
+    const replacement = (await make()).json.project;
+    expect(replacement).toMatchObject({ branch: original.branch, head: original.head });
+    expect(replacement.branchId).not.toBe(original.branchId);
+    expect(workspace.ctx.repos.notes.get(note.id)?.branch).not.toBe("Preview");
+    const context = { branch: original.branch, branchId: original.branchId, version: original.head };
+    const stale = { status: 409, json: { error: { code: "branch_changed" } } };
+    expect(await api("POST", path + "/tasks", { kind: "edit", agent: "codex", instruction: "Trim the opening", context })).toMatchObject(stale);
+    expect(await api("POST", path + "/notes", { ...context, time: 3, text: "Trim the opening", assignTo: "codex" })).toMatchObject(stale);
+    expect(await api("POST", path + `/versions/${original.head}/revert`,
+      { ...context, expectedHead: original.head })).toMatchObject(stale);
+    expect(workspace.ctx.repos.tasks.select("project_id = ?", [project.id])).toEqual([]);
+  });
+
+  it("serializes spots on the same footage before and after a ripple delete", async () => {
+    const claim = await hostClaims();
+    const first = editTask("Fix this caption", { time: 20, version: project.head! });
+    expect((await claim(first))?.id).toBe(first.id);
+    const { change } = proposeChange(workspace.ctx, editorUser(), project.id, { fromVersion: project.head!, description: "Trim intro",
+      intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "rippleDelete", start: 0, end: 10 }] });
+    const later = editTask("Replace this caption", { time: 10, version: change.toVersion });
+    const far = editTask("Add lower third", { time: 18, version: change.toVersion });
+    expect(await claim(later)).toBeNull();
+    // A distant spot on the newer cut still runs in parallel once mapped back onto the same footage.
+    expect((await claim(far))?.id).toBe(far.id);
+    expect((await api("POST", `/tasks/${far.id}/complete`, { state: "done" })).status).toBe(200);
+    expect((await api("POST", `/tasks/${first.id}/complete`, { state: "done" })).status).toBe(200);
+    expect((await claim(later))?.id).toBe(later.id);
+  });
+
+  it("lets a spot run beside a whole-video pass whose earlier save on another version is far away", async () => {
+    const claim = await hostClaims();
+    const graphics = editTask("Put graphics on the video");
+    expect((await claim(graphics))?.id).toBe(graphics.id);
+    const vBefore = project.head!;
+    proposeChange(workspace.ctx, editorUser(), project.id, { fromVersion: vBefore, taskId: graphics.id, description: "Intro badge",
+      intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "addMarker", marker: { id: "badge", time: 2, text: "Badge" } }],
+      timelineEdits: [{ label: "Badge", range: { start: 2, end: 3 } }] });
+    const distantSpot = editTask("Adjust this caption", { time: 24, version: vBefore });
+    expect((await claim(distantSpot))?.id).toBe(distantSpot.id);
+  });
+
+  it("keeps the host, tray and steering in agreement about earlier saves after Resume", async () => {
+    const { ctx } = workspace;
+    const prefix = `/projects/${project.id}`;
+    const claim = await hostClaims();
+    const original = editTask("Put graphics on the video");
+    expect((await claim(original))?.id).toBe(original.id);
+    const { change } = proposeChange(ctx, editorUser(), project.id, { fromVersion: project.head!, taskId: original.id, description: "Chart",
+      intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "addMarker", marker: { id: "chart", time: 20, text: "Chart" } }],
+      timelineEdits: [{ label: "Chart", range: { start: 20, end: 20 } }] });
+    const hold = await api<{ tasks: Task[] }>("POST", prefix + "/stop-editing", {});
+    const resumed = hold.json.tasks.find(t => t.resumeRootId === original.id)!;
+    expect((await api("POST", prefix + "/resume-editing", {})).status).toBe(200);
+    expect((await claim(resumed))?.id).toBe(resumed.id);
+    const spot = editTask("Redraw this chart", { time: 20, version: change.toVersion });
+    const tasks = ctx.repos.tasks.select("project_id = ?", [project.id]);
+    const changes = ctx.repos.changes.select("project_id = ?", [project.id]);
+    expect(queueWait(spot, tasks, changes)).toMatchObject({ kind: "run", task: { id: resumed.id } });
+    expect(await claim(spot)).toBeNull();
+    expect(await api("POST", `/tasks/${spot.id}/steer`)).toMatchObject({ status: 200, json: { task: { steeringInto: resumed.id } } });
+  });
+
 });

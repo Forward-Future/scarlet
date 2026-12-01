@@ -1,27 +1,39 @@
-import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, sameRun, steerTargets, type PictureMarks, type RunChoice, type CreateTaskRequest, type Task, type TaskAttachment } from "@scarlet/shared";
+import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, mapSpotAcrossTimelines, sameRun, steerTargets, matchesExpectedQuestion, type AnswerOptions, type RunChoice, type CreateTaskRequest, type Task } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { markRenderDone } from "./renders";
 import { runTask, retryAttempt, runRetry, stopTask } from "./runs";
 import type { MockStore } from "./store";
 import { now, sleep } from "./util";
 
-type AnswerFiles = { attachments?: TaskAttachment[]; pictureMarks?: PictureMarks; mediaIds?: string[] };
-
 export function createTask(store: MockStore, projectId: string, body: CreateTaskRequest) {
   const project = store.projectById(projectId);
   if (body.kind === "skill_from_change") throw new ScarletApiError(400, "use_skill_from_change", "Create skill tasks from an approved change");
   if (body.kind === "skill_edit") throw new ScarletApiError(400, "use_skill_edit", "Ask for a change to a skill from its page");
   if (body.kind === "learning_check") throw new ScarletApiError(400, "not_a_request", "Scarlet starts this check itself, with each request.");
+  const note = body.fromNoteId ? store.db.notes.find(n => n.projectId === projectId && n.id === body.fromNoteId) : undefined;
+  if (body.fromNoteId) {
+    const previous = note?.convertedToTaskId && store.db.tasks.find(t => t.id === note.convertedToTaskId);
+    if (previous && note) return { task: previous, note };
+    if (!note?.mediaId || note.state !== "open" || body.kind !== "edit" || body.context?.mediaId !== note.mediaId) {
+      throw new ScarletApiError(409, "note_changed", "That file note is no longer available to send as an edit.");
+    }
+  }
+  const branch = store.resolveBranch(project, body.context?.branch, body.context?.branchId);
   const followUp = body.context?.threadId;
   store.log(projectId, "request.created", `${store.currentUser().name} asked ${AGENT_LABEL[body.agent]}: “${body.context?.message ?? body.instruction}”${followUp ? " (follow-up)" : ""}`);
   // As the engine does: what the person said is the request itself, unless the app sent their words apart from what
   // it asks of the agent.
   const said = body.context?.message ?? body.instruction;
-  const branch = body.context?.branch ?? project.branch ?? "main";
+  const version = body.context?.version;
+  const onHead = body.context?.time !== undefined && (!version || version === "head");
   const task = store.makeTask(projectId, { kind: body.kind ?? "edit", agent: body.agent, model: body.model, effort: body.effort, serviceTier: body.serviceTier, instruction: body.instruction,
-    context: { ...(body.context ?? {}), branch, ...(followUp ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) } });
-  void runTask(store, task, { description: body.instruction.length > 90 ? `${body.instruction.slice(0, 87)}…` : body.instruction });
-  return { task };
+    context: { ...(body.context ?? {}), branch: branch.name, branchId: branch.branchId, ...(onHead && { version: branch.head ?? undefined }), ...(followUp ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) } });
+  void runTask(store, task, { fromVersion: branch.head ?? undefined, description: body.instruction.length > 90 ? `${body.instruction.slice(0, 87)}…` : body.instruction });
+  if (note) {
+    Object.assign(note, { state: "dismissed", convertedToTaskId: task.id, updatedAt: now() });
+    store.emit({ type: "note.updated", projectId, note });
+  }
+  return { task, note };
 }
 
 export function stopEditing(store: MockStore, id: string) {
@@ -82,7 +94,8 @@ export function startBeforeCalls(store: MockStore, taskId: string) {
  */
 export function steerTask(store: MockStore, taskId: string) {
   const task = waitingToReword(store, taskId);
-  const into = steerTargets([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id))(task);
+  const mapSpot = mapSpotAcrossTimelines(v => store.db.timelines[v], store.projectById(task.projectId).settings.fps);
+  const into = steerTargets([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id), mapSpot)(task);
   if (!into) throw new ScarletApiError(409, "nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
   store.updateTask(task, { steeringInto: into.id, rewordingUntil: undefined });
   store.log(task.projectId, "request.steered", `${store.currentUser().name} steered a waiting request into the one Scarlet is on: “${task.context.message ?? task.instruction}”`);
@@ -125,9 +138,12 @@ export function rewordTask(store: MockStore, taskId: string, text: string, skill
   return { task };
 }
 
-export function answerTask(store: MockStore, taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: AnswerFiles) {
+export function answerTask(store: MockStore, taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: AnswerOptions) {
   const task = store.taskById(taskId);
   if (task.state !== "waiting_for_user") throw new ScarletApiError(409, "not_waiting", "This request isn’t waiting for an answer.");
+  if (files?.expectedQuestion && !matchesExpectedQuestion(task, files.expectedQuestion)) {
+    throw new ScarletApiError(409, "question_changed", "Scarlet is asking a different question now. Your answer is still in the box.");
+  }
   if (skillIds?.length) task.context.skillIds = [...new Set([...(task.context.skillIds ?? []), ...skillIds])];
   // Files and project media sent with the answer are kept with the request, as its own are.
   if (files?.attachments?.length) {

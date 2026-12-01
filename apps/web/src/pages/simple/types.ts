@@ -143,10 +143,10 @@ export interface ChatActions {
    * row under the moment's does.
    */
   openEdit(thread: Thread, ref: EditRef, from?: string, single?: boolean): void;
-  /** Thread whose edits are currently spotlighted in the middle Edits column (from clicking a multi-edit chat reply pill). */
-  spotlightThreadId?: string;
+  /** Reply whose edits are currently spotlighted in the middle Edits column (from clicking a multi-edit chat reply pill). */
+  spotlightReplyId?: string;
   /** Jump to a finished chat reply's edits: unfolds their Edits column sections, opens the first (or next) edit, and spotlights all rows from that reply. */
-  openThreadEdits?(thread: Thread, fallbackEdits?: readonly EditRef[]): void;
+  openReplyEdits?(thread: Thread, replyId: string, edits: readonly EditRef[], calls: readonly number[]): void;
   review(change: Change): void;
   /** Turn off whatever the player is showing and go back to the whole timeline. */
   stopShowing(): void;

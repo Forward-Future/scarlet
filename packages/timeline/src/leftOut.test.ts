@@ -178,6 +178,17 @@ describe("leftOutJoins", () => {
     }
   });
 
+  it("reads the footage actually removed when an overlay already had a timeline gap there", () => {
+    const before = screenAndCamera([[0, 15]], { offset: 0 });
+    const overlay = before.tracks[0]!;
+    overlay.clips = [makeMediaClip("screen", 0, 5, 0), makeMediaClip("screen", 10, 15, 10)];
+    const after = screenAndCamera([[0, 5], [10, 15]], { offset: 0 });
+    const restored = leftOutJoins(before, after)!;
+    expect(restored.joins).toEqual([{ at: 5, removed: { start: 5, end: 10 } }]);
+    expect(restored.original.tracks[0]!.clips.map(c => [c.timelineIn, clipEnd(c)])).toEqual([[0, 5], [10, 15]]);
+    expect(clipEnd(restored.original.tracks[2]!.clips[0]!)).toBe(10);
+  });
+
   it("finds nothing left out when an existing later segment is moved earlier on the timeline", () => {
     // Moving a sponsor segue from the end (270..295, after a 140 s unused stretch 130..270 that `before` already
     // never played) up to right after 20 s creates a new pair (20, 270) without cutting any footage (2026-12-01).
@@ -189,7 +200,7 @@ describe("leftOutJoins", () => {
     expect(leftOutJoins(before, swapped)).toBeNull();
     // Moving a clip AND trimming 2 s that `before` played off its start still reports the removed footage.
     const movedAndTrimmed = screenAndCamera([[0, 20], [272, 280], [285, 295], [20, 50], [100, 130]]);
-    expect(leftOutJoins(before, movedAndTrimmed)).not.toBeNull();
+    expect(leftOutJoins(before, movedAndTrimmed)!.joins).toEqual([{ at: 20, removed: { start: 20, end: 22 } }]);
   });
 
   it("opens multiple adjacent crossfaded joins in sync and treats already-crossfaded joins as known", () => {

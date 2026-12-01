@@ -83,6 +83,20 @@ it("takes one punch-in off again, wherever its footage is now, and leaves what w
   expect(a).toBe("picture");
 });
 
+it("rejects the level on just the selected occurrence of repeated footage", () => {
+  const before = emptyTimeline("project");
+  before.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0, { id: "first" }), makeMediaClip("cam", 0, 5, 5, { id: "again" })];
+  const ops = ["first", "again"].map(clipId => ({ op: "updateClip" as const, clipId, patch: { volume: 0.5 } }));
+  const after = applyOps(before, ops), ranges = [{ start: 0, end: 5 }, { start: 5, end: 10 }];
+  const fixed = putBackLooks(after, before, after, ops, ranges[0]!, ranges, FPS)!;
+  expect(fixed.tracks[0]!.clips.map(c => c.kind === "media" && c.volume)).toEqual([1, 0.5]);
+  const duplicate = applyOps(after, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("cam", 0, 5, 10, { volume: 0.5 }) }]);
+  const later = putBackLooks(duplicate, before, after, ops, ranges[0]!, ranges, FPS)!;
+  expect(later.tracks[0]!.clips.map(c => c.kind === "media" && c.volume)).toEqual([1, 0.5, 0.5]);
+  const split = applyOps(after, [{ op: "splitClip", clipId: "first", at: 2, newClipId: "piece" }]);
+  expect(putBackLooks(split, before, after, ops, ranges[0]!, ranges, FPS)).toBeUndefined();
+});
+
 it("takes off the marker a to-do left, wherever later edits moved it, and leaves the others", () => {
   const { faded: before } = cutTwice();
   const after = applyOps(before, [{ op: "addMarker", marker: { id: "boats", time: 5, kind: "todo", text: "Add B-roll of the boats" } },

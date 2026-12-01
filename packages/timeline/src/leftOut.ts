@@ -13,7 +13,7 @@
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
 import { shiftClip, splitClip, straightenCrossfades } from "./ops.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, mergeRanges, timelineDuration } from "./time.js";
 
 const EPS = 1e-6;
 
@@ -24,9 +24,9 @@ const EPS = 1e-6;
  * meet, so a join whose sound is a millisecond off its picture isn't a new one (2026-11-23). 5: footage the
  * version plays elsewhere is not left out, so a first cut that moves a later take to the front leaves out only what it
  * never plays (2026-11-23). 6: moving an existing clip earlier on the timeline does not count the unused stretch before
- * it that the previous version already never played as a new cut (2026-12-01). Joins an earlier reading found are read again.
+ * it that the previous version already never played as a new cut (2026-12-01). 7: a track whose existing gap closes does not hide a new cut on another track. Joins from earlier readings are read again.
  */
-export const LEFT_OUT_READING = 6;
+export const LEFT_OUT_READING = 7;
 
 export interface LeftOut {
   /** `after` with every stretch it left out played where it was left out. */
@@ -120,7 +120,20 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
   const movedJoin = (p: Pair, gap: number) => !empty
     && beforeUsed.some(u => u.mediaId === p.right.mediaId && Math.abs(u.sourceIn - p.right.sourceIn) <= touch)
     && unusedBefore(beforeUsed, p.right.mediaId, p.right.sourceIn, touch) >= gap - touch;
+  // A moved take can also lose a few seconds off its head. Only open the contiguous footage its previous
+  // version actually played there, stopping at an older source gap instead of restoring the entire gap.
+  const ranges = new Map<string, TimeRange[]>();
+  for (const clip of beforeUsed) {
+    const used = ranges.get(clip.mediaId) ?? [];
+    used.push({ start: clip.sourceIn, end: clip.sourceOut });
+    ranges.set(clip.mediaId, used);
+  }
+  for (const [id, used] of ranges) ranges.set(id, mergeRanges(used, touch));
   for (const pair of pairs(after, touch, empty)) {
+    if (!empty && pair.gap > touch && pair.right.sourceIn - pair.left.sourceOut > pair.gap + touch) {
+      const previous = ranges.get(pair.right.mediaId)?.find(u => u.start < pair.right.sourceIn - touch && u.end >= pair.right.sourceIn - touch);
+      if (previous) pair.gap = Math.min(pair.gap, pair.right.sourceIn - previous.start);
+    }
     const key = Math.round(pair.right.timelineIn * fps * 2);
     const group = byTime.get(key);
     if (group) group.push(pair); else byTime.set(key, [pair]);
@@ -137,9 +150,11 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
   for (const group of [...byTime.values()]) {
     const gap = group[0]!.gap;
     if (gap <= frame / 2 || group.some(p => Math.abs(p.gap - gap) > frame)
-        || group.some(p => known.has(pairKey(p.left, p.right)) || movedJoin(p, gap))) continue;
-    const back = group.some(p => Math.abs(p.right.sourceIn - gap - p.left.sourceOut) > touch);
-    found.push({ at: group[0]!.right.timelineIn, gap, tracks: new Set(group.map(p => p.track)), back });
+        || group.some(p => known.has(pairKey(p.left, p.right)))) continue;
+    const changed = group.filter(p => !movedJoin(p, gap));
+    if (!changed.length) continue;
+    const back = changed.some(p => Math.abs(p.right.sourceIn - gap - p.left.sourceOut) > touch);
+    found.push({ at: group[0]!.right.timelineIn, gap, tracks: new Set(changed.map(p => p.track)), back });
   }
   const end = timelineDuration(after);
   const tails = empty && lengths ? after.tracks.flatMap((track, index) => {

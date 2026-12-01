@@ -17,6 +17,7 @@ interface ProjectRow {
   editing_paused: number;
   archived: number;
   branch: string;
+  branch_id?: string;
   id: string;
   name: string;
   settings: string;
@@ -120,7 +121,8 @@ export class ProjectsRepo {
   }
 
   header(id: string) {
-    const row = this.db.prepare("SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL").get(id) as ProjectRow | undefined;
+    const row = this.db.prepare(`SELECT p.*, b.branch_id FROM projects p
+      LEFT JOIN cut_branches b ON b.project_id = p.id AND b.name = p.branch WHERE p.id = ? AND p.deleted_at IS NULL`).get(id) as ProjectRow | undefined;
     return row ? projectHeader(row) : null;
   }
 
@@ -329,6 +331,6 @@ export class ProjectsRepo {
 const Header = Project.omit({ media: true });
 function projectHeader(row: ProjectRow, styleGuide = true): Omit<Project, "media"> {
   // The list of projects leaves the guide out: pasted text can be long, and only an open project shows it.
-  return Header.parse({ ...(styleGuide && row.style_guide && { styleGuide: JSON.parse(row.style_guide) }), id: row.id, completedThreads: JSON.parse(row.completed_threads), name: row.name, mediaPaused: !!row.media_paused, editingPaused: !!row.editing_paused, archived: Boolean(row.archived), branch: row.branch, settings: JSON.parse(row.settings), head: row.head,
+  return Header.parse({ ...(styleGuide && row.style_guide && { styleGuide: JSON.parse(row.style_guide) }), id: row.id, completedThreads: JSON.parse(row.completed_threads), name: row.name, mediaPaused: !!row.media_paused, editingPaused: !!row.editing_paused, archived: Boolean(row.archived), branch: row.branch, branchId: row.branch_id ?? undefined, settings: JSON.parse(row.settings), head: row.head,
     createdAt: row.created_at, updatedAt: row.updated_at, rowRevision: row.row_revision });
 }

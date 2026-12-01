@@ -30,6 +30,7 @@ import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
 import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js";
+import { projectQueueSnapshot } from "./taskQueue.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
@@ -604,8 +605,8 @@ export function steerTask(ctx: Ctx, user: User, task: Task): Task {
     const into = ctx.repos.tasks.get(task.steeringInto);
     if (into && (into.state === "claimed" || into.state === "running")) return task;
   }
-  const pending = ctx.repos.tasks.select("project_id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')", [task.projectId]);
-  const target = steerTargets(pending, [], id => ctx.repos.changes.get(id) ?? undefined)(pending.find(t => t.id === task.id) ?? task);
+  const { tasks, changes, lookup, mapSpot } = projectQueueSnapshot(ctx, task.projectId);
+  const target = steerTargets(tasks, changes, lookup, mapSpot)(task);
   if (!target) throw conflict("nothing_to_steer", "Scarlet isn’t working on a request this one waits for, so it will start in its turn.");
   const saved = saveTask(ctx, { ...task, steeringInto: target.id, rewordingUntil: undefined });
   logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.steered",

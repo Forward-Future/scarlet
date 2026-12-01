@@ -416,6 +416,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   } : undefined;
   let change: Change = {
     id: changeId,
+    ...(!sourceTask && { branch: project.branch ?? "main", branchId: project.branchId }),
     projectId: project.id,
     fromVersion,
     toVersion: stored.version,

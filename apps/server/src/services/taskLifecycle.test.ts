@@ -49,6 +49,31 @@ it("tells the editor in plain words when their answer has nothing to go to", asy
   expect(() => appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(task.id)!, { type: "log", text: "late" })).toThrow("task is already done");
 });
 
+it("preserves a follow-up question when a delayed answer arrives for a previous question on the same task", async () => {
+  const task = await request();
+  const question = "Which take?";
+  await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: question });
+  // The first question dates from before this run, even when both HTTP requests finish in one clock tick.
+  saveTask(app.ctx, { ...get(task.id), questionAt: "2025-01-01T12:00:00.000Z" });
+  const first = get(task.id);
+  const answer = (expectedQuestion: { question: string; questionAt?: string }) =>
+    api<{ error?: { code: string } }>("POST", `/tasks/${task.id}/answer`, { text: "The first.", expectedQuestion });
+  expect((await answer({ question, questionAt: first.questionAt })).status).toBe(200);
+
+  const resumed = await claim(task.id);
+  await api("POST", `/tasks/${task.id}/question`, { startedAt: resumed!.startedAt, text: question });
+  const next = get(task.id);
+  expect(next.questionAt).toBeDefined();
+  expect(next.questionAt).not.toBe(first.questionAt);
+  for (const stale of [{ question, questionAt: first.questionAt }, { question: "Use a caption?" }]) {
+    const result = await answer(stale);
+    expect(result.status).toBe(409);
+    expect(result.body.error?.code).toBe("question_changed");
+  }
+  expect(get(task.id)).toMatchObject({ state: "waiting_for_user", question, questionAt: next.questionAt });
+  expect((await answer({ question, questionAt: next.questionAt })).status).toBe(200);
+});
+
 /** The host's claim of one queued task, or null when it can't be claimed now. */
 const claim = async (id: string) => (await api<{ task: Task | null }>("POST", `/hosts/${hostId}/claim`, { taskId: id })).body.task ?? null;
 const prompt = async (id: string, fresh = false) => (await api<TaskPrompt>("GET", `/tasks/${id}/prompt${fresh ? "?fresh=1" : ""}`)).body;

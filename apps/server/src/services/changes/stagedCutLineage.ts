@@ -1,4 +1,4 @@
-import { taskDialogueOperation, type Task } from "@scarlet/shared";
+import { cutInPass, taskDialogueOperation, type Task } from "@scarlet/shared";
 import { bySound, isPublishedCall, makeStagedCutMapper, preferStagedCutMapping, type Change, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { badRequest, conflict, HttpError } from "../../errors.js";
@@ -120,6 +120,18 @@ export function callSentBack(ctx: Ctx, request: Task): { changeId: string; index
     ctx.db.afterCommit(() => ctx.log(`[review] schedule change=${logId(pass.id)} project=${logId(pass.projectId)} task=${logId(request.id)} outcome=cleared reason=revision`));
   }
   return { changeId: pass.id, index: slot.index };
+}
+
+/** A pass with a call back at Scarlet cannot go in with that call's previous decision. */
+export function hasPendingCallRevision(ctx: Ctx, pass: Change): boolean {
+  if (!pass.cutReasons?.length) return false;
+  const pending = ctx.repos.tasks.select(`project_id = ? AND state IN ('queued','claimed','running','waiting_for_user')
+    AND json_extract(json, '$.context.cutIndex') IS NOT NULL`, [pass.projectId]);
+  if (!pending.length) return false;
+  if (pending.some(t => t.context.changeId === pass.id)) return true;
+  const tasks = ctx.repos.tasks.select("project_id = ?", [pass.projectId]);
+  const changes = ctx.repos.changes.select("project_id = ?", [pass.projectId]);
+  return pending.some(t => cutInPass(pass, t.context, changes, tasks) !== undefined);
 }
 
 export function selectedStagedCut(ctx: Ctx, task?: Task | null) {

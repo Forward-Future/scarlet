@@ -251,7 +251,7 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
   }
 });
 
-it("spotlights matching thread rows and dims unrelated rows when spotlightThreadId is set", async () => {
+it("spotlights only the selected reply’s rows", async () => {
   const { readFileSync } = await import("node:fs");
   const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
   const store = new RailStore();
@@ -271,14 +271,14 @@ it("spotlights matching thread rows and dims unrelated rows when spotlightThread
     });
     await act(async () => root.render(
       <div data-new-layout="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} spotlightThreadId="t1" />
+        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} spotlightRows={new Set([store.view().findForEdit("t1", { changeId: "chg", spot: 1 })!.key])} />
       </div>,
     ));
 
     const items = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
     expect(items.map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight])).toEqual([
       ["Swap B-roll", "dim"],
-      ["Move segue", "match"],
+      ["Move segue", "dim"],
       ["Trim intro", "match"],
     ]);
 

@@ -9,6 +9,7 @@ const MERGE_EPS = 1e-4;
 export interface DisplaySegment {
   viewStart: number;
   viewEnd: number;
+  /** Working time at viewStart; this is later than workEnd for reversed footage. */
   workStart: number;
   workEnd: number;
 }
@@ -44,7 +45,12 @@ function mediaEdges(timeline: Timeline): number[] {
     if (track.kind !== "video" && track.kind !== "audio") continue;
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.enabled === false) continue;
-      edges.push(clip.timelineIn, clipEnd(clip));
+      const end = clipEnd(clip);
+      edges.push(clip.timelineIn, end);
+      for (const key of clip.speedKeyframes ?? []) {
+        const at = clip.timelineIn + key.time;
+        if (at > clip.timelineIn && at < end) edges.push(at);
+      }
     }
   }
   return edges;
@@ -64,12 +70,12 @@ function dedupeSorted(values: number[], max: number): number[] {
 function pushSegment(segments: DisplaySegment[], next: DisplaySegment) {
   const prev = segments[segments.length - 1];
   if (prev) {
-    const prevRate = (prev.workEnd - prev.workStart) / (prev.viewEnd - prev.viewStart);
-    const nextRate = (next.workEnd - next.workStart) / (next.viewEnd - next.viewStart);
+    const joinFraction = (prev.viewEnd - prev.viewStart) / (next.viewEnd - prev.viewStart);
+    const linearJoin = prev.workStart + joinFraction * (next.workEnd - prev.workStart);
     if (
       Math.abs(next.viewStart - prev.viewEnd) <= MERGE_EPS
       && Math.abs(next.workStart - prev.workEnd) <= MERGE_EPS
-      && Math.abs(prevRate - nextRate) <= 1e-3
+      && Math.abs(prev.workEnd - linearJoin) <= EPS
     ) {
       prev.viewEnd = next.viewEnd;
       prev.workEnd = next.workEnd;
@@ -105,13 +111,26 @@ export function buildDisplayClock(
   const points = dedupeSorted(rawPoints, viewDuration);
   if (points.length < 2) return;
 
-  const linearTol = Math.max(1 / Math.max(1, fps), 0.02);
+  const linearTol = 0.5 / Math.max(1, fps);
+  const reversedView = view.tracks.some(t => t.clips.some(c => c.kind === "media" && c.reverse));
+  const ramped = [view, working].some(t => t.tracks.some(track => track.clips.some(c => c.kind === "media" && c.speedKeyframes?.length)));
+  function edgeTime(at: number, side: "left" | "right", span: number) {
+    const exact = toWork(at, side);
+    if (!reversedView) return exact;
+    // At the edge of a reversed view clip, the source-side lookup can land on the other cut or return no frame.
+    // Take the limit from the displayed clip's interior to recover the endpoint on this side.
+    const delta = Math.min(span / 4, 0.0001) * (side === "left" ? -1 : 1);
+    const first = toWork(at + delta), second = toWork(at + 2 * delta);
+    if (first === null || second === null) return exact;
+    const limit = Math.max(0, Math.min(workingDuration, 2 * first - second));
+    return exact === null || Math.abs(exact - limit) > linearTol ? limit : exact;
+  }
   const segments: DisplaySegment[] = [];
 
   const collect = (v0: number, v1: number, depth: number) => {
     if (v1 - v0 <= BOUNDARY_EPS) return;
-    const wStart = toWork(v0, "right");
-    const wEnd = toWork(v1, "left");
+    const wStart = edgeTime(v0, "right", v1 - v0);
+    const wEnd = edgeTime(v1, "left", v1 - v0);
     const mid = (v0 + v1) / 2;
     const wMid = toWork(mid);
     if (wStart === null || wEnd === null || wMid === null) {
@@ -122,8 +141,8 @@ export function buildDisplayClock(
       }
       return;
     }
-    if (wEnd <= wStart + BOUNDARY_EPS) return;
-    if (depth < 6 && Math.abs(wMid - (wStart + wEnd) / 2) > linearTol && v1 - v0 > 2 / Math.max(1, fps)) {
+    if (Math.abs(wEnd - wStart) <= BOUNDARY_EPS) return;
+    if (depth < (ramped ? 14 : 6) && Math.abs(wMid - (wStart + wEnd) / 2) > linearTol && v1 - v0 > 2 / Math.max(1, fps)) {
       collect(v0, mid, depth + 1);
       collect(mid, v1, depth + 1);
       return;
@@ -149,11 +168,15 @@ export function buildDisplayClock(
   const sample = (viewTime: number): DisplaySample => {
     const v = Math.max(0, Math.min(viewDuration, viewTime));
     const idx = firstIndexBy(segments, s => s.viewEnd >= v - EPS);
-    const seg = idx < segments.length ? segments[idx] : undefined;
+    let seg = segments[idx];
+    const next = segments[idx + 1];
+    // The first frame of a newly placed shot belongs to its starting segment.
+    if (seg && next && v >= next.viewStart && Math.abs(next.viewStart - seg.viewEnd) <= EPS) seg = next;
     if (seg && v >= seg.viewStart - EPS) {
       const span = seg.viewEnd - seg.viewStart;
       const frac = span > 0 ? Math.max(0, Math.min(1, (v - seg.viewStart) / span)) : 0;
-      const time = Math.max(0, Math.min(workingDuration, seg.workStart + frac * (seg.workEnd - seg.workStart)));
+      const exact = ramped && frac > 0 && frac < 1 ? toWork(v) : null;
+      const time = Math.max(0, Math.min(workingDuration, exact ?? seg.workStart + frac * (seg.workEnd - seg.workStart)));
       return { time };
     }
     const prev = idx > 0 ? segments[idx - 1] : undefined;
@@ -166,11 +189,19 @@ export function buildDisplayClock(
   const toView = (displayTime: number, nearView?: number): number | undefined => {
     const t = Math.max(0, Math.min(workingDuration, displayTime));
     const matches: number[] = [];
-    for (const seg of segments) {
-      if (t < seg.workStart - EPS || t > seg.workEnd + EPS) continue;
+    const exact = ramped ? toViewMap(t) : null;
+    for (const [i, seg] of segments.entries()) {
+      if (t < Math.min(seg.workStart, seg.workEnd) - EPS || t > Math.max(seg.workStart, seg.workEnd) + EPS) continue;
       const workSpan = seg.workEnd - seg.workStart;
-      const frac = workSpan > 0 ? Math.max(0, Math.min(1, (t - seg.workStart) / workSpan)) : 0;
-      matches.push(seg.viewStart + frac * (seg.viewEnd - seg.viewStart));
+      const frac = Math.max(0, Math.min(1, (t - seg.workStart) / workSpan));
+      let view = seg.viewStart + frac * (seg.viewEnd - seg.viewStart);
+      if (exact !== null && exact > seg.viewStart && exact < seg.viewEnd) view = exact;
+      const next = segments[i + 1];
+      if (view === seg.viewEnd && next && Math.abs(next.viewStart - view) <= EPS && Math.abs(next.workStart - t) > EPS) {
+        // This endpoint is the last instant of the outgoing shot. Seeking exactly to it would show the next shot.
+        view -= Math.min(2 * EPS, (view - seg.viewStart) / 2);
+      }
+      matches.push(view);
     }
     if (matches.length) {
       if (nearView === undefined || matches.length === 1) return matches[0];
@@ -230,12 +261,12 @@ export function displayClockParts(viewTime: number, total: number, start = 0, di
 }
 
 /** Format a marked stretch on the displayed timeline in working-video terms. */
-export function formatDisplayRange(start: number, end: number, displayClock?: TimelineDisplayClock): string {
-  if (!displayClock) return preciseRange(start, end);
+export function formatDisplayRange(start: number, end: number, displayClock?: TimelineDisplayClock, precise = false): string {
+  if (!displayClock) return precise ? `${playbackClock(start)} – ${playbackClock(end)}` : preciseRange(start, end);
   const a = displayClock.sample(start);
   const b = displayClock.sample(end);
   if (a.cutOffset === undefined && b.cutOffset === undefined) {
-    if (clock(a.time) !== clock(b.time)) return `${clock(a.time)} – ${clock(b.time)}`;
+    if (!precise && clock(a.time) !== clock(b.time)) return `${clock(a.time)} – ${clock(b.time)}`;
     if (Math.abs(a.time - b.time) > MERGE_EPS) return `${playbackClock(a.time)} – ${playbackClock(b.time)}`;
     // Both ends sit on opposite edges of cut footage at the same working join.
     if (end - start > MERGE_EPS) return `${clock(a.time)} – ${clock(a.time)} +${playbackClock(end - start)}`;

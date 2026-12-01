@@ -633,8 +633,20 @@ export function putBackLooks(head: Timeline, before: Timeline, after: Timeline, 
     const old = was.get(made.id);
     if (!old || old.kind !== "media") return;
     const now = tl.tracks.find(t => t.id === track.id);
-    for (const clip of now?.clips ?? []) {
+    if (!now) continue;
+    const originalIds = new Set(track.clips.map(c => c.id));
+    const retained = now.clips.find(c => c.id === made.id);
+    const overlaps = (a: MediaClip, b: MediaClip) => a.mediaId === b.mediaId &&
+      Math.min(a.sourceOut, b.sourceOut) - Math.max(a.sourceIn, b.sourceIn) > near * made.speed;
+    for (const clip of now.clips) {
+      if (clip.id !== made.id && originalIds.has(clip.id)) continue;
       if (clip.kind !== "media" || clip.mediaId !== made.mediaId || clip.sourceOut <= made.sourceIn + near * made.speed || clip.sourceIn >= made.sourceOut - near * made.speed) continue;
+      // Footage that the original ID still plays is a later copy, never a piece split off the original.
+      if (clip.id !== made.id && retained?.kind === "media" && retained.mediaId === clip.mediaId &&
+          retained.sourceIn <= clip.sourceIn && retained.sourceOut >= clip.sourceOut) continue;
+      // A split piece gets a fresh ID. Only source-match it when no other occurrence could own it.
+      if (clip.id !== made.id && (track.clips.some(c => c.id !== made.id && c.kind === "media" && overlaps(c, clip)) ||
+          now.clips.some(c => c.id !== clip.id && c.kind === "media" && overlaps(c, clip)))) return;
       // Footage that has since joined footage from outside the edit in one clip can't take the look back alone.
       if (clip.sourceIn < made.sourceIn - near * made.speed || clip.sourceOut > made.sourceOut + near * made.speed) return;
       const open = clip as unknown as Record<string, unknown>, set = made as unknown as Record<string, unknown>, prior = old as unknown as Record<string, unknown>;

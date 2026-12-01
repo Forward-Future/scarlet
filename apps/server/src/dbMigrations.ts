@@ -417,6 +417,13 @@ export function ensureBranchSettings(db: Db): void {
     WHEN NEW.branch = OLD.branch BEGIN
       UPDATE cut_branches SET settings = NEW.settings WHERE project_id = NEW.id AND name = NEW.branch;
     END;`);
+  // Older engines also insert mix rows. The trigger assigns their identities before any reader can observe them.
+  ensureColumn(db, "cut_branches", "branch_id", `ALTER TABLE cut_branches ADD COLUMN branch_id TEXT;
+    UPDATE cut_branches SET branch_id = lower(hex(randomblob(16))) WHERE branch_id IS NULL;
+    CREATE UNIQUE INDEX cut_branch_identity ON cut_branches(branch_id);
+    CREATE TRIGGER identify_cut_branch AFTER INSERT ON cut_branches WHEN NEW.branch_id IS NULL BEGIN
+      UPDATE cut_branches SET branch_id = lower(hex(randomblob(16))) WHERE project_id = NEW.project_id AND name = NEW.name;
+    END;`);
 }
 
 // Order snapshots independently of Last edited. The trigger also sees writes by older engines sharing the library.

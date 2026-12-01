@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import type { Change } from "@scarlet/timeline";
-import { queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
+import { emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
+import { mapSpotAcrossTimelines, queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
 const task = (id: string, state: Task["state"], minute: number, context: Partial<Task["context"]> = {}): Task => ({
@@ -361,4 +361,35 @@ it("lets non-conflicting highlighted spot edits run in parallel while still wait
   expect(queueWait(cut, [askingWhole, cut], [])).toEqual({ kind: "question", task: askingWhole });
   const sourceClipTask = task("src", "queued", 1, { mediaId: "med_1", time: 119, end: 120 });
   expect(queueWait(sourceClipTask, [graphics, sourceClipTask], [])).toEqual({ kind: "run", task: graphics });
+});
+
+it("maps spots across saved versions so non-overlapping work stays parallel while shifted collisions serialize", () => {
+  const v1 = emptyTimeline("p");
+  v1.version = "v1";
+  v1.tracks[0]!.clips = [makeMediaClip("cam", 0, 500, 0, { id: "c1" })];
+  const v2 = emptyTimeline("p");
+  v2.version = "v2";
+  v2.tracks[0]!.clips = [makeMediaClip("cam", 0, 500, 0, { id: "c1" })];
+  const v3 = emptyTimeline("p");
+  v3.version = "v3";
+  // Ripple delete 0..10 shifts footage 20s -> 10s, 310s -> 300s.
+  v3.tracks[0]!.clips = [makeMediaClip("cam", 10, 500, 0, { id: "c1" })];
+  const versions = new Map([["v1", v1], ["v2", v2], ["v3", v3]]);
+  const mapSpot = mapSpotAcrossTimelines(v => versions.get(v), 30);
+
+  const graphics: Task = { ...task("gfx", "running", 0), instruction: "Add motion graphics", changeIds: ["chg_far"] };
+  const farChange = { id: "chg_far", toVersion: "v2", timelineEdits: [{ label: "Diagram", range: { start: 400, end: 410 } }] } as Change;
+  const spotOnV1 = { ...task("cut", "queued", 1, { time: 119, end: 120, version: "v1" }), kind: "note" as const, instruction: "cut this" };
+  // Without timeline mapping, different versions serialize conservatively.
+  expect(queueWait(spotOnV1, [graphics, spotOnV1], [farChange])).toEqual({ kind: "run", task: graphics });
+  // With timeline mapping, the non-overlapping save at 400..410 on v2 leaves 119..120 on v1 free to run in parallel.
+  expect(queueWait(spotOnV1, [graphics, spotOnV1], [farChange], mapSpot)).toBeUndefined();
+  expect(steerTargets([graphics, spotOnV1], [farChange], undefined, mapSpot)(spotOnV1)).toBeUndefined();
+
+  // Across a 10 s ripple delete, 20 s on v1 and 10 s on v3 target the same footage and serialize, while 300 s on v3 runs beside it.
+  const first = { ...task("first", "running", 0, { time: 20, end: 20, version: "v1" }), kind: "note" as const };
+  const sameFootage = { ...task("same", "queued", 1, { time: 10, end: 10, version: "v3" }), kind: "note" as const };
+  const farFootage = { ...task("far", "queued", 2, { time: 300, end: 302, version: "v3" }), kind: "note" as const };
+  expect(queueWait(sameFootage, [first, sameFootage], [], mapSpot)).toEqual({ kind: "run", task: first });
+  expect(queueWait(farFootage, [first, farFootage], [], mapSpot)).toBeUndefined();
 });

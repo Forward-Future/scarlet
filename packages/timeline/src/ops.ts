@@ -409,7 +409,7 @@ function withCaptionStyle<P extends { captionStyle?: Partial<CaptionStyle> }>(cu
  * that overlap by exactly the fades they carry there. Cut through as it is, the overlap would leave one side fading out
  * over nothing and a sliver of the other fading in after it. The removal's own join can take a crossfade again.
  */
-export function straightenCrossfades(track: Track, start: number, end: number) {
+export function straightenCrossfades(track: Track, start: number, end: number, reaches?: (start: number, end: number) => boolean) {
   const clips = track.clips;
   for (let i = 0; i < clips.length; i++) {
     const left = clips[i]!;
@@ -421,7 +421,8 @@ export function straightenCrossfades(track: Track, start: number, end: number) {
       const overlap = leftEnd - right.timelineIn;
       if (right.kind !== "media" || right.timelineIn <= left.timelineIn + MEET || overlap <= MEET ||
           Math.abs(left.audioFadeOut - overlap) > CROSSFADE_TOL ||
-          Math.abs(right.audioFadeIn - overlap) > CROSSFADE_TOL || start > leftEnd + MEET || end < right.timelineIn - MEET) continue;
+          Math.abs(right.audioFadeIn - overlap) > CROSSFADE_TOL || start > leftEnd + MEET || end < right.timelineIn - MEET ||
+          (reaches && !reaches(right.timelineIn - MEET, leftEnd + MEET))) continue;
       const join = right.timelineIn + overlap / 2;
       clips[i] = { ...trimTail(left, join), audioFadeOut: 0 };
       clips[j] = { ...trimHead(right, join), audioFadeIn: 0 };

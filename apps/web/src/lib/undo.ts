@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useProjectStore } from "../stores/project";
 import type { EditRef, Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
@@ -15,6 +16,8 @@ import { isActiveTask } from "./taskRun";
 export type UndoStep = {
   id: number;
   projectId: string;
+  branch?: string;
+  branchId?: string;
   /** The cut or edit it was about, as its tag reads ("Cut at 2:05", "Cut 2"). */
   name?: string;
 } & ({
@@ -86,6 +89,7 @@ type NewStep = UndoStep extends infer S ? S extends UndoStep ? Omit<S, "id"> : n
 export interface UndoNotice {
   id: number;
   projectId: string;
+  branch?: string;
   /** The step taken back. None while a Reject still on its way is waited for. */
   stepId?: number;
   phase: "undoing" | "done";
@@ -100,7 +104,7 @@ interface UndoState {
   /** The step being taken back now. */
   undoing?: number;
   /** Why the last ⌘Z couldn't take its step back, for the project it was in. */
-  error?: { projectId: string; text: string };
+  error?: { projectId: string; branch?: string; text: string };
   notice?: UndoNotice;
 }
 
@@ -117,15 +121,42 @@ const pending = new Map<string, PendingStep>();
 
 export const useUndoStore = create<UndoState>(() => ({ steps: [] }));
 
+function currentBranch(projectId: string) {
+  const current = useProjectStore.getState().current;
+  return current?.id === projectId ? current.project.branch ?? "main" : "main";
+}
+function visibleBranchId(projectId: string, branch: string) {
+  const current = useProjectStore.getState().current;
+  if (current?.id !== projectId) return;
+  return (current.project.branch ?? "main") === branch ? current.project.branchId : current.branches?.find(b => b.name === branch)?.branchId;
+}
+const sameMix = (scope: { projectId: string; branch?: string }, projectId: string, branch: string) =>
+  scope.projectId === projectId && (scope.branch ?? "main") === branch;
+const pendingKey = (projectId: string, branch: string, branchId = visibleBranchId(projectId, branch)) =>
+  JSON.stringify(branchId ? [projectId, "id", branchId] : [projectId, "name", branch]);
+
+/** Keep session undo history with its mix when it is renamed, or forget it when it is deleted. */
+export function moveUndoHistory(projectId: string, branch: string, nextBranch?: string, branchId?: string, opts?: { onlyUnscoped?: boolean }) {
+  const matches = (step: { projectId: string; branch?: string; branchId?: string }) =>
+    sameMix(step, projectId, branch) && (opts?.onlyUnscoped ? !step.branchId : !(branchId && step.branchId && branchId !== step.branchId));
+  useUndoStore.setState(s => ({
+    steps: s.steps.flatMap(step => !matches(step) ? [step] : nextBranch ? [{ ...step, branch: nextBranch }] : []),
+    notice: s.notice && sameMix(s.notice, projectId, branch) && !opts?.onlyUnscoped ? undefined : s.notice,
+    error: s.error && sameMix(s.error, projectId, branch) && !opts?.onlyUnscoped ? undefined : s.error,
+  }));
+}
+
 /** The editor did something ⌘Z can take back. */
 export function recordUndo(step: NewStep) {
-  const next = { ...step, id: ++ids } as UndoStep;
-  const waiting = pending.get(step.projectId);
+  const branch = step.branch ?? currentBranch(step.projectId);
+  const branchId = step.branchId ?? visibleBranchId(step.projectId, branch);
+  const next = { ...step, branch, ...(branchId && { branchId }), id: ++ids } as UndoStep;
+  const waiting = pending.get(pendingKey(step.projectId, branch, branchId));
   if (waiting && step.kind === "revision" && step.word === waiting.word) waiting.recorded = next.id;
   useUndoStore.setState(s => ({
-    steps: [...s.steps.filter(other => other.projectId !== step.projectId), ...s.steps.filter(other => other.projectId === step.projectId).slice(-(LIMIT - 1)), next],
-    error: s.error?.projectId === step.projectId ? undefined : s.error,
-    notice: s.notice?.projectId === step.projectId && s.notice.phase === "done" ? undefined : s.notice,
+    steps: [...s.steps.filter(other => !sameMix(other, step.projectId, branch)), ...s.steps.filter(other => sameMix(other, step.projectId, branch)).slice(-(LIMIT - 1)), next],
+    error: s.error && sameMix(s.error, step.projectId, branch) ? undefined : s.error,
+    notice: s.notice?.phase === "done" && sameMix(s.notice, step.projectId, branch) ? undefined : s.notice,
   }));
 }
 
@@ -136,16 +167,17 @@ export function recordUndo(step: NewStep) {
 export function beginPendingUndo(projectId: string, info: { word: "Reject" | "Add"; name?: string }): () => void {
   let finish!: () => void;
   const entry: PendingStep = { ...info, done: new Promise<void>(resolve => { finish = resolve; }) };
-  pending.set(projectId, entry);
+  const key = pendingKey(projectId, currentBranch(projectId));
+  pending.set(key, entry);
   return () => {
-    if (pending.get(projectId) === entry) pending.delete(projectId);
+    if (pending.get(key) === entry) pending.delete(key);
     finish();
   };
 }
 
 /** A Reject or Add is on its way in this project, and ⌘Z would take it back. */
 export function hasPendingUndo(projectId: string) {
-  return pending.has(projectId);
+  return pending.has(pendingKey(projectId, currentBranch(projectId)));
 }
 
 /** The step was taken back and what it put back is on screen: the notice says so, and goes a moment later. */
@@ -185,6 +217,7 @@ const stepName = (step: UndoStep) => step.kind === "keepAll"
   ? (n => `${n} ${n === 1 ? "edit" : "edits"}`)(step.count ?? step.parts.reduce((n, part) => n + part.refs.length, 0)) : step.name;
 
 export interface UndoOptions {
+  branch?: string;
   /** The project as it is now, read again after waiting for a Reject on its way or stopping a request. */
   getProject?(): { changes: readonly Change[]; tasks: readonly Task[] } | undefined;
   /** A request stopped by ⌘Z, shown stopped at once rather than once the engine's event arrives. */
@@ -197,13 +230,15 @@ export interface UndoOptions {
  * No pass waits on the editor any more: a pass that went in holds every cut of it, so none of the calls made on it can
  * be taken back. ⌘Z says so once, and goes on to what came before them.
  */
-export function forgetCalls(projectId: string) {
-  useUndoStore.setState(s => ({ steps: s.steps.filter(step => step.projectId !== projectId || (step.kind !== "call" && step.kind !== "callAdjust")) }));
+export function forgetCalls(projectId: string, branch = currentBranch(projectId)) {
+  useUndoStore.setState(s => ({ steps: s.steps.filter(step => !sameMix(step, projectId, branch) || (step.kind !== "call" && step.kind !== "callAdjust")) }));
 }
 
 /** The step the next ⌘Z takes back in this project. */
-export function lastStep(steps: readonly UndoStep[], projectId: string) {
-  return steps.findLast(step => step.projectId === projectId);
+export function lastStep(steps: readonly UndoStep[], projectId: string, branch = currentBranch(projectId)) {
+  const branchId = visibleBranchId(projectId, branch);
+  return steps.findLast(step => branchId && step.branchId
+    ? step.projectId === projectId && step.branchId === branchId : sameMix(step, projectId, branch));
 }
 
 const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "keepAll" || step.kind === "unkeep" ? step.word : step.word ?? "revision";
@@ -221,28 +256,30 @@ export async function undoLast(projectId: string, project: { changes: readonly C
   const state = useUndoStore.getState();
   if (state.undoing !== undefined) { appLog("action", "undo-skipped", { project: projectId, reason: "busy" }); return; }
   let found: UndoStep | undefined;
-  const waiting = pending.get(projectId);
+  const branch = options.branch ?? currentBranch(projectId);
+  const waiting = pending.get(pendingKey(projectId, branch));
   if (waiting) {
     // A Reject (or Add) pressed a moment ago is still on its way. The press shows at once, and takes that one back
     // once it is in: never the step before it, and nothing at all when it didn't go through.
     const id = ++notices;
-    useUndoStore.setState({ undoing: -1, error: undefined, notice: { id, projectId, phase: "undoing", word: noticeWord(waiting.word), name: waiting.name } });
+    useUndoStore.setState({ undoing: -1, error: undefined, notice: { id, projectId, branch, phase: "undoing", word: noticeWord(waiting.word), name: waiting.name } });
     await waiting.done;
     found = waiting.recorded === undefined ? undefined : useUndoStore.getState().steps.find(s => s.id === waiting.recorded);
-    if (!found) {
-      appLog("action", "undo-skipped", { project: projectId, reason: "pending-failed" });
+    const now = options.getProject?.();
+    if (!found || (options.getProject && !now)) {
+      appLog("action", "undo-skipped", { project: projectId, reason: found ? "mix-changed" : "pending-failed" });
       useUndoStore.setState(s => ({ undoing: s.undoing === -1 ? undefined : s.undoing, notice: s.notice?.id === id ? undefined : s.notice }));
       return;
     }
-    project = options.getProject?.() ?? project;
+    project = now ?? project;
   } else {
-    found = lastStep(state.steps, projectId);
+    found = lastStep(state.steps, projectId, branch);
     if (!found) { appLog("action", "undo-skipped", { project: projectId, reason: "empty" }); return; }
   }
   const step = found;
   const noticeId = ++notices;
   useUndoStore.setState({ undoing: step.id, error: undefined,
-    notice: { id: noticeId, projectId, stepId: step.id, phase: "undoing", word: noticeWord(stepWord(step)), name: stepName(step), restored: restoredBy(step) } });
+    notice: { id: noticeId, projectId, branch, stepId: step.id, phase: "undoing", word: noticeWord(stepWord(step)), name: stepName(step), restored: restoredBy(step) } });
   try {
     if (step.kind === "keep") {
       if (step.refs.length) unkeepEdits(projectId, step.threadId, step.refs);
@@ -281,7 +318,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     // It goes from the list all the same: pressed again, ⌘Z goes on to the step before it rather than failing again.
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id),
       notice: s.notice?.id === noticeId ? undefined : s.notice,
-      error: { projectId, text: failedText(stepWord(step), error) } }));
+      error: { projectId, ...(branch !== "main" && { branch }), text: failedText(stepWord(step), error) } }));
   } finally {
     useUndoStore.setState(s => s.undoing === step.id ? { undoing: undefined } : s);
   }

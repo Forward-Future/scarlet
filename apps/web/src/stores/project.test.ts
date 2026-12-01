@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fullRenderContext, type ActivityEntry, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
+import { archivedMixName, filterBranchReview, fullRenderContext, type ActivityEntry, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
+import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
 import { api } from "../lib/client";
 import { leaveProject, startRealtime } from "../lib/realtime";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
@@ -21,6 +22,57 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   expect(waiting).toBe(0);
+});
+
+it("moves a retired mix's loaded requests and taskless suggestions before its name is reused", () => {
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const seed = db.tasks.find(t => t.projectId === PRJ && t.kind === "edit")!;
+  const task = { ...seed, context: { ...seed.context, branch: "Promo" } };
+  const change = { ...db.changes.find(c => c.projectId === PRJ)!, taskId: undefined, branch: "Promo" };
+  useProjectStore.setState({ current: { id: PRJ, project, timeline: null, media: project.media,
+    changes: [change], notes: [], tasks: [task], renders: [], taskEvents: {} } });
+  recordUndo({ kind: "revision", projectId: PRJ, branch: "Promo", branchId: "old", version: "v_old" });
+  expect(lastStep(useUndoStore.getState().steps, PRJ, "Promo")).toBeDefined();
+  const archived = archivedMixName("Promo");
+  initial.applyEvent({ type: "branch.historyMoved", projectId: PRJ, from: "Promo", to: archived, branchId: "old" });
+  const current = useProjectStore.getState().current!;
+  expect(lastStep(useUndoStore.getState().steps, PRJ, "Promo")).toBeUndefined();
+  expect(filterBranchReview(current, "Promo")).toMatchObject({ tasks: [], changes: [] });
+  expect(filterBranchReview(current, archived)).toMatchObject({ tasks: [{ id: task.id }], changes: [{ id: change.id }] });
+  // A duplicate transport notification for the old name leaves newer Undo entries alone.
+  recordUndo({ kind: "revision", projectId: PRJ, branch: "Promo", branchId: "replacement", version: "v_new" });
+  initial.applyEvent({ type: "branch.historyMoved", projectId: PRJ, from: "Promo", to: archived, branchId: "old" });
+  expect(lastStep(useUndoStore.getState().steps, PRJ, "Promo")).toMatchObject({ version: "v_new" });
+  // A late orphan archive event without a branchId (e.g. from leftover pre-identity history under a reused name)
+  // moves only unscoped legacy items and leaves the live mix's identified history and Undo steps intact.
+  const liveTask = { ...seed, id: "task_live_short", context: { ...seed.context, branch: "Short", branchId: "promo_id" } };
+  const legacyOrphan = { ...seed, id: "task_legacy_short", context: { ...seed.context, branch: "Short", branchId: undefined } };
+  useProjectStore.setState(s => ({ current: s.current && { ...s.current, tasks: [liveTask, legacyOrphan] } }));
+  recordUndo({ kind: "revision", projectId: PRJ, branch: "Short", branchId: "promo_id", version: "v_live" });
+  const shortArchived = archivedMixName("Short");
+  initial.applyEvent({ type: "branch.historyMoved", projectId: PRJ, from: "Short", to: shortArchived });
+  const afterOrphan = useProjectStore.getState().current!;
+  expect(filterBranchReview(afterOrphan, "Short").tasks.map(t => t.id)).toEqual(["task_live_short"]);
+  expect(filterBranchReview(afterOrphan, shortArchived).tasks.map(t => t.id)).toEqual(["task_legacy_short"]);
+  expect(lastStep(useUndoStore.getState().steps, PRJ, "Short")).toMatchObject({ version: "v_live" });
+  useUndoStore.setState({ steps: [] });
+});
+
+it("recognizes the same mix after a missed rename event and skips its Undo after a missed deletion", () => {
+  const db = buildDb();
+  const project = { ...db.projects.find(p => p.id === PRJ)!, branch: "Promo", branchId: "old" };
+  const current = { id: PRJ, project, timeline: null, media: project.media, changes: [], notes: [], tasks: [], renders: [], taskEvents: {} };
+  useProjectStore.setState({ current });
+  recordUndo({ kind: "revision", projectId: PRJ, version: "v_old" });
+  try {
+    useProjectStore.setState({ current: { ...current, project: { ...project, branch: "Renamed" } } });
+    expect(lastStep(useUndoStore.getState().steps, PRJ)).toMatchObject({ version: "v_old" });
+    useProjectStore.setState({ current: { ...current, project: { ...project, branchId: "replacement" } } });
+    expect(lastStep(useUndoStore.getState().steps, PRJ)).toBeUndefined();
+  } finally {
+    useUndoStore.setState({ steps: [] });
+  }
 });
 
 it("keeps a committed approval when the updated timeline cannot be loaded", async () => {
@@ -1151,7 +1203,7 @@ it("moves to an earlier version or a restored one, and reads the timeline it now
   const restored = { ...project, head: "v_restored" };
   vi.spyOn(api, "historyEdit").mockResolvedValue({ project: restored, change });
   await initial.historyEdit("v_old", "restore");
-  expect(api.historyEdit).toHaveBeenCalledExactlyOnceWith(PRJ, "v_old", "restore", project.head, project.branch ?? "main");
+  expect(api.historyEdit).toHaveBeenCalledExactlyOnceWith(PRJ, "v_old", "restore", project.head, project.branch ?? "main", { branchId: project.branchId });
   expect(store()).toMatchObject({ project: restored, timeline: null, changes: [change], versions: undefined });
   expect(readHead).toHaveBeenCalledTimes(1);
 

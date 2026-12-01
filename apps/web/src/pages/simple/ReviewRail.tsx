@@ -69,15 +69,15 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, spotlightThreadId, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
+export function ReviewRail({ projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
   onOpen(section: "working" | "done" | "low", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
   selected?: string;
-  /** Thread whose rows are spotlighted after clicking a multi-edit chat reply pill. */
-  spotlightThreadId?: string;
+  /** Rows highlighted after clicking a multi-edit chat reply pill. */
+  spotlightRows?: ReadonlySet<string>;
   /** The open edit's row in Working has been lit a moment: it stops standing out, and the edit stays open. */
   quietWorking?: boolean;
   /** Keep all confident edits at once. */
@@ -329,7 +329,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
-        const spotlight = !spotlightThreadId ? undefined : row.threadIds.includes(spotlightThreadId) ? "match" : "dim";
+        const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
           data-run={key === "working" ? row.workingRunId : undefined}
           data-lingering={lingerKind}

@@ -25,6 +25,22 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - With a cut open, transcript times match the player while clicking a word still takes you to its frame.
 - Stepping forward or back across a cut moves by the full shortcut interval in the video you are watching.
 - With a cut open, the timeline's ruler, clock and playhead now read the same times as the edit list, instead of running later by everything already cut before it.
+- The clock follows reversed, reordered, and speed-ramped footage while a cut is open. A marked range shows the same times in the ruler and the message box, and deleting those times clears the range.
+- Sending an edit, applying a suggestion, and undoing a review decision now respect the mix where you started. Reusing a deleted mix’s name starts a fresh conversation, and Scarlet reads that mix’s own version history.
+- Rejecting a group of cuts restores them together, even when putting back the first cut moves the others. Rejecting a look on one placement of a recording leaves its other placements alone.
+- A dialogue pass waits for outstanding revisions before it goes in. Stopping or pausing an edit also prevents a late response from changing your review decisions.
+- Closing a card while a trim saves keeps it closed. Reopening an older pass finds the footage for its calls again, and Before opens faster on long edits.
+- A reply’s jump button cycles through the edits that reply made, including when the same conversation has several follow-ups. Clicking another cut’s gap also opens the right edit when its details arrive late.
+- If another window answers a question while you’re typing, your draft stays with the question you were answering.
+- A marked request follows its footage after a cut moves it. Overlapping requests wait their turn, including after a paused edit resumes.
+- Turning a file note into an edit keeps the note available if sending fails. A LUT that finishes importing after you switch projects or remove the attachment leaves your draft alone.
+- Switching cameras on part of a track keeps unrelated B-roll visible. Reframing a masked shot keeps its mask.
+- Moving or trimming an existing shot no longer makes Scarlet miscount how much footage was cut.
+- Adjusting picture sync preserves the sound’s pan and timing. Returning a timeline from OpenTimelineIO respects mutes and trims on the camera’s sound track.
+- Full-quality H.264 exports keep effects applied to a track. Exports requested in chat accept custom sizes and caption settings, and the export sheet keeps showing progress when live updates pause.
+- YouTube chapters follow the version you’re publishing, even if an earlier version finishes loading later.
+- Switching back to the default library now waits for queued edits and active exports to finish.
+
 - A screen recording framed to stay still across a cut no longer jumps a few pixels at the cut.
 - `/b-roll`, `/motion-graphics`, `/punch-in`, and `/matt-talking-head` now support creative multi-layout and whole-edit storytelling — including 2/3–1/3, 60/40, and 50/50 split-screens that keep the speaker framed beside posts, charts, and analogies (and expand to full-screen on payoffs), one-call camera side-shifts (`align` in `timeline_framing`) with floating cards, progressive headline stacks, and illustrated props over the studio background, live blurred/dimmed A-cam backdrops, spotlight dimming, freeze-frame breakdowns, speed-ramped scrolls, slow narrative push-ins, J/L-cut cutaway bridges, whole-video visual pacing, and restrained SFX pairing — plus four new built-in editorial sound effects (`marker-swipe`, `soft-click`, `soft-thud`, `paper-flip`) and canvas-region framing in `timeline_framing`.
 - `/matt-talking-head` now includes dialogue sound optimization — white noise and room-noise reduction, rumble/de-ess/de-click cleanup, light voice EQ when needed, gentle compression, and online-video loudness leveling.

@@ -240,7 +240,7 @@ function retimedKeys<K extends { time: number }>(keys: K[] | undefined, from: Me
 }
 
 /** Parse OTIO tracks into Scarlet tracks, inheriting looks and IDs from `base`. */
-function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline): { tracks: Track[]; independentAudio: Set<string> } {
+function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline) {
   const missing = new Set<string>();
   const findMedia = matchProjectMedia(project);
   const { sources, colorsById, colorsByName } = indexBaseClips(base);
@@ -256,6 +256,8 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
   const videoIds = new Set(baseByKind.video.flatMap(track => track.clips.map(clip => clip.id)));
   const importedNames = new Set(otioTracks.map(t => `${String(t.kind ?? "Video").toLowerCase()}/${String(t.name)}`));
   const independentAudio = new Set<string>();
+  const linkedOwners = new Map<Track, string>();
+  const pictureOwners = new Map<Track, string>();
   const counters = { video: 0, audio: 0 };
   const tracks: Track[] = [];
 
@@ -268,17 +270,30 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
       (typeof scarletTrack.id === "string" ? baseByKind[kind].find(t => t.id === scarletTrack.id) : undefined) ??
       (named.length === 1 ? named[0] : undefined) ??
       (positional && (positional.name === ot.name || !importedNames.has(`${kind}/${positional.name}`)) ? positional : undefined);
-    const preferredIds = baseTrack ? new Set(baseTrack.clips.map(c => c.id)) : videoIds;
+    // Resolve may discard Scarlet metadata but retain the generated lane name.
+    const soundName = String(ot.name ?? "").replace(/ \(layer \d+\)$/, "");
+    const namedOwners = kind === "audio" && !named.length ? baseByKind.video.filter(t => soundName === `${t.name} sound`) : [];
+    const soundOf = kind !== "audio" ? undefined : typeof scarletTrack.soundOf === "string" ? scarletTrack.soundOf
+      : namedOwners.length === 1 ? namedOwners[0]!.id : undefined;
+    const original = soundOf ? baseByKind.video.find(t => t.id === soundOf) : baseTrack;
+    const preferredIds = original ? new Set(original.clips.map(c => c.id)) : videoIds;
     counters[kind]++;
     const track: Track = {
-      id: baseTrack && !tracks.some((t) => t.id === baseTrack.id) ? baseTrack.id : newId("trk"),
+      id: !soundOf && baseTrack && !tracks.some((t) => t.id === baseTrack.id) ? baseTrack.id : newId("trk"),
       kind,
       name: String(ot.name || baseTrack?.name || `${kind === "video" ? "V" : "A"}${counters[kind]}`),
       // A track turned off in the file is a hidden picture track or a muted sound track; one turned on is shown or heard.
       muted: kind === "audio" && typeof ot.enabled === "boolean" ? !ot.enabled : baseTrack?.muted ?? false,
       hidden: kind === "video" && typeof ot.enabled === "boolean" ? !ot.enabled : baseTrack?.hidden ?? false,
+      ...(original?.effects && { effects: original.effects }),
       clips: [],
     };
+    if (soundOf) linkedOwners.set(track, soundOf);
+    if (kind === "video") {
+      const parent = baseByKind.video.filter(t => soundName === t.name);
+      pictureOwners.set(track, typeof scarletTrack.id === "string" ? scarletTrack.id
+        : named.length === 1 ? named[0]!.id : parent.length === 1 ? parent[0]!.id : track.id);
+    }
     let cursor = 0;
     let pendingTransition: { exact?: Transition; duration?: number } | undefined;
     for (const raw of list(ot.children, "clips")) {
@@ -371,6 +386,7 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
             volumeKeyframes: retimedKeys(match.volumeKeyframes, match, sourceIn, speed),
             opacity: match.opacity,
             volume: match.volume,
+            audioTrack: match.audioTrack,
             audioFadeIn: match.audioFadeIn,
             audioFadeOut: match.audioFadeOut,
             videoFadeIn: match.videoFadeIn,
@@ -395,31 +411,56 @@ function importOtioTracks(otioTracks: Json[], project: Project, base: Timeline):
   if (missing.size) {
     throw new OtioImportError(`The timeline uses footage Scarlet doesn't have: ${[...missing].join(", ")}. Add those files under Media first, then import again.`, [...missing]);
   }
-  return { tracks, independentAudio };
+  return { tracks, independentAudio, linkedOwners, pictureOwners };
 }
 
 /** Drop audio-track clips that duplicate the linked sound already carried by an audible video clip. */
-function stripLinkedAudioTwins(tracks: Track[], base: Timeline, independentAudio: ReadonlySet<string>, fps: number): Track[] {
+function stripLinkedAudioTwins(tracks: Track[], base: Timeline, independentAudio: ReadonlySet<string>, linkedOwners: ReadonlyMap<Track, string>,
+  pictureOwners: ReadonlyMap<Track, string>, exportedOwners: string[], fps: number): Track[] {
   const videoClips = tracks.filter((t) => t.kind === "video" && !t.muted).flatMap((t) => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.volume > 0));
   const halfFrame = 0.5 / fps;
   const pictureStarts = intervalCandidates(videoClips, v => v.timelineIn, v => v.timelineIn);
+  const sameSound = (v: MediaClip, c: MediaClip) => v.mediaId === c.mediaId && v.speed === c.speed &&
+    Math.abs(v.timelineIn - c.timelineIn) < halfFrame && Math.abs(v.sourceIn - c.sourceIn) < halfFrame &&
+    Math.abs(v.sourceOut - c.sourceOut) < halfFrame;
+
+  // A generated sound lane is the authoritative mix after a hand edit. Fold only unmuted, unchanged twins back
+  // into their own picture. A removed, muted or trimmed twin must silence the picture's original embedded sound.
+  for (const owner of new Set([...exportedOwners, ...linkedOwners.values()])) {
+    const clips = tracks.filter(t => pictureOwners.get(t) === owner)
+      .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.volume > 0));
+    const at = intervalCandidates(clips, c => c.timelineIn, c => c.timelineIn);
+    const folded = new Set<string>();
+    for (const [lane, id] of linkedOwners) {
+      if (id !== owner || lane.muted) continue;
+      lane.clips = lane.clips.filter(c => {
+        if (c.kind !== "media") return true;
+        const twin = at(c.timelineIn - halfFrame, c.timelineIn + halfFrame).find(v => !folded.has(v.id) && v.volume === c.volume && sameSound(v, c));
+        if (!twin) return true;
+        folded.add(twin.id);
+        return false;
+      });
+    }
+    for (const c of clips) if (!folded.has(c.id)) c.volume = 0;
+  }
   for (const t of tracks) {
-    if (t.kind !== "audio") continue;
+    if (t.kind !== "audio" || linkedOwners.has(t)) continue;
     t.clips = t.clips.filter((c) => {
       if (c.kind !== "media" || independentAudio.has(c.id)) return true;
-      return !pictureStarts(c.timelineIn - halfFrame, c.timelineIn + halfFrame).some(v => v.mediaId === c.mediaId && v.speed === c.speed &&
-        Math.abs(v.timelineIn - c.timelineIn) < halfFrame && Math.abs(v.sourceIn - c.sourceIn) < halfFrame &&
-        Math.abs(v.sourceOut - c.sourceOut) < halfFrame);
+      return !pictureStarts(c.timelineIn - halfFrame, c.timelineIn + halfFrame).some(v => v.volume > 0 && sameSound(v, c));
     });
   }
   return tracks.filter((t) => t.kind !== "audio" || t.clips.length || base.tracks.some((b) => b.id === t.id));
 }
 
 /** Re-time captions and markers from `base` onto `draft` through surviving footage. */
-function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, audioTracks: Track[], fps: number): Timeline {
+function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, linked: ReadonlyMap<Track, string>, fps: number): Timeline {
   const captions = base.tracks.filter(t => t.kind === "caption");
   if (!captions.length && !base.markers.length) return draft;
-  const map = makeTimeMap(base, draft, fps);
+  // Captions and chapters follow the picture when its generated sound lane was hand-trimmed independently.
+  const linkedIds = new Set([...linked.keys()].map(track => track.id));
+  const timing = { ...draft, tracks: draft.tracks.filter(t => !linkedIds.has(t.id)) };
+  const map = makeTimeMap(base, timing, fps);
   let captionRange: ReturnType<typeof captionRangeMap> | undefined;
   // Shorter than a frame of this project can't show. Mapping can leave an exact frame a few ulps short.
   const frame = 1 / fps - 1e-6;
@@ -427,7 +468,7 @@ function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, audioTracks: 
     ...t,
     clips: t.clips.flatMap(c => {
       if (c.kind !== "caption") return [];
-      captionRange ??= captionRangeMap(base, draft, fps, map);
+      captionRange ??= captionRangeMap(base, timing, fps, map);
       return retimeCaption(c, captionRange, frame);
     }),
   }));
@@ -435,7 +476,7 @@ function retimeCaptionsAndMarkers(base: Timeline, draft: Timeline, audioTracks: 
     const time = map(m.time);
     return time === null ? [] : [{ ...m, time, end: m.end !== undefined ? (map(m.end) ?? undefined) : undefined }];
   });
-  return TimelineSchema.parse({ ...draft, tracks: [...audioTracks, ...captionTracks], markers });
+  return TimelineSchema.parse({ ...draft, tracks: [...draft.tracks, ...captionTracks], markers });
 }
 
 /**
@@ -447,10 +488,12 @@ export function fromOtio(otio: unknown, project: Project, base: Timeline): Timel
   if (schemaOf(root) !== "Timeline") throw new OtioImportError("This isn't an OpenTimelineIO timeline (.otio). In Resolve use File → Export → Timeline… and pick OpenTimelineIO.");
   const stack = obj(root.tracks);
   const otioTracks = list(stack.children, "tracks").map(obj).filter((t) => schemaOf(t) === "Track");
-  const { tracks, independentAudio } = importOtioTracks(otioTracks, project, base);
-  const audioTracks = stripLinkedAudioTwins(tracks, base, independentAudio, project.settings.fps);
+  const { tracks, independentAudio, linkedOwners, pictureOwners } = importOtioTracks(otioTracks, project, base);
+  const owners = obj(obj(root.metadata).scarlet).soundTracks;
+  const audioTracks = stripLinkedAudioTwins(tracks, base, independentAudio, linkedOwners, pictureOwners,
+    Array.isArray(owners) ? owners.filter((o): o is string => typeof o === "string") : [], project.settings.fps);
   const draft = TimelineSchema.parse({ ...base, version: "draft", parent: base.version, tracks: audioTracks, markers: [] });
   const issue = timelinePlanningIssue(draft);
   if (issue) throw new OtioImportError(issue);
-  return retimeCaptionsAndMarkers(base, draft, audioTracks, project.settings.fps);
+  return retimeCaptionsAndMarkers(base, draft, linkedOwners, project.settings.fps);
 }

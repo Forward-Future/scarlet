@@ -336,3 +336,45 @@ it("records kept edits whose summary exceeds 180 characters or whose marker note
   expect(heard.kept[1]).toMatchObject({ label: "Shortened the pause." });
   expect(heard.kept[2]).toMatchObject({ label: "Add chart", check: longTodo.slice(0, 120) });
 });
+
+it("queues a delayed revision on the mix that owns its suggestion", async () => {
+  const { ctx } = workspace;
+  const version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "mic", [{ start: 0, end: 8 }]),
+    { parent: null, description: "Interview" }).version;
+  ctx.repos.projects.update(project.id, { head: version });
+  const change = ctx.repos.changes.put({ id: "chg_original", projectId: project.id, branch: "main", intent: "suggestion",
+    fromVersion: version, toVersion: version, state: "ready", description: "Cut a pause", noteIds: [], renders: [],
+    ranges: [{ start: 2, end: 3 }], author: { type: "human", name: "Editor" } });
+  expect((await api("POST", `/projects/${project.id}/branches`, { name: "Short", from: version, expectedHead: version, expectedBranch: "main" })).status).toBe(200);
+  const response = await api("POST", `/changes/${change.id}/revise`, { branch: "main", text: "Leave another beat" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ task: { context: { branch: "main", changeId: change.id } } });
+  expect(ctx.repos.projects.header(project.id)?.branch).toBe("Short");
+});
+
+it("avoids repeating failed left-out refreshes on subsequent polls and measures another mix at its own fps", async () => {
+  const { ctx } = workspace;
+  const vMissing = "ver_missing_for_test";
+  ctx.repos.changes.put({
+    id: "chg_unreadable",
+    projectId: project.id,
+    branch: "main",
+    intent: "requested",
+    fromVersion: vMissing,
+    toVersion: vMissing,
+    state: "approved",
+    description: "Unreadable legacy cut",
+    ops: [{ op: "removeClip", clipId: "c1" }],
+    leftOut: { joins: [], reading: 1 },
+    noteIds: [],
+    renders: [],
+    ranges: [],
+    author: { type: "human", name: "Editor" },
+  });
+  lines.length = 0;
+  expect((await api("GET", `/projects/${project.id}/changes`)).status).toBe(200);
+  const firstLogs = lines.filter(l => l.includes("chg_unreadable"));
+  expect(firstLogs).toHaveLength(1);
+  expect((await api("GET", `/projects/${project.id}/changes`)).status).toBe(200);
+  expect(lines.filter(l => l.includes("chg_unreadable"))).toHaveLength(1);
+});

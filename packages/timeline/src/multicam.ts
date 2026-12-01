@@ -543,7 +543,7 @@ export function switchCameraOps(
 
   const sourceClipsByMedia = new Map<string, MediaClip[]>();
   const hiddenAngleTracks: string[] = [];
-  const tracksToHide = new Set<string>();
+  const angleClips = new Map<string, Set<string>>();
 
   for (const mediaId of new Set(sorted.map(s => s.mediaId))) {
     const srcTrack = findAngleSourceTrack(timeline, mediaId, program.id);
@@ -556,7 +556,11 @@ export function switchCameraOps(
     sourceClipsByMedia.set(mediaId, clips);
     // If the user stacked visible camera tracks manually above Program, hide those tracks
     // once switched onto Program so they don't cover Program or decode twice.
-    if (srcTrack.id !== program.id && !srcTrack.hidden) tracksToHide.add(srcTrack.id);
+    if (srcTrack.id !== program.id && !srcTrack.hidden) {
+      const ids = angleClips.get(srcTrack.id) ?? new Set<string>();
+      for (const clip of clips) ids.add(clip.id);
+      angleClips.set(srcTrack.id, ids);
+    }
   }
 
   // If Program contains camera footage whose mediaId does not yet have a hidden reference track,
@@ -584,13 +588,13 @@ export function switchCameraOps(
   // Detach any audible sound on Program (or on visible angle tracks being hidden) onto a dedicated
   // dialogue audio track before modifying Program so switching picture never silences audio.
   const detachedAudio: string[] = [];
-  const detachFromTracks = [program, ...timeline.tracks.filter(t => tracksToHide.has(t.id))];
+  const detachFromTracks = [program, ...timeline.tracks.filter(t => angleClips.has(t.id))];
   const placedAudio = new Map<string, TimeRange[]>();
   const addedAudioTracks = new Set<string>();
   const audioTrackFor = (srcTrack: Track, start: number, end: number) => {
     for (let id = `${srcTrack.id}_dialogue`; ; id += "_") {
       const found = timeline.tracks.find(t => t.id === id);
-      if (found && (found.kind !== "audio" || found.muted)) continue;
+      if (found && (found.kind !== "audio" || found.muted || found.effects?.some(e => e.enabled !== false))) continue;
       const busy = [...(found?.clips ?? []).map(c => ({ start: c.timelineIn, end: clipEnd(c) })), ...(placedAudio.get(id) ?? [])];
       if (busy.some(b => b.start < end - EPS && b.end > start + EPS)) continue;
       if (!found && !addedAudioTracks.has(id)) {
@@ -604,22 +608,31 @@ export function switchCameraOps(
   };
   for (const tr of detachFromTracks) {
     for (const c of tr.clips) {
-      if (c.kind !== "media" || !plays(tr, c)) continue;
+      if (c.kind !== "media" || !plays(tr, c) || (tr !== program && !angleClips.get(tr.id)!.has(c.id))) continue;
       const asset = assets.get(c.mediaId);
       if (asset && !carriesAudio(asset)) continue;
       const trackId = audioTrackFor(tr, c.timelineIn, clipEnd(c));
       const audioClipId = nextClipId(`${c.id}_audio`);
       ops.push(
-        { op: "addClip", trackId, clip: detachedAudioClip(c, audioClipId) },
+        { op: "addClip", trackId, clip: detachedAudioClip(c, audioClipId, {}, tr.effects) },
         { op: "updateClip", clipId: c.id, patch: { volume: 0 } },
       );
       detachedAudio.push(c.id);
     }
   }
 
-  for (const trackId of tracksToHide) {
-    ops.push({ op: "updateTrack", trackId, patch: { hidden: true, muted: true } });
-    hiddenAngleTracks.push(trackId);
+  for (const [trackId, ids] of angleClips) {
+    const track = timeline.tracks.find(t => t.id === trackId)!;
+    if (track.clips.every(c => ids.has(c.id))) {
+      ops.push({ op: "updateTrack", trackId, patch: { hidden: true, muted: true } });
+      hiddenAngleTracks.push(trackId);
+    } else {
+      // Move just the chosen angles to a reference track. Other pictures and sound stay on their original layer.
+      const reference = nextTrackId("mc_ref");
+      ops.push({ op: "addTrack", track: { ...track, id: reference, name: `Angle: ${track.name}`, hidden: true, muted: true, clips: [] } });
+      for (const c of track.clips) if (ids.has(c.id)) ops.push({ op: "moveClip", clipId: c.id, trackId: reference, timelineIn: c.timelineIn });
+      hiddenAngleTracks.push(reference);
+    }
   }
 
   // Validate coverage for every switch and slice the exact synced clips from each camera's track.

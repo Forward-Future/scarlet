@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, Task } from "@scarlet/shared";
-import { makeMediaClip, makeTrack } from "@scarlet/timeline";
+import { applyOps, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
@@ -2712,7 +2712,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
   });
 
-  it("shows an inline jump pill on finished chat replies in the beta layout, jumps/unfolds on click, spotlights and cycles multi-edit replies, and skips question-only replies", async () => {
+  it.each([false, true])("shows an inline jump pill on finished chat replies in the beta layout, jumps/unfolds on click, spotlights and cycles multi-edit replies, and skips question-only replies (shared thread: %s)", async sharedThread => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -2775,6 +2775,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       summary: "Yes, it is public domain NASA footage.",
       createdAt: "2026-12-01T10:04:00.000Z", finishedAt: "2026-12-01T10:04:05.000Z",
     });
+    if (sharedThread) {
+      multiChange.threadId = singleChange.threadId;
+      multiTask.context.threadId = singleChange.threadId;
+    }
     const changes = [singleChange, multiChange];
     const tasks = [singleTask, multiTask, qaTask];
     const data: ProjectData = {
@@ -2804,12 +2808,12 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
-      edits: id === "thr_single_pill" ? [
-        { changeId: singleChange.id, spot: 0, label: "Move Kotlin sponsor segue to 3:23", range: { start: 203, end: 226 }, kind: "insert", previous: [] },
-      ] : id === "thr_multi_pill" ? [
-        { changeId: multiChange.id, spot: 0, label: "Argonne lab shot", range: { start: 60, end: 68 }, kind: "broll", previous: [] },
-        { changeId: multiChange.id, spot: 1, label: "NREL lab shot", range: { start: 120, end: 128 }, kind: "broll", previous: [] },
-      ] : [],
+      edits: [...(id === singleChange.threadId ? [
+        { changeId: singleChange.id, spot: 0, label: "Move Kotlin sponsor segue to 3:23", range: { start: 203, end: 226 }, kind: "insert" as const, previous: [] },
+      ] : []), ...(id === multiChange.threadId ? [
+        { changeId: multiChange.id, spot: 0, label: "Argonne lab shot", range: { start: 60, end: 68 }, kind: "broll" as const, previous: [] },
+        { changeId: multiChange.id, spot: 1, label: "NREL lab shot", range: { start: 120, end: 128 }, kind: "broll" as const, previous: [] },
+      ] : [])],
     }));
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
@@ -2817,7 +2821,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
 
     const turnOf = (tid: string) => container.querySelector<HTMLElement>(`.simple-turn[data-thread="${tid}"]`)!;
     const singlePill = turnOf("thr_single_pill").querySelector<HTMLButtonElement>(".reply-jump-pill")!;
-    const multiPill = turnOf("thr_multi_pill").querySelector<HTMLButtonElement>(".reply-jump-pill")!;
+    const multiPill = [...turnOf(multiChange.threadId).querySelectorAll<HTMLButtonElement>(".reply-jump-pill")].find(pill => pill.textContent === "2 edits")!;
     expect(singlePill?.textContent).toBe("3:23");
     expect(multiPill?.textContent).toBe("2 edits");
     // No duplicate standalone "See edit" button when the inline jump pill is shown.
@@ -2839,6 +2843,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => multiPill.click());
     await act(async () => {});
     expect(multiPill.classList.contains("is-active")).toBe(true);
+    expect(singlePill.classList.contains("is-active")).toBe(false);
     expect(container.querySelector(".edit-card")?.textContent).toContain("Argonne lab shot");
     const spotlightState = () => [...lowBody.querySelectorAll<HTMLLIElement>("ol > li")]
       .map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight, li.querySelector("button")?.classList.contains("is-on")]);
@@ -3009,10 +3014,17 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       expect(spotBtn.classList.contains("is-on")).toBe(false);
       expect(container.querySelector(".simple-timeline-band")).toBeNull();
 
+      // Another edit removes the first two seconds while the request waits. Its row and seek follow the same footage.
+      const revised = { ...applyOps(data.timeline!, [{ op: "rippleDelete", start: 0, end: 2 }]), version: "v_shorter" };
+      data = { ...data, project: { ...data.project, head: revised.version }, timeline: revised };
+      await act(async () => { useProjectStore.setState({ current: data }); });
+      expect(spotBtn.textContent).toContain("0:05");
+
       // Clicking the Working row re-highlights it; completing the task removes the pending row cleanly.
       await act(async () => spotBtn.click());
       await act(async () => {});
       expect(spotBtn.classList.contains("is-on")).toBe(true);
+      expect(usePlayerStore.getState().time).toBeCloseTo(5);
       expect(container.querySelector(".simple-timeline-band.is-kept.is-proposed")).not.toBeNull();
 
       data = {
