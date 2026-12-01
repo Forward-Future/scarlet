@@ -10,7 +10,7 @@ import { withActivity } from "../services/projectActivity.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { EditReviewRequest, RunChoice, threadTimeline, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, type ProjectDetail } from "@scarlet/shared";
+import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -18,8 +18,9 @@ import { resolveTimeline } from "../services/timeline.js";
 import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
 import { requestAttempt } from "../services/taskAttempt.js";
 import { createSampleProject } from "../services/sampleProject.js";
-import { jsonBody, requireProject, requireProjectHeader } from "./util.js";
+import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity, quote } from "../services/activity.js";
+import { computeWorkspaceState, performEditAction } from "../services/workspaceState.js";
 
 export function projectRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -50,9 +51,58 @@ export function projectRoutes(ctx: Ctx) {
     return c.json({ project }, 201);
   });
 
-  r.post("/projects/:id/stop-editing", c => c.json(holdProjectEditing(ctx, c.req.param("id"))));
+  r.post("/projects/:id/stop-editing", async c => {
+    const body = await jsonBody(c, z.object({ exceptTaskId: z.string().min(1).optional() }));
+    return c.json(holdProjectEditing(ctx, c.req.param("id"), body));
+  });
 
   r.post("/projects/:id/resume-editing", async c => c.json(resumeProjectEditing(ctx, c.req.param("id"), await jsonBody(c, RunChoice))));
+
+  r.get("/projects/:id/workspace-state", async c => {
+    const id = c.req.param("id");
+    const callerBranch = branchForAttempt(ctx, id, requestAttempt(c.req.raw));
+    const branch = c.req.query("branch") || undefined;
+    const rawSection = c.req.query("section");
+    const section = rawSection ? WorkspaceEditSection.parse(rawSection) : undefined;
+    const summaryOnly = c.req.query("summary") === "1" || c.req.query("summary") === "true";
+    const rawInclude = c.req.query("include");
+    const include = rawInclude
+      ? new Set(rawInclude.split(",").map(s => s.trim()).filter((s): s is "edits" | "tasks" | "handOffs" =>
+        s === "edits" || s === "tasks" || s === "handOffs"))
+      : undefined;
+    const query = c.req.query("query") || undefined;
+    const from = optionalNumberParam(c.req.query("from"), "from");
+    const to = optionalNumberParam(c.req.query("to"), "to");
+    const limit = optionalNumberParam(c.req.query("limit"), "limit");
+    const offset = optionalNumberParam(c.req.query("offset"), "offset");
+    const taskState = c.req.query("taskState") || undefined;
+
+    const project = requireProjectHeader(ctx, id);
+    const annotatedMedia = await annotateMissingMedia(ctx, project.id, ctx.repos.projects.listMedia(project.id));
+    const missingMediaIds = new Set(annotatedMedia.filter(m => m.missing).map(m => m.id));
+
+    return c.json(computeWorkspaceState(ctx, project.id, {
+      branch,
+      callerBranch,
+      section,
+      summaryOnly,
+      include,
+      query,
+      from,
+      to,
+      limit,
+      offset,
+      taskState,
+      missingMediaIds,
+    }));
+  });
+
+  r.post("/projects/:id/edits/action", async c => {
+    const id = c.req.param("id");
+    const body = await jsonBody(c, EditActionRequest);
+    const callerBranch = branchForAttempt(ctx, id, requestAttempt(c.req.raw));
+    return c.json(await performEditAction(ctx, c.var.user, id, body, { callerBranch }));
+  });
 
   r.get("/projects/:id", async (c) => {
     const id = c.req.param("id");

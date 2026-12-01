@@ -32,7 +32,8 @@ export function timelineRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/versions", (c) => {
     const id = c.req.param("id");
-    const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const requestedBranch = c.req.query("branch") || undefined;
+    const project = resolveBranchHeader(ctx, id, requestedBranch ?? branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     return c.json({ versions: ctx.repos.versions.summaries(project.id, project.head) });
   });
 
@@ -157,33 +158,62 @@ export function timelineRoutes(ctx: Ctx) {
 
   r.patch("/projects/:id/branches/:name", async c => {
     const oldName = c.req.param("name");
-    const body = await jsonBody(c, z.object({ name: z.string().trim().min(1).max(80) }));
+    const body = await jsonBody(c, z.object({
+      name: z.string().trim().min(1).max(80).optional(),
+      settings: ProjectSettings.partial().optional(),
+    }).refine(b => b.name !== undefined || b.settings !== undefined, "Provide name or settings."));
     return c.json(ctx.db.transaction(() => {
       const project = requireProjectHeader(ctx, c.req.param("id"));
-      const existing = ctx.db.prepare("SELECT name FROM cut_branches WHERE project_id = ? AND name = ?")
-        .get(project.id, oldName) as { name: string } | undefined;
+      const existing = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
+        .get(project.id, oldName) as { name: string; head: string | null; settings: string | null } | undefined;
       if (!existing) throw notFound("branch");
-      if (body.name === oldName) return { project: ctx.repos.projects.get(project.id)! };
-      if (activeTaskOnBranch(project.id, oldName)) {
-        throw conflict("branch_busy", "Wait for Scarlet to finish editing this mix, or stop the edit first.");
+      const targetName = body.name ?? oldName;
+      const renaming = targetName !== oldName;
+      if (renaming) {
+        if (activeTaskOnBranch(project.id, oldName)) {
+          throw conflict("branch_busy", "Wait for Scarlet to finish editing this mix, or stop the edit first.");
+        }
+        const taken = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?) AND name != ?")
+          .get(project.id, targetName, oldName);
+        if (taken) throw conflict("branch_exists", "A mix with this name already exists.");
+        ctx.db.prepare("UPDATE cut_branches SET name = ? WHERE project_id = ? AND name = ?").run(targetName, project.id, oldName);
+        if (project.branch === oldName) {
+          ctx.db.prepare("UPDATE projects SET branch = ?, updated_at = ? WHERE id = ?").run(targetName, now(), project.id);
+        }
+        ctx.db.prepare(
+          `UPDATE tasks SET json = json_set(json, '$.context.branch', ?)
+           WHERE project_id = ? AND (json_extract(json, '$.context.branch') = ? OR (? = 'main' AND json_extract(json, '$.context.branch') IS NULL))`,
+        ).run(targetName, project.id, oldName, oldName);
       }
-      const taken = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?) AND name != ?")
-        .get(project.id, body.name, oldName);
-      if (taken) throw conflict("branch_exists", "A mix with this name already exists.");
-      ctx.db.prepare("UPDATE cut_branches SET name = ? WHERE project_id = ? AND name = ?").run(body.name, project.id, oldName);
-      if (project.branch === oldName) {
-        ctx.db.prepare("UPDATE projects SET branch = ?, updated_at = ? WHERE id = ?").run(body.name, now(), project.id);
+      let nextSettings: ProjectSettings | undefined;
+      if (body.settings) {
+        const savedSettings = existing.settings ? ProjectSettings.parse(JSON.parse(existing.settings)) : project.settings;
+        nextSettings = resolveBranchSettings(savedSettings, body.settings);
+        ctx.db.prepare("UPDATE cut_branches SET settings = ? WHERE project_id = ? AND name = ?")
+          .run(JSON.stringify(nextSettings), project.id, targetName);
+        if (project.branch === oldName) {
+          ctx.db.prepare("UPDATE projects SET settings = ?, format_set = 1, updated_at = ? WHERE id = ?")
+            .run(JSON.stringify(nextSettings), now(), project.id);
+        } else {
+          ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), project.id);
+        }
       }
-      ctx.db.prepare(
-        `UPDATE tasks SET json = json_set(json, '$.context.branch', ?)
-         WHERE project_id = ? AND (json_extract(json, '$.context.branch') = ? OR (? = 'main' AND json_extract(json, '$.context.branch') IS NULL))`,
-      ).run(body.name, project.id, oldName, oldName);
+      if (!renaming && !body.settings) return { project: ctx.repos.projects.get(project.id)! };
       const updated = ctx.repos.projects.get(project.id)!;
       ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
       publishBranches(ctx, project.id);
+      const summary = renaming && nextSettings
+        ? `Renamed mix “${oldName}” to “${targetName}” and updated its settings`
+        : renaming
+          ? `Renamed mix “${oldName}” to “${targetName}”`
+          : `Updated settings for mix “${targetName}”`;
       logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
-        summary: `Renamed mix “${oldName}” to “${body.name}”`,
-        data: { fromBranch: oldName, branch: body.name } });
+        summary,
+        data: {
+          ...(renaming && { fromBranch: oldName }),
+          branch: targetName,
+          ...(nextSettings && { settings: nextSettings }),
+        } });
       return { project: updated };
     }, "immediate")());
   });
@@ -221,8 +251,8 @@ export function timelineRoutes(ctx: Ctx) {
 
   for (const action of ["restore", "revert"] as const) {
     r.post(`/projects/:id/versions/:v/${action}`, async c => {
-      const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string() }));
-      return c.json(recordHistoryEdit(ctx, c.var.user, c.req.param("id"), c.req.param("v"), action, body.expectedHead, body.branch));
+      const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), allowBackgroundBranch: z.boolean().optional() }));
+      return c.json(recordHistoryEdit(ctx, c.var.user, c.req.param("id"), c.req.param("v"), action, body.expectedHead, body.branch, { allowBackgroundBranch: body.allowBackgroundBranch }));
     });
   }
 

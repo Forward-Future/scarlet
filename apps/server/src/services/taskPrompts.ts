@@ -17,6 +17,7 @@ import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
+import { computeWorkspaceStateSummary } from "./workspaceState.js";
 
 /** What a run hears when it carries on in its own CLI session after Scarlet closed on it. */
 const INTERRUPTED = "Scarlet closed while you were working on this request, and it is open again. Carry on from where you stopped. " +
@@ -152,6 +153,13 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     qa: resumeSession ? undefined : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
     otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
+    workspace: aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
+      try {
+        return computeWorkspaceStateSummary(ctx, project.id, task.context.branch ?? project.branch);
+      } catch {
+        return undefined;
+      }
+    })(),
     skills: activeSkills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,

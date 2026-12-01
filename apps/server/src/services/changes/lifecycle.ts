@@ -373,8 +373,9 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
 }
 
 /** Undo an approval, as long as nothing was approved on top of it. */
-export function unapproveChange(ctx: Ctx, user: User, change: Change): { change: Change; project: Project } {
-  const project = ctx.repos.projects.header(change.projectId);
+export function unapproveChange(ctx: Ctx, user: User, change: Change, opts: { branch?: string } = {}): { change: Change; project: Project } {
+  const targetBranch = opts.branch ?? (change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch : undefined);
+  const project = targetBranch ? ensureBranchHead(ctx, change.projectId, targetBranch) : ctx.repos.projects.header(change.projectId);
   if (!project) throw notFound("project");
   if (change.state !== "approved") throw conflict("invalid_state", "only approved changes can be undone");
   const applied = change.appliedVersion ?? change.toVersion;
@@ -382,7 +383,7 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change): { change:
   if (project.head !== applied) {
     throw conflict("not_latest", "Other changes were approved after this one. Restore an earlier version from the Changelog instead.");
   }
-  const updated = ctx.repos.projects.update(project.id, { head: onto });
+  const { project: updated, isActive } = updateBranchHead(ctx, project.id, project.branch, onto);
   const saved = saveChange(ctx, {
     ...change,
     state: "ready",
@@ -397,7 +398,7 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change): { change:
     appliedJoinFades: undefined,
     decidedBy: undefined,
   });
-  ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
+  if (isActive) ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
   publishBranches(ctx, updated.id);
   logActivity(ctx, {
     projectId: project.id,

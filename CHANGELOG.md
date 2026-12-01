@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Scarlet can now see and act on everything happening across your project when you ask: inspect or manage edits in Needs review, Safe edits, Working, and Done, work across mixes and version history, manage queued or paused tasks, adjust project and media settings, update notes, learnings, and skills, and start exports or YouTube uploads.
 - Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
 - Freeing disk space now keeps the video Scarlet is uploading to YouTube.

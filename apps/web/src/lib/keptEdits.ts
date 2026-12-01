@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { EditRef, KeepEditsRequest, Thread, ThreadEdit } from "@scarlet/shared";
+import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api } from "./client";
 import { editKey } from "./editMoments";
@@ -140,6 +141,42 @@ export function unkeepEdits(projectId: string, threadId: string, refs: KeptRef[]
   toEngine(() => api.unkeepEdits(projectId, { threadId, edits }), error => {
     appLog("review", "unkeep-send-failed", { project: projectId, thread: threadId, count: edits.length, name: errorName(error) }, { level: "warn" });
   });
+}
+
+/**
+ * When the engine removes a Keep record from a change (for example, when Scarlet unkeeps an edit via MCP),
+ * prune that key from localStorage so the window immediately reflects the server's state instead of re-sending it.
+ */
+export function syncServerUnkept(
+  projectId: string,
+  previous: Pick<Change, "id" | "kept"> | undefined,
+  next: Pick<Change, "id" | "kept">,
+) {
+  if (!previous?.kept?.length) return;
+  const remaining = new Set(
+    (next.kept ?? []).map(k => `${k.threadId}/${reviewKey({ changeId: next.id, spot: k.spot, recheck: k.recheck })}`),
+  );
+  const removedByThread = new Map<string, string[]>();
+  for (const k of previous.kept) {
+    const key = reviewKey({ changeId: previous.id, spot: k.spot, recheck: k.recheck });
+    if (remaining.has(`${k.threadId}/${key}`)) continue;
+    const list = removedByThread.get(k.threadId) ?? [];
+    list.push(key);
+    removedByThread.set(k.threadId, list);
+  }
+  if (!removedByThread.size) return;
+  let changed = false;
+  for (const [threadId, keys] of removedByThread) {
+    const before = read(projectId, threadId);
+    const remove = new Set(keys);
+    const filtered = new Set([...before].filter(k => !remove.has(k)));
+    for (const k of remove) sent.delete(sessionKey(projectId, threadId, k));
+    if (filtered.size !== before.size) {
+      storeSet(cache, storageKey(projectId, threadId), filtered);
+      changed = true;
+    }
+  }
+  if (changed) for (const listener of listeners) listener();
 }
 
 /** Keeps and their undoing go to the engine in the order the editor made them: at once, or after the one still on its way. */

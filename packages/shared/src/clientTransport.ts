@@ -173,6 +173,31 @@ export class ClientTransport {
   get<T>(path: string) {
     return this.request<T>("GET", path);
   }
+  async getText(path: string, init: RequestInit = {}): Promise<string> {
+    const headers: Record<string, string> = {};
+    if (init.headers) new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    const callerAuthorization = headers.authorization !== undefined;
+    if (callerAuthorization) requireSecureEngineUrl(this.baseUrl);
+    if (this.attempt) {
+      headers[TASK_HEADER] = this.attempt.taskId;
+      if (this.attempt.startedAt) headers[ATTEMPT_HEADER] = this.attempt.startedAt;
+    }
+    const t = this.token;
+    if (t) {
+      delete headers.authorization;
+      headers.Authorization = `Bearer ${t}`;
+    }
+    const res = await this.fetchImpl(this.url(path), { ...init, method: "GET", headers,
+      ...((t || callerAuthorization) && { redirect: "error" }) });
+    const text = await this.readResponse(res);
+    if (!res.ok) {
+      let json: unknown = undefined;
+      try { json = text ? JSON.parse(text) : undefined; } catch { /* plain text error */ }
+      const err = (json as { error?: { code?: string; message?: string; details?: unknown } } | undefined)?.error;
+      throw new ScarletApiError(res.status, err?.code ?? "http_error", err?.message ?? (text || res.statusText), err?.details);
+    }
+    return text;
+  }
   post<T>(path: string, body?: unknown) {
     return this.request<T>("POST", path, body);
   }

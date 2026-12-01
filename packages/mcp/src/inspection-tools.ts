@@ -126,17 +126,26 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id for timeline_transcript/timeline_get, plus editing: true and taskState while an edit run is still queued, running, or waiting for the editor — never treat or report an editing mix as finished or ready), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, status/missing/audioStreams/voiceRoles/source, provenance, drawn graphic page, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id, plus editing: true and taskState while an edit run is active — never treat an editing mix as finished), workspace status summary (Needs review/Safe edits/Working/Done counts, mixes, tasks, paused state), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use edits_list, mix_list, tasks_list, or scarlet_status for full detail; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();
-      const [detail, branchList] = await Promise.all([
+      const [detail, branchList, ws] = await Promise.all([
         client.workspace(projectId),
         client.branches(projectId, { duration: true, status: true }).catch(() => null),
+        client.workspaceState(projectId, { summary: true }).catch(() => null),
       ]);
       const media = detail.project.media.map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
-        hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId), ...(m.provenance && { provenance: m.provenance }), ...(m.graphic && { graphic: m.graphic }),
+        hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId),
+        ...(m.status && m.status !== "ready" && { status: m.status }),
+        ...(m.error && { error: m.error }),
+        ...(m.missing && { missing: true }),
+        ...(m.audioStreams?.length && { audioStreams: m.audioStreams }),
+        ...(m.audioTrack !== undefined && { audioTrack: m.audioTrack }),
+        ...(m.voiceRoles && { voiceRoles: m.voiceRoles }),
+        ...(m.source && { source: m.source }),
+        ...(m.provenance && { provenance: m.provenance }), ...(m.graphic && { graphic: m.graphic }),
         ...(colorEvidence(m.color) && { color: colorEvidence(m.color) }),
         ...(addedAfterRequest(m, task?.createdAt) && { addedAfterThisRequest: true }),
       }));
@@ -161,6 +170,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         settings: detail.project.settings,
         head: detail.project.head,
         ...(otherVersions.length > 0 && { otherVersions }),
+        ...(ws?.summary && { workspace: ws.summary }),
         editContext: task && { ...task.context, dialogueRange: session.localRange },
         duration: tl ? timelineDuration(tl) : 0,
         media,
