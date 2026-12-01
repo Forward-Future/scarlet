@@ -148,3 +148,67 @@ it("still plays on after cancelling an edge drag started while the video was pla
   await esc();
   expect(video.paused).toBe(false);
 });
+
+/** An open cut at 2–4 s, 100 px a second, whose start can go back to 1 s, where `stop` says what is there. */
+async function mountStopped(cutAdjust: Partial<import("./TimelineCutTrim").CutAdjustOptions> = {}) {
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={5} fps={FPS} frameAt={() => undefined} onSeek={t => player.seek(t, true)}
+      onScrubStart={pauseForScrub}
+      highlight={{ key: "cut-1", view: { start: 0, end: 10 }, band: { start: 2, end: 4 }, bandLabel: "Cut · 2.0 s" }}
+      cutAdjust={{ bounds: { minStart: 1, maxStart: 4, minEnd: 2, maxEnd: 6 }, tone: "cut", bandPrefix: "Cut", onCommit: () => {},
+        stops: { start: { at: 1, why: "Up to the cut before" }, end: { at: 6, why: "Up to the edit after" } },
+        describeEdge: () => ({ text: "Cut “so”", tone: "take-out", delta: "−0.80 s" }), ...cutAdjust }} />,
+  ));
+  return (which: "start" | "end") => container.querySelector<HTMLButtonElement>(`[data-cut-handle="${which}"]`)!;
+}
+const stopLine = () => container.querySelector<HTMLElement>(".timeline-cut-stop");
+const readoutText = () => container.querySelector(".timeline-cut-readout-text")?.textContent;
+
+it("marks where a dragged edge stops from the moment it moves, and says what stops it once it gets there", async () => {
+  const handle = await mountStopped();
+  expect(stopLine()).toBeNull();
+
+  // On its way out, the place it can't pass is marked on the timeline, so a limit is seen before the edge reaches it.
+  await down(handle("start"), 1, 200);
+  await move(1, 150);
+  expect(stopLine()?.style.left).toBe("10%");
+  expect(stopLine()?.classList.contains("is-reached")).toBe(false);
+  expect(readoutText()).toBe("Cut “so”");
+
+  // Pulled past it, the edge stays there, and the readout says what is there, keeping how much the move changes.
+  await move(1, 40);
+  expect(stopLine()?.classList.contains("is-reached")).toBe(true);
+  expect(readoutText()).toBe("Up to the cut before");
+  expect(container.querySelector(".timeline-cut-readout-delta")?.textContent).toBe("−0.80 s");
+
+  // Let go, the mark goes with the readout.
+  await up(1, 40);
+  expect(stopLine()).toBeNull();
+
+  // The other edge has its own stop.
+  await down(handle("end"), 2, 400);
+  await move(2, 900);
+  expect(stopLine()?.style.left).toBe("60%");
+  expect(readoutText()).toBe("Up to the edit after");
+  await esc();
+  expect(stopLine()).toBeNull();
+});
+
+it("marks the cut an edge meets, and with Shift held the place it stops short of it", async () => {
+  const handle = await mountStopped({ meets: { start: { at: 1, short: 1.5, sliver: 1.5 } } });
+  await down(handle("start"), 1, 200);
+  await move(1, 40);
+  // Landing on the cut beside it, the readout says it joins it, and the mark is where that cut is.
+  expect(stopLine()?.style.left).toBe("10%");
+  expect(readoutText()).toBe("Cut “so”");
+  expect(handle("start").classList.contains("is-meeting")).toBe(true);
+
+  // Shift keeps footage between them: the edge stops short, and so does the mark.
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  expect(stopLine()?.style.left).toBe("15%");
+  expect(readoutText()).toBe("Up to the cut before");
+  await esc();
+});

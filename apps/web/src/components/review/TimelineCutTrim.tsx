@@ -31,6 +31,11 @@ export interface CutAdjustOptions {
    * then it goes where it's dragged, and stops at `short` instead of meeting the cut.
    */
   meets?: { start?: CutMeet; end?: CutMeet };
+  /**
+   * What each edge can't pass (`at`, its bound) and what is there, said as the readout says it ("Up to the cut before").
+   * While an edge is dragged its stop is marked on the timeline, so the editor sees where it ends before it gets there.
+   */
+  stops?: { start?: CutStop; end?: CutStop };
   /** Visual tone matching the open band: coral for an applied cut, amber for a waiting call, light for a timed edit. */
   tone?: "cut" | "call" | "edit";
   /** Prefix for the live band duration pill while dragging ("Took out", "Takes out", or the edit kind like "Text" / "Zoom"). */
@@ -46,6 +51,8 @@ export interface CutAdjustOptions {
 }
 
 export interface CutMeet { at: number; short: number; sliver: number }
+
+export interface CutStop { at: number; why: string }
 
 interface CutTrimInputs {
   slider: RefObject<HTMLDivElement | null>;
@@ -115,6 +122,7 @@ export function useCutTrim({
     range: TimeRange;
     at: number;
     precise?: number;
+    free?: boolean;
   }>();
   const gesture = useRef<Gesture>(undefined);
   const now = useRef({ band, cutAdjust, fps, start, end, onSeek });
@@ -178,7 +186,7 @@ export function useCutTrim({
     g.at = at;
     const next: TimeRange = g.edge === "start" ? { start: at, end: g.orig.end } : { start: g.orig.start, end: at };
     g.last = next;
-    setLive({ edge: g.edge, orig: g.orig, range: next, at, precise: g.precise?.at });
+    setLive({ edge: g.edge, orig: g.orig, range: next, at, precise: g.precise?.at, free: g.free });
     seek(at);
   };
 
@@ -359,9 +367,19 @@ export function useCutTrim({
       );
     };
 
-    const readout = live && live.precise === undefined
+    // Where the dragged edge stops, marked from the moment it moves: on the cut beside it, short of it with Shift held,
+    // or at its bound. Got there, the readout says what is there, unless it says the edge joins the cut beside it.
+    const liveMeet = live && (live.edge === "start" ? cutAdjust.meets?.start : cutAdjust.meets?.end);
+    const liveStop = live && (live.edge === "start" ? cutAdjust.stops?.start : cutAdjust.stops?.end);
+    const stopAt = live && (liveMeet ? (live.free ? liveMeet.short : liveMeet.at) : liveStop?.at);
+    const joining = !!liveMeet && !live?.free && Math.abs(live.at - liveMeet.at) <= 1e-6;
+    const stopped = !!live && stopAt !== undefined && Math.abs(live.at - stopAt) <= halfFrame;
+    const described = live && live.precise === undefined
       ? cutAdjust.describeEdge?.(live.edge, live.edge === "start" ? live.orig.start : live.orig.end, live.at, live.range)
       : undefined;
+    const readout: CutEdgeReadout | undefined = live && live.precise === undefined && stopped && !joining && liveStop
+      ? { text: liveStop.why, tone: "neutral", ...described?.delta && { delta: described.delta } }
+      : described;
     const origEdge = live ? (live.edge === "start" ? live.orig.start : live.orig.end) : undefined;
     const readoutAt = live ? Math.max(0, Math.min(100, percent(live.at))) : 50;
 
@@ -369,6 +387,9 @@ export function useCutTrim({
       <>
         {origEdge !== undefined && origEdge >= from && origEdge <= from + span && (
           <i aria-hidden="true" className="timeline-cut-origin" style={{ left: `${percent(origEdge)}%` }} />
+        )}
+        {stopAt !== undefined && stopAt >= from - visEps && stopAt <= from + span + visEps && (
+          <i aria-hidden="true" className={`timeline-cut-stop${toneClass}${stopped ? " is-reached" : ""}`} style={{ left: `${percent(stopAt)}%` }} />
         )}
         {handle("start")}
         {handle("end")}

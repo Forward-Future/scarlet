@@ -336,8 +336,11 @@ describe("a waiting call's edges", () => {
     expect(adjust).toMatchObject({ tone: "call", bandPrefix: "Cut", removeLabel: "Put back" });
     expect(adjust!.bounds.minStart).toBeCloseTo(102 + PAD, 6);
     expect(adjust!.bounds.maxEnd).toBeCloseTo(110 - PAD, 6);
+    // Those cuts draw nothing while the call is open: the edge says what stopped it, at the place it stopped.
+    expect(adjust!.stops).toEqual({ start: { at: adjust!.bounds.minStart, why: "Up to the cut before" }, end: { at: adjust!.bounds.maxEnd, why: "Up to the cut after" } });
     await render(calling({ callView }));
     expect(adjust!.bounds).toEqual({ minStart: expect.closeTo(104 + PAD, 6), maxStart: 107, minEnd: 105, maxEnd: expect.closeTo(108 - PAD, 6) });
+    expect(adjust!.stops?.start?.why).toBe("Up to the cut before");
   });
 
   it("move freely past a cut that overlaps the call, and stay put when the nearest cut before it isn't placed", async () => {
