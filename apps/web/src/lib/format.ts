@@ -164,6 +164,20 @@ export function removedSeconds(seconds: number): string {
   return `−${lengthLabel(seconds)}`;
 }
 
+/**
+ * An honest, rounded time-remaining label for long work such as exporting:
+ * "Less than a minute left", "About 1 min left", "About 4 min left", "About 1 hr 15 min left".
+ */
+export function remainingTimeLabel(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 45) return "Less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `About ${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem === 0 ? `About ${hours} hr left` : `About ${hours} hr ${rem} min left`;
+}
+
 /** How much a cut edit took out, or undefined when the edit removed no footage. */
 export function editRemovedLabel(edit: { beforeCut?: { removed: { start: number; end: number } } }): string | undefined {
   return edit.beforeCut ? removedSeconds(edit.beforeCut.removed.end - edit.beforeCut.removed.start) : undefined;

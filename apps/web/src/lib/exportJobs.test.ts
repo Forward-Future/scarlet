@@ -486,3 +486,26 @@ it("saves the file again when the engine went away under the save, and shows a f
   await resumeExports();
   await vi.waitFor(() => expect(job()).toMatchObject({ phase: "done" }));
 });
+
+it("carries remainingSeconds from live render updates and clears it once saving begins", async () => {
+  render = { ...render, state: "running", progress: 0.35, remainingSeconds: 240 };
+  let finishSave!: (path: string) => void;
+  asked.save.mockImplementation(() => new Promise<string>(resolve => { finishSave = resolve; }));
+
+  const exporting = exportFile(project, video);
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "rendering", progress: 0.35, remainingSeconds: 240 }));
+
+  // Socket update advances progress and updates remainingSeconds before the next poll.
+  const nextRender: Render = { ...render, progress: 0.62, remainingSeconds: 95 };
+  useProjectStore.setState({ current: { ...project, renders: [nextRender] } });
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "rendering", progress: 0.62, remainingSeconds: 95 }));
+
+  // Finishing the render transitions to saving and clears remainingSeconds.
+  const doneRender: Render = { ...render, state: "done", progress: 1, remainingSeconds: undefined };
+  useProjectStore.setState({ current: { ...project, renders: [doneRender] } });
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "saving", remainingSeconds: undefined }));
+
+  finishSave(DESTINATION.path);
+  await exporting;
+  expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+});

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, initials, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, removedSeconds, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, initials, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -155,4 +155,22 @@ it("says a time to the millisecond only when another falls in the same second", 
   expect(distinctClock(167.12, [167.12, 200])).toBe("2:47");
   expect(distinctClock(167.12, [167.12, 167.8])).toBe("2:47.120");
   expect(distinctClock(167.8, [167.12, 167.8])).toBe("2:47.800");
+});
+
+it("rounds remaining export time honestly into plain human buckets", () => {
+  expect(remainingTimeLabel(0)).toBe("Less than a minute left");
+  expect(remainingTimeLabel(12)).toBe("Less than a minute left");
+  expect(remainingTimeLabel(44.9)).toBe("Less than a minute left");
+  expect(remainingTimeLabel(45)).toBe("About 1 min left");
+  expect(remainingTimeLabel(89)).toBe("About 1 min left");
+  expect(remainingTimeLabel(90)).toBe("About 2 min left");
+  expect(remainingTimeLabel(245)).toBe("About 4 min left");
+  expect(remainingTimeLabel(59 * 60 + 20)).toBe("About 59 min left");
+  expect(remainingTimeLabel(59 * 60 + 30)).toBe("About 1 hr left");
+  expect(remainingTimeLabel(3600)).toBe("About 1 hr left");
+  expect(remainingTimeLabel(4500)).toBe("About 1 hr 15 min left");
+  expect(remainingTimeLabel(7200)).toBe("About 2 hr left");
+  expect(remainingTimeLabel(-5)).toBe("");
+  expect(remainingTimeLabel(Number.NaN)).toBe("");
+  expect(remainingTimeLabel(Number.POSITIVE_INFINITY)).toBe("");
 });

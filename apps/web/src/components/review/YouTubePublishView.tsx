@@ -10,7 +10,7 @@ import {
 import { appLog, errorName } from "../../lib/appLog";
 import { api, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
-import { fmtBytes, pct } from "../../lib/format";
+import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
 import type { ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
@@ -267,7 +267,11 @@ export function YouTubePublishView({
     if (upload.phase === "queued") return "Preparing upload…";
     if (upload.phase === "rendering") {
       const percent = Math.round(upload.progress * 100);
-      return percent > 0 && percent < 97 ? `Exporting… · ${pct(upload.progress)}` : "Exporting…";
+      if (percent > 0 && percent < 97) {
+        const remaining = upload.remainingSeconds !== undefined ? remainingTimeLabel(upload.remainingSeconds) : "";
+        return `Exporting… · ${pct(upload.progress)}${remaining ? ` · ${remaining}` : ""}`;
+      }
+      return "Exporting…";
     }
     if (upload.phase === "uploading") {
       const bytes = upload.bytesTotal

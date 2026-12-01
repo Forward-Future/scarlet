@@ -18,6 +18,8 @@ export interface ExportJob {
   waiting?: boolean;
   /** Of the progress, the part sections an earlier render already encoded account for, and their length in seconds. */
   reused?: Render["reused"];
+  /** Estimated seconds remaining to finish encoding uncached picture sections, once the pace is known. */
+  remainingSeconds?: number;
   cancel(): void;
 }
 
@@ -131,7 +133,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
   const owner = resumed?.export?.owner ?? crypto.randomUUID();
   let ownedId = resumed?.id;
   let job: ExportJob = { file, context, version, projectSettings: resumed?.projectSettings ?? project?.project.settings,
-    phase: resumed ? "rendering" : "choosing", progress: resumed?.progress ?? 0, reused: resumed?.reused, cancel };
+    phase: resumed ? "rendering" : "choosing", progress: resumed?.progress ?? 0, reused: resumed?.reused, remainingSeconds: resumed?.remainingSeconds, cancel };
 
   function update(change: Partial<ExportJob>) {
     job = { ...job, ...change };
@@ -183,7 +185,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
     // A new export is under way, so clear any earlier completion strip until this one finishes.
     useUiStore.getState().dismissExportNotice();
     if (file.format === "folder") {
-      update({ phase: "saving" });
+      update({ phase: "saving", remainingSeconds: undefined });
       // The timeline files link the copies where the folder will be, so the engine is told where that is.
       const { files } = await api.handoff(projectId, version, path!);
       if (cancelled) return;
@@ -225,8 +227,10 @@ async function run(projectId: string, file: ExportFile, context: string, version
         }
         if (render.state === "done") break;
         if (render.state === "failed" || render.state === "cancelled") throw new Error(render.error || "The render stopped.");
-        update({ progress: render.progress, reused: render.reused, waiting: render.state === "queued" });
-        const completed = await renderCompletion(projectId, id, 750, wait.signal);
+        update({ progress: render.progress, reused: render.reused, remainingSeconds: render.remainingSeconds, waiting: render.state === "queued" });
+        const completed = await renderCompletion(projectId, id, 750, wait.signal, next => {
+          update({ progress: next.progress, reused: next.reused, remainingSeconds: next.remainingSeconds, waiting: next.state === "queued" });
+        });
         if (cancelled) return;
         // Keep waiting while the engine restarts. It resumes this render under the same id.
         render = completed ?? await api.render(id).then(found => found.render, err => { if (unreachable(err)) return render!; throw err; });
@@ -239,7 +243,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
         }
       };
     }
-    update({ phase: "saving" });
+    update({ phase: "saving", remainingSeconds: undefined });
     let saved: string;
     for (let attempt = 1; ; attempt++) {
       try {
