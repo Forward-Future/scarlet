@@ -6,7 +6,7 @@ import { isComposing, isInEditableElement } from "./hotkeys";
 import { useUiStore } from "../stores/ui";
 
 /** Measures whether clamped text overflows its box and manages click-to-expand state. */
-export function useClippedExpand<T extends HTMLElement = HTMLParagraphElement>(text: string, tolerance = 1) {
+export function useClippedExpand<T extends HTMLElement = HTMLParagraphElement>(text: string, tolerance = 1, measureKey?: unknown) {
   const ref = useRef<T>(null);
   const [clipped, setClipped] = useState(false);
   const [open, setOpen] = useState(false);
@@ -19,7 +19,7 @@ export function useClippedExpand<T extends HTMLElement = HTMLParagraphElement>(t
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [text, open, tolerance]);
+  }, [text, open, tolerance, measureKey]);
   return { ref, clipped, open, opens: clipped || open, toggle: () => setOpen(v => !v) };
 }
 

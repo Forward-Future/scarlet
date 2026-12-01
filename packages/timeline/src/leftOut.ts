@@ -23,9 +23,10 @@ const EPS = 1e-6;
  * it, instead of splitting both overlapping clips out of sync (2026-11-22). 4: pieces half a frame apart or less still
  * meet, so a join whose sound is a millisecond off its picture isn't a new one (2026-11-23). 5: footage the
  * version plays elsewhere is not left out, so a first cut that moves a later take to the front leaves out only what it
- * never plays (2026-11-23). Joins an earlier reading found are read again.
+ * never plays (2026-11-23). 6: moving an existing clip earlier on the timeline does not count the unused stretch before
+ * it that the previous version already never played as a new cut (2026-12-01). Joins an earlier reading found are read again.
  */
-export const LEFT_OUT_READING = 5;
+export const LEFT_OUT_READING = 6;
 
 export interface LeftOut {
   /** `after` with every stretch it left out played where it was left out. */
@@ -109,6 +110,16 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
   const known = new Set(pairs(before, touch).map(p => pairKey(p.left, p.right)));
   const byTime = new Map<number, Pair[]>();
   const empty = timelineDuration(before) <= EPS;
+  // Clips present in `before` (with crossfades straightened) so moving a later clip earlier does not re-report
+  // footage before it that `before` already never played.
+  const beforeUsed = empty ? [] : before.tracks.flatMap(track => {
+    const copy = { ...track, clips: [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn) };
+    straightenCrossfades(copy, 0, Number.POSITIVE_INFINITY);
+    return usedOn(copy.clips);
+  });
+  const movedJoin = (p: Pair, gap: number) => !empty
+    && beforeUsed.some(u => u.mediaId === p.right.mediaId && Math.abs(u.sourceIn - p.right.sourceIn) <= touch)
+    && unusedBefore(beforeUsed, p.right.mediaId, p.right.sourceIn, touch) >= gap - touch;
   for (const pair of pairs(after, touch, empty)) {
     const key = Math.round(pair.right.timelineIn * fps * 2);
     const group = byTime.get(key);
@@ -125,7 +136,8 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
   if (lead > frame / 2) found.push({ at: 0, gap: lead, tracks: new Set(head.map(h => h.index)) });
   for (const group of [...byTime.values()]) {
     const gap = group[0]!.gap;
-    if (gap <= frame / 2 || group.some(p => Math.abs(p.gap - gap) > frame) || group.some(p => known.has(pairKey(p.left, p.right)))) continue;
+    if (gap <= frame / 2 || group.some(p => Math.abs(p.gap - gap) > frame)
+        || group.some(p => known.has(pairKey(p.left, p.right)) || movedJoin(p, gap))) continue;
     const back = group.some(p => Math.abs(p.right.sourceIn - gap - p.left.sourceOut) > touch);
     found.push({ at: group[0]!.right.timelineIn, gap, tracks: new Set(group.map(p => p.track)), back });
   }

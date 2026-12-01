@@ -142,7 +142,7 @@ function editClipIdsBySpot(changes: readonly Change[], edits: readonly Omit<Thre
  * the timeline. In the chat the block is one sentence on what the pass applied, See edit when it made one, and a
  * request about a cut or edit with no row (`nests`). `aside` is what the run used, when that shows.
  */
-export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
+export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
   /** Edits the editor rejected: out of the video, each keeps a row in the list of every edit, with a × and "Rejected". */
   rejected?: Omit<ThreadEdit, "at">[];
   actions: ChatActions; aside?: ReactNode; list: PassList; listedNeed: RefObject<Set<string>>; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
@@ -151,7 +151,11 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   /** The engine's list of the request's edits has come: before then a row may move only because the list arrived. */
   listLoaded?: boolean;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
-  askingRowKey?: string }) {
+  askingRowKey?: string;
+  /** True when Scarlet's reply text already carries the inline jump pill at its end, so no separate link is repeated here. */
+  replyHasPill?: boolean;
+  /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
+  fallbackPill?: ReactNode }) {
   const facts = usePassFacts({ projectId, thread, edits, rejected, actions, listedNeed, working });
   const { canUnkeep, pass, decidedCallEditKeys, need, moments, totalRows, fold, single, empty, waiting } = facts;
   const [open, setOpen] = listState;
@@ -320,8 +324,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const soFar = (!!working || !!pass?.running) && !made;
   const canSeeAll = edits.length > 0;
   const seeProps = { thread, actions, single, rows: totalRows + rejected.length, count: totalRows, soFar, list: listState, reveal, column: true };
-  // A request's one edit keeps its See edit link; the column holds every other row.
-  const seeEvery = single && canSeeAll ? <EditResultLink {...seeProps} place="inline" /> : null;
+  // When Scarlet's reply carries the inline jump pill, skip repeating See edit here; otherwise show the pill or See edit.
+  const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && canSeeAll ? <EditResultLink {...seeProps} place="inline" /> : null));
   // The column lists and counts what the pass made, so the chat adds no line of counts under Scarlet's reply (the
   // editor took it out on 2026-11-28); a request's one edit keeps its See edit link.
   return <div ref={host} className="simple-pass" role="group" aria-label="Dialogue pass" data-thread={thread.id}>
@@ -345,7 +349,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
  * edits not yet decided, Safe edits the ones Scarlet didn't flag, Working the ones sent back and Done the ones kept or
  * rejected. Edits of one name that overlap exactly are one row.
  */
-export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, askingRowKey }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
+export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
   aside?: ReactNode; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
   /** Which list is open and what Needs review has listed, held by the turn: the block is mounted anew when it moves
    *  between the conversation and the place above the message box, and a list the editor opened must not close then,
@@ -355,7 +359,11 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   /** The engine's list of the request's edits has come: see `PassSummary`. */
   listLoaded?: boolean;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
-  askingRowKey?: string }) {
+  askingRowKey?: string;
+  /** True when Scarlet's reply text already carries the inline jump pill at its end. */
+  replyHasPill?: boolean;
+  /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
+  fallbackPill?: ReactNode }) {
   const facts = useThreadFacts({ projectId, thread, edits, rejected, actions });
   const modelAt = useWorkingModel();
   const handedOffAt = useHandedOffModel();
@@ -422,7 +430,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const listed = new Set(rowOf.keys());
   const canSeeAll = open === "all" || edits.length > 0;
   const seeProps = { thread, actions, single, rows: groups.length + gone.length, count: groups.length, soFar: working && !made, list, reveal, column: true };
-  const seeEvery = single && canSeeAll ? <EditResultLink {...seeProps} place="inline" /> : null;
+  const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && canSeeAll ? <EditResultLink {...seeProps} place="inline" /> : null));
   const optional = countOf("optional");
   const railRows: RailRow[] | undefined = !edits.length && !gone.length ? undefined : [
     ...groups.map(({ members, continuousBroll }): RailRow => {
