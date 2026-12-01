@@ -428,6 +428,11 @@ async function writeFilterGraph(
     // that is truly between two ticks still drops to the one before, as it did, so a frame is never later than its
     // time. On a finer clock the fraction dropped is far inside a frame, and the shift is written as it was.
     let framed = countsFrames;
+    // Footage put on the project's frames ends on the last frame whose time is before its end. FFmpeg's `fps` ended it
+    // on the frame nearest its end, so a take that ran a few milliseconds into a frame had no picture there, and the
+    // take after it on the track, which starts past that frame's time, isn't drawn on it either: the frame showed what
+    // was under them. The overlay's window still takes off a frame the take only touches (`FRAME_SLACK`).
+    const onFrames = `fps=${fnum(fps)}:eof_action=pass`;
     const offset = (seconds: number) => (still || freeze) ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)`
       : `${signed(seconds, "/TB")}${framed && seconds !== 0 ? "+0.001" : ""}`;
     const shift = p.pos - localStart;
@@ -466,7 +471,7 @@ async function writeFilterGraph(
         if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
         else chain.push(`setpts=(PTS-STARTPTS)${div}`);
         if (!opts.singleFrame) {
-          chain.push(`fps=${fnum(fps)}`);
+          chain.push(onFrames);
           if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
           overlayFilled = true;
           framed = true;
@@ -507,7 +512,7 @@ async function writeFilterGraph(
         chain.push(`trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
         if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) {
-          chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
+          chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, onFrames, `trim=duration=${fnum(p.vis)}`);
           overlayFilled = true;
           framed = true;
         } else {
@@ -539,7 +544,7 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    if (filled && !smooth && !(ramped && !opts.singleFrame)) chain.push(`fps=${fnum(fps)}`);
+    if (filled && !smooth && !(ramped && !opts.singleFrame)) chain.push(onFrames);
     const rawLbl = label("v");
     lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
     // Prepare any luma matte pack masks needed by incoming clips on this layer.

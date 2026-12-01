@@ -99,6 +99,15 @@ export function holdsFrame(p: Placement, fps: number, still = false): boolean {
   return p.vis >= 0.5 / fps || (!still && Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK);
 }
 
+/** Whether a placed clip ends a little way into a frame of its own: more than `FRAME_SLACK` past the frame's time and
+ * less than half a frame. Footage drawn filled to the project's frames used to end on the frame nearest its end, which
+ * left that frame without its picture. The graph's cache key uses this to set those sections apart. */
+export function endsJustPastFrame(p: Placement, fps: number): boolean {
+  const end = p.pos + p.vis;
+  const last = Math.ceil((end - FRAME_SLACK) * fps) - 1;
+  return last >= 0 && last / fps >= p.pos - FRAME_SLACK && end - last / fps < 0.5 / fps;
+}
+
 /** Whether a span of sound, written as it is passed to ffmpeg, is a sample or more. ffmpeg reads a length of no
  * samples as no limit, and the clip would play on to the end of the range. The graph and its cache key share this. */
 export function holdsSample(seconds: number, sampleRate: number): boolean {

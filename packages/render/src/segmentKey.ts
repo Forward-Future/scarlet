@@ -14,7 +14,7 @@ import { sectionSoundKey } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -157,13 +157,18 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
       // Read from before its file's first picture, a take is moved to where that picture is.
       (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
+  // Footage put on the project's frames (filled, or drawn with a smooth transform) ended on the frame nearest its end,
+  // so a take that ran less than half a frame into its last frame had nothing there and the frame showed what was under
+  // it. The sections where a take ends so are set apart from the ones cached then; every other clip's key is as it was.
+  const lastFrame = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
+    (frameFill || smoothTransform !== undefined) && endsJustPastFrame(p, settings.fps)) || undefined;
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -174,7 +179,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

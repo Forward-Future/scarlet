@@ -1469,6 +1469,53 @@ describe("render", () => {
       expect(await renderTimelineFrame(stills, takes, frame, dir)).toEqual(await renderTimelineFrame(stills, edit(track([makeMediaClip("red", 0, 4, 0)])), frame, dir));
     });
 
+    it("shows one of two back-to-back layers on every frame when their join falls a few milliseconds after a frame", async () => {
+      // Two B-roll takes, blue then green, one after the other over a red picture, joined 3.7 ms after frame 20. At 25 fps
+      // the takes are off the project's frames and drawn filled to them; at 30 fps they are not.
+      for (const rate of [25, 30]) {
+        for (const colour of ["blue", "green"]) {
+          await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", `color=c=${colour}:s=64x64:r=${rate}:d=4`, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, `${colour}${rate}.mp4`)]);
+        }
+      }
+      /** One letter a frame: the colour at its centre. */
+      const colours = (frames: Buffer[]) => frames.map(frame => {
+        const [r, g, b] = frame.subarray((32 * 64 + 32) * 3);
+        return r! > 200 && g! < 60 && b! < 60 ? "r" : g! > 100 && r! < 60 && b! < 60 ? "g" : b! > 200 && r! < 60 && g! < 60 ? "b" : "?";
+      }).join("");
+      const join = 20 / 30 + 0.0037;
+      for (const rate of [25, 30]) {
+        const movie = (id: string, path: string) => ({ id, kind: "video" as const, name: id, path, duration: 4, fps: rate, width: 64, height: 64, hasAudio: false, hasAlpha: false });
+        stills.media = [{ ...movie("red", "red.mp4"), fps: 30 }, movie("blue", `blue${rate}.mp4`), movie("green", `green${rate}.mp4`)];
+        const timeline = edit(track([makeMediaClip("red", 0, 2, 0)]),
+          { ...track([makeMediaClip("blue", 1, 1 + join, 0), makeMediaClip("green", 1, 3 - join, join)]), id: "broll" });
+        // Frame 20 is the blue take's: it runs 3.7 ms into it, and the green take starts there.
+        const whole = "b".repeat(21) + "g".repeat(39);
+        expect([rate, colours(await pictures(stills, timeline, { start: 0, end: 2 }))]).toEqual([rate, whole]);
+        // The same in sections, the second starting on frame 20 with 3.7 ms of the blue take and the green one 3.7 ms in.
+        const sections = [{ start: 0, end: 20 / 30 }, { start: 20 / 30, end: 2 }];
+        const parts: string[] = [];
+        for (const range of sections) parts.push(colours(await pictures(stills, timeline, range)));
+        expect([rate, parts]).toEqual([rate, [whole.slice(0, 20), whole.slice(20)]]);
+        // Only the section where a filled take ends just past a frame is set apart from the ones cached before, which
+        // showed red on that frame. Every other section keeps the key it had.
+        const previous: Record<number, string[][]> = {
+          25: [["789c2133ac384e7555a51dcca6f56b9742bca63e5c3bc58502e344a808cc02aa", "b5b2241359f059019613e6aa09f20989a50bfde93255898548b4483cd4c9775f"],
+            ["c5f09595af6bd8a191ad4152307a6d8ed2323c454780eb9db1701ac490839b02", "1e47dcb2be5e3f776f795920d04d66603d583954d885bd70ba1189d52f16b3e7"]],
+          30: [["14ef58058c986230137311312dd2cab90477a36bdd64edb542f4980b4f3df5ca", "84325ae9f826679c25642e1af244327db55e3ed1cd6dec117aee23af518936a9"],
+            ["199b82fa4f4f7eba5b76d8d8082a632b267d6c5e46a8da771a6255915eb3d02b", "041b87400ddac69ef80387e376c311600b01ab4cfef2190a30c272137199ae14"]],
+        };
+        const formats = [{ quality: "preview" as const, height: 64, encoder: "libx264" }, { quality: "delivery" as const, height: 64, encoder: "libx264", pictureOnly: true }];
+        expect([rate, formats.map((format, i) => sections.map((range, k) => segmentKey(stills, timeline, range, format) === previous[rate]![i]![k]))])
+          .toEqual([rate, rate === 25 ? [[true, false], [true, false]] : [[true, true], [true, true]]]);
+        // And an export put together from those sections.
+        const output = path.join(dir, `back-to-back-${rate}.mp4`);
+        const exported = await renderFullCached(stills, timeline, path.join(dir, `back-to-back-${rate}-cache`), output, { mediaRoot: dir, quality: "delivery", segmentSeconds: 1 });
+        expect(exported.segments.map(segment => segment.range)).toEqual(sections);
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+        expect([rate, colours(Array.from({ length: stdout.length / size }, (_, frame) => stdout.subarray(frame * size, (frame + 1) * size)))]).toEqual([rate, whole]);
+      }
+    });
+
     it("draws a caption on its last frame when a section starts on that frame", async () => {
       // The caption ends a third of the way into frame 105, so that frame is its last, in whichever section the frame falls.
       const caption = { id: "words", kind: "caption" as const, timelineIn: 95 / 30, timelineOut: 105.35 / 30, text: "MMMM", enabled: true, style: { y: 0.5, fontSize: 0.3, color: "#FFFFFF" } };
