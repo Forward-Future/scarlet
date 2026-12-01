@@ -33,7 +33,7 @@ it.each([0.5, 1, 2])("shows the full removed passage in the before timeline's cl
   expect(project([before, after], [cut]).edits).toMatchObject([{ at: 10, beforeCut: { removed: { start: 10, end: 16 } } }]);
 });
 
-it("keeps a graphic's Check on its own frames after a move and speed change over an unmoved shot", () => {
+it("keeps both warnings on a graphic’s own frames after a move, speed change or split", () => {
   const before = footage();
   before.tracks.push(makeTrack("video", "Graphics", "overlay"));
   const add = { op: "addClip", trackId: "overlay", clip: makeMediaClip("graphic", 0, 6, 10, { id: "graphicClip" }) } as const;
@@ -42,11 +42,16 @@ it("keeps a graphic's Check on its own frames after a move and speed change over
   const rate = { op: "updateClip", clipId: "graphicClip", patch: { speed: 2 } } as const;
   const moved = { ...applyOps(added, [move, rate]), version: "v2" };
   const first = change({ ops: [add], timelineEdits: [{ label: "Illustrate this point", range: { start: 10, end: 16 } }],
-    flags: [{ spot: 0, taskId: "turn", at: "2026-01-01T00:01:00Z", check: "Check the graphic text.", location: { version: "v1", range: { start: 11, end: 13 } } }] });
+    flags: [
+      { spot: 0, taskId: "turn", at: "2026-01-01T00:00:30Z", check: "Check the timer.", location: { version: "v1", range: { start: 14, end: 16 } } },
+      { spot: 0, taskId: "turn", at: "2026-01-01T00:01:00Z", check: "Check the graphic text.", location: { version: "v1", range: { start: 11, end: 13 } } }] });
   const second = change({ id: "move", threadId: "later", taskId: undefined, fromVersion: "v1", toVersion: "v2",
     createdAt: "2026-01-02T00:00:00Z", ops: [move, rate] });
   expect(project([before, added, moved], [first, second]).edits).toMatchObject([
-    { range: { start: 30, end: 33 }, reviewRange: { start: 30.5, end: 31.5 } },
+    { range: { start: 30, end: 33 }, reviewRange: { start: 30.5, end: 31.5 }, checks: [
+      { check: "Check the timer.", reviewRange: { start: 32, end: 33 } },
+      { check: "Check the graphic text.", reviewRange: { start: 30.5, end: 31.5 } },
+    ] },
   ]);
   // The checked frames straddle the split. The part that stays on the right follows its surviving clip id.
   const split = { op: "splitClip", clipId: "graphicClip", at: 12, newClipId: "tail" } as const;
@@ -54,7 +59,10 @@ it("keeps a graphic's Check on its own frames after a move and speed change over
   const moveTail = { op: "moveClip", clipId: "tail", timelineIn: 40 } as const;
   const trimmed = { ...applyOps(added, [split, trim, moveTail]), version: "v2" };
   expect(project([before, added, trimmed], [first, { ...second, ops: [split, trim, moveTail] }]).edits).toMatchObject([
-    { range: { start: 40, end: 44 }, reviewRange: { start: 40, end: 41 } },
+    { range: { start: 40, end: 44 }, reviewRange: { start: 40, end: 41 }, checks: [
+      { check: "Check the timer.", reviewRange: { start: 42, end: 44 } },
+      { check: "Check the graphic text.", reviewRange: { start: 40, end: 41 } },
+    ] },
   ]);
 });
 

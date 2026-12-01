@@ -1,8 +1,10 @@
 import { isHandOff, taskDialogueOperation, RepeatAuditRequest, type Task } from "@scarlet/shared";
 import { makeTimeMap, mergeRanges, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
+import { now } from "../db.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, notFound } from "../errors.js";
+import { unreadPlaybackReason } from "./editReadBack.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
 import { openFlagsOf, prepareCutReview } from "./changes.js";
 import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
@@ -157,8 +159,11 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // staged for review makes isn't played yet.
     const fragments = check.fragments.filter(f => !kept.has(f.id) && !stagedRanges.some(r => r.start - frame <= f.at && f.at <= r.end + frame));
     // A join read back from the finished edit is settled the same way: kept with its reason, or changed.
-    const readBack = check.readBack.filter(r => !kept.has(r.id) && !stagedRanges.some(s => s.start - frame <= r.at && r.at <= s.end + frame));
+    const plays = (at: number) => !stagedRanges.some(s => s.start - frame <= at && at <= s.end + frame);
+    const readBack = check.readBack.filter(r => !kept.has(r.id) && plays(r.at));
+    const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
+    if (readBackUnread) unavailable.push(`Scarlet couldn’t check playback at every join. ${readBackUnread}`);
     const last = owner.repeatAudit;
     const openFlags = openFlagsOf(ctx, projectId, owner);
     // A picture finding is settled once the pass keeps it with its reason, or changes the picture there.
@@ -171,22 +176,22 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
     // sending the pass back for a closing check goes on as it was; the window names such a check while it runs.
-    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, remaining, unavailable, noFindings, returns: last?.returns ?? 0,
+    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
     return { version: tl.version, ...(named !== tl.version && { readInsteadOf: named }), heard: check.repeats.length, staged: staged.length, remaining,
       // One offset pages the repeats, divided sentences, joins read back and picture findings together.
       repeats: repeats.slice(request.offset, request.offset + 25),
-      ...(request.offset + 25 < Math.max(repeats.length, fragments.length, readBack.length, pictures.length) && { nextOffset: request.offset + 25 }),
+      ...(request.offset + 25 < Math.max(repeats.length, fragments.length, readBack.length, pictures.length, openFlags.length) && { nextOffset: request.offset + 25 }),
       ...(silences.length && { silences: silences.slice(0, 25) }),
       ...(shortPieces.length && { shortPieces: shortPieces.slice(0, 25) }),
       ...(quietPhrases.length && { quietPhrases: quietPhrases.slice(0, 25) }),
       ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
       ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
-      ...(check.readBackUnread && { readBackUnread: check.readBackUnread }),
+      ...(readBackUnread && { readBackUnread }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),
       ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }),
       ...(unrecommended.length && { unrecommended: unrecommended.slice(0, 25) }),
-      ...(openFlags.length && { openFlags: openFlags.slice(0, 25) }) };
+      ...(request.offset < openFlags.length && { openFlags: openFlags.slice(request.offset, request.offset + 25) }) };
   }, "immediate")();
 }

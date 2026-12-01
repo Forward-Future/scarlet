@@ -162,18 +162,38 @@ async function layOut(windows: readonly Window[], audio: (mediaId: string) => Pr
   return { data: Buffer.concat(parts), starts };
 }
 
+/** An unread join stays in the clock of the edit so a passage staged for review can be excluded. */
+type UnreadJoin = { at: number; reason: "speed-or-media" | "time-cap" | { error: string } };
+
+export function unreadPlaybackReason(unread: readonly UnreadJoin[]) {
+  const reasons = new Set<string>();
+  let skipped = 0, timedOut = 0;
+  for (const { reason } of unread) {
+    if (reason === "speed-or-media") skipped++;
+    else if (reason === "time-cap") timedOut++;
+    else reasons.add(reason.error);
+  }
+  if (skipped) reasons.add(`${skipped} ${skipped === 1 ? "join used" : "joins used"} a different playback speed or had missing source media.`);
+  if (timedOut) reasons.add(`${timedOut} ${timedOut === 1 ? "join was" : "joins were"} left unread at the time cap.`);
+  return [...reasons].join(" ") || undefined;
+}
+
+const joinTime = (out: ReadBackSide, inn: ReadBackSide) =>
+  round3(out.timelineEnd > inn.timelineStart ? (out.timelineEnd + inn.timelineStart) / 2 : inn.timelineStart);
+
 /**
  * Read back every join in `joins` that hasn't been read on its sound before, and compare each with `expected`, the
  * words the check's own reading says the edit plays. Joins played faster or slower than they were recorded are named in
  * `unread` instead, as are all of them when no local transcription is set up: a cloud service would bill every read.
  */
 export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyArray<[ReadBackSide, ReadBackSide]>, expected: readonly ExpectedWord[],
-  signal: AbortSignal, opts: { provider?: TranscriptionProvider; budgetMs?: number } = {}): Promise<{ joins: ReadBackJoin[]; read: number; unread?: string }> {
-  if (!joins.length) return { joins: [], read: 0 };
+  signal: AbortSignal, opts: { provider?: TranscriptionProvider; budgetMs?: number } = {}): Promise<{ joins: ReadBackJoin[]; read: number; unread: UnreadJoin[] }> {
+  if (!joins.length) return { joins: [], read: 0, unread: [] };
+  const unavailable = (error: string) => ({ joins: [], read: 0, unread: joins.map(([out, inn]) => ({ at: joinTime(out, inn), reason: { error } })) });
   const chosen = opts.provider ? { provider: opts.provider } : await getReadBackProvider(ctx);
   const provider = chosen.provider;
   if (!provider || provider.name !== "whispercpp")
-    return { joins: [], read: 0, unread: chosen.reason ?? "The edit is read back only with local transcription." };
+    return unavailable(chosen.reason ?? "The edit is read back only with local transcription.");
   const mediaOf = (id: string) => project.media.find(m => m.id === id);
   const label = provider.modelLabel ?? provider.localModel ?? provider.name;
   const configuredLang = ctx.settings().transcription.language;
@@ -183,12 +203,14 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   };
   const stamp = (m: MediaAsset) => m.hash ?? m.path;
   const windows: Window[] = [];
-  let skipped = 0;
+  const unread: UnreadJoin[] = [];
   for (const [out, inn] of joins) {
-    if ((out.speed ?? 1) !== 1 || (inn.speed ?? 1) !== 1) { skipped++; continue; }
-    const outFrom = Math.max(out.source.start, out.source.end - READ_BACK_SIDE), inTo = Math.min(inn.source.end, inn.source.start + READ_BACK_SIDE);
     const outMedia = mediaOf(out.mediaId), inMedia = mediaOf(inn.mediaId);
-    if (!outMedia || !inMedia) { skipped++; continue; }
+    if ((out.speed ?? 1) !== 1 || (inn.speed ?? 1) !== 1 || !outMedia || !inMedia) {
+      unread.push({ at: joinTime(out, inn), reason: "speed-or-media" });
+      continue;
+    }
+    const outFrom = Math.max(out.source.start, out.source.end - READ_BACK_SIDE), inTo = Math.min(inn.source.end, inn.source.start + READ_BACK_SIDE);
     const language = languageOf(outMedia) ?? languageOf(inMedia);
     const key = JSON.stringify([label, language ?? "auto", out.mediaId, stamp(outMedia), heardAudioKey(heardAudio(outMedia)), round3(outFrom), round3(out.source.end),
       inn.mediaId, stamp(inMedia), heardAudioKey(heardAudio(inMedia)), round3(inn.source.start), round3(inTo)]);
@@ -264,10 +286,7 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     }
     for (let b = 0; b < batches.length; b++) {
       signal.throwIfAborted();
-      if (b > 0 && performance.now() - began >= budgetMs) {
-        timedOut += batches.slice(b).reduce((n, rest) => n + rest.windows.length, 0);
-        break;
-      }
+      if (b > 0 && performance.now() - began >= budgetMs) break;
       const { language, windows: batch } = batches[b]!;
       await readBatch(batch, language);
       newlyRead += batch.length;
@@ -275,7 +294,11 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
 
     for (const w of windows) {
       let cached = heardWindows.get(w.key);
-      if (!cached) continue;
+      if (!cached) {
+        unread.push({ at: joinTime(w.out, w.in), reason: "time-cap" });
+        timedOut++;
+        continue;
+      }
       readCount++;
       // The window's clock: the out side from its start, the in side from where the out side ends. A crossfade plays
       // both at once, so each word goes by the clip that plays it.
@@ -294,7 +317,11 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
       // A concatenated batch can send Whisper into a repetition loop across unrelated joins: confirm any batch mismatch solo.
       if (!cached.solo) {
         signal.throwIfAborted();
-        if (confirmedSolo > 0 && performance.now() - began >= budgetMs + 10_000) { timedOut++; continue; }
+        if (confirmedSolo > 0 && performance.now() - began >= budgetMs + 10_000) {
+          unread.push({ at: joinTime(w.out, w.in), reason: "time-cap" });
+          timedOut++;
+          continue;
+        }
         const [soloWords] = await readBatch([w], w.language);
         confirmedSolo++;
         cached = { words: soloWords!, solo: true };
@@ -306,7 +333,7 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
         const after = list.filter(x => (x.start + x.end) / 2 >= w.outLength).map(x => x.text.trim()).join(" ");
         return `${before} ‖ ${after}`.trim();
       };
-      const at = round3(w.out.timelineEnd > w.in.timelineStart ? (w.out.timelineEnd + w.in.timelineStart) / 2 : w.in.timelineStart);
+      const at = joinTime(w.out, w.in);
       found.push({ id: createHash("sha256").update(JSON.stringify(["read-back", w.out.trackId, w.out.mediaId, round3(w.out.source.end), w.in.mediaId, round3(w.in.source.start)])).digest("hex").slice(0, 20),
         at, mediaId: w.out.mediaId, out: round3(w.out.source.end), in: round3(w.in.source.start), ...(w.in.mediaId !== w.out.mediaId && { inMediaId: w.in.mediaId }),
         heard: text(cached.words), expected: text(words), missing: verdict.missing, extra: verdict.extra });
@@ -314,14 +341,10 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   } catch (err) {
     signal.throwIfAborted();
     ctx.log(`[dialogue] couldn't read the edit back: ${clipText((err as Error)?.message ?? String(err))}`);
-    return { joins: [], read: 0, unread: `The edit couldn't be read back: ${(err as Error)?.message ?? String(err)}` };
+    return unavailable(`The edit couldn't be read back: ${(err as Error)?.message ?? String(err)}`);
   } finally {
     for (const read of recordings.values()) void read.then(r => r.release(), () => {});
   }
   if (newlyRead || confirmedSolo || timedOut) ctx.log(`[dialogue] read back ${newlyRead} of ${windows.length} joins of the edit with ${label} in ${Math.round(performance.now() - began)} ms${confirmedSolo ? ` (${confirmedSolo} confirmed solo)` : ""}${timedOut ? ` (${timedOut} left unread after time cap)` : ""}`);
-  const reasons: string[] = [];
-  if (skipped) reasons.push(`${skipped} join${skipped === 1 ? "" : "s"} played at another speed, or from a recording that is gone, weren't read back.`);
-  if (timedOut) reasons.push(`${timedOut} join${timedOut === 1 ? "" : "s"} weren't read back within the time cap; check again to read the rest.`);
-  return { joins: found.sort((a, b) => a.at - b.at), read: readCount,
-    ...(reasons.length && { unread: reasons.join(" ") }) };
+  return { joins: found.sort((a, b) => a.at - b.at), read: readCount, unread };
 }

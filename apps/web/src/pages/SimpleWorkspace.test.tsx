@@ -1989,6 +1989,30 @@ it("opens a located review check where it needs a look, then replays the edit fr
   expect(previews).toHaveBeenLastCalledWith({ start: 0, end: 16 }, expect.any(Number), undefined, false);
 }, 15_000);
 
+it("shows both warnings on one edit and plays each warning’s passage", async () => {
+  const changeId = "chg_approved_2";
+  const checks = [{ check: "Recorded player timer", reviewRange: { start: 2, end: 4 } },
+    { check: "Desktop notification", reviewRange: { start: 13, end: 15 } }];
+  data = { ...data, changes: data.changes.filter(c => c.id === changeId), tasks: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+    { changeId, spot: 0, label: "Show the chart", range: { start: 0, end: 16 }, previous: [], ...checks[1]!, checks },
+  ] });
+  await showFolded();
+  const rows = dockFor(turnFor(changeId)).querySelectorAll(".simple-pass-need");
+  expect(rows).toHaveLength(1);
+  await click(rows[0]!);
+  const warnings = editPanel()!.querySelectorAll<HTMLLIElement>('[aria-label="Warnings on this edit"] li');
+  expect([...warnings].map(row => row.querySelector("span")?.textContent)).toEqual(checks.map(c => c.check));
+  const preview = vi.spyOn(player, "previewRange");
+  await click(warnings[0]!.querySelector("button")!);
+  expect(preview).toHaveBeenLastCalledWith({ start: 0, end: 7 }, expect.any(Number), undefined, false);
+  await click(warnings[1]!.querySelector("button")!);
+  expect(preview).toHaveBeenLastCalledWith({ start: 11, end: 16 }, expect.any(Number), undefined, false);
+  await click(buttonIn(editPanel()!, "Keep")!);
+  expect(api.recordEditReview).toHaveBeenCalledTimes(1);
+});
+
 it("lands an edit applied while the editor watches with a moment, and leaves the ones applied before it opened quiet", async () => {
   appliedEdits();
   data = { ...data, changes: data.changes.filter(c => c.id === "chg_approved_1" || c.id === "chg_approved_2"), tasks: [], notes: [] };
@@ -10570,6 +10594,24 @@ it("keeps the way to finish a request about one cut that is paused for a transcr
   expect(action()?.textContent).toBe("Transcribe");
   await click(action()!);
   expect(continueWhenReady).toHaveBeenCalledWith("task_about", true);
+});
+
+it.each(["request", "task model"])("shows why playback could not be checked by the %s, until a later check clears it", async by => {
+  finishedPass();
+  const warning = "Scarlet couldn’t check playback at every join. No transcription is set up to read the edit back.";
+  const receipt = { version: "v2", checkedAt: "2026-12-01T08:00:00Z", remaining: 0, noFindings: false, unavailable: [warning], returns: 0 };
+  const owner = data.tasks.find(t => t.id === "task_done")!;
+  data = { ...data, tasks: data.tasks.map(t => t === owner
+    ? { ...t, reply: "Saved a tighter first cut.", repeatAudit: by === "request" ? receipt : undefined } : t),
+    handOffs: by === "request" ? [] : [{ ...owner, id: "helper", kind: "hand_off", context: { checksTaskId: owner.id }, repeatAudit: receipt }] };
+  useProjectStore.setState({ current: data });
+  await show();
+  const unit = container.querySelector<HTMLElement>('.unit[data-run="task_done"]')!;
+  expect([...unit.querySelectorAll(".req-say.is-note")].map(row => row.textContent)).toEqual([warning]);
+  expect(unit.textContent).toContain("Saved a tighter first cut.");
+  expect(buttonIn(unit, "Retry")).toBeFalsy();
+  await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_done" ? { ...t, repeatAudit: { ...receipt, checkedAt: "2026-12-01T08:05:00Z", noFindings: true, unavailable: [] } } : t) }));
+  expect(unit.textContent).not.toContain(warning);
 });
 
 it("keeps a pass finished when its closing check couldn't run, with Retry after the line that says so", async () => {

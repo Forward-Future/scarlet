@@ -4671,7 +4671,8 @@ it.each(["dialogue cuts", "whole timeline"])("finishes a first cut with its own 
   const said = "Review the flagged directions. The sponsor pickup remains after the outro.";
   const ended = await api("POST", `/tasks/${pass.id}/complete`, { state: "done", summary: said });
   // Done the first time it says so: no second run of the request in between to replace its words.
-  expect((await ended.json()).task).toMatchObject({ state: "done", repeatAudit: { remaining: 0, noFindings: true } });
+  expect((await ended.json()).task).toMatchObject({ state: "done", repeatAudit: { remaining: 0,
+    noFindings: kind === "whole timeline", unavailable: kind === "whole timeline" ? [] : [expect.stringContaining("couldn’t check playback")] } });
   const done = ctx.repos.tasks.get(pass.id)!;
   if (kind === "dialogue cuts") expect(done).toMatchObject({ reply: said, summary: expect.stringContaining("Cut 1 s") });
   else expect(done).toMatchObject({ summary: said });

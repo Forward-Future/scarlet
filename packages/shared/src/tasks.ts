@@ -194,6 +194,8 @@ export const Task = z.object({
    */
   repeatAudit: z.object({
     version: z.string(),
+    /** When this check finished reading, including when a task model read for the request. */
+    checkedAt: z.string().datetime().optional(),
     /** The repeats, restarts, long silences, divided sentences and pictures the check listed that the pass hadn't cut, changed, kept or staged. */
     remaining: z.number().int().nonnegative().optional(),
     /** Every audible passage in scope was checked and there were no repeats or joins to review. */

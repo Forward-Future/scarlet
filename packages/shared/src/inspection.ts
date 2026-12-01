@@ -156,7 +156,7 @@ export interface RepeatAuditResult {
    */
   unrecommended?: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[];
   /** Doubts this run raised with edit_flag that still hold their edits in Needs review. They don't count in `remaining`. */
-  openFlags?: { changeId: string; spot: number; check: string; label?: string }[];
+  openFlags?: { changeId: string; spot: number; check: string; label?: string; location?: { version: string; range: TimeRange } }[];
 }
 
 /**

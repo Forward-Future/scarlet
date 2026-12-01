@@ -7,7 +7,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
-import { flagEdit, proposeChange, reviseStagedCut, saveCutAssessments, submitDialogueCuts } from "./changes.js";
+import { flagEdit, keepEdits, openFlagsOf, proposeChange, reviseStagedCut, saveCutAssessments, submitDialogueCuts } from "./changes.js";
 import { createTask } from "./tasks.js";
 
 let directory: string;
@@ -98,6 +98,49 @@ it("records a flag's playback range in the version it refers to", () => {
   expect(found.flagged).toMatchObject({ changeId: made.id, spot: 0 });
   expect(ctx.repos.changes.get(made.id)!.flags?.[1]?.location).toEqual({ version: moved.toVersion, range });
   expect(FlagEditRequest.safeParse({ check: "Check the mix", changeId: made.id, spot: 0, version: made.toVersion }).success).toBe(false);
+});
+
+it("keeps both warnings on one edit and maps each passage onto the current cut", async () => {
+  const { ctx, app } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "chart", name: "Chart", path: "chart.mov", kind: "video", duration: 20 }, "ready");
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Show the chart",
+    createdBy: { type: "human", name: "Editor" } });
+  const change = proposeChange(ctx, user, project.id, { intent: "requested", taskId: task.id, description: "Show the chart", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "chart", kind: "media", mediaId: "chart", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }],
+    timelineEdits: [{ label: "Show the chart", range: { start: 0, end: 20 } }] }).change;
+  const ref = { changeId: change.id, spot: 0 };
+  const startedAt = new Date().toISOString();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "running", startedAt });
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json",
+    [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
+  const path = `/api/projects/${project.id}`;
+  const flag = async (check: string, start: number, end: number) => {
+    const response = await app.request(path + "/edit-flags", { method: "POST", headers,
+      body: JSON.stringify({ ...ref, taskId: task.id, check, version: change.toVersion, range: { start, end } }) });
+    expect(response.status).toBe(201);
+  };
+  await flag("Recorded player timer", 2, 4);
+  await flag("Desktop notification", 13, 15);
+  await flag("Desktop notification", 13, 15);
+  proposeChange(ctx, user, project.id, { intent: "requested", description: "Trim the opening", autoApprove: true, skipRender: true,
+    ops: [{ op: "rippleDelete", start: 0.5, end: 1.5 }] });
+  const list = await app.request(`${path}/threads/${task.id}/edits`, { headers });
+  expect(list.status).toBe(200);
+  const { edits } = await list.json();
+  expect(edits).toEqual([expect.objectContaining({ ...ref, checks: [
+    { check: "Recorded player timer", reviewRange: { start: 1, end: 3 } },
+    { check: "Desktop notification", reviewRange: { start: 12, end: 14 } },
+  ] })]);
+  expect(openFlagsOf(ctx, project.id, task).map(f => f.check)).toEqual(["Recorded player timer", "Desktop notification"]);
+  keepEdits(ctx, project.id, { threadId: task.id, edits: [{ ...ref, recheck: edits[0].recheck }] });
+  expect(openFlagsOf(ctx, project.id, task)).toEqual([]);
+  await flag("Desktop notification", 17, 18);
+  expect(openFlagsOf(ctx, project.id, task)).toMatchObject([{ check: "Desktop notification", location: { version: change.toVersion, range: { start: 17, end: 18 } } }]);
+  const reopened = await app.request(`${path}/threads/${task.id}/edits`, { headers });
+  const [latest] = (await reopened.json()).edits;
+  expect(latest.reviewRange).toEqual({ start: 16, end: 17 });
+  expect(latest.checks).toBeUndefined();
 });
 
 it("projects only the named change's thread on edit-flags by changeId and preserves route behavior for revisions, elsewhere edits, errors, and ranges", async () => {

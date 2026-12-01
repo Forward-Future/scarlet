@@ -919,5 +919,5 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   const readBack = await readBackJoins(ctx, project, pairs.map(([a, b]) => [{ ...a, speed: clipById(tl, a.clipId)?.speed }, { ...b, speed: clipById(tl, b.clipId)?.speed }]),
     spokenLanes.flat().map(w => ({ said: w.said, start: w.start, end: w.end, clip: w.clip })), signal);
   return { version: tl.version, repeats, silences, shortPieces, quietPhrases, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
-    unheardJoins: [...unheard.values()], readBack: readBack.joins, ...(readBack.unread && { readBackUnread: readBack.unread }) };
+    unheardJoins: [...unheard.values()], readBack: readBack.joins, unreadPlayback: readBack.unread };
 }

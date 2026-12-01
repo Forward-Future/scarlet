@@ -9,6 +9,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Gemini's remaining quota no longer drops because of separate Claude/GPT usage on the same Antigravity account, the hover label now shows both the 5-hour and weekly limits, and quota updates appear as soon as each provider answers instead of waiting for slower ones.
 - Style guides are now called Styles across Settings, the chat `@` menu, and project settings.
 - Timestamps, ranges, and named edits inside Scarlet’s questions are now clickable: clicking zooms to that section on the timeline with an amber highlight and plays it while keeping the question open to answer (press Esc to clear).
+- An edit with several warnings shows each one on its card, and you can play each flagged passage from its own Check button.
+- When Scarlet can’t check playback at a join, the finished edit tells you why.
 - `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.
 - Videos import again on a computer where an old copy of FFprobe sits ahead of a newer FFmpeg (they failed with "Option not found"): Scarlet now uses the FFprobe that came with your FFmpeg, skips copies too old to open videos, and offers Install FFmpeg when none will do.
 - Style guides now hold reusable graphics, overlays, stings, intros/outros, and video sting transitions alongside looks, transitions, and sounds — drop files into a style guide (or have Scarlet save an HTML graphic), preview them on the live stage with alpha and audio, and Scarlet automatically reuses them across projects.
