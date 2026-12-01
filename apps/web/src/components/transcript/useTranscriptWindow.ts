@@ -68,32 +68,6 @@ export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Ti
   const cache = useRef(new Map<string, Page>());
   const [revision, redraw] = useReducer(n => n + 1, 0);
   const [attempt, retry] = useReducer(n => n + 1, 0);
-  useEffect(() => {
-    let active = true;
-    const retained = new Set([...visible, ...adjacent].map(chunk => chunk.key));
-    for (const key of cache.current.keys()) if (!retained.has(key)) cache.current.delete(key);
-    const load = (chunk: Chunk) => {
-      const stored = cache.current.get(chunk.key);
-      if (stored) return stored.done;
-      const kept = readPages.get(pageKey(chunk, audioSources));
-      const page: Page = kept ? { data: kept, done: Promise.resolve() }
-        : { done: api.transcript(chunk.mediaId, { from: chunk.from, to: chunk.to, granularity: "word", ...(audioSources ? { audioSources } : {}) })
-          .then(data => {
-            page.data = data;
-            // Words still being aligned move under the same ID until they are final.
-            if (!data.aligning) keepPage(pageKey(chunk, audioSources), data);
-          }, err => { page.error = errorMessage(err); }) };
-      cache.current.set(chunk.key, page);
-      return page.done;
-    };
-    void Promise.all(visible.map(load)).then(() => {
-      if (!active) return;
-      redraw();
-      for (const chunk of adjacent) void load(chunk);
-    });
-    return () => { active = false; };
-  }, [visible, adjacent, attempt, audioSources]);
-
   const result = useMemo(() => {
     const transcripts = new Map<string, Transcript>();
     const segments = new Map<string, Set<string>>();
@@ -117,7 +91,35 @@ export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Ti
     }
     for (const t of transcripts.values()) t.segments.sort((a, b) => a.start - b.start);
     return { transcripts: [...transcripts.values()], loading, error };
-  }, [visible, revision, audioSources]);
+  }, [visible, revision, attempt, audioSources]);
+  useEffect(() => {
+    let active = true;
+    const retained = new Set([...visible, ...adjacent].map(chunk => chunk.key));
+    for (const key of cache.current.keys()) if (!retained.has(key)) cache.current.delete(key);
+    const load = (chunk: Chunk) => {
+      const stored = cache.current.get(chunk.key);
+      if (stored) return stored.done;
+      const kept = readPages.get(pageKey(chunk, audioSources));
+      const page: Page = kept ? { data: kept, done: Promise.resolve() }
+        : { done: api.transcript(chunk.mediaId, { from: chunk.from, to: chunk.to, granularity: "word", ...(audioSources ? { audioSources } : {}) })
+          .then(data => {
+            page.data = data;
+            // Words still being aligned move under the same ID until they are final.
+            if (!data.aligning) keepPage(pageKey(chunk, audioSources), data);
+          }, err => { page.error = errorMessage(err); }) };
+      cache.current.set(chunk.key, page);
+      return page.done;
+    };
+    const reads = visible.map(load);
+    if (result.loading) {
+      void Promise.all(reads).then(() => { if (active) redraw(); });
+    } else {
+      // All visible pages have already been drawn. Warm their neighbors without rebuilding the transcript.
+      for (const chunk of adjacent) void load(chunk);
+    }
+    return () => { active = false; };
+  }, [visible, adjacent, attempt, audioSources, result.loading]);
+
   return { ...result, assets, from, to,
     retry() { for (const c of visible) if (cache.current.get(c.key)?.error) cache.current.delete(c.key); retry(); },
   };

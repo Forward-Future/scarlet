@@ -51,6 +51,59 @@ const WordParagraph = memo(function WordParagraph({ words, from, to }: {
   })}</p>;
 });
 
+// Moving between search matches changes the highlights directly on their words.
+const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, selectedFrom, selectedTo }: {
+  groups: ReturnType<typeof transcriptTurns>; assets: MediaAsset[]; hasVoices: boolean; severalRecordings: boolean;
+  selectedFrom: number; selectedTo: number;
+}) {
+  return groups.map((g, gi) => {
+    const first = g.words[0];
+    if (!first) return null;
+    const prev = groups[gi - 1];
+    const prevLast = prev?.words.at(-1);
+    const recordingChanged = !!prev && first.mediaId !== prev.words[0]?.mediaId;
+    const gapSeconds = prevLast && first.placements[0] && prevLast.placements[0] && !recordingChanged
+      ? first.placements[0].start - prevLast.placements[0].end
+      : 0;
+    const longGap = gapSeconds >= SECTION_GAP_SECONDS;
+    const speakerChanged = !prev || recordingChanged || g.voice !== prev.voice;
+    const showSpeaker = hasVoices && (speakerChanged || (longGap && !!g.voice));
+    return (
+      <Fragment key={wordKey(first)}>
+        {severalRecordings && (gi === 0 || recordingChanged) && (
+          <p className="transcript-source-label">{assets.find(asset => asset.id === first.mediaId)?.name}</p>
+        )}
+        {longGap && (
+          <div className="transcript-gap-break" data-gap-label={`${formatPause(gapSeconds)} silence`} aria-hidden="true" />
+        )}
+        <div className="reading-turn" data-speaker-change={showSpeaker && gi > 0 && !recordingChanged && !longGap ? "" : undefined} data-gap={longGap ? "long" : undefined}>
+          <div className="reading-turn-head">
+            {first.placements[0] && (
+              <button tabIndex={-1} className="reading-time" onClick={() => player.seek(first.placements[0]!.start)} aria-label={`Seek to ${clock(first.placements[0].start)}`}>
+                {clock(first.placements[0].start)}
+              </button>
+            )}
+          </div>
+          <div className="reading-turn-body">
+            {showSpeaker && (
+              <span className="reading-speaker" data-known={!!g.voice}>
+                <i aria-hidden="true" data-tone={g.voice === "me" ? "host" : g.voice ? String((g.tone ?? 0) % 4) : "unknown"} />
+                {g.voice || "Voice unclear"}
+              </span>
+            )}
+            {g.paragraphs.map(paragraph => {
+              const first = paragraph[0]!, last = paragraph.at(-1)!;
+              const overlaps = selectedFrom <= last.index && selectedTo >= first.index;
+              return <WordParagraph key={wordKey(first)} words={paragraph}
+                from={overlaps ? Math.max(selectedFrom, first.index) : -1} to={overlaps ? Math.min(selectedTo, last.index) : -1} />;
+            })}
+          </div>
+        </div>
+      </Fragment>
+    );
+  });
+});
+
 /**
  * The simple view's Transcript column beside the player, which heads it: a search field, then the words alone, set as
  * the chat is, with no toolbar, figures, key box or notes (the chat already holds those).
@@ -155,18 +208,32 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
     const nodes = wordNodes.current;
     if (!nodes || !hits.length) return;
     const marked: HTMLElement[] = [];
-    hits.forEach((start, n) => {
+    hits.forEach(start => {
       for (let k = 0; k < terms.length; k++) {
         const node = nodes[start + k];
         if (!node) continue;
-        node.setAttribute("data-match", n === shownHit ? "current" : "");
+        node.setAttribute("data-match", "");
         marked.push(node);
       }
     });
-    // The match in hand is kept in view as the search is typed and stepped through.
-    if (shownHit >= 0) { userScrolledAt.current = Date.now(); nodes[hits[shownHit]!]?.scrollIntoView({ block: "center" }); }
     return () => { for (const node of marked) node.removeAttribute("data-match"); };
-  }, [hits, shownHit, terms, words]);
+  }, [hits, terms]);
+  // Stepping between hits only repaints the old and new active words.
+  useLayoutEffect(() => {
+    const start = hits[shownHit], nodes = wordNodes.current;
+    if (start === undefined || !nodes) return;
+    // A word in two overlapping phrases takes the later match's highlight, as when marking the hits in order.
+    const end = Math.min(start + terms.length, hits[shownHit + 1] ?? nodes.length);
+    for (let i = start; i < end; i++) nodes[i]?.setAttribute("data-match", "current");
+    userScrolledAt.current = Date.now();
+    nodes[start]?.scrollIntoView({ block: "center" });
+    return () => {
+      for (let i = start; i < end; i++) {
+        const node = nodes[i];
+        if (node?.getAttribute("data-match") === "current") node.setAttribute("data-match", "");
+      }
+    };
+  }, [hits, shownHit, terms]);
   // Enter places the playhead on the match in view, then steps on to the next; Space plays from the words found.
   const placed = useRef(false);
   const goToHit = (step: 1 | -1, advance = false) => {
@@ -195,8 +262,6 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
     const index = target instanceof HTMLElement ? target.dataset.w : undefined;
     return index === undefined ? undefined : words[Number(index)];
   };
-
-  const seek = (at: number) => player.seek(at);
 
   const playWord = (word: MappedWord) => {
     const placement = word.placements[0];
@@ -305,7 +370,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
         onClick={e => {
           const w = wordAt(e.target);
           // A click places the playhead on the word; it doesn't play. Space plays from there.
-          if (w && !moved.current && !e.shiftKey) { setSel(null); if (w.placements[0]) seek(w.placements[0].start); }
+          if (w && !moved.current && !e.shiftKey) { setSel(null); if (w.placements[0]) player.seek(w.placements[0].start); }
         }}
         onFocus={(e) => {
           if (e.target === e.currentTarget) {
@@ -357,52 +422,8 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
         data-hours={hasHours ? "" : undefined}
         title="Click a word to place the playhead there · Double-click or drag to choose words · Shift + ← → to select"
         onScroll={() => { userScrolledAt.current = Date.now(); }}>
-        {groups.map((g, gi) => {
-          const first = g.words[0];
-          if (!first) return null;
-          const prev = groups[gi - 1];
-          const prevLast = prev?.words.at(-1);
-          const recordingChanged = !!prev && first.mediaId !== prev.words[0]?.mediaId;
-          const gapSeconds = prevLast && first.placements[0] && prevLast.placements[0] && !recordingChanged
-            ? first.placements[0].start - prevLast.placements[0].end
-            : 0;
-          const longGap = gapSeconds >= SECTION_GAP_SECONDS;
-          const speakerChanged = !prev || recordingChanged || g.voice !== prev.voice;
-          const showSpeaker = hasVoices && (speakerChanged || (longGap && !!g.voice));
-          return (
-            <Fragment key={wordKey(first)}>
-              {severalRecordings && (gi === 0 || recordingChanged) && (
-                <p className="transcript-source-label">{assets.find(asset => asset.id === first.mediaId)?.name}</p>
-              )}
-              {longGap && (
-                <div className="transcript-gap-break" data-gap-label={`${formatPause(gapSeconds)} silence`} aria-hidden="true" />
-              )}
-              <div className="reading-turn" data-speaker-change={showSpeaker && gi > 0 && !recordingChanged && !longGap ? "" : undefined} data-gap={longGap ? "long" : undefined}>
-                <div className="reading-turn-head">
-                  {first.placements[0] && (
-                    <button tabIndex={-1} className="reading-time" onClick={() => seek(first.placements[0]!.start)} aria-label={`Seek to ${clock(first.placements[0].start)}`}>
-                      {clock(first.placements[0].start)}
-                    </button>
-                  )}
-                </div>
-                <div className="reading-turn-body">
-                  {showSpeaker && (
-                    <span className="reading-speaker" data-known={!!g.voice}>
-                      <i aria-hidden="true" data-tone={g.voice === "me" ? "host" : g.voice ? String((g.tone ?? 0) % 4) : "unknown"} />
-                      {g.voice || "Voice unclear"}
-                    </span>
-                  )}
-                  {g.paragraphs.map(paragraph => {
-                    const first = paragraph[0]!, last = paragraph.at(-1)!;
-                    const overlaps = selectedFrom <= last.index && selectedTo >= first.index;
-                    return <WordParagraph key={wordKey(first)} words={paragraph}
-                      from={overlaps ? Math.max(selectedFrom, first.index) : -1} to={overlaps ? Math.min(selectedTo, last.index) : -1} />;
-                  })}
-                </div>
-              </div>
-            </Fragment>
-          );
-        })}
+        <TranscriptTurns groups={groups} assets={assets} hasVoices={hasVoices} severalRecordings={severalRecordings}
+          selectedFrom={selectedFrom} selectedTo={selectedTo} />
         {status}
       </div>
     </div>
