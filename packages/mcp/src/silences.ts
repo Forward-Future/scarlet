@@ -9,9 +9,6 @@ import { SILENCE_LEFT_SECONDS, type PictureActivityWindow } from "@scarlet/share
 import { audibleMediaClips, dbfs, isTag, remainingPauseRanges, round3 } from "./analysis.js";
 import type { TimelineWord } from "./timeline-perception.js";
 
-/** The scan lists a stretch without words from this length. */
-const SILENCE_SECONDS = 1.5;
-
 export interface Silence extends TimeRange {
   seconds: number;
   /** The words either side. One is missing where the stretch runs past the page. */
@@ -26,10 +23,13 @@ export interface Silence extends TimeRange {
 
 const spoken = (w: TranscriptWord) => w.end > w.start && !!w.text.trim() && !isTag(w.text);
 
-/** Every stretch of a page with no transcript word for at least SILENCE_SECONDS. `previous` is the last word before the page. */
+/**
+ * Every stretch of a page with no transcript word for at least `min` seconds: by default the stock skill's dead air,
+ * about a second, as the repeat check and a save's keptSilences list them. `previous` is the last word before the page.
+ */
 export function silences(transcript: Transcript | null, wf: { from: number; to: number; peaks: number[]; speechActivity?: TimeRange[] },
-  opts: { previous?: TranscriptWord } = {}): Silence[] {
-  const min = SILENCE_SECONDS;
+  opts: { previous?: TranscriptWord; min?: number } = {}): Silence[] {
+  const min = opts.min ?? SILENCE_LEFT_SECONDS;
   const words = (transcript?.segments ?? []).filter(s => !/^\[(?:blank_audio|silence)\]$/i.test(s.text.trim()))
     .flatMap(s => s.words).filter(w => spoken(w) && w.end > wf.from && w.start < wf.to).sort((a, b) => a.start - b.start);
   const step = (wf.to - wf.from) / Math.max(1, wf.peaks.length);

@@ -40,7 +40,10 @@ describe("silences", () => {
 
   it("leaves out shorter gaps and blank-audio markers", () => {
     const t = page([word("One", 1, 1.3), word("two", 2.5, 2.8), word("[BLANK_AUDIO]", 3, 13), word("three", 14, 14.3)]);
-    expect(silences(t, levels(1, 14.3, () => false)).map(s => [s.start, s.end])).toEqual([[2.8, 14]]);
+    // From the stock skill's dead air, about a second, as the repeat check lists them, unless asked otherwise.
+    expect(silences(t, levels(1, 14.3, () => false)).map(s => [s.start, s.end])).toEqual([[1.3, 2.5], [2.8, 14]]);
+    expect(silences(t, levels(1, 14.3, () => false), { min: 1.5 }).map(s => [s.start, s.end])).toEqual([[2.8, 14]]);
+    expect(silences(page([word("One", 1, 1.3), word("two", 2.2, 2.5)]), levels(1, 2.5, () => false))).toEqual([]);
   });
 });
 

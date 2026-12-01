@@ -109,16 +109,16 @@ export const PauseRef = {
 export const paceInput = z.object({
   after: z.number().finite().min(0.01).max(2).describe("Seconds of room tone after the last kept word"),
   before: z.number().finite().min(0.01).max(2).describe("Seconds of room tone before speech resumes"),
-}).optional().describe(`Room tone either side of each join of this call whose edges Scarlet places in the quiet, and where an edge moved off sound settles; from the skill and the editor. Omitted: ${AIR_AFTER_SPEECH} s after and ${AIR_BEFORE_SPEECH} s before.`);
+}).optional().describe(`Room tone either side of each join of this call whose edges Scarlet places in the quiet, and where an edge moved off sound settles. Omitted: ${AIR_AFTER_SPEECH} s after and ${AIR_BEFORE_SPEECH} s before. Your skill says which.`);
 
 /** What a cut Scarlet starts after the last kept word does with a breath between that word and the quiet (`wordCutRange`). */
 export const breathInput = (refs: string, found: string) => z.enum(["cut", "keep"]).optional().describe(`A breath after the last kept word, before the quiet, on a cut placed from words (${refs}): cut (the default) takes it out; keep plays it. ${found} Your skill says which.`);
-export const unsureJoinsInput = z.enum(["ask", "cut"]).optional().describe("A cut whose join Scarlet can't place cleanly (no quiet at an edge, an edge moving more than a few frames, both edges in running speech, a production aside with no silence at its edges, a restart resuming on the word it broke off on): ask (the default) stages it for the editor with what Scarlet measured; cut applies it as placed and reports the evidence. Your skill says which.");
+export const unsureJoinsInput = z.enum(["ask", "cut"]).optional().describe("A cut whose join Scarlet can't place cleanly (no quiet at an edge, an edge moving more than a few frames, both edges in running speech, a production aside with no silence at its edges, a restart resuming on the word it broke off on): ask (the default) holds it in review for you to settle, with what Scarlet measured; cut applies it as placed and reports the evidence. Your skill says which.");
 
 export const cutCoordinates = `Give edges as word indices with mediaId (fromWord/toWord, the first and last removed words; or afterWord, the word before a pause, with leave), and Scarlet places them in the measured quiet with pace's room tone either side. Or give start/end in TIMELINE seconds: an edge in quiet beside a kept word is placed likewise.`;
 
 export const crossfadeFrames = CrossfadeFrames.optional()
-  .describe("Total audio-only overlap at the new dialogue joins, in project frames; 0 or omitted cuts straight.");
+  .describe("Total audio-only overlap at the new dialogue joins, in project frames; 0 or omitted cuts straight. Your skill says which.");
 
 export const repeatedPhrase = z.string().trim().min(1);
 
