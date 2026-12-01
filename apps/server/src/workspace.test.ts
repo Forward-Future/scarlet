@@ -1646,6 +1646,9 @@ it("loads library counts and the first video poster without reading each project
   const add = (id: string, kind: "video" | "audio") =>
     repos.projects.putMedia(project.id, { id, kind, name: id, path: id, duration: 2 }, "ready");
   add("sound", "audio"); add("camera-a", "video"); add("camera-b", "video");
+  workspace.ctx.paths.ensureProject(project.id);
+  const media = workspace.ctx.paths.media(project.id);
+  for (const name of ["camera-a", "camera-b"]) writeFileSync(join(media, name), "footage");
   const empty = repos.projects.insert(createProject("Empty"));
   const deleted = repos.projects.insert(createProject("Deleted"));
   repos.projects.softDelete(deleted.id);
@@ -1655,6 +1658,13 @@ it("loads library counts and the first video poster without reading each project
   expect(result.projects).toHaveLength(2);
   expect(result.projects).toContainEqual(expect.objectContaining({ id: project.id, mediaCount: 3, poster: { mediaId: "camera-a", time: 1 } }));
   expect(result.projects).toContainEqual(expect.objectContaining({ id: empty.id, mediaCount: 0, poster: null }));
+  rmSync(join(media, "camera-a"));
+  const poster = async () => (await (await api("GET", "/projects")).json()).projects.find((p: Project) => p.id === project.id).poster;
+  expect(await poster()).toEqual({ mediaId: "camera-b", time: 1 });
+  rmSync(join(media, "camera-b"));
+  expect(await poster()).toBeNull();
+  writeFileSync(join(media, "camera-a"), "relocated footage");
+  expect(await poster()).toEqual({ mediaId: "camera-a", time: 1 });
 });
 
 it("slices saved transcripts at exclusive page boundaries, including legacy unlinked media", async () => {

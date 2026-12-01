@@ -35,6 +35,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - When Scarlet edits a clip in the background, the checks it runs on it now listen to and watch that clip, in its own shape, instead of the mix you have open.
 - Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
 - When Scarlet stops to ask you something about an edit, opening that edit now shows its card with the question on it, and Needs your answer takes you to the chat to reply.
+- On older Windows PCs, Codex retries with Scarlet’s editing tools when Windows can’t open its usual workspace.
+- If the video encoder crashes on Windows while using the graphics card, Scarlet retries playback or export with another encoder.
+- Projects uses the next available video for its thumbnail when the first file has moved.
+- Large edits can report progress without sending a second copy of the whole edit.
 
 ## November 30, 2026
 

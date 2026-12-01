@@ -54,6 +54,10 @@ createInterface({ input: process.stdin }).on("line", line => {
   appendFileSync(dir + "/stdin", line + "\\n");
   const { id, method, params } = JSON.parse(line);
   if (method === "initialize") send({ id, result: { userAgent: "fake codex" } });
+  if (method === "thread/start" && process.env.FAKE_MXC) {
+    if (!params.environments) return send({ id, error: { code: -32603, message: "native MXC is unavailable" } });
+    if (process.env.FAKE_MXC === "reject-fallback") return send({ id, error: { code: -32603, message: "Thread rejected" } });
+  }
   if (method === "thread/start") send({ id, result: { thread: { id: "t1", ephemeral: params.ephemeral }, model: params.model ?? "default-model", approvalPolicy: "never", activePermissionProfile: { id: "scarlet" } } });
   if (method === "thread/resume") send(params.threadId === "t1"
     ? { id, result: { thread: { id: "t1", ephemeral: false }, model: params.model ?? "default-model", approvalPolicy: "never", activePermissionProfile: { id: "scarlet" } } }
@@ -587,6 +591,28 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     expect((await stdin()).match(/turn\/interrupt/g)).toHaveLength(1);
   });
 
+  it("keeps shell tools disabled through the fallback thread and a further exec fallback", async () => {
+    const prompt = { systemPrompt: "SYS without a shell", instruction: "Cut without a shell" };
+    const opts = { promptWithoutShell: vi.fn(async () => prompt), env: { FAKE_MXC: "unavailable" } };
+    const server = await run(runCodex, { appServer: true, lines: [
+      notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
+    ] }, opts);
+    expect(server.result.ok).toBe(true);
+    const requests = (await server.stdin()).trim().split("\n").map(line => JSON.parse(line));
+    expect(requests.filter(r => r.method === "thread/start").map(r => r.params)).toEqual([
+      { ephemeral: false }, { ephemeral: false, environments: [], developerInstructions: prompt.systemPrompt },
+    ]);
+    expect(requests.at(-1)).toMatchObject({ method: "turn/start", params: { environments: [], input: [{ text: prompt.instruction }] } });
+
+    const exec = await run(runCodex, { appServer: true, lines: [message("Recovered"), completed] },
+      { ...opts, env: { FAKE_MXC: "reject-fallback" } });
+    expect(exec.result).toMatchObject({ ok: true, summary: "Recovered" });
+    expect((await exec.args())[0]).toBe("exec");
+    expect(await exec.args()).toEqual(expect.arrayContaining(["shell_tool", 'windows.sandbox="unelevated"', "project_doc_max_bytes=0"]));
+    expect(await exec.stdin()).toBe([prompt.systemPrompt, prompt.instruction].join("\n\n"));
+    expect(opts.promptWithoutShell).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back only before an App Server turn is sent", async () => {
     const fallback = vi.fn();
     const old = await run(runCodex, { appServer: "unsupported", lines: [message("Old CLI finished."), completed] }, { onCodexFallback: fallback });
@@ -617,7 +643,15 @@ describe("runCodex", { timeout: 20_000 }, () => {
     // The relaunch has no shell, and is told so: its AGENTS.md and first message are the prompt for a run without one.
     expect(await args()).toEqual(expect.arrayContaining(["--disable", "shell_tool"]));
     expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toBe("SYS without a shell");
-    expect(await stdin()).toBe("Make the first cut, no shell");
+    expect(await args()).toContain("project_doc_max_bytes=0");
+    expect(await stdin()).toBe("SYS without a shell\n\nMake the first cut, no shell");
+  });
+
+  it("does not replay an edit that already started before an MXC error", async () => {
+    const promptWithoutShell = vi.fn();
+    const { result } = await run(runCodex, { code: 1, lines: [message("Already applied an edit.")], stderr: "native MXC is unavailable" }, { promptWithoutShell });
+    expect(result.ok).toBe(false);
+    expect(promptWithoutShell).not.toHaveBeenCalled();
   });
 
   it("puts the system prompt in AGENTS.md, passes the MCP variables by environment and prefers the last-message file", async () => {

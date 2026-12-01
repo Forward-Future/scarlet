@@ -210,6 +210,25 @@ pub struct RunnerEvent {
 }
 
 impl RunnerEvent {
+    /// Bound the diagnostic copy before it waits in the event queue. The tool itself receives its full input.
+    pub fn for_engine(mut self) -> Self {
+        if !matches!(self.kind.as_str(), "tool" | "log" | "error") { return self; }
+        if self.text.len() > 64 * 1024 {
+            self.text = self.text.chars().take(8192).chain(['…']).collect();
+        }
+        if self.kind == "tool" {
+            if let Some(data) = self.data.as_mut().and_then(Value::as_object_mut) {
+                for key in ["input", "command"] {
+                    if data.get(key).is_some_and(|v| serde_json::to_vec(v).is_ok_and(|json| json.len() > 64 * 1024)) {
+                        data.remove(key);
+                        data.insert("truncated".into(), Value::Bool(true));
+                    }
+                }
+            }
+        }
+        self
+    }
+
     pub fn new(kind: &str, text: impl Into<String>) -> Self {
         RunnerEvent { kind: kind.into(), text: text.into(), data: None }
     }
@@ -471,6 +490,16 @@ mod tests {
         for name in [json!(""), json!("../x"), json!(7), json!("task_question"), json!("scarlet.task_question")] {
             assert_eq!(target("mcp__scarlet__tool_call", json!({"name":name,"arguments":{}})), None, "{name}");
         }
+    }
+
+    #[test]
+    fn oversized_tool_input_leaves_a_small_correlated_progress_event() {
+        let input = "カ".repeat(800_000);
+        let event = RunnerEvent::with("tool", "graphic_render", serde_json::json!({
+            "tool":"graphic_render", "input":{"script": input}, "toolId":"call_1"
+        })).for_engine();
+        assert_eq!(event.data.unwrap(), serde_json::json!({"tool":"graphic_render","toolId":"call_1","truncated":true}));
+        assert_eq!(RunnerEvent::new("question", &input).for_engine().text, input);
     }
 
     #[test]

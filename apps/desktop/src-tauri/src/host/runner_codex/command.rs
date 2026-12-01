@@ -66,7 +66,7 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
         // A request's agent searches the live web; a side check has none.
         "-c".into(), format!("web_search={}", if workspace.is_some() { r#""live""# } else { r#""disabled""# }),
         // Long edit prompts include the timeline, editor's notes and earlier answers.
-        "-c".into(), "project_doc_max_bytes=4194304".into(),
+        "-c".into(), format!("project_doc_max_bytes={}", if mxc_fallback { 0 } else { 4194304 }),
         "-c".into(), r#"default_permissions="scarlet""#.into(),
         "-c".into(), filesystem,
         // A request's shell reaches the web, for the pages and clips it brings in. Scarlet's token stays out of the shell
@@ -89,6 +89,7 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
     args
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_codex_command(model: Option<&str>, effort: Option<&str>, service_tier: Option<&str>, system_prompt: &str, instruction: &str, plan: bool, workspace: Option<&Workspace>, mcp: &McpSpec, cwd: &Path, bin: &str, tmp_dir: &Path) -> CodexCommand {
     build_codex_command_with_fallback(model, effort, service_tier, system_prompt, instruction, plan, workspace, mcp, cwd, bin, tmp_dir, false)
@@ -137,7 +138,9 @@ pub(super) fn build_codex_command_with_fallback(model: Option<&str>, effort: Opt
     args.push("-".to_string());
     let mut files = BTreeMap::new();
     files.insert(cwd.join("AGENTS.md"), system_prompt.to_string());
-    CodexCommand { cmd: RunnerCommand { file: executable.unwrap_or_else(|| bin.into()), args, stdin: Some(instruction.to_string()), files }, last_message_path }
+    // The legacy sandbox may fail even reading AGENTS.md. Deliver both parts over stdin on that path.
+    let stdin = if mxc_fallback { format!("{system_prompt}\n\n{instruction}") } else { instruction.to_string() };
+    CodexCommand { cmd: RunnerCommand { file: executable.unwrap_or_else(|| bin.into()), args, stdin: Some(stdin), files }, last_message_path }
 }
 
 #[cfg(test)]

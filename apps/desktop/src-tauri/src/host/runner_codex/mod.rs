@@ -20,7 +20,9 @@ use super::runner::{cut_short, exit_error, report_usage, write_files, RunOptions
 use super::spawn::spawn_lines;
 use super::usage::AgentUsage;
 use super::types::{tail_summary, PlanStep, RunResult};
-use command::{app_server_args_with_fallback, build_codex_command, build_codex_command_with_fallback, codex_executable, CodexCommand};
+use command::{app_server_args_with_fallback, build_codex_command_with_fallback, codex_executable};
+#[cfg(test)]
+use command::build_codex_command;
 use events::{app_server_events, parse_codex_line};
 use quota::parse_codex_rate_limits_notification;
 
@@ -156,8 +158,14 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     spawn.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
     // The child already starts in the task directory. Passing cwd explicitly on thread/start
     // can make Codex trust a project and load its local configuration.
-    let thread = json!({ "model": opts.model, "serviceTier": opts.service_tier });
-    let turn = json!({ "input": [{ "type": "text", "text": opts.instruction, "text_elements": [] }] });
+    let mut thread = json!({ "model": opts.model, "serviceTier": opts.service_tier });
+    let mut turn = json!({ "input": [{ "type": "text", "text": opts.instruction, "text_elements": [] }] });
+    if mxc_fallback {
+        // This turn uses Scarlet's MCP server. It needs no local environment to discover AGENTS.md.
+        if opts.resume_session.is_none() { thread["environments"] = json!([]); }
+        thread["developerInstructions"] = json!(opts.system_prompt);
+        turn["environments"] = json!([]);
+    }
     let st = Arc::new(Mutex::new(CodexState { resumed: opts.resume_session.is_some(), ..Default::default() }));
     let live_state = st.clone();
     let (on_event, on_usage, on_quota) = (opts.on_event.clone(), opts.on_usage.clone(), opts.on_quota.clone());
@@ -225,21 +233,6 @@ async fn tell_without_shell(opts: &mut RunOptions) {
     opts.instruction = instruction;
 }
 
-async fn try_app_server(opts: &mut RunOptions, bin: &str, home: &Path) -> Option<RunResult> {
-    match try_app_server_once(opts, bin, home, false).await {
-        Ok(result) => result,
-        Err(_mxc_error) => {
-            let task = opts.task.as_deref().unwrap_or("none");
-            log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
-            tell_without_shell(opts).await;
-            match try_app_server_once(opts, bin, home, true).await {
-                Ok(result) => result,
-                Err(message) => Some(RunResult::failed(message)),
-            }
-        }
-    }
-}
-
 /// Whether Codex rejected Scarlet's Windows MXC sandbox because this machine or CLI does not support MXC
 /// (for example Windows 10 or Windows 11 22H2/23H2 prior to Build 26100, or an older Codex CLI).
 pub(super) fn is_mxc_unavailable(message: &str) -> bool {
@@ -282,14 +275,26 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     };
     let tmp_dir = opts.cwd.join(".scarlet");
     let _ = tokio::fs::create_dir_all(&tmp_dir).await;
-    let built = build_codex_command(opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(), &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(), &opts.mcp, &opts.cwd, &bin, &tmp_dir);
-    if let Err(e) = write_files(&built.cmd.files).await {
+    if let Err(e) = write_files(&std::collections::BTreeMap::from([(opts.cwd.join("AGENTS.md"), opts.system_prompt.clone())])).await {
         return RunResult::failed(format!("{e:#}"));
     }
+    let mut without_mxc = false;
     match isolated_codex_home(&opts) {
         Ok(home) => {
-            if let Some(result) = try_app_server(&mut opts, &bin, &home).await {
-                return result;
+            match try_app_server_once(&opts, &bin, &home, false).await {
+                Ok(Some(result)) => return result,
+                Ok(None) => {}
+                Err(_) => {
+                    without_mxc = true;
+                    let task = opts.task.as_deref().unwrap_or("none");
+                    log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
+                    tell_without_shell(&mut opts).await;
+                    match try_app_server_once(&opts, &bin, &home, true).await {
+                        Ok(Some(result)) => return result,
+                        Ok(None) => {}
+                        Err(message) => return RunResult::failed(message),
+                    }
+                }
             }
         }
         Err(reason) => {
@@ -300,22 +305,21 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
             }
         }
     }
-    let result = run_codex_exec(&opts, &bin, &tmp_dir, &built).await;
-    if !result.ok && !opts.cancel.is_cancelled() && result.error.as_deref().is_some_and(is_mxc_unavailable) {
+    let (result, started) = run_codex_exec(&opts, &bin, &tmp_dir, without_mxc).await;
+    if !without_mxc && !started && !result.ok && !opts.cancel.is_cancelled() && result.error.as_deref().is_some_and(is_mxc_unavailable) {
         let task = opts.task.as_deref().unwrap_or("none");
         log::warn!("[host] codex-mxc-unavailable task={task} fallback=exec_no_shell_unelevated");
         tell_without_shell(&mut opts).await;
-        let fallback = build_codex_command_with_fallback(
-            opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(),
-            &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(),
-            &opts.mcp, &opts.cwd, &bin, &tmp_dir, true,
-        );
-        return run_codex_exec(&opts, &bin, &tmp_dir, &fallback).await;
+        return run_codex_exec(&opts, &bin, &tmp_dir, true).await.0;
     }
     result
 }
 
-async fn run_codex_exec(opts: &RunOptions, _bin: &str, _tmp_dir: &Path, built: &CodexCommand) -> RunResult {
+async fn run_codex_exec(opts: &RunOptions, bin: &str, tmp_dir: &Path, without_mxc: bool) -> (RunResult, bool) {
+    let built = build_codex_command_with_fallback(
+        opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(),
+        &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(), &opts.mcp, &opts.cwd, bin, tmp_dir, without_mxc,
+    );
     let st = Arc::new(Mutex::new(CodexState::default()));
     let st2 = st.clone();
     let on_event = opts.on_event.clone();
@@ -343,7 +347,7 @@ async fn run_codex_exec(opts: &RunOptions, _bin: &str, _tmp_dir: &Path, built: &
     .await
     {
         Ok(o) => o,
-        Err(e) => return RunResult::failed(format!("{e:#}")),
+        Err(e) => return (RunResult::failed(format!("{e:#}")), false),
     };
     let s = st.lock().unwrap().clone();
     let mut last = s.last_message.clone();
@@ -353,7 +357,8 @@ async fn run_codex_exec(opts: &RunOptions, _bin: &str, _tmp_dir: &Path, built: &
             last = Some(t.to_string());
         }
     }
-    codex_result(s, opts.model.as_deref(), &outcome, last, true)
+    let started = s.turn_requested;
+    (codex_result(s, opts.model.as_deref(), &outcome, last, true), started)
 }
 
 fn codex_result(s: CodexState, model: Option<&str>, outcome: &super::spawn::SpawnOutcome, last: Option<String>, allow_clean_exit: bool) -> RunResult {

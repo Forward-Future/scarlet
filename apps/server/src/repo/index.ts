@@ -1,9 +1,10 @@
 import { z } from "zod/v3";
-import { ActivityEntry, AgentHost, Learning, QuickAction, Render, Skill, SkillVersion, StyleGuideRecord, Task, TaskEvent, type QueueTask } from "@scarlet/shared";
+import { ActivityEntry, Learning, QuickAction, Render, Skill, SkillVersion, StyleGuideRecord, Task, TaskEvent, type QueueTask } from "@scarlet/shared";
 import type { PriceLookup } from "./modelPrices.js";
 import { Author, Change, Note, Transcript } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { JsonStore } from "./store.js";
+import { HostsRepo } from "./hosts.js";
 import { UsersRepo } from "./users.js";
 import { ProjectsRepo } from "./projects.js";
 import { VersionsRepo } from "./versions.js";
@@ -201,11 +202,7 @@ export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", p
     tasks,
     taskEvents: new TaskEventsRepo(db),
     usage: new UsageRepo(db, prices),
-    hosts: new JsonStore<AgentHost>(db, "agent_hosts", AgentHost, (h) => ({
-      user_id: h.userId,
-      last_seen_at: h.lastSeenAt ?? null,
-      created_at: h.lastSeenAt ?? now(),
-    })),
+    hosts: new HostsRepo(db),
     skills: new JsonStore<Skill>(db, "skills", Skill, (s) => ({
       name: s.name,
       scope: s.scope,

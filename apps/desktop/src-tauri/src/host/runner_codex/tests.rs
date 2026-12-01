@@ -491,8 +491,17 @@ cat >/dev/null
         let bin = dir.path().join("fake-mxc-app-server");
         std::fs::write(&bin, r#"#!/bin/sh
 set -eu
-test "$1" = app-server
+printf '%s\n' "$1" >> starts
 args="$*"
+if [ "$1" = exec ]; then
+    case "$args" in *'windows.sandbox="unelevated"'*) ;; *) exit 10 ;; esac
+    case "$args" in *'--disable shell_tool'*) ;; *) exit 11 ;; esac
+    case "$args" in *'project_doc_max_bytes=0'*) ;; *) exit 12 ;; esac
+    cat > prompt
+    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Recovered via exec."}}' '{"type":"turn.completed"}'
+    exit 0
+fi
+test "$1" = app-server
 read -r request
 printf '%s\n' '{"id":1,"result":{}}'
 read -r request
@@ -503,8 +512,15 @@ case "$args" in
     case "$args" in *'":root"="deny"'*) exit 6 ;; esac
     # Relaunched without its shell, it is told so: its AGENTS.md and first message are the prompt for a run without one.
     grep -q 'SYS without a shell' AGENTS.md || exit 7
+    case "$request" in *'"environments":[]'*) ;; *) exit 13 ;; esac
+    case "$request" in *'"developerInstructions":"SYS without a shell"'*) ;; *) exit 14 ;; esac
+    if [ -f reject-thread ]; then
+        printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"Cannot start thread"}}'
+        exit 0
+    fi
     printf '%s\n' '{"id":2,"result":{"thread":{"id":"t_fb","ephemeral":false},"model":"m","approvalPolicy":"never","activePermissionProfile":{"id":"scarlet"}}}'
     read -r request
+    case "$request" in *'"environments":[]'*) ;; *) exit 15 ;; esac
     case "$request" in *'Cut without a shell'*) ;; *) exit 8 ;; esac
     cat <<'EVENTS'
 {"id":3,"result":{"turn":{"id":"turn1"}}}
@@ -520,20 +536,31 @@ EVENTS
 esac
 "#).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (mut opts, _) = options("codex", dir.path(), Some(bin.to_string_lossy().into_owned()));
-        opts.env.insert("CODEX_HOME".into(), auth_home.path().to_string_lossy().into_owned());
-        opts.workspace = Some(Workspace { bin_dir: None, read_dirs: vec!["/opt/ff/bin".into()] });
-        opts.timeout = Some(std::time::Duration::from_secs(10));
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = asked.clone();
-        opts.prompt_without_shell = Some(Arc::new(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Some(("SYS without a shell".to_string(), "Cut without a shell".to_string())) })
-        }));
-        let result = run_codex(opts).await;
-        assert!(result.ok, "{result:?}");
-        assert_eq!(result.summary, "Recovered without MXC.");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for use_exec in [false, true] {
+            if use_exec {
+                std::fs::write(dir.path().join("reject-thread"), "").unwrap();
+                std::fs::remove_file(dir.path().join("starts")).unwrap();
+            }
+            let (mut opts, _) = options("codex", dir.path(), Some(bin.to_string_lossy().into_owned()));
+            opts.env.insert("CODEX_HOME".into(), auth_home.path().to_string_lossy().into_owned());
+            opts.workspace = Some(Workspace { bin_dir: None, read_dirs: vec!["/opt/ff/bin".into()] });
+            opts.timeout = Some(std::time::Duration::from_secs(10));
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = asked.clone();
+            opts.prompt_without_shell = Some(Arc::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Some(("SYS without a shell".to_string(), "Cut without a shell".to_string())) })
+            }));
+            let result = run_codex(opts).await;
+            assert!(result.ok, "{result:?}");
+            assert_eq!(result.summary, if use_exec { "Recovered via exec." } else { "Recovered without MXC." });
+            assert_eq!(std::fs::read_to_string(dir.path().join("starts")).unwrap(),
+                if use_exec { "app-server\napp-server\nexec\n" } else { "app-server\napp-server\n" });
+            if use_exec {
+                assert_eq!(std::fs::read_to_string(dir.path().join("prompt")).unwrap(), "SYS without a shell\n\nCut without a shell");
+            }
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
         std::fs::remove_dir_all(codex_home_dir(dir.path())).unwrap();
     }
 }

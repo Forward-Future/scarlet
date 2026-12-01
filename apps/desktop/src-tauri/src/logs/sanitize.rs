@@ -234,7 +234,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
 
 /// Extract a strictly allowlisted error code or failure category from a diagnostic line, never returning
 /// paths, filenames, project names, or free-form user text.
-fn safe_error_code(detail: &str) -> Option<String> {
+pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
     static OS_ERROR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(os error (\d{1,6})\)").unwrap());
     static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"exited with code (-?\d{1,10})\b").unwrap());
     const CODES: &[(&str, &str)] = &[
@@ -262,8 +262,11 @@ fn safe_error_code(detail: &str) -> Option<String> {
         ("ENOTFOUND", "ENOTFOUND"),
         ("MODULE_NOT_FOUND", "MODULE_NOT_FOUND"),
         ("ERR_MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"),
+        ("JSON_TOO_LARGE", "json_too_large"),
         ("NATIVE MXC IS UNAVAILABLE", "mxc-unavailable"),
         ("FAILED TO PREPARE MXC SANDBOX", "mxc-unavailable"),
+        ("FAILED TO PREPARE FS SANDBOX", "fs-sandbox-failed"),
+        ("ACCESS IS DENIED", "access-denied"),
         ("MOOV ATOM NOT FOUND", "media-unreadable"),
         ("INVALID DATA FOUND", "media-unreadable"),
         ("ERROR OPENING INPUT", "media-unreadable"),
@@ -305,7 +308,7 @@ fn known_sentence(detail: &str) -> Option<String> {
     // What a long FFmpeg run made, where it decoded and what it encoded with (`runFields` in packages/render/src/exec.ts).
     const RUN: &str = r"(?:: makes=([A-Za-z0-9_]{1,24}))?(?: decode=([A-Za-z0-9_]{1,24}))?(?: encode=([A-Za-z0-9_]{1,24}))?";
     static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| [
-        (r"^blocked (\d+) ms\b".to_string(), " blocked ms=$1"),
+        (r"^blocked (\d+) ms\b(?:; requests=(\d+) background=(\d+)\b)?".to_string(), " blocked ms=$1 requests=$2 background=$3"),
         (format!(r"^{MEDIA}: ([a-z0-9_]{{2,16}}) could not decode this (frame|window)\b"), " decode-fallback media=$1 decoder=$2 of=$3"),
         (r"^[a-z-]{1,24}: ([a-z0-9_]{2,16}) could not decode this (frame|window)\b".to_string(), " decode-fallback decoder=$1 of=$2"),
         (r"^proxy: The accelerated input failed\b".to_string(), " proxy accelerated-input-failed"),
@@ -355,6 +358,9 @@ fn write_ui_event(out: &mut String, ui: &regex::Captures<'_>) {
         }
     }
     write_fields(out, fields);
+    if matches!(event, "console.warn" | "console.error") {
+        if let Some(code) = safe_error_code(fields) { let _ = write!(out, " code={code}"); }
+    }
 }
 
 /// Export operational fields only. Legacy messages use fixed prefixes, and quoted messages, user
@@ -468,7 +474,10 @@ pub(super) fn support_log(text: &str) -> String {
             }
         } else if let Some(task) = message.strip_prefix("task ") {
             out.push_str("[host]");
-            if let Some(entity) = entity_pattern.find(task) { let _ = write!(out, " {}", entity.as_str()); }
+            if let Some(entity) = entity_pattern.find(task) {
+                let _ = write!(out, " {}", entity.as_str());
+                if let Some(code) = safe_error_code(&task[entity.end()..]) { let _ = write!(out, " code={code}"); }
+            }
         } else {
             if let Some(rest) = message.strip_prefix("[engine]") {
                 out.push_str("[engine]");
@@ -618,6 +627,7 @@ mod tests {
     fn exports_the_engines_fixed_sentences_as_fields_and_leaves_their_free_text() {
         let raw = [
             "[engine] [stall] blocked 251 ms; in flight: POST /api/projects/:id/contact-sheet, GET /api/x",
+            "[engine] [stall] blocked 411 ms; requests=2 background=1; in flight: GET /api/private-file?token=secret",
             "[engine] [media] frame: cuda could not decode this frame (Impossible to convert between the formats supported by the filter 'graph -1 input from stream 0:0')",
             "[engine] [picture-cuts] med_123456789abc: cuda could not decode this window (Impossible to convert C:\\Users\\ana\\clip.mp4)",
             "[engine] [media] proxy: The accelerated input failed (private reason); it is decoded in software",
@@ -651,6 +661,7 @@ mod tests {
         let kept: Vec<&str> = safe.lines().map(|line| line.splitn(2, "[INFO] ").nth(1).unwrap()).collect();
         assert_eq!(kept, [
             "[stall] blocked ms=251",
+            "[stall] blocked ms=411 requests=2 background=1",
             "[media] decode-fallback decoder=cuda of=frame",
             "[picture-cuts] decode-fallback media=med_123456789abc decoder=cuda of=window",
             "[media] proxy accelerated-input-failed",
@@ -781,6 +792,10 @@ mod tests {
             "[desktop] engine-version-mismatch pid=42 expected=0.1.700 actual=0.1.576",
             "[desktop] workspace-owner-denied code=5 fallback=dacl_only",
             "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
+            "task tsk_123456789abc: post event failed: private details (json_too_large 413)",
+            "task tsk_abcdefghijkl: codex exited with code 27: private prompt",
+            "[host] task-failed task=tsk_123456789abc provider=codex code=fs-sandbox-failed exitCode=1",
+            r#"[ui] [error] 02:03:04.532 +3ms console.warn detail="TypeError: private filename""#,
             "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
         ].map(|line| format!("{RECORD} {line}\n")).concat();
         let safe = support_log(&raw);
@@ -795,11 +810,15 @@ mod tests {
             "[desktop] engine-version-mismatch pid=42 expected=0.1.700 actual=0.1.576",
             "[desktop] workspace-owner-denied code=5 fallback=dacl_only",
             "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
+            "[host] tsk_123456789abc code=json_too_large",
+            "[host] tsk_abcdefghijkl code=exit_27",
+            "[host] task-failed task=tsk_123456789abc provider=codex code=fs-sandbox-failed exitCode=1",
+            "console.warn code=TypeError",
             "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
         ] {
             assert!(safe.contains(expected), "missing {expected:?} in:\n{safe}");
         }
-        for private in ["ana", "export.mp4", "clip.mp4", "secret", "拒绝访问", "better_sqlite3"] {
+        for private in ["private", "ana", "export.mp4", "clip.mp4", "secret", "拒绝访问", "better_sqlite3"] {
             assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
         }
     }

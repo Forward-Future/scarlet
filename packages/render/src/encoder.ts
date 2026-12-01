@@ -121,7 +121,10 @@ export async function resolveVideoEncoder(hwaccel?: HwAccel, ffmpegPath?: string
 
 /** An encoder's own diagnostic, scoped to an invocation actually encoding video. */
 export function hardwareEncoderFailure(error: unknown, encoder: string): boolean {
-  if (!(error instanceof FfmpegError) || !error.started || !error.args.includes(encoder) || encoder === "libx264") return false;
+  if (!(error instanceof FfmpegError) || !error.started || encoder === "libx264") return false;
+  if (!error.args.some((arg, i) => arg === "-c:v" && error.args[i + 1] === encoder)) return false;
+  // A Windows access violation can terminate FFmpeg before it writes a diagnostic.
+  if (error.code !== null && (error.code >>> 0) === 0xc0000005) return true;
   return error.stderr.includes("[" + encoder + " @") ||
     error.stderr.split("\n").some(line => line.includes("/" + encoder + " @") &&
       /error while opening encoder|could not open encoder|error submitting a frame to the encoder|error encoding a frame/i.test(line)) ||

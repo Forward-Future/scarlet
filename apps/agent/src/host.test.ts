@@ -328,9 +328,11 @@ describe("AgentHost", { timeout: 30_000 }, () => {
     const runner: RunAgentFn = async (opts) => {
       seen.push(opts);
       opts.onEvent({ type: "log", text: "Reading transcript" });
-      opts.onEvent({ type: "tool", text: "scarlet.timeline_first_cut {...}" });
+      opts.onEvent({ type: "tool", text: "scarlet.timeline_first_cut {...}",
+        data: { tool: "scarlet.timeline_first_cut", toolUseId: "call-1", input: { edit: "カ".repeat(800_000) } } });
       // Simulate what the MCP server does when timeline_propose succeeds, some time after the CLI wrote the lines above.
       await vi.waitFor(() => expect(srv.taskEvents).toHaveLength(2));
+      expect(srv.taskEvents[1]!.data).toEqual({ tool: "scarlet.timeline_first_cut", toolUseId: "call-1", truncated: true });
       await new ScarletClient({ baseUrl: opts.mcp.env.SCARLET_SERVER!, token: opts.mcp.env.SCARLET_TOKEN }).postTaskEvent(opts.mcp.env.SCARLET_TASK!, {
         type: "change",
         text: "Proposed change chg_7",

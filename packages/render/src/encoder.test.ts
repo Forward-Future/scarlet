@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { withRenderEncoder } from "./encoder.js";
+import { hardwareEncoderFailure, withRenderEncoder } from "./encoder.js";
 import { FfmpegError } from "./exec.js";
 
 let dir: string;
@@ -16,15 +16,26 @@ beforeAll(async () => {
 });
 afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 
-it.skipIf(process.platform === "win32")("retries a preview on x264 when the hardware encoder fails, as an export does", async () => {
+it.skipIf(process.platform === "win32").each([
+  [1, "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2)"],
+  [3221225477, ""],
+] as const)("retries a failed hardware preview on x264 (exit %i)", async (code, stderr) => {
   const tried: string[] = [];
   const result = await withRenderEncoder({ width: 640, height: 360, fps: 30 }, { hwaccel: "auto", ffmpegPath: ffmpeg, quality: "preview" }, async attempt => {
     tried.push(attempt.videoEncoder.name);
     if (attempt.videoEncoder.name === "h264_nvenc") {
-      throw new FfmpegError("ffmpeg failed", ffmpeg, ["-c:v", "h264_nvenc"], 1, "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2)");
+      throw new FfmpegError("ffmpeg failed", ffmpeg, ["-c:v", "h264_nvenc"], code, stderr);
     }
     return { warnings: [] as string[] };
   });
   expect(tried).toEqual(["h264_nvenc", "libx264"]);
   expect(result.warnings.join("\n")).toContain("h264_nvenc could not encode this preview");
+});
+
+it("limits crash retries to FFmpeg runs that used the hardware encoder", () => {
+  const crash = (encoder: string, code: number) => new FfmpegError("crashed", "ffmpeg", ["-c:v", encoder], code, "");
+  expect(hardwareEncoderFailure(crash("h264_nvenc", -1073741819), "h264_nvenc")).toBe(true);
+  expect(hardwareEncoderFailure(crash("libx264", 3221225477), "libx264")).toBe(false);
+  expect(hardwareEncoderFailure(crash("copy", 3221225477), "h264_nvenc")).toBe(false);
+  expect(hardwareEncoderFailure(crash("h264_nvenc", 1), "h264_nvenc")).toBe(false);
 });
