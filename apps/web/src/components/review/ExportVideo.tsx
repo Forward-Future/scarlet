@@ -4,7 +4,7 @@ import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, N
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
-import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock } from "../../lib/format";
+import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, Icon, InlineError, Modal } from "../ui/primitives";
@@ -252,11 +252,12 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     </div>
   ) : undefined;
 
+  const remaining = counting && busy?.remainingSeconds !== undefined ? remainingTimeLabel(busy.remainingSeconds) : "";
   const progressText = busy && (
     busy.phase === "saving" ? (busy.file.format === "folder" ? "Saving the folder…" : "Saving file…")
       : busy.waiting ? "Waiting to start"
       : Math.round(busy.progress * 100) >= PICTURE_DONE ? "Finishing…"
-      : `Exporting${busy.context !== context ? " an earlier version" : ""}${counting ? ` · ${pct(busy.progress)}` : ""}`
+      : `Exporting${busy.context !== context ? " an earlier version" : ""}${counting ? ` · ${pct(busy.progress)}` : ""}${remaining ? ` · ${remaining}` : ""}`
   );
 
   const inlineError = !running && !isYouTube && !timelineBehind && (

@@ -1,6 +1,6 @@
 import { fullRenderContext } from "@scarlet/shared";
 import { exportCounting, useExports, videoExport } from "../../lib/exportJobs";
-import { fileBaseName, pct } from "../../lib/format";
+import { fileBaseName, pct, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
@@ -22,7 +22,7 @@ const NOT_EXPORTED = "Not exported since your last edit";
  * What the project's export is doing when the editor closes the export sheet. `busy` is any export under way, also
  * while its file is being chosen.
  */
-export function useExportStatus(): { status?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
+export function useExportStatus(): { status?: string; description?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
   const projectId = useProjectStore(s => s.current?.id);
   const context = useProjectStore(s => s.current && fullRenderContext(s.current.project));
   const job = useExports(s => projectId ? s.jobs[projectId] : undefined);
@@ -30,7 +30,9 @@ export function useExportStatus(): { status?: string; file?: string; running?: b
   if (job && "cancel" in job) {
     if (job.phase === "choosing") return { busy: true };
     const progress = exportCounting(job) ? job.progress : undefined;
-    return { status: progress === undefined ? "Exporting" : `Exporting ${pct(progress)}`, running: true, busy: true, progress };
+    const status = progress === undefined ? "Exporting" : `Exporting ${pct(progress)}`;
+    const remaining = progress !== undefined && job.remainingSeconds !== undefined ? remainingTimeLabel(job.remainingSeconds) : "";
+    return { status, description: remaining ? `${status} · ${remaining}` : status, running: true, busy: true, progress };
   }
   const video = videoExport(job);
   return video && video.context === context ? { status: "Exported", file: fileBaseName(video.path) } : {};
@@ -42,10 +44,10 @@ export function useExportStatus(): { status?: string; file?: string; running?: b
  * shown why. `ready`: the video has edits and nothing waits on the editor or on Scarlet.
  */
 export function ExportMenuItem({ onOpen, close, ready = false }: { onOpen(): void; close(): void; ready?: boolean }) {
-  const { status, file, running, busy } = useExportStatus();
+  const { status, description: runningDescription, file, running, busy } = useExportStatus();
   const warning = useExportWarning();
   const unexported = ready && !warning && !busy && !file;
-  const description = warning ?? (running ? status : file ? `${status} · ${file}` : unexported ? NOT_EXPORTED : status);
+  const description = warning ?? (running ? runningDescription ?? status : file ? `${status} · ${file}` : unexported ? NOT_EXPORTED : status);
   const value = running || file ? status : undefined;
   return <MenuItem onClick={() => { close(); onOpen(); }} title={description} description={description}
     className={warning ? "needs-you" : unexported ? "ready" : undefined}>

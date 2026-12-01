@@ -41,8 +41,10 @@ async function simulateRender(store: MockStore, render: Render, totalMs: number)
     await sleep(totalMs / steps);
     if (cancelled()) return;
     render.progress = Math.min(0.99, i / steps);
+    render.remainingSeconds = render.progress < 0.97 ? Math.max(1, Math.round(((steps - i) / steps) * (totalMs / 1000))) : undefined;
     store.emitRender(render);
   }
+  render.remainingSeconds = undefined;
   markRenderDone(render);
   store.renderOwners.delete(render.id);
   const tl = store.db.timelines[render.version];

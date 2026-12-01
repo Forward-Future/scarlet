@@ -17,6 +17,7 @@ import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { masterSoundEffects } from "./masterSound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
+import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
 import {
   CAPTION_RENDER_REVISION,
   DELIVERY_AUDIO_REVISION,
@@ -103,6 +104,11 @@ export interface CachedRenderOptions extends RenderOptions {
    * they account for (on the onProgress scale), so a head start can be shown as reused rather than as fast work.
    */
   onReused?: (reused: { seconds: number; progress: number }) => void;
+  /**
+   * Estimated seconds left to finish encoding the uncached picture sections, or undefined while warming up,
+   * resetting on an encoder fallback, or once picture encoding has finished.
+   */
+  onRemainingSeconds?: (seconds: number | undefined) => void;
   exportRange?: TimeRange;
   omitCaptions?: boolean;
   segmentSeconds?: number;
@@ -421,6 +427,7 @@ export async function renderFullCached(
     progress[i] = fraction;
     opts.onProgress(Math.min(0.97, completed / total * 0.97));
   };
+  opts.onRemainingSeconds?.(undefined);
   if (completed > 0) opts.onReused?.({ seconds: completed, progress: completed / total * 0.97 });
   opts.onProgress?.(completed / total * 0.97);
 
@@ -433,6 +440,22 @@ export async function renderFullCached(
     opts.onProgress?.(1);
     return { output, duration: total, segments: [], rendered: 0, reused: 0, encoder: "copy", warnings };
   }
+  const eta = opts.onRemainingSeconds && todo.length > 0
+    ? new RenderEtaEstimator(
+        todo.map(([seg, i]) => ({
+          index: i,
+          duration: seg.range.end - seg.range.start,
+          complexity: segmentComplexity(parts[i]!, seg.range, media, transitions, {
+            fps: project.settings.fps,
+            sampleRate: project.settings.sampleRate,
+            encoder,
+            best: opts.best,
+            captionRenderer,
+          }),
+        })),
+        concurrency,
+      )
+    : undefined;
   // Previews are short sections of long-GOP sources. Decoding each from its keyframe
   // in its own process costs more than the encode, so adjacent sections share one.
   const runs = planRuns(todo, parts, quality === "preview" && !pictureOnly ? RUN_PARTS : 1);
@@ -444,25 +467,41 @@ export async function renderFullCached(
     report(i, 1);
     messages.forEach(warn);
   };
-  const encodePictures = (signal: AbortSignal) => renderBatch(runs.length, concurrency, signal, async (index, workerSignal) => {
-    const run = runs[index]!;
-    const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly };
-    if (run.length > 1) {
-      const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
-        // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
-        if (workerSignal.aborted || !(error instanceof FfmpegError)) throw error;
-        warn(`${run.length} sections could not be encoded in one pass (${failureReason(error)}); encoded them one at a time.`);
-        return undefined;
-      });
-      if (messages) {
-        for (const [seg, i] of run) complete(seg, i, messages);
-        return;
+  const encodePictures = async (signal: AbortSignal) => {
+    await renderBatch(runs.length, concurrency, signal, async (index, workerSignal) => {
+      const run = runs[index]!;
+      const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly };
+      if (run.length > 1) {
+        for (const [, i] of run) eta?.markStarted(i);
+        const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
+          // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
+          if (workerSignal.aborted || !(error instanceof FfmpegError)) throw error;
+          warn(`${run.length} sections could not be encoded in one pass (${failureReason(error)}); encoded them one at a time.`);
+          return undefined;
+        });
+        if (messages) {
+          for (const [seg, i] of run) {
+            if (eta) opts.onRemainingSeconds?.(eta.complete(i, false));
+            complete(seg, i, messages);
+          }
+          return;
+        }
       }
-    }
-    for (const [seg, i] of run) {
-      complete(seg, i, await fillSegment(project, parts[i]!, seg, { ...partOpts, onProgress: fraction => report(i, fraction) }));
-    }
-  });
+      for (const [seg, i] of run) {
+        eta?.markStarted(i);
+        const messages = await fillSegment(project, parts[i]!, seg, {
+          ...partOpts,
+          onProgress: fraction => {
+            if (eta) opts.onRemainingSeconds?.(eta.update(i, fraction));
+            report(i, fraction);
+          },
+        });
+        if (eta) opts.onRemainingSeconds?.(seg.cached ? eta.markCachedMidRun(i) : eta.complete(i, true));
+        complete(seg, i, messages);
+      }
+    });
+    opts.onRemainingSeconds?.(undefined);
+  };
   let sound: string | undefined;
   // So is a preview with sound effects on the whole mix: its loudness is the whole video's (`resolveLoudness`).
   const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0;

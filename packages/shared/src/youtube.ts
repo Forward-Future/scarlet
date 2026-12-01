@@ -93,6 +93,8 @@ export const YouTubeUploadJob = z.object({
   reusedRender: z.boolean().optional(),
   phase: YouTubeUploadPhase,
   progress: z.number().min(0).max(1),
+  /** While rendering: estimated seconds remaining to finish encoding uncached picture sections. */
+  remainingSeconds: z.number().nonnegative().optional(),
   bytesUploaded: z.number().nonnegative().optional(),
   bytesTotal: z.number().nonnegative().optional(),
   title: z.string(),

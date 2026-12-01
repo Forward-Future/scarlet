@@ -394,6 +394,8 @@ export const Render = z.object({
   cachedRanges: z.array(TimeRange).optional(),
   /** Of a running full or export render: the seconds already encoded by an earlier render, and the progress they account for. */
   reused: z.object({ seconds: z.number().nonnegative(), progress: z.number().min(0).max(1) }).optional(),
+  /** While rendering: estimated seconds remaining to finish encoding uncached picture sections. */
+  remainingSeconds: z.number().nonnegative().optional(),
   id: Id,
   projectId: Id,
   version: Id,

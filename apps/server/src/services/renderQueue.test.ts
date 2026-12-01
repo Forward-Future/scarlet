@@ -767,3 +767,36 @@ it("does not launch the encoder after low-disk cleanup if the render was cancell
   expect(ctx.repos.renders.get(job.id)?.state).toBe("cancelled");
   expect(encode).not.toHaveBeenCalled();
 });
+
+it("publishes remainingSeconds from renderFullCached and clears it immediately on reset and completion", async () => {
+  const { ctx } = workspace;
+  const seen: Array<{ state: string; progress: number; remainingSeconds?: number }> = [];
+  const onWs = (ev: { type: string; render?: { id: string; state: string; progress: number; remainingSeconds?: number } }) => {
+    if (ev.type === "render.updated" && ev.render) {
+      seen.push({ state: ev.render.state, progress: ev.render.progress, remainingSeconds: ev.render.remainingSeconds });
+    }
+  };
+  ctx.bus.on("ws", onWs);
+  onTestFinished(() => ctx.bus.off("ws", onWs));
+
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out, opts) => {
+    opts.onRemainingSeconds?.(185);
+    opts.onProgress?.(0.42);
+    // Clearing remainingSeconds (e.g. on encoder fallback or picture completion) must publish immediately even within the throttle window.
+    opts.onProgress?.(0.97);
+    opts.onRemainingSeconds?.(undefined);
+    mkdirSync(join(out, ".."), { recursive: true });
+    writeFileSync(out, "mp4bytes");
+  });
+
+  const job = ctx.renders.request(
+    { projectId: project.id, version, kind: "full", quality: "delivery", range: null },
+    "66666666-6666-4666-8666-666666666666",
+  );
+  await settle();
+
+  expect(seen).toContainEqual({ state: "running", progress: 0.42, remainingSeconds: 185 });
+  expect(seen).toContainEqual({ state: "running", progress: 0.97, remainingSeconds: undefined });
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", progress: 1 });
+  expect(ctx.repos.renders.get(job.id)?.remainingSeconds).toBeUndefined();
+});
