@@ -427,12 +427,13 @@ it.skipIf(!captionFont)("refreshes only paused frames that use a newly installed
   const frame = (n: number, etag?: string) => workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=${n}&format=160x90@25`, {
     headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
   });
-  const title = await frame(10), plain = await frame(30);
-  expect([title.status, plain.status]).toEqual([200, 200]);
-  mkdirSync(ctx.paths.styleGuidesLibrary, { recursive: true });
-  copyFileSync(captionFont!.file, join(ctx.paths.styleGuidesLibrary, "BrandSans-Regular" + extname(captionFont!.file)));
+  // Freeze Date before the first frame so slow rendering cannot expire FRAME_FONT_RECHECK_MS before the 304 check.
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
   try {
+    const title = await frame(10), plain = await frame(30);
+    expect([title.status, plain.status]).toEqual([200, 200]);
+    mkdirSync(ctx.paths.styleGuidesLibrary, { recursive: true });
+    copyFileSync(captionFont!.file, join(ctx.paths.styleGuidesLibrary, "BrandSans-Regular" + extname(captionFont!.file)));
     // Scrubbing reuses one search of the font folders for a moment, then looks again.
     expect((await frame(10, title.headers.get("ETag")!)).status).toBe(304);
     vi.setSystemTime(Date.now() + 2500);
