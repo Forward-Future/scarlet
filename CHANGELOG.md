@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Two cuts that land a frame or three apart no longer leave a flash of footage between them.
 - After Scarlet hands part of an edit to another model, its updates and reply speak of that work as Scarlet's own instead of crediting the model, which the chat and the edit's card already name.
 - `/clips` now sums up the clips it made in plain sentences instead of a list full of symbols.
 - To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
