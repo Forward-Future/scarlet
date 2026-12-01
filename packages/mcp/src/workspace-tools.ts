@@ -4,22 +4,33 @@
  * tasks & queue, project settings, media, notes, learnings, skills, exports/YouTube,
  * and app/workspace status.
  */
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod/v3";
 import {
+  BUILT_IN_STYLE_SOUNDS,
+  CheckIn,
   DEFAULT_RESULT_CHARS,
+  findBuiltInStyleSound,
   SkillSlug,
+  StyleGuideColorLook,
+  StyleGuideSlug,
+  StyleGuideSound,
+  StyleGuideTransition,
+  TALKING_TO_YOU_MAX,
+  UpdateStyleGuideRequest,
   type AgentCapabilities,
   type AgentId,
   type EditActionRequest,
   type ScarletClient,
+  type ServerSettings,
   type Skill,
+  type StyleGuideRecord,
   type Task,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
-import { sanitize, writeArtifact } from "./workspace-files.js";
+import { readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
 
 export interface WorkspaceToolsDeps {
   tool: ToolRegistrar;
@@ -883,7 +894,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "skill_manage",
-    "Create, update, toggle, delete, revise, or draft a skill when asked. Actions: create, update, toggle, delete, edit_with_agent, or from_change. Use skills_list (with includeDisabled: true if needed) to inspect existing skills first.",
+    "Create, update, toggle, delete, revise, or draft a skill when asked. Actions: create, update, toggle, delete, edit_with_agent, or from_change. Use skills_list (with includeDisabled: true if needed) to inspect existing skills first. To save something from this request into a skill, read the skill, then update it with its whole content and your addition where it belongs, the exact settings you used included; Scarlet keeps the earlier version in the skill's history. A look, a transition, a sound or a caption style the editor wants across videos belongs in a style guide (style_guide_manage) when they name one.",
     {
       action: z.enum(["create", "update", "toggle", "delete", "edit_with_agent", "from_change"]),
       skillId: z.string().min(1).optional().describe("Skill id or exact name (for update, toggle, delete, edit_with_agent)"),
@@ -961,6 +972,233 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "from_change", changeId: args.changeId, name: slug.data, taskId: started.id, state: started.state });
         }
       }
+    },
+  );
+
+  // -- Library style guides (the editor's @name styles) ----------------------
+
+  const styleSummary = (g: StyleGuideRecord) => ({
+    id: g.id, name: g.name, description: g.description, isDefault: g.isDefault,
+    transitions: g.transitions.map(t => ({ id: t.id, name: t.name, type: t.type, duration: t.duration, direction: t.direction,
+      ...(t.packId && { packId: t.packId }), ...(t.soundId && { soundId: t.soundId }), ...(t.isDefault && { isDefault: true }) })),
+    sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
+    hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
+  });
+  /** Items of a list kept, replaced or added by id, in place, with the ones named to go taken out. */
+  function merged<T extends { id: string }>(current: readonly T[], upserts: readonly T[] | undefined, removeIds: readonly string[] | undefined): { list: T[]; missing: string[] } {
+    const gone = new Set(removeIds ?? []);
+    const missing = [...gone].filter(id => !current.some(item => item.id === id));
+    const list = current.filter(item => !gone.has(item.id));
+    for (const item of upserts ?? []) {
+      const at = list.findIndex(existing => existing.id === item.id);
+      if (at >= 0) list[at] = item;
+      else list.push(item);
+    }
+    return { list, missing };
+  }
+
+  const builtInIds = BUILT_IN_STYLE_SOUNDS.map(s => s.id).join(", ");
+  function validateStyleRefs(
+    guideName: string,
+    assetIds: ReadonlySet<string>,
+    soundsToCheck: readonly StyleGuideSound[] | undefined,
+    knownSoundIds: ReadonlySet<string>,
+    transitionsToCheck: readonly StyleGuideTransition[] | undefined,
+    colorLook: StyleGuideColorLook | null | undefined,
+  ): string | undefined {
+    for (const s of soundsToCheck ?? []) {
+      if (s.source === "builtin" && (!s.builtInId || !findBuiltInStyleSound(s.builtInId))) {
+        return `Sound "${s.name}" needs a valid builtInId (${builtInIds}).`;
+      }
+      if (s.source === "asset" && (!s.assetId || !assetIds.has(s.assetId))) {
+        return `Sound "${s.name}" needs an assetId attached to @${guideName}. Attach the audio file with attach_file first.`;
+      }
+    }
+    for (const t of transitionsToCheck ?? []) {
+      if (!t.soundId) continue;
+      if (t.soundId.startsWith("builtin:")) {
+        if (!findBuiltInStyleSound(t.soundId.slice("builtin:".length))) {
+          return `"${t.name}" pairs unknown built-in sound "${t.soundId}". Valid starter sounds: ${builtInIds}.`;
+        }
+      } else if (!knownSoundIds.has(t.soundId)) {
+        return `"${t.name}" pairs a sound @${guideName} doesn't have. Add the sound in sounds (a built-in starter, or a file attached with attach_file), or pair "builtin:<slug>".`;
+      }
+    }
+    if (colorLook?.lutAssetId && !assetIds.has(colorLook.lutAssetId)) {
+      return `LUT asset "${colorLook.lutAssetId}" isn't attached to @${guideName}. Attach the .cube/.3dl file with attach_file first.`;
+    }
+    return undefined;
+  }
+
+  tool(
+    "style_guide_manage",
+    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
+      "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour and pack (packId, packName, packMode) with any sound it is paired with, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
+      "update merges: transitions and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
+      "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId. edit_with_agent starts Scarlet on the guide in its own chat with a prompt, for work on its graphics and preview sheet. Changes are saved at once: say in your closing words what you saved and to which guide.",
+    {
+      action: z.enum(["create", "update", "attach_file", "edit_with_agent"]),
+      styleGuideId: z.string().min(1).optional().describe("Style guide id or name, with or without @ (all actions but create)"),
+      name: z.string().trim().min(1).max(80).optional().describe("For create: lowercase hyphenated name, used as @name"),
+      description: z.string().trim().max(1024).optional().describe("One-line summary of the guide"),
+      instructions: z.string().max(128 * 1024).optional().describe("The guide's written rules, replacing them whole"),
+      addInstructions: z.string().trim().min(1).max(8000).optional().describe("A paragraph to add after the guide's written rules"),
+      captionStyle: UpdateStyleGuideRequest.shape.captionStyle.describe("Structured caption style matching this guide (fontFamily or attached .woff2/.ttf/.otf font path, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, y, align, maxWidth, uppercase, highlightColor, highlightStyle, animation); null clears it"),
+      colorLook: StyleGuideColorLook.nullable().optional().describe("The guide's camera colour look; null clears it"),
+      transitions: z.array(StyleGuideTransition).max(32).optional().describe("Transitions to add, or to replace by id, each with a short stable id such as tr_swipe"),
+      removeTransitionIds: z.array(z.string().min(1)).max(32).optional(),
+      sounds: z.array(StyleGuideSound).max(64).optional().describe("Sound effects to add, or to replace by id, each with a short stable id such as sfx_whoosh"),
+      removeSoundIds: z.array(z.string().min(1)).max(64).optional(),
+      isDefault: z.boolean().optional().describe("Whether this guide applies to every project unless another is named"),
+      mediaId: z.string().min(1).optional().describe("For attach_file: a video, sound or image in this project's media"),
+      lutFile: z.string().min(1).max(4096).optional().describe("For attach_file: a .cube or .3dl LUT file from this project or the LUT library (e.g. from a clip's lut effect)"),
+      attachmentId: z.string().min(1).optional().describe("For attach_file: a file the editor attached to chat"),
+      path: z.string().min(1).max(4096).optional().describe("For attach_file: a file in the task artifact directory"),
+      prompt: z.string().trim().min(1).max(8000).optional().describe("For edit_with_agent: what to change, in plain words"),
+    },
+    async (args) => {
+      const findGuide = async (idOrName: string) => {
+        const { styleGuides } = await client.styleGuides();
+        const token = idOrName.trim().replace(/^@+/, "");
+        const found = styleGuides.find(g => g.id === token) ?? styleGuides.find(g => g.name.toLowerCase() === token.toLowerCase());
+        if (!found) throw new Error(`No style guide "@${token}". style_guide_get lists the editor's style guides; create makes a new one.`);
+        return found;
+      };
+      if (args.action === "create") {
+        const slug = StyleGuideSlug.safeParse(args.name);
+        if (!slug.success) return errorText("Give the new guide a `name` of lowercase letters, digits and hyphens (e.g. \"brand-style\").");
+        const soundList = args.sounds ? merged([], args.sounds, undefined).list : undefined;
+        const rawTransitions = args.transitions ? merged([], args.transitions, undefined).list : undefined;
+        const firstDefault = rawTransitions?.find(t => t.isDefault)?.id;
+        const transitionList = rawTransitions && firstDefault
+          ? rawTransitions.map(t => (t.id === firstDefault || !t.isDefault ? t : { ...t, isDefault: false }))
+          : rawTransitions;
+        const refErr = validateStyleRefs(
+          slug.data,
+          new Set(),
+          soundList,
+          new Set((soundList ?? []).map(s => s.id)),
+          transitionList,
+          args.colorLook,
+        );
+        if (refErr) return errorText(refErr);
+        const instructions = args.instructions !== undefined || args.addInstructions !== undefined
+          ? [args.instructions, args.addInstructions].filter(part => part?.trim()).join("\n\n")
+          : undefined;
+        const { styleGuide } = await client.createStyleGuide({
+          name: slug.data,
+          ...(args.description !== undefined && { description: args.description }),
+          ...(instructions !== undefined && { instructions }),
+          ...(args.captionStyle && { captionStyle: args.captionStyle }),
+          ...(args.colorLook && { colorLook: args.colorLook }),
+          ...(transitionList?.length && { transitions: transitionList }),
+          ...(soundList?.length && { sounds: soundList }),
+          ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
+        });
+        return json({ action: "create", styleGuide: styleSummary(styleGuide) });
+      }
+      if (!args.styleGuideId) return errorText(`Name the style guide (styleGuideId, its id or @name) for ${args.action}.`);
+      const guide = await findGuide(args.styleGuideId);
+      switch (args.action) {
+        case "update": {
+          const transitions = args.transitions || args.removeTransitionIds ? merged(guide.transitions, args.transitions, args.removeTransitionIds) : undefined;
+          const sounds = args.sounds || args.removeSoundIds ? merged(guide.sounds, args.sounds, args.removeSoundIds) : undefined;
+          const missing = [...transitions?.missing ?? [], ...sounds?.missing ?? []];
+          if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions and sounds by id.`);
+          // One default transition: the one just made default takes it from the others.
+          const newDefault = args.transitions?.find(t => t.isDefault)?.id;
+          let transitionList = transitions && newDefault ? transitions.list.map(t => t.id === newDefault || !t.isDefault ? t : { ...t, isDefault: false }) : transitions?.list;
+          const knownSoundIds = new Set((sounds?.list ?? guide.sounds).map(s => s.id));
+          // Removing a sound clears its pairing on untouched transitions (matching deleting a sound asset or removing in Settings).
+          if (args.removeSoundIds?.length) {
+            const removed = new Set(args.removeSoundIds.filter(id => !knownSoundIds.has(id)));
+            const touched = new Set((args.transitions ?? []).map(t => t.id));
+            const base = transitionList ?? guide.transitions;
+            if (removed.size && base.some(t => !touched.has(t.id) && t.soundId && removed.has(t.soundId))) {
+              transitionList = base.map(t => (!touched.has(t.id) && t.soundId && removed.has(t.soundId) ? { ...t, soundId: undefined } : t));
+            }
+          }
+          const refErr = validateStyleRefs(
+            guide.name,
+            new Set(guide.assets.map(a => a.id)),
+            args.sounds,
+            knownSoundIds,
+            args.transitions,
+            args.colorLook,
+          );
+          if (refErr) return errorText(refErr);
+          const instructions = args.instructions !== undefined || args.addInstructions !== undefined
+            ? [args.instructions ?? guide.instructions, args.addInstructions].filter(part => part?.trim()).join("\n\n")
+            : undefined;
+          const body = {
+            ...(args.description !== undefined && { description: args.description }),
+            ...(instructions !== undefined && { instructions }),
+            ...(args.captionStyle !== undefined && { captionStyle: args.captionStyle }),
+            ...(args.colorLook !== undefined && { colorLook: args.colorLook }),
+            ...(transitionList && { transitions: transitionList }),
+            ...(sounds && { sounds: sounds.list }),
+            ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
+          };
+          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, sounds, their removals, or isDefault.");
+          const { styleGuide } = await client.updateStyleGuide(guide.id, body);
+          return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
+        }
+        case "attach_file": {
+          if ([args.mediaId, args.lutFile, args.attachmentId, args.path].filter(Boolean).length !== 1) return errorText("Give one file for attach_file: mediaId, lutFile, attachmentId or path.");
+          let saved: Awaited<ReturnType<ScarletClient["uploadStyleGuideAsset"]>>;
+          if (args.mediaId) {
+            const { project } = await session.getProject();
+            if (!project.media.some(m => m.id === args.mediaId)) return errorText(`No media ${args.mediaId} in this project.`);
+            saved = await client.uploadStyleGuideAsset(guide.id, { mediaId: args.mediaId });
+          } else if (args.lutFile) {
+            saved = await client.uploadStyleGuideAsset(guide.id, { projectId, lutFile: args.lutFile });
+          } else if (args.attachmentId) {
+            const doc = await client.readDocument(projectId, { attachmentId: args.attachmentId, pages: [] });
+            if (!doc.path) return errorText(`Attachment ${args.attachmentId} has no file Scarlet can copy.`);
+            saved = await client.uploadStyleGuideAsset(guide.id, { path: doc.path });
+          } else {
+            saved = await client.uploadStyleGuideAsset(guide.id, new Blob([await readArtifact(await artifactDir(), args.path!)]), basename(args.path!));
+          }
+          return json({ action: "attach_file", styleGuide: guide.name, assetId: saved.asset.id, name: saved.asset.name, ...(saved.duration !== undefined && { duration: saved.duration }) });
+        }
+        case "edit_with_agent": {
+          if (!args.prompt) return errorText("Give a `prompt` for edit_with_agent.");
+          const { task: started } = await client.editStyleGuide(guide.id, { prompt: args.prompt });
+          return json({ action: "edit_with_agent", styleGuide: guide.name, taskId: started.id, state: started.state });
+        }
+      }
+    },
+  );
+
+  // -- App preferences the editor can safely change in a sentence -----------
+
+  tool(
+    "settings_update",
+    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (how often a dialogue pass asks them about its cuts: less, balanced or more), cutsAsItGoes (whether a dialogue pass shows its cuts as it goes) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
+    {
+      talkingToYou: z.string().max(TALKING_TO_YOU_MAX).optional().describe("Replaces Talking to you whole; empty clears it"),
+      addToTalkingToYou: z.string().trim().min(1).max(500).optional().describe("A line to add after what Talking to you already says"),
+      checkIn: CheckIn.optional(),
+      cutsAsItGoes: z.boolean().optional(),
+      learningChecks: z.boolean().optional(),
+    },
+    async (args) => {
+      if (args.talkingToYou !== undefined && args.addToTalkingToYou !== undefined) return errorText("Give talkingToYou or addToTalkingToYou, not both.");
+      const patch: Partial<ServerSettings> = {
+        ...(args.checkIn !== undefined && { checkIn: args.checkIn }),
+        ...(args.cutsAsItGoes !== undefined && { cutsAsItGoes: args.cutsAsItGoes }),
+        ...(args.learningChecks !== undefined && { learningChecks: args.learningChecks }),
+        ...(args.talkingToYou !== undefined && { talkingToYou: args.talkingToYou.trim() }),
+      };
+      if (args.addToTalkingToYou !== undefined) {
+        const { settings } = await client.settings();
+        const next = [settings.talkingToYou?.trim(), args.addToTalkingToYou].filter(Boolean).join("\n");
+        if (next.length > TALKING_TO_YOU_MAX) return errorText(`Talking to you would run past ${TALKING_TO_YOU_MAX} characters. Replace it whole with talkingToYou, shorter.`);
+        patch.talkingToYou = next;
+      }
+      if (!Object.keys(patch).length) return errorText("Give at least one preference to change: talkingToYou or addToTalkingToYou, checkIn, cutsAsItGoes or learningChecks.");
+      const { settings } = await client.updateSettings(patch);
+      return json({ saved: Object.keys(patch), settings: { talkingToYou: settings.talkingToYou, checkIn: settings.checkIn, cutsAsItGoes: settings.cutsAsItGoes, learningChecks: settings.learningChecks } });
     },
   );
 

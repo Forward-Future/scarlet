@@ -206,7 +206,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "Read the editor's library style guides (visual graphics rules, preferred transitions, reusable graphics/stings/overlays/intros/outros, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide in full, or omit both to list all guides and starter sounds.",
+    "Read the editor's library style guides (visual graphics rules, caption style, preferred transitions, reusable graphics/stings/overlays/intros/outros, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide in full, or omit both to list all guides and starter sounds.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read in full"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read in full"),
@@ -220,6 +220,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           description: g.description,
           isDefault: g.isDefault,
           instructions: g.instructions,
+          ...(g.captionStyle && Object.keys(g.captionStyle).length && { captionStyle: g.captionStyle }),
           transitions: g.transitions,
           graphics: g.graphics.map(gr => ({
             ...gr,
@@ -252,6 +253,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           name: g.name,
           description: g.description,
           isDefault: g.isDefault,
+          hasCaptionStyle: Boolean(g.captionStyle && Object.keys(g.captionStyle).length),
           transitionsCount: g.transitions.length,
           graphicsCount: g.graphics.length,
           soundsCount: g.sounds.length,

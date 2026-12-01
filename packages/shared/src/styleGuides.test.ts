@@ -108,6 +108,7 @@ describe("extended StyleGuideRecord schemas", () => {
       transitions: [
         { name: "Section push", type: "push", duration: 0.4, direction: "left", sound: "Whoosh", usageRule: "Between sections", isDefault: true },
         { name: "Whip", type: "whip", duration: 0.3, sound: "airy-slide", isDefault: true },
+        { name: "Ink", type: "pack", duration: 1, packId: "pk_ink", packName: "Ink bleed", packMode: "luma" },
       ],
       colorLook: {
         name: "Warm Studio",
@@ -120,7 +121,8 @@ describe("extended StyleGuideRecord schemas", () => {
     expect(parsed!.name).toBe("studio-editorial");
     expect(parsed!.sounds).toHaveLength(1);
     expect(parsed!.sounds![0]!).toMatchObject({ source: "builtin", builtInId: "soft-whoosh", volumeDb: -15 });
-    expect(parsed!.transitions).toHaveLength(2);
+    expect(parsed!.transitions).toHaveLength(3);
+    expect(parsed!.transitions![2]!).toMatchObject({ type: "pack", packId: "pk_ink", packName: "Ink bleed", packMode: "luma" });
     expect(parsed!.transitions![0]!.soundId).toBe(parsed!.sounds![0]!.id);
     expect(parsed!.transitions![0]!.isDefault).toBe(true);
     // Only the first transition keeps isDefault
@@ -145,6 +147,7 @@ describe("extended StyleGuideRecord schemas", () => {
       description: "Obsidian cards & warm studio cameras",
       colorLook: { name: "Warm Studio" },
     });
+    expect(reparsed!.transitions![2]!).toMatchObject({ packId: "pk_ink", packName: "Ink bleed", packMode: "luma" });
 
     // Unrelated JSON (e.g. Figma tokens) returns null so Scarlet reads it via chat instead
     expect(parseStyleGuideDefinitionJson(JSON.stringify({ tokens: { brand: "#ff0000" } }))).toBeNull();

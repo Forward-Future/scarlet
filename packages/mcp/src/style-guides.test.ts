@@ -26,6 +26,7 @@ describe("style guide MCP tools and prompts", () => {
       name: "studio-look",
       description: "Matte obsidian with warm camera grade",
       instructions: "Use #141416 panels.",
+      captionStyle: { fontFamily: "Inter", fontWeight: "bold", color: "#FFFFFF" },
       isDefault: true,
       assets: [{ id: "sga_lut", name: "StudioWarm.cube", size: 2048, mime: "text/plain" }],
       transitions: [{ id: "tr_1", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_1", usageRule: "Default between sections", isDefault: true }],
@@ -61,11 +62,12 @@ describe("style guide MCP tools and prompts", () => {
 
     const listRes = await mcp.callTool({ name: "style_guide_get", arguments: {} });
     const listData = JSON.parse((listRes.content as Array<{ text: string }>)[0]!.text);
-    expect(listData.styleGuides[0]).toMatchObject({ name: "studio-look", transitionsCount: 1, soundsCount: 1, hasColorLook: true });
+    expect(listData.styleGuides[0]).toMatchObject({ name: "studio-look", hasCaptionStyle: true, transitionsCount: 1, soundsCount: 1, hasColorLook: true });
     expect(listData.builtInSounds.some((s: { id: string }) => s.id === "soft-whoosh")).toBe(true);
 
     const oneRes = await mcp.callTool({ name: "style_guide_get", arguments: { name: "@studio-look" } });
     const oneData = JSON.parse((oneRes.content as Array<{ text: string }>)[0]!.text);
+    expect(oneData.styleGuide.captionStyle).toEqual({ fontFamily: "Inter", fontWeight: "bold", color: "#FFFFFF" });
     expect(oneData.styleGuide.colorLook.lutFile).toBe("sg_studio/assets/sga_lut/StudioWarm.cube");
     expect(oneData.styleGuide.sounds[0].volume).toBeCloseTo(0.1995, 3);
 
@@ -165,13 +167,20 @@ describe("style guide MCP tools and prompts", () => {
         instructions: "Use matte black cards.",
         reason: "default",
         assets: [],
-        transitions: [{ id: "tr_1", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_1", usageRule: "Default between sections", isDefault: true }],
+        transitions: [
+          { id: "tr_1", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_1", usageRule: "Default between sections", isDefault: true },
+          { id: "tr_swipe", name: "Swipe", type: "wipe", duration: 0.35, direction: "right", usageRule: "", isDefault: false },
+          { id: "tr_ink", name: "Ink", type: "pack", duration: 1, direction: "left", packId: "pk_ink", packName: "Ink bleed", packMode: "luma", usageRule: "", isDefault: false },
+        ],
         sounds: [{ id: "sfx_1", name: "Soft whoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, volumeLinear: 0.1995, duration: 0.45, usageRule: "On push" }],
         colorLook: { name: "Warm Studio", notes: "Subtle warmth", lutAssetId: "sga_lut", lutName: "Warm.cube", lutFile: "sg_1/assets/sga_lut/Warm.cube", adjustments: { exposure: 0.15, contrast: 1.05, saturation: 1, warmth: 0.2, tint: 0, shadows: 0.1, highlights: -0.15, blacks: 0, whites: 0, gamma: 1 } },
       }],
     });
     expect(editPrompt).toContain("### Preferred transitions");
     expect(editPrompt).toContain("Section push [Default]: push left, 0.4 s");
+    // A saved wipe keeps the way it travels, and a pack transition names the pack it plays (2026-12-01).
+    expect(editPrompt).toContain("Swipe: wipe right, 0.35 s");
+    expect(editPrompt).toContain(`Ink: pack "Ink bleed" (packId="pk_ink", luma), 1 s`);
     expect(editPrompt).toContain("### Sound effects (SFX)");
     expect(editPrompt).toContain(`- "Soft whoosh" (soundId="sfx_1", -14 dB / volume 0.1995, 0.45 s · when: On push)`);
     // How a sound comes into the project is style_guide_sound_import's to say (2026-11-30).
@@ -179,7 +188,11 @@ describe("style guide MCP tools and prompts", () => {
     expect(editPrompt).toContain("### Camera color look");
     expect(editPrompt).toContain("sg_1/assets/sga_lut/Warm.cube");
 
-    const guide = StyleGuideRecord.parse({ id: "sg_1", name: "studio-look" });
+    const guide = StyleGuideRecord.parse({
+      id: "sg_1",
+      name: "studio-look",
+      transitions: [{ id: "tr_ink", name: "Ink", type: "pack", duration: 1, direction: "left", packId: "pk_ink", packName: "Ink bleed", packMode: "luma", usageRule: "", isDefault: false }],
+    });
     const authorPrompt = buildSystemPrompt({
       project: { project, timeline: null },
       task: { instruction: "Add whoosh", kind: "style_guide_edit", agent: "claude", context: { styleGuideId: "sg_1" } },
@@ -188,6 +201,7 @@ describe("style guide MCP tools and prompts", () => {
     });
     expect(authorPrompt).toContain("soft-whoosh");
     expect(authorPrompt).toContain("Color look");
+    expect(authorPrompt).toContain(`pack="Ink bleed" (packId="pk_ink", luma)`);
     expect(authorPrompt).not.toContain("lutAssetId");
   });
 

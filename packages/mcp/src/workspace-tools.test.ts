@@ -32,6 +32,8 @@ const WORKSPACE_TOOL_NAMES = [
   "note_manage",
   "learning_manage",
   "skill_manage",
+  "style_guide_manage",
+  "settings_update",
   "export_manage",
 ] as const;
 
@@ -620,7 +622,7 @@ describe("tasks_list & task_manage", () => {
     try {
       const listed = (await hoClient.listTools()).tools.map(t => t.name);
       for (const name of ["edits_list", "mix_list", "version_history", "tasks_list", "scarlet_status", "note_manage"]) expect(listed).toContain(name);
-      for (const name of ["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "export_manage"]) {
+      for (const name of ["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]) {
         expect(listed, `hand_off should not expose ${name}`).not.toContain(name);
       }
     } finally {
@@ -957,6 +959,147 @@ describe("project_get enrichment, skills_list includeDisabled, prompt formatting
       }
     } finally {
       await lp.close();
+    }
+  });
+});
+
+describe("style_guide_manage & settings_update", () => {
+  const now = "2026-12-01T00:00:00.000Z";
+  const brand = () => ({
+    id: "sg_ff", name: "ff-style", description: "Forward Future", instructions: "Keep titles small.", isDefault: false, assets: [],
+    transitions: [{ id: "tr_dip", name: "Dip", type: "dip", duration: 0.5, direction: "left", usageRule: "", isDefault: true }],
+    sounds: [{ id: "sfx_pop", name: "Pop", source: "builtin", builtInId: "subtle-pop", volumeDb: -14, usageRule: "" }],
+    createdAt: now, updatedAt: now,
+  });
+
+  it("saves a transition made in the request into a named style, keeping everything else in it", async () => {
+    let guide: Record<string, unknown> = brand();
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/style-guides") return reply(res, { styleGuides: [guide] });
+      if (req.method === "PUT" && req.path === "/style-guides/sg_ff") {
+        guide = { ...guide, ...(req.body as Record<string, unknown>) };
+        return reply(res, { styleGuide: guide });
+      }
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      const swipe = { id: "tr_swipe", name: "Swipe", type: "wipe", duration: 0.35, direction: "right", soundId: "builtin:airy-slide", usageRule: "Between sections", isDefault: true };
+      const saved = jsonOf<{ saved: string[]; styleGuide: { transitions: Array<{ id: string; isDefault?: boolean }> } }>(
+        await ok(c, "style_guide_manage", { action: "update", styleGuideId: "@ff-style", transitions: [swipe] }),
+      );
+      expect(saved.saved).toEqual(["transitions"]);
+      const put = mock.requests.find(r => r.method === "PUT" && r.path === "/style-guides/sg_ff")!.body as { transitions: Array<Record<string, unknown>>; sounds?: unknown };
+      // The dip stays, no longer the default; the swipe is added with its exact settings; sounds aren't touched.
+      expect(put.transitions).toEqual([
+        expect.objectContaining({ id: "tr_dip", isDefault: false }),
+        expect.objectContaining({ id: "tr_swipe", type: "wipe", duration: 0.35, direction: "right", soundId: "builtin:airy-slide", isDefault: true }),
+      ]);
+      expect(put.sounds).toBeUndefined();
+
+      // Replacing by id changes that one in place; a paragraph is added after the written rules.
+      mock.requests.length = 0;
+      await ok(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, duration: 0.3 }], addInstructions: "Swipes travel right." });
+      const second = mock.requests.find(r => r.method === "PUT")!.body as { transitions: Array<{ id: string; duration: number }>; instructions: string };
+      expect(second.transitions.map(t => [t.id, t.duration])).toEqual([["tr_dip", 0.5], ["tr_swipe", 0.3]]);
+      expect(second.instructions).toBe("Keep titles small.\n\nSwipes travel right.");
+
+      // Removing a sound unpairs untouched transitions pointing to it, and captionStyle: null clears captions.
+      guide = {
+        ...brand(),
+        captionStyle: { fontFamily: "Inter" },
+        transitions: [{ id: "tr_dip", name: "Dip", type: "dip", duration: 0.5, direction: "left", soundId: "sfx_pop", usageRule: "", isDefault: true }],
+      };
+      mock.requests.length = 0;
+      await ok(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", removeSoundIds: ["sfx_pop"], captionStyle: null });
+      const third = mock.requests.find(r => r.method === "PUT")!.body as { sounds: unknown[]; transitions: Array<{ id: string; soundId?: string }>; captionStyle: null };
+      expect(third.sounds).toEqual([]);
+      expect(third.transitions).toHaveLength(1);
+      expect(third.transitions[0]!.id).toBe("tr_dip");
+      expect(third.transitions[0]!.soundId).toBeUndefined();
+      expect(third.captionStyle).toBeNull();
+
+      // Missing sounds, unknown built-in sounds, unattached assets, missing removals, or unknown guides are refused with what to do.
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, soundId: "sfx_missing" }] }))).toContain("doesn't have");
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, soundId: "builtin:not-real" }] }))).toContain("unknown built-in sound");
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", sounds: [{ id: "sfx_bad", name: "Bad", source: "builtin", builtInId: "not-real", volumeDb: -14, usageRule: "" }] }))).toContain("builtInId");
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", sounds: [{ id: "sfx_file", name: "File", source: "asset", assetId: "as_missing", volumeDb: -14, usageRule: "" }] }))).toContain("attach_file");
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", colorLook: { name: "Warm", notes: "", lutAssetId: "as_missing", adjustments: {} } }))).toContain("attach_file");
+      expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", removeSoundIds: ["sfx_nope"] })).isError).toBe(true);
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "@nope", description: "x" }))).toContain("No style guide");
+      expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style" })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("creates a style, attaches a project sound or LUT to it and hands a redesign to Scarlet", async () => {
+    const guide = brand();
+    mock.state.project.media = [{ id: "m_whoosh", name: "whoosh.wav", kind: "audio", path: "whoosh.wav", duration: 0.8, status: "ready" } as never];
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path === "/style-guides") return reply(res, { styleGuide: { ...brand(), id: "sg_new", ...(req.body as object) } }, 201);
+      if (req.method === "GET" && req.path === "/style-guides") return reply(res, { styleGuides: [guide] });
+      if (req.method === "POST" && req.path === "/style-guides/sg_ff/assets") {
+        const b = req.body as { mediaId?: string; lutFile?: string };
+        return reply(res, { asset: { id: b.lutFile ? "as_lut" : "as_1", name: b.lutFile ? "Warm.cube" : "whoosh.wav", size: 4 }, styleGuide: guide, ...(b.mediaId && { duration: 0.8 }) }, 201);
+      }
+      if (req.method === "POST" && req.path === "/style-guides/sg_ff/edit") return reply(res, { task: { id: "tsk_sg", state: "queued" } }, 201);
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      expect((await call(c, "style_guide_manage", { action: "create", name: "Bad Name" })).isError).toBe(true);
+      // create refuses broken references and keeps only one default transition
+      expect(textOf(await call(c, "style_guide_manage", {
+        action: "create", name: "bad-ref",
+        transitions: [{ id: "tr_1", name: "Push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_missing", usageRule: "", isDefault: true }],
+      }))).toContain("doesn't have");
+      const created = jsonOf<{ styleGuide: { name: string } }>(await ok(c, "style_guide_manage", {
+        action: "create", name: "shorts-style", description: "For shorts",
+        transitions: [
+          { id: "tr_1", name: "Push", type: "push", duration: 0.4, direction: "left", usageRule: "", isDefault: true },
+          { id: "tr_2", name: "Wipe", type: "wipe", duration: 0.3, direction: "right", usageRule: "", isDefault: true },
+        ],
+      }));
+      expect(created.styleGuide.name).toBe("shorts-style");
+      const createBody = mock.requests.find(r => r.method === "POST" && r.path === "/style-guides")!.body as { transitions: Array<{ id: string; isDefault: boolean }> };
+      expect(createBody.transitions.map(t => [t.id, t.isDefault])).toEqual([["tr_1", true], ["tr_2", false]]);
+
+      const attached = jsonOf<{ assetId: string; duration: number }>(await ok(c, "style_guide_manage", { action: "attach_file", styleGuideId: "ff-style", mediaId: "m_whoosh" }));
+      expect(attached).toMatchObject({ assetId: "as_1", duration: 0.8 });
+      expect(mock.requests.find(r => r.path === "/style-guides/sg_ff/assets")?.body).toEqual({ mediaId: "m_whoosh" });
+      const attachedLut = jsonOf<{ assetId: string; name: string }>(await ok(c, "style_guide_manage", { action: "attach_file", styleGuideId: "ff-style", lutFile: "looks/Warm-0123456789.cube" }));
+      expect(attachedLut).toMatchObject({ assetId: "as_lut", name: "Warm.cube" });
+      expect(mock.requests.filter(r => r.path === "/style-guides/sg_ff/assets").at(-1)?.body).toEqual({ projectId: "prj_test", lutFile: "looks/Warm-0123456789.cube" });
+      expect((await call(c, "style_guide_manage", { action: "attach_file", styleGuideId: "ff-style" })).isError).toBe(true);
+      const started = jsonOf<{ taskId: string }>(await ok(c, "style_guide_manage", { action: "edit_with_agent", styleGuideId: "ff-style", prompt: "Make the lower thirds bolder" }));
+      expect(started.taskId).toBe("tsk_sg");
+      expect(mock.requests.find(r => r.path === "/style-guides/sg_ff/edit")?.body).toMatchObject({ prompt: "Make the lower thirds bolder" });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("changes only the preferences it names, and adds to Talking to you without losing what is there", async () => {
+    let settings = { defaultAgent: "claude", talkingToYou: "Be brief.", checkIn: "balanced", cutsAsItGoes: true, learningChecks: true };
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/settings") return reply(res, { settings });
+      if (req.method === "PATCH" && req.path === "/settings") {
+        settings = { ...settings, ...(req.body as object) };
+        return reply(res, { settings });
+      }
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      await ok(c, "settings_update", { addToTalkingToYou: "Give times as m:ss.", checkIn: "less" });
+      expect(mock.requests.find(r => r.method === "PATCH")?.body).toEqual({ checkIn: "less", talkingToYou: "Be brief.\nGive times as m:ss." });
+      expect((await call(c, "settings_update", {})).isError).toBe(true);
+      expect((await call(c, "settings_update", { talkingToYou: "x", addToTalkingToYou: "y" })).isError).toBe(true);
+      // Nothing outside the named preferences can be set this way.
+      expect((await call(c, "settings_update", { defaultAgent: "codex" } as Record<string, unknown>)).isError).toBe(true);
+    } finally {
+      await c.close();
     }
   });
 });

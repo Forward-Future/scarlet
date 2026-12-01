@@ -1,6 +1,6 @@
 /** Reusable visual, caption, motion, sound, and color style guides. */
 import { z } from "zod/v3";
-import { CaptionStyle, Id, RenderColor, TransitionDirection, TransitionType } from "@scarlet/timeline";
+import { CaptionStyle, Id, RenderColor, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
 import { RunChoice } from "./agents.js";
 import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound } from "./builtInSfx.js";
 import { SkillSlug } from "./skills.js";
@@ -79,6 +79,10 @@ export const StyleGuideTransition = z.object({
   color: RenderColor.optional(),
   /** StyleGuideGraphic id when type === "sting". */
   graphicId: Id.optional(),
+  /** type === "pack": the imported transition pack it plays, its name and how it composites, as a timeline transition has them. */
+  packId: z.string().max(128).optional(),
+  packName: z.string().max(120).optional(),
+  packMode: TransitionPackMode.optional(),
   /** Optional sound effect id: either a `StyleGuideSound.id` in this guide or `"builtin:<slug>"`. */
   soundId: z.string().trim().min(1).max(120).optional(),
   /** Editorial usage rule, e.g. "Default between sections". */
@@ -344,6 +348,9 @@ const StyleGuideDefinitionTransitionInput = z.object({
   color: RenderColor.optional(),
   graphicId: Id.optional(),
   graphic: z.string().trim().min(1).max(120).optional(),
+  packId: z.string().max(128).optional(),
+  packName: z.string().max(120).optional(),
+  packMode: TransitionPackMode.optional(),
   soundId: z.string().trim().min(1).max(120).optional(),
   sound: z.string().trim().min(1).max(120).optional(),
   usageRule: z.string().trim().max(240).optional(),
@@ -593,6 +600,7 @@ export function parseStyleGuideDefinitionJson(
         direction: t.direction ?? "left",
         ...(t.color ? { color: t.color } : {}),
         ...(resolvedGraphicId ? { graphicId: resolvedGraphicId } : {}),
+        ...(t.packId ? { packId: t.packId, ...(t.packName && { packName: t.packName }), ...(t.packMode && { packMode: t.packMode }) } : {}),
         ...(resolvedSoundId ? { soundId: resolvedSoundId } : {}),
         usageRule: t.usageRule ?? "",
         isDefault,
@@ -637,6 +645,7 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
       direction: t.direction,
       ...(t.color ? { color: t.color } : {}),
       ...(t.graphicId ? { graphicId: t.graphicId } : {}),
+      ...(t.packId ? { packId: t.packId, ...(t.packName && { packName: t.packName }), ...(t.packMode && { packMode: t.packMode }) } : {}),
       ...(t.soundId ? { soundId: t.soundId } : {}),
       usageRule: t.usageRule,
       isDefault: t.isDefault,

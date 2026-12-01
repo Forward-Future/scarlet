@@ -875,9 +875,15 @@ export class ScarletClient extends ClientTransport {
   saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & { styleGuideId: string; hostId: string }) {
     return this.post<{ styleGuide: StyleGuideRecord }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-edit`, body);
   }
-  uploadStyleGuideAsset(styleGuideId: string, file: Blob | { path: string }, name?: string) {
+  /** A file for a style guide: its bytes, a local path, a project media file by id, or a project/library LUT file. */
+  uploadStyleGuideAsset(styleGuideId: string, file: Blob | { path: string } | { mediaId: string } | { projectId: string; lutFile: string }, name?: string) {
     const path = `/style-guides/${apiPathId(styleGuideId)}/assets`;
-    if (!(file instanceof Blob)) return this.post<{ asset: StyleGuideAsset; styleGuide: StyleGuideRecord; duration?: number }>(path, { path: file.path });
+    if (!(file instanceof Blob)) {
+      const payload = "mediaId" in file ? { mediaId: file.mediaId }
+        : "lutFile" in file ? { projectId: file.projectId, lutFile: file.lutFile }
+        : { path: file.path };
+      return this.post<{ asset: StyleGuideAsset; styleGuide: StyleGuideRecord; duration?: number }>(path, payload);
+    }
     const fd = new FormData();
     fd.append("file", file, name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "asset"));
     return this.post<{ asset: StyleGuideAsset; styleGuide: StyleGuideRecord; duration?: number }>(path, fd);

@@ -119,6 +119,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "faces", "lip_sync", "multicam_analyze",
     "edits_list", "edit_manage", "change_get", "change_list", "edit_flag", "notes_list", "note_manage", "note_reply", "note_resolve", "render_request", "render_status", "export_manage",
     "scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage",
+    "style_guide_manage", "settings_update",
     "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit",
     "web_capture", "web_video", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "attachment_read",
     "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
