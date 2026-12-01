@@ -260,8 +260,8 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   }, undefined, video);
 
   return (
-    <div className="absolute inset-0">
-      <div className="absolute inset-0 bg-black">
+    <div className="absolute inset-0 rounded-[inherit]">
+      <div className="absolute inset-0 rounded-[inherit] overflow-hidden bg-black">
         {/* A stream short of its section is marked on the video. The monitor's play button shows the wait, in place of its icon. */}
         {(streaming || src) && <FramedVideo key={streaming ? streamKey : key + src} ref={attachVideo} src={streaming ? undefined : src}
           playsInline preload="auto"

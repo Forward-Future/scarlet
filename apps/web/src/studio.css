@@ -313,7 +313,7 @@
 .playback-speed button:focus-visible { outline-offset: -2px; }
 .playback-speed-panel {
   position: absolute; bottom: calc(100% + 4px); right: 0; display: flex; flex-direction: column; align-items: stretch;
-  width: max-content; min-width: 178px; max-width: calc(100cqw - 12px); padding: 4px; border: 1px solid var(--color-line); border-radius: 10px;
+  width: max-content; min-width: 178px; max-width: min(260px, calc(100vw - 24px)); padding: 4px; border: 1px solid var(--color-line); border-radius: 10px;
   background: var(--color-panel); box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 .playback-speed-stepper { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 0 2px 3px; }
@@ -337,7 +337,7 @@
   background: var(--color-line);
 }
 @container (max-width: 280px) {
-  .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
+  .cut-preview[data-expanded="true"] .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
 }
 .mic-ready {
   background: var(--color-raised);
