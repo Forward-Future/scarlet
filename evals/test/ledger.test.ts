@@ -150,4 +150,15 @@ describe("the sweep of an edit", () => {
     // Touching pieces: the edge inside "solved" is a join.
     expect(flagsOf([{ kind: "audio", clips: [clip(9.65, 12.3, 0), clip(13.5, 15, 2.65)] }], words).flags.filter(f => f.family === "edgeInWord").map(f => f.at)).toEqual([2.65]);
   });
+
+  // An interview's clips carried their dialogue in the picture's clip, and the sweep read them as edits with no
+  // dialogue (2026-11-30).
+  it("reads the dialogue a picture's own sound plays, and not a picture whose sound is off", () => {
+    const pieces = [clip(0, 6.8, 0), clip(9.9, 16.7, 6.8)];
+    const onTrack = flagsOf([{ kind: "audio", clips: pieces }], words);
+    expect(flagsOf([{ kind: "video", clips: pieces }], words)).toEqual(onTrack);
+    // Long-form edits play the picture silent beside its dialogue track: the words count once.
+    expect(flagsOf([{ kind: "video", clips: pieces.map(c => ({ ...c, volume: 0 })) }, { kind: "audio", clips: pieces }], words)).toEqual(onTrack);
+    expect(flagsOf([{ kind: "video", clips: pieces.map(c => ({ ...c, volume: 0 })) }], words)).toEqual({ flags: [], minutes: 0 });
+  });
 });

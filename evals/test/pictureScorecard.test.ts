@@ -93,6 +93,16 @@ describe("the picture scorecard", () => {
     const card = pictureCard("main", passes);
     expect(card.factors.clearOfTalk?.mean).toBe(55.7); // 50% and 61.4%: the camera at top left hides 77% of the title
     expect(pictureMarkdown([card])).toMatch(/\| Clear of what you talk about \| 55.7% ±\d/);
+    // No sentence is marked "don't show the screen", so that factor has no figure.
+    expect(card.measured).toBe(3);
+    expect(pictureMarkdown([card])).toContain("the mean of the factors below that have a figure: 3 of 4 (a factor read from screen marks has none without them) |");
+  });
+
+  // A cut with no screen marks read 100% Overall from its flash shots alone (2026-11-30).
+  it("says how many factors the Overall is the mean of", () => {
+    const card = pictureCard("crypto cracked", [{ caseId: "crypto", factors: pictureFactors(cut([["camera", 20], ["inset", 20]]), "cam") }]);
+    expect(card).toMatchObject({ overall: 100, measured: 1 });
+    expect(pictureMarkdown([card])).toContain("that have a figure: 1 of 4 (a factor read from screen marks has none without them)");
   });
 });
 

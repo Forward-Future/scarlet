@@ -6,9 +6,9 @@
  * class (evals/DIALOGUE.md step 2): the ledger entry records the family's count before the fix, and `ledger.ts check`
  * prints every family's count now, so a fix that moves only its own spot shows as a flat line.
  *
- * Each family is read from the saved transcripts and the pieces each project's current edit plays. Transcript timing is
- * a few frames off at times and tidies some words away, so every figure is a flag to listen to, not a count of
- * mistakes: a phrase said twice is often deliberate ("it was short, it was concise"), and a sentence a join divides may
+ * Each family is read from the saved transcripts and the pieces each edit plays, every mix of every project, on a
+ * sound track or in a picture's own sound. Transcript timing is a few frames off at times and tidies some words away,
+ * so every figure is a flag to listen to, not a count of mistakes: a phrase said twice is often deliberate ("it was short, it was concise"), and a sentence a join divides may
  * still read as one. Read the lists, and compare counts over time on the same scale (per 10 minutes of edit).
  *
  *   node_modules/.bin/tsx evals/src/leftovers.ts [--db <scarlet.db>] [--project <id or name>] [--family <name>] [--json]
@@ -58,9 +58,13 @@ function transcripts(db: DatabaseSync) {
 
 interface PlacedClip extends Clip { track: number; end: number; piece: number }
 
-/** The sounding dialogue pieces of an edit in playback order, and the words each plays (a word whose middle it plays). */
+/**
+ * The sounding dialogue pieces of an edit in playback order, and the words each plays (a word whose middle it plays).
+ * A video clip's own sound counts where it plays: an interview's clips carry their dialogue in the picture's clip, with
+ * nothing on a sound track, and read as edits with no dialogue (2026-11-30).
+ */
 function pieces(tracks: { kind?: string; muted?: boolean; clips: Clip[] }[], words: Map<string, Word[]>) {
-  const clips: PlacedClip[] = tracks.filter(t => t.kind === "audio" && !t.muted)
+  const clips: PlacedClip[] = tracks.filter(t => (t.kind === "audio" || t.kind === "video") && !t.muted)
     .flatMap((t, track) => t.clips.filter(c => c.enabled !== false && c.volume !== 0 && c.mediaId && words.has(c.mediaId))
       .map(c => ({ ...c, track, end: c.timelineIn + (c.sourceOut - c.sourceIn) / (c.speed ?? 1), piece: 0 })))
     .sort((a, b) => a.timelineIn - b.timelineIn);
@@ -178,13 +182,31 @@ export function flagsOf(tracks: { kind?: string; clips: Clip[] }[], words: Map<s
 
 export const defaultLibrary = () => join(appSupportDir(), "data", "scarlet.db");
 
+/**
+ * Every edit in the library: each mix of each project, not only the one open in the editor. With a short open, its
+ * project's long edit went unread.
+ */
+function edits(db: DatabaseSync): { id: string; name: string; head: string }[] {
+  const projects = db.prepare("select id, name, branch, head from projects").all() as { id: string; name: string; branch: string | null; head: string | null }[];
+  const mixes = db.prepare("select name, head from cut_branches where project_id = ? order by rowid");
+  return projects.flatMap(p => {
+    const all = [{ name: p.branch ?? "main", head: p.head }, ...(mixes.all(p.id) as { name: string; head: string | null }[]).filter(m => m.name !== p.branch)];
+    const heads = new Set<string>();
+    return all.flatMap(m => {
+      if (!m.head || heads.has(m.head)) return [];
+      heads.add(m.head);
+      return [{ id: p.id, name: all.length > 1 ? `${p.name} › ${m.name}` : p.name, head: m.head }];
+    });
+  });
+}
+
 export function leftovers(dbPath = defaultLibrary(), only?: string): ProjectLeftovers[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const words = transcripts(db);
     const found: ProjectLeftovers[] = [];
-    for (const p of db.prepare("select id, name, head from projects").all() as { id: string; name: string; head: string | null }[]) {
-      if (!p.head || (only && only !== p.id && only !== p.name)) continue;
+    for (const p of edits(db)) {
+      if (only && only !== p.id && only !== p.name && !p.name.startsWith(`${only} › `)) continue;
       const row = db.prepare("select json from timeline_versions where project_id = ? and version = ?").get(p.id, p.head) as { json: string } | undefined;
       if (!row) continue;
       const { flags, minutes } = flagsOf((JSON.parse(row.json) as { tracks: { kind?: string; clips: Clip[] }[] }).tracks, words);

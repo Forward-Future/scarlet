@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Change, timelineFromKeepRanges, type Timeline } from "../../packages/timeline/src/index.ts";
+import { Change, makeMediaClip, makeTrack, timelineFromKeepRanges, type Timeline } from "../../packages/timeline/src/index.ts";
 import { Task } from "../../packages/shared/src/tasks.ts";
 import { merge, report, requestStats, reviewOutcomes, summarize, type ProjectData } from "../src/inUse.ts";
 
@@ -47,6 +47,7 @@ describe("what the editor did with Scarlet's edits", () => {
       forYou: { sent: 2, waiting: 0, decided: 2, changed: 1, kept: 1 },
       missed: { changed: 2, sentFirst: 1 },
       revisions: { asked: 1, kept: 1, again: 0, rejected: 0, waiting: 0, gone: 0 },
+      todos: 0,
     });
   });
 
@@ -56,6 +57,45 @@ describe("what the editor did with Scarlet's edits", () => {
       timelineEdits: [{ label: "Caption the name, smaller", range: { start: 20, end: 22 }, replaces: { changeId: "revision", spot: 0 } }] });
     const { revisions } = reviewOutcomes(project([batch, revision, second], [...tasks, again]));
     expect(revisions.map(r => [r.task, r.outcome])).toEqual([["rev", "revised again"], ["again", "waiting"]]);
+  });
+});
+
+// “Add it” on six spots for B-roll read as six edits the editor corrected (2026-11-30).
+describe("a To do the editor had Scarlet do", () => {
+  const marker = { id: "m_broll", time: 80, kind: "todo" as const, text: "Show an online checkout", resolved: false };
+  const clip = makeMediaClip("broll", 0, 5, 80, { id: "clip_broll", volume: 0 });
+  const v1: Timeline = { ...timeline("v1"), markers: [marker] };
+  const v2: Timeline = { ...v1, version: "v2", tracks: [...v1.tracks, { ...makeTrack("video", "B-roll", "v2_broll"), clips: [clip] }], markers: [{ ...marker, resolved: true }] };
+  const v3: Timeline = { ...v2, version: "v3", tracks: v1.tracks };
+  const versions: Record<string, Timeline> = { v1, v2, v3 };
+  const todos = Change.parse({ id: "todos", projectId: "prj", threadId: "req", taskId: "req", fromVersion: "v0", toVersion: "v1", state: "approved",
+    description: "Marked a B-roll idea", author: scarlet, createdAt: at(17), ops: [{ op: "addMarker", marker }],
+    timelineEdits: [{ label: "Online checkout", range: { start: 80, end: 80 } }] });
+  const add = Change.parse({ id: "add", projectId: "prj", threadId: "req", taskId: "addit", fromVersion: "v1", toVersion: "v2", state: "approved",
+    description: "Added the checkout", author: scarlet, createdAt: at(18),
+    ops: [{ op: "addTrack", track: { id: "v2_broll", kind: "video", name: "B-roll", clips: [] } }, { op: "addClip", trackId: "v2_broll", clip },
+      { op: "updateMarker", markerId: "m_broll", patch: { resolved: true } }],
+    timelineEdits: [{ label: "Online checkout", range: { start: 80, end: 85 }, replaces: { changeId: "todos", spot: 0 } }] });
+  const addIt = task("addit", { createdAt: at(17, 40), instruction: "Add it", context: { changeId: "todos", editIndex: 0, message: "Add it" } });
+
+  it("counts it apart from the revisions, and judges the edit it made as Scarlet's own", () => {
+    const data = project([todos, add], [task("req"), addIt], { read: v => versions[v] });
+    const { decisions, revisions } = reviewOutcomes(data);
+    expect(revisions.map(r => [r.task, r.of, r.outcome])).toEqual([["addit", "todo", "waiting"]]);
+    expect(decisions.map(d => [d.id, d.flagged, d.outcome])).toContainEqual(["prj/add#0", false, "waiting"]);
+    expect(summarize(decisions, revisions)).toMatchObject({ missed: { changed: 0 }, revisions: { asked: 0 }, todos: 1 });
+    expect(report([data], decisions, revisions, [])).toContain("To dos done for you 1");
+    expect(requestStats(data, new Set(["addit"])).find(r => r.task === "addit")).toMatchObject({ kind: "to do" });
+    // A later request about the edit it made is a revision of Scarlet's work.
+    const shorter = task("shorter", { createdAt: at(18, 30), instruction: "Shorter", context: { changeId: "add", editIndex: 0 } });
+    const trim = Change.parse({ ...add, id: "trim", taskId: "shorter", fromVersion: "v2", toVersion: "v3", createdAt: at(18, 40), ops: [],
+      timelineEdits: [{ label: "Online checkout, shorter", range: { start: 80, end: 83 }, replaces: { changeId: "add", spot: 0 } }] });
+    const again = reviewOutcomes(project([todos, add, trim], [task("req"), addIt, shorter], { read: v => versions[v] }));
+    expect(again.revisions.map(r => [r.task, r.of])).toEqual([["addit", "todo"], ["shorter", "edit"]]);
+  });
+  it("counts a request about a To do Scarlet hasn't done yet as waiting on Scarlet, not a revision", () => {
+    const { revisions } = reviewOutcomes(project([todos], [task("req"), addIt], { read: v => versions[v] }));
+    expect(revisions.map(r => [r.task, r.of, r.outcome])).toEqual([["addit", "todo", "waiting"]]);
   });
 });
 
@@ -89,8 +129,9 @@ describe("speed and tokens", () => {
       description: "Set up the recording", author: scarlet, createdAt: at(17, 10) });
     const part = Change.parse({ ...setUp, id: "part", toVersion: "v2", createdAt: at(17, 45), cutReasons: [{ start: 1, end: 2, reason: "Pause" }],
       firstDecisionPreview: { index: 0, renderId: "r", queuedAt: at(17, 46), briefToPlayableMs: 300_000 } });
+    // The cut plays 10 minutes of a 30-minute recording, which it read whole.
     const data = project([setUp, part], [root, resumed, check, reject], {
-      tokens: new Map([["req", 1_000_000], ["req2", 500_000], ["chk", 100_000]]), durations: new Map([["v1", 1800]]),
+      tokens: new Map([["req", 1_000_000], ["req2", 500_000], ["chk", 100_000]]), durations: new Map([["v2", 600]]), media: new Map([["interview", 1800]]),
     });
     const [cut, rejection] = requestStats(data);
     expect(cut).toMatchObject({ task: "req", kind: "first cut", state: "done", effort: "high", firstResultMs: 45_000, firstCallMs: 300_000,
