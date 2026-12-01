@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
@@ -82,6 +83,12 @@ export function importNames(ctx: Ctx, m: Manifest) {
         ids[row.id] = newId(row.id.split("_")[0]);
       }
     }
+  }
+  // Each version of a cut has its own identity too. The copy in Trash keeps its own; the returning one gets a new one.
+  for (const row of m.rows.cut_branches ?? []) {
+    const branch = row.branch_id;
+    if (typeof branch === "string" && /^[a-f0-9]{32}$/.test(branch) && ctx.db.prepare("SELECT 1 FROM cut_branches WHERE branch_id=?").get(branch))
+      ids[branch] = randomBytes(16).toString("hex");
   }
   return ids;
 }

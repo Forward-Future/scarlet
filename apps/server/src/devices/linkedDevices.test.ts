@@ -210,6 +210,9 @@ it("moves project records and linked footage, retains a recoverable original, an
   await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);
   expect(studio.ctx.repos.projects.listDeleted()).toHaveLength(1);
+  // The copy that came back and the one in Trash each keep their own versions.
+  const branches=studio.ctx.db.prepare("SELECT COUNT(*) n, COUNT(DISTINCT branch_id) ids FROM cut_branches").get() as {n:number;ids:number};
+  expect(branches.ids).toBe(branches.n);
 },60000);
 
 it("syncs a custom skill, a style with its files, saved LUTs and transitions, including offline deletes",async()=>{
