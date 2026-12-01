@@ -16,6 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { downloadVerifiedFile } from "./targets.mjs";
 
 const sherpaVersion = "2.0.1";
 const sherpaHash = "24ecc0fccf6344c2556e7c229c849e9f61bf9456b915615197d85f35e3f177e7";
@@ -49,11 +50,7 @@ async function make() {
   }
 
   async function download(url, hash, file) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Download failed: HTTP ${response.status} for ${url}`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (sha(bytes) !== hash) throw new Error(`Checksum mismatch for ${url}`);
-    writeFileSync(file, bytes);
+    await downloadVerifiedFile(url, file, hash, { label: "[speaker-gpu]" });
   }
 
   // Short names keep the nested dependency builds under Windows' 260-character path limit.

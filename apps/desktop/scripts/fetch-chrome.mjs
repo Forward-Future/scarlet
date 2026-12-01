@@ -5,12 +5,10 @@
 // Usage: node scripts/fetch-chrome.mjs [--target <rust triple>] [--force | --verify-only]
 //        (default target: TAURI_ENV_TARGET_TRIPLE, else this machine)
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { hostTriple, option, unzip } from "./targets.mjs";
+import { downloadVerifiedFile, hostTriple, option, unzip } from "./targets.mjs";
 
 // Stable 157.0.8103.78 from Chrome for Testing's last-known-good-versions-with-downloads.json.
 // The sums are of the archives as downloaded from that listing on 2026-11-14.
@@ -65,17 +63,7 @@ async function main() {
     const url = `${CFT}/${build.platform}/chrome-headless-shell-${build.platform}.zip`;
     const zip = join(work, "chrome.zip");
     console.log(`[chrome] downloading ${url}`);
-    const res = await fetch(url, { redirect: "follow" });
-    if (!res.ok) throw new Error(`download failed (${res.status}): ${url}`);
-    const hash = createHash("sha256");
-    await pipeline(res.body, async function* (source) {
-      for await (const chunk of source) {
-        hash.update(chunk);
-        yield chunk;
-      }
-    }, createWriteStream(zip));
-    const sum = hash.digest("hex");
-    if (sum !== build.sha256) throw new Error(`checksum mismatch for ${url}\n  expected ${build.sha256}\n  got      ${sum}`);
+    await downloadVerifiedFile(url, zip, build.sha256, { label: "[chrome]" });
     const unpacked = join(work, "x");
     unzip(zip, unpacked);
     const folder = join(unpacked, `chrome-headless-shell-${build.platform}`);

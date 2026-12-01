@@ -16,7 +16,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostTripleOrNone } from "./targets.mjs";
+import { downloadVerifiedFile, hostTripleOrNone } from "./targets.mjs";
 
 const revision = "d1be6fde11ac6e0407606b4e42fe72d34add8037"; // whisper.cpp v1.9.5
 const sourceHash = "645445da884df6dbd52b30f82d7be7c01d1767c938714e477e786b88d529e9f4";
@@ -149,12 +149,8 @@ if (pending.length) {
   // Short names: the Vulkan shader generator builds as a nested project, deep enough to pass Windows’ 260-character path limit.
   const work = mkdtempSync(join(tmpdir(), "swb-"));
   try {
-    const response = await fetch(`https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/${revision}`);
-    if (!response.ok) throw new Error(`whisper.cpp source download failed: HTTP ${response.status}`);
-    const source = Buffer.from(await response.arrayBuffer());
-    if (sha(source) !== sourceHash) throw new Error("whisper.cpp source checksum mismatch");
     const archive = join(work, "source.tgz");
-    writeFileSync(archive, source);
+    await downloadVerifiedFile(`https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/${revision}`, archive, sourceHash, { label: "[whisper]" });
     execFileSync(windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar", ["-xzf", archive, "-C", work]);
     addServeMode(join(work, `whisper.cpp-${revision}`));
     const cmake = process.env.CMAKE_COMMAND || "cmake";

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CHROME_VERSION } from "./fetch-chrome.mjs";
+import { fetchWithRetry } from "./targets.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const tauri = join(root, "apps/desktop/src-tauri");
@@ -151,8 +152,7 @@ async function nodeNotice() {
     if (existsSync(candidate) && read(candidate).startsWith("Node.js is licensed for use as follows:")) return read(candidate);
   }
   // Version managers can install just the binary.
-  const response = await fetch(`https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`);
-  if (!response.ok) throw new Error(`Node ${process.version} license download returned ${response.status}`);
+  const response = await fetchWithRetry(`https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`, { label: "[notices]" });
   const license = await response.text();
   if (!license.startsWith("Node.js is licensed for use as follows:")) throw new Error("Unexpected Node LICENSE contents");
   return license.trim();
