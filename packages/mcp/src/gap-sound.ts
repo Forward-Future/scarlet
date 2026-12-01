@@ -344,6 +344,11 @@ export function quietPhrases(words: readonly TranscriptWord[], levels: GapLevels
   return found;
 }
 
+/** The room level of this recording in dBFS, shared by gaps measured from the same RMS buckets. */
+export function roomLevel(levels: GapLevels): number {
+  return dbfs(roomRms(levels.rms, (levels.to - levels.from) / levels.rms.length));
+}
+
 /**
  * Sound at speaking level between two words: every run of a tenth of a second or more, clear of each word's own
  * edge. A stretch that does not end on words, such as a range being removed, is read whole with `edge` 0. Undefined
@@ -353,7 +358,7 @@ export function gapSound(levels: GapLevels, gap: TimeRange, speechDb = speakingL
   const step = (levels.to - levels.from) / levels.rms.length;
   const start = gap.start + edge, end = gap.end - edge;
   if (!levels.rms.length || step <= 0 || gap.start < levels.from - 1e-6 || gap.end > levels.to + 1e-6) return undefined;
-  const floor = soundFloor(speechDb, roomDb ?? dbfs(roomRms(levels.rms, step)));
+  const floor = soundFloor(speechDb, roomDb ?? roomLevel(levels));
   const runs: TimeRange[] = [];
   let open: number | undefined;
   const close = (at: number) => {

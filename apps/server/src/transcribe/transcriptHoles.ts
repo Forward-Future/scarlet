@@ -7,7 +7,7 @@
  */
 import { open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gapSound, speakingLevel, type GapLevels } from "@scarlet/mcp/gap-sound";
+import { gapSound, roomLevel, speakingLevel, type GapLevels } from "@scarlet/mcp/gap-sound";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TimeRange, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { alignerHeard, SAMPLE_RATE } from "./ctcAlign.js";
@@ -67,6 +67,13 @@ function speakingLevels(levels: GapLevels, step: number): (t: number) => number 
   };
 }
 
+/** Speech levels follow the recording in five-minute chunks. Its room floor is common to every gap. */
+function recordingGapSound(levels: GapLevels, step: number) {
+  const speechAt = speakingLevels(levels, step);
+  let roomDb: number | undefined;
+  return (gap: TimeRange) => gapSound(levels, gap, speechAt(gap.start), undefined, roomDb ??= roomLevel(levels));
+}
+
 /**
  * The stretches of a recording that hold sound at speaking level between two transcript words a second or more
  * apart, before the first word or after the last. Word times must be the aligned ones: Whisper's own stretch a word
@@ -76,11 +83,11 @@ export function transcriptHoles(segments: TranscriptSegment[], levels: GapLevels
   const words = segments.flatMap(s => s.words).filter(spoken).sort((a, b) => a.start - b.start);
   const step = levels.rms.length ? (levels.to - levels.from) / levels.rms.length : 0;
   if (!step) return [];
-  const speechAt = speakingLevels(levels, step);
+  const readGap = recordingGapSound(levels, step);
   const holes: TimeRange[] = [];
   const consider = (start: number, end: number) => {
     if (end - start < HOLE_GAP) return;
-    const sound = gapSound(levels, { start, end }, speechAt(start));
+    const sound = readGap({ start, end });
     if (!sound || sound.seconds < HOLE_SOUND || !sound.runs.some(r => r.end - r.start >= HOLE_RUN)) return;
     holes.push({ start: Math.max(start, sound.runs[0]!.start - HOLE_PAD), end: Math.min(end, sound.runs.at(-1)!.end + HOLE_PAD) });
   };
@@ -451,7 +458,7 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
   input.log(`[transcribe] read ${holes.length} stretches without words again (${seconds.toFixed(0)} s) and found ${placed.reduce((n, s) => n + s.words.length, 0)} words in ${placed.length} of them${unheard ? `, leaving out ${unheard} the aligner didn't hear` : ""}`);
   if (!squashed.length) return withHoleWords(segments, placed);
   const step = levels.rms.length ? (levels.to - levels.from) / levels.rms.length : 0;
-  const speechAt = step ? speakingLevels(levels, step) : undefined;
+  const readGap = step ? recordingGapSound(levels, step) : undefined;
   const overlaps = (seg: TranscriptSegment, r: TimeRange) => seg.start < r.end && seg.end > r.start;
   const replaced: TimeRange[] = [];
   const rejected: TimeRange[] = [];
@@ -461,7 +468,7 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
     const hasWord = inWords.some(w => w.start < r.end && w.end > r.start);
     // Check all segments in this stretch together so a loop split across two short segments is still caught.
     const stillSquashed = squashedStretches(inStretch).length > 0;
-    const sound = speechAt ? gapSound(levels, r, speechAt(r.start)) : undefined;
+    const sound = readGap?.(r);
     const wordTime = inWords.reduce((sum, w) => sum + Math.max(0, w.end - w.start), 0);
     const tinyPartial = !!sound && sound.seconds >= 3 && inWords.length < 3 && wordTime < sound.seconds * 0.2;
     if (hasWord && !stillSquashed && !tinyPartial) replaced.push(r);

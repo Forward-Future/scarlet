@@ -44,6 +44,20 @@ it("finds the sound at speaking level a transcript has no word for, and leaves a
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("measures the recording's room floor once across many gaps", () => {
+  // Bucket zero is inside the first word, so only a whole-recording or speech-level measurement reads it.
+  const rms = Array<number>(600).fill(.1);
+  let reads = 0;
+  Object.defineProperty(rms, 0, { get() { reads++; return .1; } });
+  const levels = { from: 0, to: 12, rms };
+  const first = seg(["one", 0, 1]);
+  expect(transcriptHoles([first], levels)).toHaveLength(1);
+  const oneGap = reads;
+  reads = 0;
+  expect(transcriptHoles([first, seg(["two", 3, 4]), seg(["three", 6, 7])], levels)).toHaveLength(3);
+  expect(reads).toBe(oneGap);
+});
+
 it("lays the holes end to end and puts each word heard back where it was said", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-holes-"));
   try {
