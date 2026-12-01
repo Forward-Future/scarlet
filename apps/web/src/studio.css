@@ -970,13 +970,13 @@
 }
 
 /* Style guides gallery and visual preview canvas */
+/* Your style guides and Built-in styles share one grid, so their previews are the same size. */
 .style-guides-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
-@media (max-width: 900px) { .style-guides-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 580px) { .style-guides-grid { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .style-guides-grid { grid-template-columns: 1fr; } }
 
 .style-guide-card {
   display: flex;
@@ -1062,10 +1062,6 @@
   cursor: pointer;
 }
 .style-guide-starter:disabled { opacity: .65; cursor: default; }
-.style-guides-builtins {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-@media (max-width: 640px) { .style-guides-builtins { grid-template-columns: 1fr; } }
 
 /* Miniature 16:9 specimens for built-in style guide cards (each with its own layout & visual world) */
 .style-specimen {
