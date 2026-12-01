@@ -1,6 +1,6 @@
 ---
 name: color-match
-description: Match exposure, white balance and contrast across cameras, or apply the active style guide's saved color look consistently across the edit.
+description: Match exposure, white balance and contrast across cameras, or apply the active style's saved color look consistently across the edit.
 category: Picture and graphics
 ---
 
@@ -11,7 +11,7 @@ Good grading disappears: cuts between cameras feel like one room and one lens, s
 ## Start from what is on screen
 
 - Inspect clean, representative frames from each camera source before changing anything. Pick moments where the speaker's face and neutral surfaces (white paper, gray walls, desk) are well lit and not mid-motion.
-- When an active style guide includes a saved color look or `.cube`/`.3dl` look file, start from that look and adjust per camera only as much as each angle needs to sit seamlessly inside it.
+- When an active style includes a saved color look or `.cube`/`.3dl` look file, start from that look and adjust per camera only as much as each angle needs to sit seamlessly inside it.
 - When matching multiple cameras without a saved look, pick the best-exposed main camera (usually the primary talking-head angle) as the reference and bring the other angles to meet it rather than grading every camera independently.
 
 ## Log footage

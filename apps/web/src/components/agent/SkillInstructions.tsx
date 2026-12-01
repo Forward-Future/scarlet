@@ -134,7 +134,7 @@ export function SkillInstructions({ value: body, onChange, readOnly, placeholder
     {hover && <div className="skill-keyword-note" role="tooltip" style={{ left: hover.left - 6, top: hover.top - 6 }}>
       <span className="skill-keyword-words">
         <span>{hover.kind === "style" ? `@${hover.name}` : `/${hover.name}`}</span>
-        <small>{hover.kind === "style" ? "Style guide" : "Skill"}{hoverDescription ? ` · ${hoverDescription}` : ""}</small>
+        <small>{hover.kind === "style" ? "Style" : "Skill"}{hoverDescription ? ` · ${hoverDescription}` : ""}</small>
       </span>
     </div>}
   </div>;

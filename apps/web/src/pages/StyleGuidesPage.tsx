@@ -52,7 +52,7 @@ export function StyleGuidesPage() {
           const res = await api.importStyleGuideFile(only, { name });
           if (res.imported) {
             useStyleGuidesStore.getState().apply(res.styleGuide);
-            navigate(`/settings/style-guides/${res.styleGuide.id}`, {
+            navigate(`/settings/styles/${res.styleGuide.id}`, {
               state: { importedFrom: name },
             });
             return;
@@ -67,8 +67,8 @@ export function StyleGuidesPage() {
     }
 
     // Any other settings document (.md, .yaml, .txt, .pdf, .cube, custom .json, logos, fonts)
-    // opens a new style guide with the file staged in chat for Scarlet to read and apply.
-    navigate("/settings/style-guides/new", { state: { initialFiles: items } });
+    // opens a new style with the file staged in chat for Scarlet to read and apply.
+    navigate("/settings/styles/new", { state: { initialFiles: items } });
   };
 
   const { over: dropping, dropProps } = useFileDropTarget(
@@ -79,7 +79,7 @@ export function StyleGuidesPage() {
 
   const pickFile = async () => {
     if (isDesktop()) {
-      const picked = await desktop.pickFile("Import a style guide file (.json, .md, .yaml, .pdf, or .cube)").catch(() => null);
+      const picked = await desktop.pickFile("Import a style file (.json, .md, .yaml, .pdf, or .cube)").catch(() => null);
       if (picked) void handleFiles([{ path: picked }]);
       return;
     }
@@ -96,7 +96,7 @@ export function StyleGuidesPage() {
   const useBuiltin = async (preset: BuiltinStyleGuide) => {
     const existing = existingByName.get(preset.name);
     if (existing) {
-      navigate(`/settings/style-guides/${existing.id}`);
+      navigate(`/settings/styles/${existing.id}`);
       return;
     }
     if (adding) return;
@@ -112,7 +112,7 @@ export function StyleGuidesPage() {
         sounds: preset.sounds,
         colorLook: preset.colorLook,
       });
-      navigate(`/settings/style-guides/${created.id}`);
+      navigate(`/settings/styles/${created.id}`);
     } catch (e) {
       setAddError(errorMessage(e));
     } finally {
@@ -120,30 +120,30 @@ export function StyleGuidesPage() {
     }
   };
 
-  if (status === "loading" && !styleGuides.length) return <Loading label="Loading style guides…" />;
-  if (status === "error" && !styleGuides.length) return <ErrorState title="Couldn’t load style guides" body={error ?? undefined} onRetry={() => void load()} />;
+  if (status === "loading" && !styleGuides.length) return <Loading label="Loading styles…" />;
+  if (status === "error" && !styleGuides.length) return <ErrorState title="Couldn’t load styles" body={error ?? undefined} onRetry={() => void load()} />;
 
   return (
-    <section aria-label="Style guides" className={`style-guides-drop-shell ${dropping ? "is-dropping" : ""}`}>
+    <section aria-label="Styles" className={`style-guides-drop-shell ${dropping ? "is-dropping" : ""}`}>
       <div {...dropProps} className="relative">
         <SectionTitle right={
           <div className="flex items-center gap-2">
             <button type="button" className="btn-ghost" disabled={importing} onClick={() => void pickFile()}>
               <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import file"}
             </button>
-            <Link className="btn-primary" to="/settings/style-guides/new">
-              <Icon name="plus" size={12} /> New style guide
+            <Link className="btn-primary" to="/settings/styles/new">
+              <Icon name="plus" size={12} /> New style
             </Link>
           </div>
         }>
-          Style guides
+          Styles
         </SectionTitle>
         <input
           ref={fileInputRef}
           type="file"
           multiple
           className="sr-only"
-          aria-label="Import style guide file"
+          aria-label="Import style file"
           onChange={e => {
             const files = Array.from(e.target.files ?? []);
             if (files.length) void handleFiles(files);
@@ -163,24 +163,24 @@ export function StyleGuidesPage() {
             </span>
             <input
               className="field pl-7 w-52 py-1"
-              placeholder="Search style guides…"
+              placeholder="Search styles…"
               value={q}
               onChange={e => setQ(e.target.value)}
-              aria-label="Search style guides"
+              aria-label="Search styles"
             />
           </div>
         )}
 
         {styleGuides.length > 0 && (
           filtered.length === 0 ? (
-            <EmptyState icon="image" title="No style guides match" />
+            <EmptyState icon="image" title="No styles match" />
           ) : (
             <div className="style-guides-grid">
               {filtered.map(guide => {
                 const fallbackPreset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
                 const meta = guideMetaSummary(guide);
                 return (
-                  <Link key={guide.id} to={`/settings/style-guides/${guide.id}`} className="style-guide-card">
+                  <Link key={guide.id} to={`/settings/styles/${guide.id}`} className="style-guide-card">
                     <div className="style-guide-thumb">
                       {guide.preview ? (
                         <img
@@ -200,7 +200,7 @@ export function StyleGuidesPage() {
                         {guide.isDefault && <span className="style-guide-default-badge">Default</span>}
                       </div>
                       <p className="style-guide-desc">
-                        {guide.description || "Describe a look in chat to render a preview."}
+                        {guide.description || "Describe a style in chat to render a preview."}
                       </p>
                       {meta && <div className="style-guide-card-meta">{meta}</div>}
                     </div>
@@ -249,7 +249,7 @@ export function StyleGuidesPage() {
 
         {dropping && (
           <div className="sg-drop-overlay" aria-hidden="true">
-            Drop a style file (.json, .md, .yaml, .pdf, or .cube) to import or create a style guide
+            Drop a style file (.json, .md, .yaml, .pdf, or .cube) to import or create a style
           </div>
         )}
       </div>

@@ -64,7 +64,7 @@ it("gives a library style guide's caption style and rules as saved, with no grap
       },
     ],
   });
-  expect(prompt).toContain(`## @channel-brand\nThe editor's default style guide (@channel-brand), which applies automatically unless another @style is named. Its styleGuideId is "sg_brand".`);
+  expect(prompt).toContain(`## @channel-brand\nThe editor's default style (@channel-brand), which applies automatically unless another @style is named. Its styleGuideId is "sg_brand".`);
   expect(prompt).toContain("Use Inter Bold for captions and lower thirds.");
   expect(prompt).toContain("### Caption style");
   expect(prompt).toContain(`"fontWeight": "bold"`);
@@ -95,7 +95,7 @@ it("tells a style_guide_edit run what a guide holds and what it has now, leaving
   });
   expect(prompt).toContain("captions, lower thirds, callout boxes, and motion graphics");
   expect(prompt).toContain("a chapter title, a callout box, a lower third and a caption sample");
-  expect(prompt).toContain("This guide has no Graphics preview yet.");
+  expect(prompt).toContain("This style has no Graphics preview yet.");
   expect(prompt).toContain("Current caption style:");
   expect(prompt).toContain(`"fontWeight": "semibold"`);
   for (const said of ["loose inspiration", "missingFonts", "volumeDb` (e.g.", "give each item a short stable"]) expect(prompt).not.toContain(said);

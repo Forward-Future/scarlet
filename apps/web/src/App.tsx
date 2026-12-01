@@ -17,6 +17,14 @@ export function ProjectHome() {
   return <Navigate to={{ pathname: `/p/${encodeURIComponent(id)}`, search, hash }} replace />;
 }
 
+/** Legacy `/settings/style-guides/*` links forward to `/settings/styles/*`, keeping any route state. */
+function LegacyStyleRedirect({ to }: { to?: string }) {
+  const { styleGuideId } = useParams();
+  const { search, hash, state } = useLocation();
+  const pathname = to ?? (styleGuideId ? `/settings/styles/${encodeURIComponent(styleGuideId)}` : "/settings/styles");
+  return <Navigate to={{ pathname, search, hash }} state={state} replace />;
+}
+
 const loadSkillEditor = async () => ({ Component: (await import("./pages/SkillEditorPage")).SkillEditorPage });
 const loadStyleGuideEditor = async () => ({ Component: (await import("./pages/StyleGuideEditorPage")).StyleGuideEditorPage });
 
@@ -29,12 +37,15 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route index element={<ProjectsPage />} />
       <Route path="/settings" lazy={async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage })}>
         <Route path="skills" lazy={async () => ({ Component: (await import("./pages/SkillsPage")).SkillsPage })} />
-        <Route path="style-guides" lazy={async () => ({ Component: (await import("./pages/StyleGuidesPage")).StyleGuidesPage })} />
+        <Route path="styles" lazy={async () => ({ Component: (await import("./pages/StyleGuidesPage")).StyleGuidesPage })} />
+        <Route path="style-guides" element={<LegacyStyleRedirect to="/settings/styles" />} />
       </Route>
       <Route path="/settings/skills/new" lazy={loadSkillEditor} />
       <Route path="/settings/skills/:skillId" lazy={loadSkillEditor} />
-      <Route path="/settings/style-guides/new" lazy={loadStyleGuideEditor} />
-      <Route path="/settings/style-guides/:styleGuideId" lazy={loadStyleGuideEditor} />
+      <Route path="/settings/styles/new" lazy={loadStyleGuideEditor} />
+      <Route path="/settings/styles/:styleGuideId" lazy={loadStyleGuideEditor} />
+      <Route path="/settings/style-guides/new" element={<LegacyStyleRedirect to="/settings/styles/new" />} />
+      <Route path="/settings/style-guides/:styleGuideId" element={<LegacyStyleRedirect />} />
       <Route path="/p/:id" lazy={async () => ({ Component: (await import("./components/shell/ProjectLayout")).ProjectLayout })}>
         <Route index lazy={async () => ({ Component: (await import("./pages/SimpleWorkspace")).SimpleWorkspace })} />
         <Route path="*" element={<ProjectHome />} />

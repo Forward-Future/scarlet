@@ -268,7 +268,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                 >
                   <span className="version-help-tip-title">What is a mix?</span>
                   <span>
-                    A separate edit inside the same project — like a vertical Short or social clips from a widescreen Main edit. Each mix has its own shape, timeline, and chat; your footage, transcripts, and style guides stay shared.
+                    A separate edit inside the same project — like a vertical Short or social clips from a widescreen Main edit. Each mix has its own shape, timeline, and chat; your footage, transcripts, and styles stay shared.
                   </span>
                 </div>
               )}
@@ -478,7 +478,7 @@ export function NewVersionModal({ open, onClose, onCreated }: { open: boolean; o
       }
     >
       <p className="text-muted text-[12.5px] leading-relaxed mb-4">
-        Starts from your current <span className="text-fg font-medium">{currentLabel}</span> mix with its own shape and timeline. Footage, transcripts, and style guides stay shared.
+        Starts from your current <span className="text-fg font-medium">{currentLabel}</span> mix with its own shape and timeline. Footage, transcripts, and styles stay shared.
       </p>
       <form id="new-version-form" onSubmit={e => void handleSubmit(e)}>
         <Field label="Name" htmlFor="new-version-name">

@@ -285,10 +285,10 @@ it("asks before it removes a transition or deletes an uploaded sound's file, and
   const asked = () => [dialog()!.open, dialog()!.querySelector("h2")?.textContent, dialog()!.querySelector(".text-muted")?.textContent,
     [...dialog()!.querySelectorAll("button:not([data-close])")].map(b => [b.textContent, b.className])];
   await act(async () => byLabel("Remove Soft fade").click());
-  expect(asked()).toEqual([true, "Remove “Soft fade”?", "Scarlet takes this transition out of the style guide. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
+  expect(asked()).toEqual([true, "Remove “Soft fade”?", "Scarlet takes this transition out of this style. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
   await act(async () => inDialog("Cancel").click());
   await act(async () => byLabel("Remove Big hit").click());
-  expect(asked()).toEqual([true, "Remove “Big hit”?", "Scarlet deletes the style guide's copy of this file. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
+  expect(asked()).toEqual([true, "Remove “Big hit”?", "Scarlet deletes this style's copy of this file. This cannot be undone.", [["Cancel", "btn-ghost"], ["Remove", "btn-danger"]]]);
   await act(async () => inDialog("Cancel").click());
   expect([dialog(), onSave.mock.calls.length, del.mock.calls.length, rows().length]).toEqual([null, 0, 0, 5]);
   // A starter sound comes back from the chat in a moment, so it goes at once.
@@ -378,7 +378,7 @@ it("shows the Graphics group with thumbnails, sting transition chips, stage prev
   });
   await act(async () => byLabel("Remove Logo sting").click());
   expect(dialog()!.querySelector(".text-muted")?.textContent).toBe(
-    "Scarlet deletes the style guide's copy of this file. Topic change goes back to a plain cut. Videos already edited keep it. This cannot be undone.",
+    "Scarlet deletes this style's copy of this file. Topic change goes back to a plain cut. Videos already edited keep it. This cannot be undone.",
   );
   await act(async () => inDialog("Remove").click());
   expect(del).toHaveBeenCalledWith("sg_main", "ast_sting");
@@ -388,7 +388,7 @@ it("shows the Graphics group with thumbnails, sting transition chips, stage prev
   onSave.mockClear();
   await act(async () => byLabel("Remove Lower third").click());
   expect(dialog()!.querySelector(".text-muted")?.textContent).toBe(
-    "Scarlet takes this graphic out of the style guide. Videos already edited keep it. This cannot be undone.",
+    "Scarlet takes this graphic out of this style. Videos already edited keep it. This cannot be undone.",
   );
   await act(async () => inDialog("Remove").click());
   expect(onSave).toHaveBeenCalledExactlyOnceWith({ graphics: [sting, bug, intro] });

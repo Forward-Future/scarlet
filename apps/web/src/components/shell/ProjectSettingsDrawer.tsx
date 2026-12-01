@@ -172,7 +172,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         </div>
       </form>
       <div className="mt-6 pt-4 border-t border-line">
-        <div className="eyebrow mb-2">Visual style</div>
+        <div className="eyebrow mb-2">Style</div>
         {(() => {
           const defaultGuide = styleGuides.find(g => g.isDefault);
           const openStyleGuides = (path: string) => {
@@ -184,30 +184,30 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
             <>
               {project.styleGuide && (
                 <p className="text-fg text-[12.5px] mb-1.5">
-                  Project guide: <span className="font-medium">{project.styleGuide.name}</span>
+                  Project style: <span className="font-medium">{project.styleGuide.name}</span>
                 </p>
               )}
               {defaultGuide ? (
                 <p className="text-muted text-[12.5px] mb-2">
                   Default style <span className="font-mono text-fg">@{defaultGuide.name}</span>
-                  {defaultGuide.description ? ` — ${defaultGuide.description}` : ""}. Applies to captions, lower thirds, callout boxes, and graphics; type <span className="font-mono text-fg">@name</span> in chat to switch.
+                  {defaultGuide.description ? ` — ${defaultGuide.description}` : ""}. Applies to captions, graphics, transitions, sounds, and color; type <span className="font-mono text-fg">@name</span> in chat to switch.
                 </p>
               ) : styleGuides.length > 0 ? (
                 <p className="text-muted text-[12.5px] mb-2">
-                  Type <span className="font-mono text-fg">@name</span> in chat to apply a style guide to captions, lower thirds, callout boxes, and graphics, or mark one as Default.
+                  Type <span className="font-mono text-fg">@name</span> in chat to apply a style to captions, graphics, transitions, sounds, and color, or mark one as Default.
                 </p>
               ) : (
                 <p className="text-muted text-[12.5px] mb-2">
-                  Describe fonts, colors, and layouts once for captions, lower thirds, callout boxes, and graphics across your projects.
+                  Set up captions, graphics, transitions, sounds, and color once to reuse across your projects.
                 </p>
               )}
               <button
                 type="button"
                 className="btn-ghost"
                 disabled={busy}
-                onClick={() => openStyleGuides(styleGuides.length > 0 ? "/settings/style-guides" : "/settings/style-guides/new")}
+                onClick={() => openStyleGuides(styleGuides.length > 0 ? "/settings/styles" : "/settings/styles/new")}
               >
-                {styleGuides.length > 0 ? "Manage style guides" : "Create a style guide"}
+                {styleGuides.length > 0 ? "Manage styles" : "Create a style"}
               </button>
             </>
           );

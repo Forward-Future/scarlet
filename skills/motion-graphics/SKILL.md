@@ -10,10 +10,10 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 
 ## The look
 
-- When a style guide is provided (the editor's default style, an `@style` mentioned in chat or a skill, or the project's guide):
+- When a style is provided (the editor's default style, an `@style` mentioned in chat or a skill, or the project's style):
   - For **title cards, chapter titles, lower thirds, callout boxes, and end cards**, follow it closely: its fonts, colors, sizes, placement, motion, and attached brand assets. Where it is silent, keep to the spirit of what it says.
   - For **custom or illustrative motion graphics** (diagrams, visual explainers, animated concepts), treat it loosely as inspiration rather than a strict spec: echo its overall mood, typography feel, or accent touches so the graphic feels at home in the video, while letting the concept drive the composition, colors, illustration, and motion instead of forcing rigid templates, fixed margins, or color ratios.
-- With no guide, take the look from what the editor has already approved in this project, so every graphic in a video reads as one family. A first graphic with nothing to go on stays plain: one clean sans-serif, white or near-black, one accent at most.
+- With no style, take the look from what the editor has already approved in this project, so every graphic in a video reads as one family. A first graphic with nothing to go on stays plain: one clean sans-serif, white or near-black, one accent at most.
 - **Visual-world cohesion across a video:** keep conceptual explainers (charts, analogies, diagrams) in one shared palette and typography mood throughout the edit — for example, a warm editorial paper surface (`#F7F6F0`) with dark ink and one crisp accent — so explainers feel like one cohesive visual world clearly distinct from dark-mode social posts and screen demos.
 
 ## Layouts: full-screen, split-screen, and overlays on A-cam
@@ -36,7 +36,7 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 
 - Use the full browser rendering stack cleanly where it elevates clarity without clutter:
   - **Web/post captures with depth:** place a `web_capture` inside an HTML stage with subtle 3D CSS perspective (`perspective` + gentle `rotateY`/`rotateX`), smooth scroll, **spotlight dimming** over surrounding text, and an animated highlighter sweep or hand-drawn SVG underline/circle (`stroke-dashoffset`) synced to the spoken phrase.
-  - **Restrained tactile SFX:** pair key graphic moments sparingly with quiet audio cues via `style_guide_sound_import` (preferring the project's style guide sounds or built-ins like `subtle-pop` on card entrances, `airy-slide`/`soft-whoosh` on panel slides, `paper-flip` on stacked cards, `marker-swipe` on text highlights, `soft-click`/`crisp-tick` on UI steps, and `subtle-riser` / `soft-thud` / `clean-chime` on big stats or chart payoffs), kept cleanly under the voice.
+  - **Restrained tactile SFX:** pair key graphic moments sparingly with quiet audio cues via `style_guide_sound_import` (preferring the active style's sounds or built-ins like `subtle-pop` on card entrances, `airy-slide`/`soft-whoosh` on panel slides, `paper-flip` on stacked cards, `marker-swipe` on text highlights, `soft-click`/`crisp-tick` on UI steps, and `subtle-riser` / `soft-thud` / `clean-chime` on big stats or chart payoffs), kept cleanly under the voice.
 
 ## Legibility on the actual picture
 

@@ -417,16 +417,16 @@ export function StyleStage({
   const removalBody = (() => {
     if (!removal) return "";
     if (removal.kind === "sound") {
-      return "Scarlet deletes the style guide's copy of this file. This cannot be undone.";
+      return "Scarlet deletes this style's copy of this file. This cannot be undone.";
     }
     if (removal.kind === "graphic") {
       const affected = transitions.filter(t => t.graphicId === removal.item.id);
       const lead = isOwnedGraphicFile(removal.item)
-        ? "Scarlet deletes the style guide's copy of this file."
-        : "Scarlet takes this graphic out of the style guide.";
+        ? "Scarlet deletes this style's copy of this file."
+        : "Scarlet takes this graphic out of this style.";
       return `${lead} ${affectedTransitionsNote(affected)}Videos already edited keep it. This cannot be undone.`;
     }
-    return "Scarlet takes this transition out of the style guide. This cannot be undone.";
+    return "Scarlet takes this transition out of this style. This cannot be undone.";
   })();
 
   return (

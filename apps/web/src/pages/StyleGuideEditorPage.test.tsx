@@ -89,10 +89,10 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides", element: <div>Library</div> },
-    { path: "/settings/style-guides/new", element: <StyleGuideEditorPage /> },
-    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/style-guides/new"] });
+    { path: "/settings/styles", element: <div>Library</div> },
+    { path: "/settings/styles/new", element: <StyleGuideEditorPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
+  ], { initialEntries: ["/settings/styles/new"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -108,11 +108,11 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
-    // Pressing Escape outside the textarea focuses Send instead of leaving "/settings/style-guides/new" and losing the prompt.
+    // Pressing Escape outside the textarea focuses Send instead of leaving "/settings/styles/new" and losing the prompt.
     const nameInput = el.querySelector<HTMLInputElement>("#sg-name")!;
     nameInput.blur();
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-    expect(router.state.location.pathname).toBe("/settings/style-guides/new");
+    expect(router.state.location.pathname).toBe("/settings/styles/new");
     expect(document.activeElement).toBe(el.querySelector<HTMLButtonElement>('button[aria-label="Send"]'));
 
     // First send fails on editStyleGuide after creating the guide and uploading logo.png.
@@ -132,7 +132,7 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
       prompt: "Bold editorial captions",
       attachments: [{ id: "ast_logo", name: "logo.png", size: 128, mime: "image/png" }],
     });
-    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_new");
+    expect(router.state.location.pathname).toBe("/settings/styles/sg_new");
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -185,10 +185,10 @@ it("sends attached files without requiring a typed message, derives a slug from 
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides", element: <div>Library</div> },
-    { path: "/settings/style-guides/new", element: <StyleGuideEditorPage /> },
-    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/style-guides/new"] });
+    { path: "/settings/styles", element: <div>Library</div> },
+    { path: "/settings/styles/new", element: <StyleGuideEditorPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
+  ], { initialEntries: ["/settings/styles/new"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -216,7 +216,7 @@ it("sends attached files without requiring a typed message, derives a slug from 
       prompt: "",
       attachments: [{ id: "sga_doc", name: "forward_future_brand_guide.md", size: 420, mime: "text/markdown" }],
     }));
-    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_brand");
+    expect(router.state.location.pathname).toBe("/settings/styles/sg_brand");
 
     // Advance polling timer so live tool activity renders.
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
@@ -618,7 +618,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     id: "tsk_render_preview",
     kind: "style_guide_edit" as const,
     state: "queued" as const,
-    instruction: "Render a 16:9 visual preview sheet from this style guide's rules.",
+    instruction: "Render a 16:9 visual preview sheet from this style's rules.",
     context: { styleGuideId: imported.id },
     summary: null,
     question: null,
@@ -634,9 +634,9 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides", element: <StyleGuidesPage /> },
-    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/style-guides"] });
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
+  ], { initialEntries: ["/settings/styles"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -648,7 +648,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     });
     await act(async () => {});
 
-    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_ff");
+    expect(router.state.location.pathname).toBe("/settings/styles/sg_ff");
     expect(el.textContent).toContain("Imported settings from ff-style.style.json.");
     expect(el.querySelector<HTMLInputElement>("#sg-name")?.value).toBe("ff-style");
 
@@ -661,7 +661,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     expect(stage.textContent).toContain("#CCA5FF");
     expect(stage.textContent).toContain("Art direction");
     expect(stage.textContent).toContain("Typography");
-    expect(stage.textContent).not.toContain("Describe the look you want or drop a logo");
+    expect(stage.textContent).not.toContain("Describe what you want or drop a logo");
     expect(stage.querySelectorAll("input, select, textarea")).toHaveLength(0);
     expect(stage.querySelector('[role="status"]')).toBeNull();
 
@@ -675,7 +675,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     const renderBtn = [...stage.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Render preview"))!;
     await act(async () => renderBtn.click());
     expect(editGuide).toHaveBeenCalledWith("sg_ff", expect.objectContaining({
-      prompt: "Render a 16:9 visual preview sheet from this style guide's rules.",
+      prompt: "Render a 16:9 visual preview sheet from this style's rules.",
     }));
   } finally {
     await act(async () => root.unmount());

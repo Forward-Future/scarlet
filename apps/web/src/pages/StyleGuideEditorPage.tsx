@@ -44,7 +44,7 @@ interface StagedFile {
 
 function uniqueSlug(base: string, existing: readonly StyleGuideRecord[]): string {
   const taken = new Set(existing.map(g => g.name.toLowerCase()));
-  const root = slugifyStyleGuideName(base) || "style-guide";
+  const root = slugifyStyleGuideName(base) || "style";
   if (!taken.has(root)) return root;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${root}-${i}`;
@@ -214,7 +214,7 @@ export function StyleGuideEditorPage() {
     if (lightboxOpen) { setLightboxOpen(false); return; }
     if (rulesOpen) { setRulesOpen(false); return; }
     if (ask.trim() || stagedFiles.length > 0) { land(sendButton.current ?? boxRef.current); return; }
-    navigate("/settings/style-guides");
+    navigate("/settings/styles");
   }, 'dialog[open], [role="menu"], [data-shortcut-overlay]');
 
   const stageItems = (items: Array<File | { path: string }>, opts: { keepImportNote?: boolean } = {}) => {
@@ -266,7 +266,7 @@ export function StyleGuideEditorPage() {
       setImportNote(`Imported settings from ${latestImportedName}.`);
       if (isNew) {
         createdHere.current = latestImported.id;
-        navigate(`/settings/style-guides/${latestImported.id}`, { replace: true });
+        navigate(`/settings/styles/${latestImported.id}`, { replace: true });
       }
     }
     if (toStage.length) {
@@ -454,7 +454,7 @@ export function StyleGuideEditorPage() {
       setAsk("");
       setStagedFiles([]);
       if (isNew) {
-        navigate(`/settings/style-guides/${targetGuide.id}`, { replace: true });
+        navigate(`/settings/styles/${targetGuide.id}`, { replace: true });
       }
     } catch (e) {
       setAskErr(errorMessage(e));
@@ -468,20 +468,20 @@ export function StyleGuideEditorPage() {
       const label = taskActivityLabel(activeEvents[i]!);
       if (label) return `${label}…`;
     }
-    return "Updating the style guide…";
+    return "Updating the style…";
   }, [activeEvents]);
 
   const back = (
-    <button className="btn-quiet" aria-keyshortcuts="Escape" title="Style guides (Esc)" onClick={() => navigate("/settings/style-guides")}>
-      ← Style guides
+    <button className="btn-quiet" aria-keyshortcuts="Escape" title="Styles (Esc)" onClick={() => navigate("/settings/styles")}>
+      ← Styles
     </button>
   );
-  // A style guide that can't be read, or is still being read, has the way back, and its top row still moves the window.
+  // A style that can't be read, or is still being read, has the way back, and its top row still moves the window.
   if (!isNew && loadError) {
     return (
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <ErrorState title="Couldn’t load style guide" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
+        <ErrorState title="Couldn’t load style" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
       </div>
     );
   }
@@ -489,7 +489,7 @@ export function StyleGuideEditorPage() {
     return (
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <Loading label="Loading style guide…" />
+        <Loading label="Loading style…" />
       </div>
     );
   }
@@ -518,7 +518,7 @@ export function StyleGuideEditorPage() {
           <input
             id="sg-name"
             className="skill-name"
-            aria-label="Style guide name"
+            aria-label="Style name"
             aria-invalid={nameErr ? true : undefined}
             value={name}
             disabled={working || savingMeta}
@@ -536,7 +536,7 @@ export function StyleGuideEditorPage() {
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         <label className="skill-enabled ml-2 cursor-pointer">
           <span>Default</span>
-          <Toggle checked={isDefault} onChange={checked => void toggleDefault(checked)} label="Use as default style guide" disabled={working || savingMeta} />
+          <Toggle checked={isDefault} onChange={checked => void toggleDefault(checked)} label="Use as default style" disabled={working || savingMeta} />
         </label>
         <div className="flex-1" />
         <AgentChip direction="down" variant="icon" />
@@ -556,7 +556,7 @@ export function StyleGuideEditorPage() {
             type="button"
             className="btn-quiet hover:text-bad"
             disabled={working}
-            title={working ? "Wait for Scarlet to finish updating this style guide." : undefined}
+            title={working ? "Wait for Scarlet to finish updating this style." : undefined}
             onClick={() => setConfirmDelete(true)}
           >
             Delete
@@ -566,14 +566,14 @@ export function StyleGuideEditorPage() {
       </div>
 
       <div {...dropProps} className="skill-editor-body relative">
-        <aside className="skill-chat" aria-label="Style guide chat">
+        <aside className="skill-chat" aria-label="Style chat">
           <div className="simple-chat" ref={threadRef}>
             {edits.length === 0 && (
               <div className="style-guide-chat-empty">
                 <p>
                   {hasGuideContent
-                    ? "This style guide is ready to use across your projects. Ask Scarlet to adjust anything or render a visual preview, or drop a file anywhere."
-                    : "Describe the look you want for captions, graphics, transitions, sounds or color, or drop a style file, logo, font, audio clip or .cube file anywhere. Scarlet shows it in the preview beside you and uses this style across your projects."}
+                    ? "This style is ready to use across your projects. Ask Scarlet to adjust anything or render a visual preview, or drop a file anywhere."
+                    : "Describe what you want for captions, graphics, transitions, sounds, or color, or drop a style file, logo, font, audio clip, or .cube file anywhere. Scarlet shows it in the preview beside you and uses this style across your projects."}
                 </p>
               </div>
             )}
@@ -726,7 +726,7 @@ export function StyleGuideEditorPage() {
                     id={askId}
                     disabled={boxOff}
                     ariaLabel={question ? "Answer Scarlet" : "Describe captions, graphics, transitions, sounds, or color look, or drop files"}
-                    placeholder={question ? "Answer Scarlet…" : "Describe the look, or drop a file…"}
+                    placeholder={question ? "Answer Scarlet…" : "Describe this style, or drop a file…"}
                     onChange={text => { setAsk(text); setAskErr(null); }}
                     onSubmit={() => void send()}
                   />
@@ -750,7 +750,7 @@ export function StyleGuideEditorPage() {
           </div>
         </aside>
 
-        <main className="style-guide-preview-pane" aria-label="Style guide preview">
+        <main className="style-guide-preview-pane" aria-label="Style preview">
           <StyleStage
             guide={guide}
             disabled={working || savingMeta}
@@ -776,14 +776,14 @@ export function StyleGuideEditorPage() {
                 working={working || sending}
                 canRender={Boolean(effective) && !boxOff}
                 renderDisabledReason={unavailableReason}
-                onRenderPreview={() => void send("Render a 16:9 visual preview sheet from this style guide's rules.")}
+                onRenderPreview={() => void send("Render a 16:9 visual preview sheet from this style's rules.")}
                 onViewRules={() => setRulesOpen(true)}
               />
             ) : (
               <div className="style-guide-preview-frame is-empty">
                 <span className="style-guide-preview-placeholder-title">Live preview</span>
                 <span className="style-guide-preview-placeholder-body">
-                  Describe the look you want or drop a logo, font, or screenshot in chat.
+                  Describe what you want or drop a logo, font, audio clip, or screenshot in chat.
                 </span>
               </div>
             )}
@@ -791,7 +791,7 @@ export function StyleGuideEditorPage() {
         </main>
         {dropping && (
           <div className="sg-drop-overlay" aria-hidden="true">
-            Drop a style settings file (.json, .md, .yaml, .pdf) or brand asset to import or attach to chat
+            Drop a style file (.json, .md, .yaml, .pdf) or asset to import or attach to chat
           </div>
         )}
       </div>
@@ -815,14 +815,14 @@ export function StyleGuideEditorPage() {
       <ConfirmDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        title={`Delete style guide “@${guide?.name}”?`}
-        body="Scarlet will stop using this style guide and remove its attached files and preview."
+        title={`Delete style “@${guide?.name}”?`}
+        body="Scarlet will stop using this style and remove its attached files and preview."
         confirmLabel="Delete"
         danger
         onConfirm={async () => {
           if (!guide) return;
           await remove(guide.id);
-          navigate("/settings/style-guides");
+          navigate("/settings/styles");
         }}
       />
     </div>

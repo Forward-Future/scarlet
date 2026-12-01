@@ -299,7 +299,7 @@ const tabs = [
   { id: "general", label: "General", to: "/settings" },
   { id: "models", label: "Models", to: "/settings#models" },
   { id: "tools", label: "Skills", to: "/settings/skills" },
-  { id: "style-guides", label: "Style guides", to: "/settings/style-guides" },
+  { id: "style-guides", label: "Styles", to: "/settings/styles" },
   { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
   { id: "usage", label: "Usage", to: "/settings#usage" },
   { id: "advanced", label: "Advanced", to: "/settings#advanced" },
@@ -313,7 +313,9 @@ export function SettingsPage() {
   const { hash } = useLocation();
   const navigate = useNavigate();
   const skills = useMatch("/settings/skills");
-  const styleGuides = useMatch("/settings/style-guides");
+  const stylesMatch = useMatch("/settings/styles");
+  const legacyStylesMatch = useMatch("/settings/style-guides");
+  const styleGuides = stylesMatch || legacyStylesMatch;
   // Esc leaves Settings like the back link, unless a menu, dialog or text field is using it.
   // Leaving would drop a form's unsaved changes, so until they're saved Esc moves focus to its Save instead.
   useEscapeToLeave(() => {

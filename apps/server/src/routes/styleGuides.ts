@@ -215,7 +215,7 @@ export function styleGuideRoutes(ctx: Ctx) {
       const guide = requireStyleGuide(id);
       const running = latestStyleGuideEdit(ctx, guide.id);
       if (running && !FINISHED_TASK.has(running.state)) {
-        throw conflict("style_guide_edit_running", "Scarlet is already updating this style guide.");
+        throw conflict("style_guide_edit_running", "Scarlet is already updating this style.");
       }
       const home = ctx.db
         .prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1")

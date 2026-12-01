@@ -24,7 +24,7 @@ A straight cut is the default, and most joins stay that way. A transition tells 
 
 ## Keep it consistent
 
-The same kind of moment gets the same transition, at the same length, all through the video. When the project's style guide has saved transitions, use those, and play a sound the guide pairs with one centred on its join, at the level the guide gives it. A transition doesn't change the sound; where the sound jumps at that join too, smooth it with an audio crossfade, or let the sound lead in or carry over the join as a split edit.
+The same kind of moment gets the same transition, at the same length, all through the video. When the active style has saved transitions, use those, and play a sound the style pairs with one centred on its join, at the level the style gives it. A transition doesn't change the sound; where the sound jumps at that join too, smooth it with an audio crossfade, or let the sound lead in or carry over the join as a split edit.
 
 ## Check it
 

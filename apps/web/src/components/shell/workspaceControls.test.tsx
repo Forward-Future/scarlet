@@ -58,7 +58,7 @@ it("opens shortcut help from Settings and dismisses its modal", async () => {
   expect(el.querySelector(".studio-topbar")).toBeNull();
   // The heading has the Shortcuts tab and no second button for it: the list opens from that tab's page or with ?.
   expect([...el.querySelectorAll("button")].some(b => b.textContent === "Keyboard shortcuts")).toBe(false);
-  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models", "Skills", "Style guides", "Shortcuts", "Usage", "Advanced", "About"]);
+  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models", "Skills", "Styles", "Shortcuts", "Usage", "Advanced", "About"]);
   // The way back leads the heading's row, before the title.
   expect(el.querySelector(".page-heading-lead")!.firstElementChild).toBe(named("Projects"));
   await act(async () => useUiStore.getState().setShortcutsOpen(true));

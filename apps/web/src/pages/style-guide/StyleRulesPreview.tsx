@@ -134,7 +134,7 @@ export function StyleRulesPreview({
           type="button"
           className="btn-ghost shrink-0"
           disabled={working || !canRender}
-          title={working ? "Scarlet is rendering this style guide." : !canRender ? renderDisabledReason : "Ask Scarlet to draw a 16:9 visual preview from these rules"}
+          title={working ? "Scarlet is rendering this style." : !canRender ? renderDisabledReason : "Ask Scarlet to draw a 16:9 visual preview from these rules"}
           onClick={onRenderPreview}
         >
           {working ? <Spinner className="size-3" /> : <Icon name="image" size={12} />}
