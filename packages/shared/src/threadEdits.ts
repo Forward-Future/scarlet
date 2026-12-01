@@ -4,7 +4,7 @@
  */
 import { appliedReviewChange, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
-import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
+import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
 
 export interface EditRef { changeId: string; spot: number }
@@ -720,9 +720,7 @@ export function filterSupersededEdits(
 ): SavedEdit[] {
   if (!edits.length) return edits;
   // A framing edit follows the very same clip identities through later moves, splits and removals as a placement.
-  for (const edit of edits) if (edit.framing) {
-    edit.placedClips = edit.framing.map(({ clip }) => ({ id: clip.id, mediaId: clip.mediaId }));
-  }
+  edits = edits.map(edit => edit.framing ? { ...edit, placedClips: edit.framing.map(({ clip }) => ({ id: clip.id, mediaId: clip.mediaId })) } : edit);
   const allChanges = projectChanges ?? [...thread.changes, ...(thread.flagged ?? [])];
   if (!allChanges.length) return edits;
   const ownChangeIds = new Set([...thread.changes.map(c => c.id), ...(thread.flagged ?? []).map(c => c.id)]);
@@ -786,6 +784,7 @@ export function filterSupersededEdits(
     }
     return map.get(id);
   };
+  const snapshotSplits = new Map<string, Map<string, string[]>>();
   const survivingClips = (edit: SavedEdit, origin: Change): PlacedClip[] | undefined => {
     if (!edit.placedClips?.length) return;
     const surviving: PlacedClip[] = [];
@@ -823,6 +822,19 @@ export function filterSupersededEdits(
           const before = read(other.appliedOnto ?? other.fromVersion);
           const after = read(other.appliedVersion ?? other.toVersion);
           if (!before || !after || before.tracks === after.tracks) continue;
+          // A whole-timeline save names no splits: its pieces are found by the footage they play.
+          let splits = snapshotSplits.get(other.id);
+          if (!splits) {
+            splits = new Map();
+            sourceSplits(before, after, splits);
+            snapshotSplits.set(other.id, splits);
+          }
+          for (const [id, st] of states) {
+            if (st === "gone") continue;
+            for (const child of splits.get(id) ?? []) {
+              if (!states.has(child)) states.set(child, st);
+            }
+          }
           for (const [id, st] of [...states]) {
             if (st === "gone") continue;
             const prev = clipIn(before, id);

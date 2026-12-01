@@ -64,6 +64,31 @@ function generatedSplits(ops: Op[], before: Timeline, after: Timeline, splits: M
   }
 }
 
+/** When a save also did other work, or replaced the whole timeline, positions can't be run back through its
+ * operations. A new clip is then a piece of an older one when it plays part of exactly one older clip's footage on
+ * the same track, and none of the footage that older clip's own id still plays: a copy of footage that is still
+ * there is new work of its own, not a piece. `added` are clips the save placed by name, which are never pieces. */
+export function sourceSplits(before: Timeline, after: Timeline, splits: Map<string, string[]>, added?: ReadonlySet<string>) {
+  const slack = 1e-5;
+  for (const track of after.tracks) {
+    const was = before.tracks.find(t => t.id === track.id);
+    if (!was) continue;
+    const ids = new Set(was.clips.map(c => c.id));
+    const kept = track.clips.filter((c): c is MediaClip => c.kind === "media" && ids.has(c.id));
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.freezeFrame || ids.has(clip.id) || added?.has(clip.id)) continue;
+      const parents = was.clips.filter(c => c.kind === "media" && !c.freezeFrame && c.mediaId === clip.mediaId
+        && clip.sourceIn >= c.sourceIn - slack && clip.sourceOut <= c.sourceOut + slack);
+      if (parents.length !== 1) continue;
+      const id = parents[0]!.id;
+      if (kept.some(c => c.mediaId === clip.mediaId && c.sourceIn < clip.sourceOut - slack && c.sourceOut > clip.sourceIn + slack)) continue;
+      const children = splits.get(id) ?? [];
+      if (!children.includes(clip.id)) children.push(clip.id);
+      splits.set(id, children);
+    }
+  }
+}
+
 /** Clip removals, media replacements, enable/disable toggles, track removals, and splits made by a change's ops. */
 export interface ClipMutations {
   removed: Set<string>;
@@ -887,9 +912,15 @@ export function clipMutations(change: Change, read?: (version: string) => Timeli
     }
   }
   const timed = (op: Op) => op.op === "rippleDelete" || op.op === "rippleInsertGap" || op.op === "splitClip";
-  if (read && ops.some(op => timed(op) && !op.newClipId) && ops.every(timed)) {
+  if (read && ops.some(op => timed(op) && !op.newClipId)) {
     const before = read(change.appliedOnto ?? change.fromVersion), after = read(change.appliedVersion ?? change.toVersion);
-    if (before && after) generatedSplits(ops, before, after, splits);
+    if (before && after) {
+      if (ops.every(timed)) generatedSplits(ops, before, after, splits);
+      else {
+        const added = new Set(ops.flatMap(op => op.op === "addClip" && typeof (op.clip as Clip | undefined)?.id === "string" ? [(op.clip as Clip).id] : []));
+        sourceSplits(before, after, splits, added);
+      }
+    }
   }
   if (!removed.size && !replacedMedia.size && !disabled.size && !enabled.size && !removedTracks.size && !splits.size) return;
   return { removed, replacedMedia, disabled, enabled, removedTracks, splits };

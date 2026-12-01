@@ -95,6 +95,34 @@ describe("which edits still play on the working cut", () => {
     expect(f.rows().map(e => e.range)).toEqual([at(50, mode === "split" ? 70 : 68)]);
   });
 
+  it.each(["mixed", "snapshot"])("follows a generated child through a %s save that also cuts", mode => {
+    const f = fixture();
+    const id = base.tracks[0]!.clips[0]!.id;
+    const zoom = (clipId: string, scale: number): TimelineOp => ({ op: "updateClip", clipId, patch: { transform: { scale } } });
+    const zoomed = f.save("Punch in", at(0, 30), [zoom(id, 1.5)]);
+    const ripple: TimelineOp = { op: "rippleDelete", start: 10, end: 12 };
+    const marker: TimelineOp = { op: "addMarker", marker: { id: "note", text: "Check", time: 3, kind: "note" } } as TimelineOp;
+    const cut = f.save("Cut and note", at(10), mode === "mixed" ? [ripple, marker] : applyOps(zoomed, [ripple, marker]), "later");
+    f.save("Reset left", at(0, 10), [zoom(id, 1)], "later");
+    expect(f.rows().map(e => e.range)).toEqual([at(10, 28)]);
+    f.save("Move right", at(50), [{ op: "moveClip", clipId: cut.tracks[0]!.clips[1]!.id, timelineIn: 50 }], "later");
+    expect(f.rows().map(e => e.range)).toEqual([at(50, 68)]);
+    f.save("Reset right", at(50, 68), [zoom(cut.tracks[0]!.clips[1]!.id, 1)], "later");
+    expect(f.rows()).toEqual([]);
+  });
+
+  it("does not adopt a later copy of the framed footage as a split piece", () => {
+    const f = fixture();
+    const id = base.tracks[0]!.clips[0]!.id;
+    const zoom = (clipId: string, scale: number): TimelineOp => ({ op: "updateClip", clipId, patch: { transform: { scale } } });
+    const zoomed = f.save("Punch in", at(0, 30), [zoom(id, 1.5)]);
+    // A snapshot that lays a zoomed replay of 12–20 on a new track, while the original shot still holds that footage.
+    const track = { ...makeTrack("video", "Replay", "replay"), clips: [makeMediaClip("camera", 12, 20, 40, { id: "replay", transform: { scale: 1.5 } })] };
+    f.save("Replay", at(40, 48), { ...zoomed, tracks: [...zoomed.tracks, track] }, "later");
+    f.save("Reset", at(0, 30), [zoom(id, 1)], "later");
+    expect(f.rows()).toEqual([]);
+  });
+
   it("retires a fully overwritten punch-in and keeps surviving framing on a split", () => {
     const f = fixture();
     const id = base.tracks[0]!.clips[0]!.id;
