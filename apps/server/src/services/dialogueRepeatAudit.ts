@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { heardAudio, resolveMediaFile } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
-import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken, sameJoin,
-  SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing, type SaidWord, type ShortPiece, type SilenceLeft,
-  type Task } from "@scarlet/shared";
+import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
+  QUIET_PHRASE_DROP_DB, sameJoin, SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing,
+  type QuietDialogue, type SaidWord, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { clip as clipText } from "../logText.js";
+import type { MediaWithStatus } from "../repo/projects.js";
 import { acousticWordReader } from "../transcribe/acousticWords.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { readsEnglishSpeech, measureRecordingWords } from "../transcribe/wordAlign.js";
@@ -14,6 +15,7 @@ import { transcriptLanguage } from "./transcriptReader.js";
 import { dialogueDetector, sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
+import { getWaveform } from "./waveforms.js";
 
 interface Word extends TimeRange { text: string }
 interface Placement { track: string; clip: MediaClip; source: TimeRange }
@@ -366,6 +368,255 @@ export function sentenceWords(transcript: readonly SaidWord[], scan?: ScannedWor
 /** A scanned word and the transcript's word of the same spelling this close (middle to middle) are the same word. */
 const SCANNED_SAME_WORD = .5;
 
+const QUIET_PHRASE_GAP = 0.4;
+const QUIET_PHRASE_MAX_SECONDS = 8;
+const QUIET_NEIGHBOR_SECONDS = 2;
+const QUIET_MAX_NEIGHBOR_GAP = 12;
+const QUIET_MIN_SAMPLE_SECONDS = 0.1;
+/** Single-sided comparison (at the start/end of a track or across a > 12 s gap) uses a stricter drop. */
+const QUIET_SINGLE_SIDE_EXTRA_DB = 3;
+
+export interface WaveformLevelSource {
+  pointsPerSecond: number;
+  rms?: ArrayLike<number>;
+}
+
+function quietWaveformKey(mediaId: string, audioTrack?: MediaClip["audioTrack"]) {
+  return audioTrack === undefined || audioTrack === 0 ? mediaId : `${mediaId}:t${audioTrack}`;
+}
+
+function dbfs(v: number): number {
+  return Math.max(-99, Math.round(20 * Math.log10(v + 1e-7)));
+}
+
+function p85Dbfs(samples: readonly number[]): number {
+  const sorted = samples.slice().sort((a, b) => a - b);
+  return dbfs(sorted[Math.floor(sorted.length * 0.85)] ?? 0);
+}
+
+/** True when two clips play one unbroken stretch of the same source stream at the same volume (including punch-in splits or continuous crossfades). */
+function isContinuousClips(a: MediaClip | undefined, b: MediaClip | undefined, audioTrackOf: (c: MediaClip) => MediaClip["audioTrack"]): boolean {
+  if (!a || !b) return false;
+  if (a.id === b.id) return true;
+  if (a.mediaId !== b.mediaId) return false;
+  if ((a.speed ?? 1) !== (b.speed ?? 1)) return false;
+  if ((audioTrackOf(a) ?? 0) !== (audioTrackOf(b) ?? 0)) return false;
+  if (Math.abs((a.volume ?? 1) - (b.volume ?? 1)) >= 0.05) return false;
+  const dt = b.timelineIn - clipEnd(a);
+  if (Math.abs(dt) > 0.25) return false;
+  return Math.abs((b.sourceIn - a.sourceOut) - dt * (a.speed ?? 1)) < 0.05;
+}
+
+/**
+ * Spoken phrases still playing on the edit that are at least `dropDb` dB quieter (85th-percentile RMS) than
+ * neighboring speech on the same recording/stream. Catches muttered cues and quiet asides left on the timeline even
+ * when earlier cuts isolated them from a longer quiet stretch.
+ */
+export function quietPhrasesLeft(
+  current: readonly Placement[],
+  scope: ReadonlySet<string>,
+  spoken: readonly Heard[],
+  waveforms: ReadonlyMap<string, WaveformLevelSource>,
+  dropDb = QUIET_PHRASE_DROP_DB,
+  mediaAudioTrack?: (mediaId: string) => MediaClip["audioTrack"],
+): QuietDialogue[] {
+  if (!spoken.length || !waveforms.size) return [];
+  const audioTrackOf = (c: MediaClip) => c.audioTrack ?? mediaAudioTrack?.(c.mediaId);
+  const clipById = new Map<string, MediaClip>();
+  const trackClips = new Map<string, MediaClip[]>();
+  for (const p of current) {
+    clipById.set(p.clip.id, p.clip);
+    let list = trackClips.get(p.track);
+    if (!list) trackClips.set(p.track, list = []);
+    list.push(p.clip);
+  }
+  for (const list of trackClips.values()) list.sort((a, b) => a.timelineIn - b.timelineIn);
+
+  const wordsByTrack = new Map<string, Heard[]>();
+  for (const w of spoken) {
+    let list = wordsByTrack.get(w.track);
+    if (!list) wordsByTrack.set(w.track, list = []);
+    list.push(w);
+  }
+
+  const found: QuietDialogue[] = [];
+  for (const [track, rawWords] of wordsByTrack) {
+    const words = rawWords.slice().sort((a, b) => a.start - b.start || a.clipStart - b.clipStart);
+    const clipsOnTrack = trackClips.get(track) ?? [];
+    const clipIndex = new Map(clipsOnTrack.map((c, idx) => [c.id, idx]));
+
+    type Phrase = {
+      words: Heard[];
+      firstWordIndex: number;
+      lastWordIndex: number;
+      start: number;
+      end: number;
+      mediaId: string;
+      wfKey: string;
+      firstClip: MediaClip | undefined;
+      lastClip: MediaClip | undefined;
+      samples: number[];
+      sampledSeconds: number;
+      pps: number;
+    };
+
+    const phrases: Phrase[] = [];
+    for (let wi = 0; wi < words.length; wi++) {
+      const w = words[wi]!;
+      const clip = clipById.get(w.clip);
+      const wfKey = clip ? quietWaveformKey(w.mediaId, audioTrackOf(clip)) : w.mediaId;
+      const prev = phrases.at(-1);
+      const canMerge = prev &&
+        w.start - prev.end < QUIET_PHRASE_GAP - 1e-6 &&
+        isContinuousClips(prev.lastClip, clip, audioTrackOf);
+      if (canMerge) {
+        prev.words.push(w);
+        prev.lastWordIndex = wi;
+        prev.end = Math.max(prev.end, w.end);
+        prev.lastClip = clip;
+      } else {
+        phrases.push({
+          words: [w],
+          firstWordIndex: wi,
+          lastWordIndex: wi,
+          start: w.start,
+          end: w.end,
+          mediaId: w.mediaId,
+          wfKey,
+          firstClip: clip,
+          lastClip: clip,
+          samples: [],
+          sampledSeconds: 0,
+          pps: 0,
+        });
+      }
+    }
+
+    // Measure each phrase's spoken RMS samples once, scaled by clip volume, counting each source bucket once per clip.
+    for (const p of phrases) {
+      const wf = waveforms.get(p.wfKey) ?? waveforms.get(p.mediaId);
+      if (!wf?.rms?.length || !(wf.pointsPerSecond > 0)) continue;
+      const pps = wf.pointsPerSecond;
+      p.pps = pps;
+      const index = (t: number) => Math.ceil(t * pps - 0.5);
+      let prevClipId = "", nextIdx = 0;
+      for (const w of p.words) {
+        const clip = clipById.get(w.clip);
+        const vol = clip?.volume ?? 1;
+        const lo = Math.max(0, w.clip === prevClipId ? Math.max(nextIdx, index(w.source)) : index(w.source));
+        const hi = Math.min(wf.rms.length, index(w.sourceEnd));
+        for (let idx = lo; idx < hi; idx++) p.samples.push(wf.rms[idx]! * vol);
+        if (hi > lo) p.sampledSeconds += (hi - lo) / pps;
+        prevClipId = w.clip;
+        nextIdx = Math.max(lo, hi);
+      }
+    }
+
+    const neighborDbfs = (i: number, dir: -1 | 1): number | undefined => {
+      const p = phrases[i]!;
+      const anchor = dir < 0 ? p.start : p.end;
+      const samples: number[] = [];
+      let seconds = 0;
+      for (let j = i + dir; j >= 0 && j < phrases.length && seconds < QUIET_NEIGHBOR_SECONDS - 1e-6; j += dir) {
+        const q = phrases[j]!;
+        const gap = dir < 0 ? anchor - q.end : q.start - anchor;
+        if (gap > QUIET_MAX_NEIGHBOR_GAP) break;
+        // Compare against speech from the same recording/stream so two differently-gained mics on one track don't skew each other.
+        if (q.wfKey !== p.wfKey || !q.samples.length || !(q.pps > 0)) continue;
+        const need = Math.max(1, Math.round((QUIET_NEIGHBOR_SECONDS - seconds) * q.pps));
+        const take = Math.min(q.samples.length, need);
+        if (dir < 0) {
+          for (let k = q.samples.length - take; k < q.samples.length; k++) samples.push(q.samples[k]!);
+        } else {
+          for (let k = 0; k < take; k++) samples.push(q.samples[k]!);
+        }
+        seconds += take / q.pps;
+      }
+      return seconds >= QUIET_MIN_SAMPLE_SECONDS - 1e-6 ? p85Dbfs(samples) : undefined;
+    };
+
+    const bordersCut = (p: Phrase): boolean => {
+      const atClipStart = p.firstWordIndex === 0 || words[p.firstWordIndex - 1]!.clip !== p.firstClip?.id;
+      const firstIdx = p.firstClip ? clipIndex.get(p.firstClip.id) : undefined;
+      if (atClipStart && firstIdx !== undefined && firstIdx > 0) {
+        const prevClip = clipsOnTrack[firstIdx - 1]!;
+        if (Math.abs(p.firstClip!.timelineIn - clipEnd(prevClip)) <= 0.25 && !isContinuousClips(prevClip, p.firstClip, audioTrackOf)) {
+          return true;
+        }
+      }
+      const atClipEnd = p.lastWordIndex + 1 === words.length || words[p.lastWordIndex + 1]!.clip !== p.lastClip?.id;
+      const lastIdx = p.lastClip ? clipIndex.get(p.lastClip.id) : undefined;
+      if (atClipEnd && lastIdx !== undefined && lastIdx + 1 < clipsOnTrack.length) {
+        const nextClip = clipsOnTrack[lastIdx + 1]!;
+        if (Math.abs(nextClip.timelineIn - clipEnd(p.lastClip!)) <= 0.25 && !isContinuousClips(p.lastClip, nextClip, audioTrackOf)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (let i = 0; i < phrases.length; i++) {
+      const p = phrases[i]!;
+      if (p.end - p.start > QUIET_PHRASE_MAX_SECONDS) continue;
+      if (p.sampledSeconds < QUIET_MIN_SAMPLE_SECONDS - 1e-6) continue;
+      if (!p.words.some(w => scope.has(w.clip))) continue;
+      const levelDbfs = p85Dbfs(p.samples);
+      const beforeDbfs = neighborDbfs(i, -1);
+      const afterDbfs = neighborDbfs(i, 1);
+      if (beforeDbfs !== undefined && afterDbfs !== undefined) {
+        if (Math.min(beforeDbfs, afterDbfs) - levelDbfs < dropDb) continue;
+      } else if (beforeDbfs !== undefined || afterDbfs !== undefined) {
+        const side = beforeDbfs ?? afterDbfs!;
+        if (side - levelDbfs < dropDb + QUIET_SINGLE_SIDE_EXTRA_DB) continue;
+      } else {
+        continue;
+      }
+      const source = { start: round3(p.words[0]!.source), end: round3(Math.max(...p.words.map(w => w.sourceEnd))) };
+      const id = createHash("sha256").update(JSON.stringify(["quiet", p.mediaId, source.start, source.end])).digest("hex").slice(0, 20);
+      const before = words.slice(Math.max(0, p.firstWordIndex - 6), p.firstWordIndex).map(w => w.said).join(" ");
+      const after = words.slice(p.lastWordIndex + 1, p.lastWordIndex + 7).map(w => w.said).join(" ");
+      found.push({
+        id,
+        start: round3(p.start),
+        end: round3(p.end),
+        seconds: round3(p.end - p.start),
+        mediaId: p.mediaId,
+        source,
+        text: p.words.map(w => w.said).join(" "),
+        before,
+        after,
+        levelDbfs,
+        ...(beforeDbfs !== undefined && { beforeDbfs }),
+        ...(afterDbfs !== undefined && { afterDbfs }),
+        atJoin: bordersCut(p),
+      });
+    }
+  }
+  const ids = new Set<string>(), reused = new Set<string>();
+  for (const q of found) {
+    if (ids.has(q.id)) reused.add(q.id);
+    ids.add(q.id);
+  }
+  for (const q of found) if (reused.has(q.id)) {
+    q.id += "-" + createHash("sha256").update(JSON.stringify([q.mediaId, q.start, q.end])).digest("hex").slice(0, 12);
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+async function readWaveformForAudit(ctx: Ctx, target: MediaWithStatus & { projectId: string }, signal: AbortSignal) {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([getWaveform(ctx, target, true).catch(() => null), abort]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * The joins that took words out of a sentence, each with what the edit plays either side of it (joinFragment), but for
  * the ones the dialogue cut tool placed, and the joins between pieces that don't follow on in one recording whose sides
@@ -593,7 +844,37 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   }
   repeats.sort((a, b) => a.first.start - b.first.start);
   const silences = silencesLeft(spokenLanes.flat().sort(byTime), silencesFrom, acousticWords);
-  const shortPieces = piecesLeft(current, new Set(parts.map(p => p.clip.id)), spokenLanes.flat(), piecesUnder);
+  const scopeClipIds = new Set(parts.map(p => p.clip.id));
+  const shortPieces = piecesLeft(current, scopeClipIds, spokenLanes.flat(), piecesUnder);
+  const waveforms = new Map<string, WaveformLevelSource>();
+  const activeTracks = new Set(spokenTracks.keys());
+  const waveformJobs = new Map<string, { mediaId: string; audioTrack: MediaClip["audioTrack"] }>();
+  for (const p of current) {
+    if (!activeTracks.has(p.track)) continue;
+    const media = project.media.find(m => m.id === p.clip.mediaId);
+    if (!media) continue;
+    const audioTrack = p.clip.audioTrack ?? media.audioTrack;
+    const key = quietWaveformKey(p.clip.mediaId, audioTrack);
+    if (!waveformJobs.has(key)) waveformJobs.set(key, { mediaId: p.clip.mediaId, audioTrack });
+  }
+  await Promise.all([...waveformJobs.entries()].map(async ([key, { mediaId, audioTrack }]) => {
+    const media = project.media.find(m => m.id === mediaId);
+    if (!media) return;
+    const stored = ctx.repos.projects.getMedia(mediaId);
+    const target: MediaWithStatus & { projectId: string } = stored
+      ? { ...stored, audioTrack }
+      : { ...media, projectId: project.id, status: "ready", audioTrack };
+    const wf = await readWaveformForAudit(ctx, target, signal);
+    if (wf?.rms?.length) waveforms.set(key, wf);
+  }));
+  const quietPhrases = quietPhrasesLeft(
+    current,
+    scopeClipIds,
+    spokenLanes.flat(),
+    waveforms,
+    QUIET_PHRASE_DROP_DB,
+    mediaId => project.media.find(m => m.id === mediaId)?.audioTrack,
+  );
   // Reused footage can play the same pair in two places. A keep applies only to the placement the editor considered.
   const ids = new Set<string>(), reused = new Set<string>();
   for (const r of repeats) {
@@ -619,6 +900,6 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   // Every join as the finished edit plays it, read back afresh and set beside the words the readings above give it.
   const readBack = await readBackJoins(ctx, project, pairs.map(([a, b]) => [{ ...a, speed: clipById(tl, a.clipId)?.speed }, { ...b, speed: clipById(tl, b.clipId)?.speed }]),
     spokenLanes.flat().map(w => ({ said: w.said, start: w.start, end: w.end, clip: w.clip })), signal);
-  return { version: tl.version, repeats, silences, shortPieces, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
+  return { version: tl.version, repeats, silences, shortPieces, quietPhrases, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
     unheardJoins: [...unheard.values()], readBack: readBack.joins, ...(readBack.unread && { readBackUnread: readBack.unread }) };
 }

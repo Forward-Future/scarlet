@@ -4404,6 +4404,101 @@ it("returns the quiet words between two pause cuts at their saved timeline posit
   }
 });
 
+it("reports a surviving muttered lead-in when a cut removes only the trailing editor note of a merged quiet phrase", async () => {
+  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
+  const editor = await connect();
+  const tl = emptyTimeline(mock.state.project.id);
+  tl.version = "before-note-cut";
+  tl.tracks[0]!.clips = [makeMediaClip("m1", 10, 22, 0)];
+  mock.state.timeline = tl;
+  // "data safe" (loud) -> 1 s pause -> "and so much more." (muttered) -> 0.2 s gap (< 0.4 s, merges) -> "yeah put that here." (muttered note) -> 1 s pause -> "Next up." (loud)
+  const words = [
+    { text: "data", start: 10.4, end: 11.2 }, { text: "safe.", start: 11.2, end: 12.0 },
+    { text: "and", start: 13.0, end: 13.3 }, { text: "so", start: 13.3, end: 13.5 },
+    { text: "much", start: 13.5, end: 13.8 }, { text: "more.", start: 13.8, end: 14.1 },
+    { text: "yeah", start: 14.3, end: 14.7 }, { text: "put", start: 14.7, end: 15.2 },
+    { text: "that", start: 15.2, end: 15.7 }, { text: "here.", start: 15.7, end: 16.4 },
+    { text: "Next", start: 17.5, end: 18.5 }, { text: "up.", start: 18.5, end: 19.6 },
+  ];
+  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: 10.4, end: 19.6 }] } };
+  mock.state.waveform = (mediaId, from, to, points) => {
+    const rms = Array.from({ length: points }, (_, i) => {
+      const t = from + (i + .5) * (to - from) / points;
+      if (!words.some(w => w.start <= t && t < w.end)) return 0.001;
+      if (t >= 13.0 && t < 14.15) return 0.007; // -43 dBFS muttered
+      if (t >= 14.2 && t < 16.5) return 0.008; // -42 dBFS editor note
+      return 0.04; // -28 dBFS normal speech
+    });
+    return { mediaId, from, to, peaks: rms, rms };
+  };
+  // Cut removes only the trailing note (timeline 4.2–7.4 s -> source 14.2–17.4 s), leaving "and so much more." playing.
+  const after = emptyTimeline(mock.state.project.id);
+  after.version = "after-note-cut";
+  after.tracks[0]!.clips = [makeMediaClip("m1", 10, 14.2, 0), makeMediaClip("m1", 17.4, 22, 4.2)];
+  mock.state.extra = (req, res) => {
+    const data = req.path.endsWith("/dialogue-cuts") ? { changes: [{ id: "chg_1", intent: "requested", state: "approved", fromVersion: tl.version, toVersion: after.version, description: "Cut note." }], head: after.version }
+      : req.path.endsWith("/timeline") && req.query.get("version") === after.version ? { timeline: after } : undefined;
+    if (!data) return false;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(data));
+    return true;
+  };
+  const runCut = async (session = editor) => {
+    const r = await session.callTool({
+      name: "dialogue_apply_cuts",
+      arguments: {
+        version: tl.version,
+        description: "Cut note.",
+        cuts: [{ start: 4.2, end: 7.4, kind: "coaching", decision: "cut", reason: "Editor note.", summary: "Cut editor note" }],
+      },
+    }) as CallToolResult;
+    expect(r.isError, textOf(r)).toBeFalsy();
+    return JSON.parse(textOf(r));
+  };
+  try {
+    const receipt = await runCut();
+    expect(receipt.keptQuietPhrases).toEqual([{
+      at: 3, mediaId: "m1", fromWord: 2, toWord: 5, start: 13, end: 14.1,
+      text: "and so much more.", levelDbfs: -43, beforeDbfs: -28, afterDbfs: -28,
+    }]);
+    // If a brief surviving lead-in was actually full-voice speech (even though the long removed note pulled the merged phrase's p85 down), re-measurement keeps it unflagged.
+    const shortLeadWords = [
+      { text: "data", start: 10.4, end: 11.2 }, { text: "safe.", start: 11.2, end: 12.0 },
+      { text: "Right.", start: 13.0, end: 13.3 },
+      { text: "yeah", start: 13.5, end: 14.5 }, { text: "cut", start: 14.5, end: 15.5 }, { text: "that.", start: 15.5, end: 17.0 },
+      { text: "Next", start: 18.0, end: 19.0 }, { text: "up.", start: 19.0, end: 20.0 },
+    ];
+    mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: shortLeadWords.map(w => w.text).join(" "), words: shortLeadWords, start: 10.4, end: 20.0 }] } };
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const rms = Array.from({ length: points }, (_, i) => {
+        const t = from + (i + .5) * (to - from) / points;
+        if (!shortLeadWords.some(w => w.start <= t && t < w.end)) return 0.001;
+        return t >= 13.4 && t < 17.1 ? 0.008 : 0.04;
+      });
+      return { mediaId, from, to, peaks: rms, rms };
+    };
+    after.tracks[0]!.clips = [makeMediaClip("m1", 10, 13.4, 0), makeMediaClip("m1", 17.8, 22, 3.4)];
+    const loudSession = await connect();
+    try {
+      const r = await loudSession.callTool({
+        name: "dialogue_apply_cuts",
+        arguments: {
+          version: tl.version,
+          description: "Cut note.",
+          cuts: [{ start: 3.4, end: 7.8, kind: "coaching", decision: "cut", reason: "Editor note.", summary: "Cut editor note" }],
+        },
+      }) as CallToolResult;
+      expect(r.isError, textOf(r)).toBeFalsy();
+      expect(JSON.parse(textOf(r)).keptQuietPhrases).toBeUndefined();
+    } finally {
+      await loudSession.close();
+    }
+  } finally {
+    Object.assign(mock.state, original);
+    await editor.close();
+  }
+});
+
 it("says what the recording holds between two words, in the transcript and in what a saved part still plays", async () => {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();

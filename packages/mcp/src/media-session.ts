@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   cutAnchorOn,
   flattenWords,
+  QUIET_PHRASE_DROP_DB,
   ScarletApiError,
   type ProjectDetail,
   type ScarletClient,
@@ -31,7 +32,18 @@ import {
 } from "./dialogue-join.js";
 import type { DialoguePlanSources } from "./dialogue-plan.js";
 import { audibleSourcePoints } from "./dialogue-reading.js";
-import { gapSound, QUIET_PHRASE_CONTEXT, quietPhrases, roomRms, speakingLevel, type GapLevels, type GapSound, type QuietPhrase } from "./gap-sound.js";
+import {
+  gapSound,
+  MAX_PHRASE_SECONDS,
+  measureWordRangeLevel,
+  QUIET_PHRASE_CONTEXT,
+  quietPhrases,
+  roomRms,
+  speakingLevel,
+  type GapLevels,
+  type GapSound,
+  type QuietPhrase,
+} from "./gap-sound.js";
 import { levelPoints, transcriptionNote, type SessionErrorHelpers } from "./media-state.js";
 import { Lanes } from "./review-prep.js";
 import { newClipEdges } from "./timeline-validation.js";
@@ -468,7 +480,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
   // Both the scan and the next save can cover the same phrase. Keep its reading with the transcript whose timed
   // words it measured. A refreshed alignment gets new readings and keeps the same transcript_get indices.
   const phraseReadings = new WeakMap<TranscriptWord[], { through: number; chunks: Map<number, Promise<QuietPhrase[]>> }>();
-  async function readQuietPhrases(mediaId: string, from: number, to: number): Promise<QuietPhrase[]> {
+  async function readQuietPhrases(mediaId: string, from: number, to: number, partial = false): Promise<QuietPhrase[]> {
     const words = await transcriptWords(mediaId, false);
     if (!words?.length || to <= from) return [];
     let readings = phraseReadings.get(words);
@@ -478,7 +490,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
     }
     const { through, chunks } = readings;
     const found: QuietPhrase[] = [];
-    for (let chunk = Math.floor(from / CHUNK); chunk * CHUNK < Math.min(to, through); chunk++) {
+    const firstChunk = Math.floor(Math.max(0, partial ? from - MAX_PHRASE_SECONDS : from) / CHUNK);
+    for (let chunk = firstChunk; chunk * CHUNK < Math.min(to, through); chunk++) {
       const start = chunk * CHUNK;
       let read = chunks.get(start);
       if (!read) {
@@ -490,9 +503,34 @@ export function createMediaSession(deps: MediaSessionDeps) {
         chunks.set(start, read);
         read.catch(() => chunks.delete(start));
       }
-      found.push(...(await read).filter(p => p.start >= from && p.end <= to));
+      found.push(...(await read).filter(p => partial ? (p.end > from && p.start < to) : (p.start >= from && p.end <= to)));
     }
     return found;
+  }
+
+  /** Narrow a quiet phrase to the spoken words still inside [sourceIn, sourceOut), confirming the surviving part stays quiet. */
+  async function trimQuietPhrase(mediaId: string, phrase: QuietPhrase, sourceIn: number, sourceOut: number): Promise<QuietPhrase | undefined> {
+    if (phrase.start >= sourceIn - 1e-6 && phrase.end <= sourceOut + 1e-6) return phrase;
+    const words = await transcriptWords(mediaId, false);
+    if (!words?.length) return undefined;
+    const kept: number[] = [];
+    for (let i = phrase.fromWord; i <= phrase.toWord && i < words.length; i++) {
+      const w = words[i]!;
+      if (!w.text.trim() || isTag(w.text) || w.end < w.start) continue;
+      const mid = (w.start + w.end) / 2;
+      if (mid >= sourceIn && mid < sourceOut) kept.push(i);
+    }
+    if (!kept.length) return undefined;
+    const fromWord = kept[0]!, toWord = kept.at(-1)!;
+    const start = words[fromWord]!.start;
+    const end = kept.reduce((max, i) => Math.max(max, words[i]!.end), start);
+    const chunkStart = Math.floor(phrase.start / CHUNK) * CHUNK;
+    const lo = Math.max(0, chunkStart - QUIET_PHRASE_CONTEXT), hi = chunkStart + CHUNK + QUIET_PHRASE_CONTEXT;
+    const { levels } = await levelChunk(mediaId, lo, hi);
+    const levelDbfs = measureWordRangeLevel(words, fromWord, toWord, levels);
+    if (levelDbfs === undefined || Math.min(phrase.beforeDbfs, phrase.afterDbfs) - levelDbfs < QUIET_PHRASE_DROP_DB) return undefined;
+    const text = kept.map(i => words[i]!.text.trim()).join(" ");
+    return { fromWord, toWord, start, end, text, levelDbfs, beforeDbfs: phrase.beforeDbfs, afterDbfs: phrase.afterDbfs };
   }
 
   // Parallel edge checks can share a current inventory until the read completes.
@@ -717,6 +755,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     otherInput,
     gapSounds,
     readQuietPhrases,
+    trimQuietPhrase,
     measureAround,
     joinPages,
     measureTimeline,

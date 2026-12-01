@@ -20,7 +20,7 @@ import { RecordingSpeakers } from "./services/recordingSpeakers.js";
 import { CLASSES, SAMPLE_RATE, SEPARATOR, CTC_LETTERS } from "./transcribe/ctcAlign.js";
 import { EmissionFile } from "./transcribe/emissions.js";
 import { AnalysisCache } from "./services/analysisCache.js";
-import { heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
 import { continueReadyRuns, continueWhenReady, recoverTasks } from "./services/taskRecovery.js";
@@ -37,6 +37,7 @@ import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
+import { waveformBase } from "./services/waveforms.js";
 import { scarletRenderAdapter } from "./render/scarletRender.js";
 import { fallbackAdapter, type RenderAdapter } from "./render/adapter.js";
 import * as ffmpeg from "./render/ffmpeg.js";
@@ -3980,6 +3981,70 @@ it("lists a piece under a second left between two cuts until the pass changes it
   const kept = await check({ keep: [{ id: found.shortPieces[0].id, reason: "His reaction to the game loading." }] });
   expect(kept.shortPieces).toBeUndefined();
   expect(kept.remaining).toBe(found.remaining - 1);
+});
+
+it("lists muttered dialogue left on the edit until it is cut out or kept with a reason", async () => {
+  const { ctx } = workspace;
+  const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  await api("POST", `/hosts/${host.id}/claim`, { taskId: pass.id });
+  await micSpeech();
+  const words = [
+    ["keeping", 1.0, 1.5], ["your", 1.5, 1.8], ["data", 1.8, 2.2], ["safe.", 2.2, 2.8],
+    ["and", 5.0, 5.3], ["so", 5.3, 5.5], ["much", 5.5, 5.8], ["more.", 5.8, 6.2],
+    ["Now", 9.0, 9.5], ["what", 9.5, 10.0], ["is", 10.0, 10.3], ["crazy", 10.3, 11.2],
+  ].map(([text, start, end]) => ({ text: text as string, start: start as number, end: end as number }));
+  const transcript = ctx.repos.transcripts.put({ id: "mic-quiet", projectId: project.id, mediaId: "mic", language: "en", provider: "whispercpp",
+    segments: [{ id: "seg", start: 1, end: 11.2, text: words.map(w => w.text).join(" "), words }], createdAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", hasAudio: true, duration: 20, transcriptId: transcript.id }, "ready");
+  // Cached 100 pps waveform: normal speech at -28 dBFS (0.04), muttered "and so much more." at -43 dBFS (0.007).
+  const pps = 100;
+  const rms = Float32Array.from({ length: 20 * pps }, (_, i) => {
+    const t = (i + 0.5) / pps;
+    return t >= 4.9 && t <= 6.3 ? 0.007 : 0.04;
+  });
+  writeFileSync(waveformBase(ctx, project.id, "mic") + ".waveform", encodeWaveformCache({ pointsPerSecond: pps, duration: 20, peaks: rms, rms }));
+  // Lay in the three clips with tight cuts around the muttered middle clip (duration 1.4 s, so NOT a shortPiece).
+  const version = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Tighten the take", ops: [
+    { op: "addClip", trackId: "a1", clip: { id: "one", kind: "media", mediaId: "mic", sourceIn: 0.9, sourceOut: 2.9, timelineIn: 0 } },
+    { op: "addClip", trackId: "a1", clip: { id: "muttered", kind: "media", mediaId: "mic", sourceIn: 4.9, sourceOut: 6.3, timelineIn: 2.0 } },
+    { op: "addClip", trackId: "a1", clip: { id: "three", kind: "media", mediaId: "mic", sourceIn: 8.9, sourceOut: 11.5, timelineIn: 3.4 } },
+  ] }).change.toVersion;
+  const check = async (body: Record<string, unknown>) => (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, ...body })).json();
+  const found = await check({});
+  expect(found.shortPieces).toBeUndefined();
+  expect(found.quietPhrases).toEqual([{
+    id: expect.any(String),
+    start: 2.1,
+    end: 3.3,
+    seconds: 1.2,
+    mediaId: "mic",
+    source: { start: 5, end: 6.2 },
+    text: "and so much more.",
+    before: "keeping your data safe.",
+    after: "Now what is crazy",
+    levelDbfs: -43,
+    beforeDbfs: -28,
+    afterDbfs: -28,
+    atJoin: true,
+  }]);
+  expect(found.remaining).toBe(1);
+  // Keeping it with a reason settles it.
+  const kept = await check({ keep: [{ id: found.quietPhrases[0].id, reason: "Deliberate aside." }] });
+  expect(kept.quietPhrases).toBeUndefined();
+  expect(kept.remaining).toBe(0);
+  // On a fresh pass, cutting the muttered clip out clears the finding too.
+  await api("POST", `/tasks/${pass.id}/complete`, { state: "done" });
+  const pass2 = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  expect((await api("POST", `/hosts/${host.id}/claim`, { taskId: pass2.id })).status).toBe(200);
+  const cleaned = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass2.id, description: "Cut muttered line", ops: [
+    { op: "rippleDelete", start: 2.0, end: 3.4 },
+  ] }).change.toVersion;
+  const afterCutRes = await api("POST", projectsPath() + `/tasks/${pass2.id}/repeat-audit`, { version: cleaned });
+  expect(afterCutRes.status).toBe(200);
+  const afterCut = await afterCutRes.json();
+  expect(afterCut.quietPhrases).toBeUndefined();
+  expect(afterCut.remaining).toBe(0);
 });
 
 it("lists each join that divides a sentence until it is repaired or kept with its reason, and finishes a pass that says done over one", async () => {

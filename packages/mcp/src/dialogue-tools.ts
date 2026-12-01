@@ -4,6 +4,7 @@ import {
   cutScope,
   DEFAULT_RESULT_CHARS,
   JOIN_WORD_SECONDS,
+  QUIET_PHRASE_DROP_DB,
   selectedRange,
   RESTART_WITHIN_SECONDS,
   SHORT_PIECE_SECONDS,
@@ -156,13 +157,15 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
     args => scanReader.scan(args));
 
   tool("dialogue_check_repeats",
-    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`fragments\`, \`readBack\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\`, \`readBack\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
+    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`quietPhrases\`, \`fragments\`, \`readBack\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\`, \`readBack\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
 
 Repeats: an independent speech reading lists repeated phrases, both occurrences in timeline seconds, with the words around them. Remove either occurrence listed under removable with dialogue_apply_cuts removeRepeat (the save checks playback again), or leave it to the editor by staging it with removeRepeat and decision review, which settles it here. A pair marked \`restart\` is a phrase played again after other words, within ${RESTART_WITHIN_SECONDS} s: \`first\` is the whole first attempt, the phrase and what followed it (\`between\`) up to where it starts again, so removing \`first\` takes out the abandoned attempt. A restart, a retake left beside its replacement and a deliberate parallel all read this way: which it is depends on the sentence, and is your call.
 
 \`silences\`: each wordless stretch of silencesFrom seconds or more (${SILENCE_LEFT_SECONDS} s when omitted) the edit still plays, in timeline seconds, with the words either side and where it starts in the recording. Cut or shorten one as any pause, or keep it with what the viewer sees or hears through it.
 
 \`shortPieces\`: each stretch of one recording played for under piecesUnder seconds (${SHORT_PIECE_SECONDS} s when omitted) between two cuts in it: from and to in timeline seconds, \`plays\` its words, \`before\` and \`after\` the words either side, \`cutBefore\` and \`cutAfter\` the seconds each cut takes out. Take it out with the cuts either side, restore what one took so it plays on with the speech beside it, or keep it with why.
+
+\`quietPhrases\`: each spoken phrase still playing that is at least ${QUIET_PHRASE_DROP_DB} dB quieter than the speech beside it: start, end and seconds in timeline seconds, mediaId and source range, \`text\`, \`before\` and \`after\`, and \`levelDbfs\` beside \`beforeDbfs\`/\`afterDbfs\`. Cut it, replace it with another take, stage it for the editor, or keep it with why.
 
 \`fragments\`: each join that took words out of a sentence that dialogue_apply_cuts didn't place (timeline_propose or timeline_first_cut made it), and each join between pieces that don't follow on in one recording (\`moved\`: footage moved ahead or brought back, or another recording) that leaves a sentence divided, read from the dialogue scan's words where it read the recording and the transcript's elsewhere: \`before\` and \`after\`, the words played either side at \`at\` (timeline seconds); \`removedStart\` and \`removedEnd\`, the first and last \`removed\` words, between \`out\` and \`in\` in the recording (\`inMediaId\` names the recording after a moved join when it is another); \`split\`, the side whose sentence was divided (out = the words before began one, in = the words after finish one); on a moved join, \`sentenceStart\` is how the sentence after it began and \`sentenceEnd\` how the one before it goes on, in their recordings. Keep one with the sentence as it now reads, or repair it: remove the leftover words (mediaId with fromWord/toWord, counted from \`lastWord\` or \`firstWord\` when present — omitted where the transcript lacks or mis-timed that word, in which case use timeline seconds or \`out\`/\`in\`), or put back what the sentence needs.
 
@@ -421,6 +424,9 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       if (onFrames) framesExplained = true;
       const continueFrom = head ?? result.changes.find(c => c.intent !== "suggestion")?.toVersion ?? tl.version;
       const decided = [...all, ...plan.kept, ...(result.editorDecided ?? [])];
+      // Applied cuts are already absent on `continueFrom`; passing only kept/staged/editor-decided ranges lets
+      // keptQuietPhrases catch a muttered lead-in or tail that survived a partial cut of a longer quiet phrase.
+      const settledQuiet = continueFrom === tl.version ? decided : [...all.filter(d => d.review), ...plan.kept, ...(result.editorDecided ?? [])];
       // A stretch already listed as a kept silence is not listed again as a pause.
       const pauses = (only && only !== "pause" ? [] : left.pauses.filter(p => !undecided.some(u => u.mediaId === p.mediaId && u.source.start < p.source.end && u.source.end > p.source.start)))
         .filter(p => fresh("pause", p.mediaId, p.source.start, p.seconds));
@@ -428,7 +434,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       // The lists read at once: each lists its own kind of thing once per pass (`listed`), and they share one read of the
       // version the pass continues on (`timelineAt`).
       const [quiet, { kept, keptPauses, repeatedWords, unexplainedSound }, [heardNotInTranscript, shortPieces, audioRecheck]] = await together(
-        async () => localPauses || only === "pause" || only === "filler" ? [] : await keptQuietPhrases(tl, continueFrom, decided, scope ?? spanOf(decided))
+        async () => localPauses || only === "pause" || only === "filler" ? [] : await keptQuietPhrases(tl, continueFrom, settledQuiet, scope ?? spanOf(decided))
           .catch(without("failed to place the quiet phrases the part still plays", [])),
         async () => {
           // One read of the version the pass continues on places all three lists.
@@ -533,6 +539,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
           ...(audioRecheck.repeats.length && { repeatsCount: audioRecheck.repeats.length }),
           ...(audioRecheck.silences?.length && { silencesCount: audioRecheck.silences.length }),
           ...(audioRecheck.shortPieces?.length && { shortPiecesCount: audioRecheck.shortPieces.length }),
+          ...(audioRecheck.quietPhrases?.length && { quietPhrasesCount: audioRecheck.quietPhrases.length }),
           ...(audioRecheck.fragments?.length && { fragmentsCount: audioRecheck.fragments.length }),
           ...(audioRecheck.readBack?.length && { readBackCount: audioRecheck.readBack.length }),
           ...(audioRecheck.joins?.length && { joinsCount: audioRecheck.joins.length }),
