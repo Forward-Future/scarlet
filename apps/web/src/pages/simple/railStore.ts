@@ -85,6 +85,14 @@ export interface RailRow {
   value?: string;
   /** Trailing status word ("Revising…", "Up next", "Queued", "Needs your answer", "Revised"). */
   word?: string;
+  /** Trailing status shown inside Working (e.g. handed-off model name "Opus 5.5", else `word`). */
+  workingStatus?: string;
+  /** Active or queued task IDs backing this row while it sits in Working (used by Stop / Stop all). */
+  workingTaskIds?: readonly string[];
+  /** Root run ID of the active task in Working, so TimelineWorking can scroll and flash this row. */
+  workingRunId?: string;
+  /** True when the row's pending work came from a card button (Add / Reject) rather than a typed chat message. */
+  isCardAction?: boolean;
   /** Decision label shown in Done ("Kept", "Done", "Rejected"). */
   decision?: string;
   needs: boolean;
@@ -158,6 +166,10 @@ export interface RailDisplayView {
   sections: Record<RailSection, readonly UnifiedRailRow[]>;
   working: number;
   done: number;
+  /** Deduplicated task IDs for every active or queued row currently shown in Working. */
+  workingTaskIds: readonly string[];
+  /** True when at least one row currently shown in Working came from a card button (Add / Reject). */
+  hasCardActionWorking: boolean;
   findByKey(key: string): UnifiedRailRow | undefined;
   sectionOf(key: string): RailSection | undefined;
 }
@@ -361,7 +373,12 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
   const decision = decided ? (group.every(r => r.isMarker) ? "Done" : "Kept") : undefined;
   const askingRow = group.find(r => r.asks);
   const pendingRow = group.find(r => r.pending);
+  const busyRow = group.find(r => r.busy);
   const word = askingRow?.word ?? pendingRow?.word ?? lead.word;
+  const workingStatus = busyRow?.workingStatus ?? pendingRow?.workingStatus ?? lead.workingStatus;
+  const workingTaskIds = [...new Set(group.flatMap(r => r.workingTaskIds ?? []))];
+  const workingRunId = busyRow?.workingRunId ?? pendingRow?.workingRunId ?? lead.workingRunId;
+  const isCardAction = group.some(r => r.pending && !!r.isCardAction);
   const isSpecificValue = (v?: string) => !!v && !isDecisionWord(v) && v !== "Edit";
   const isSpecificKind = (k?: EditKind) => !!k && k !== "other";
   const editKind = continuousBroll
@@ -420,6 +437,10 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     editKind,
     value,
     word,
+    ...(workingStatus && { workingStatus }),
+    ...(workingTaskIds.length > 0 && { workingTaskIds }),
+    ...(workingRunId && { workingRunId }),
+    ...(isCardAction && { isCardAction: true }),
     decision,
     needs: group.some(r => r.needs),
     asks: group.some(r => r.asks),
@@ -552,6 +573,8 @@ export function buildUnifiedRail(
         sections,
         working,
         done,
+        workingTaskIds: [],
+        hasCardActionWorking: false,
         findByKey: () => undefined,
         sectionOf: () => undefined,
       },
@@ -612,12 +635,17 @@ export function buildUnifiedRail(
     }
   }
 
+  const workingTaskIds = [...new Set(dispRaw.working.flatMap(r => r.workingTaskIds ?? []))];
+  const hasCardActionWorking = dispRaw.working.some(r => !!r.isCardAction);
+
   return {
     sections,
     display: {
       sections: dispRaw,
       working: dispRaw.working.length,
       done: dispRaw.done.length,
+      workingTaskIds,
+      hasCardActionWorking,
       findByKey: key => dispByKey.get(key),
       sectionOf: key => sectionByKey.get(key),
     },
@@ -675,7 +703,7 @@ function rowSignature(row: RailRow): string {
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,
     row.brollSectionRange ? [row.brollSectionRange.start, row.brollSectionRange.end] : null,
     !!row.continuousBroll, !!row.combinable,
-    row.value ?? null, row.word ?? null, row.decision ?? null,
+    row.value ?? null, row.word ?? null, row.workingStatus ?? null, row.workingTaskIds ?? null, row.workingRunId ?? null, !!row.isCardAction, row.decision ?? null,
     row.needs, row.asks, row.isAskingCurrent, row.pending, row.busy, row.revised,
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import type { Task } from "@scarlet/shared";
-import { workingModel } from "./workingModel";
+import { handedOffModel, workingModel } from "./workingModel";
 
 const hosts = [{ online: true, agents: [
   { id: "gemini", modelLabels: { "gemini-3-pro": "Gemini 3 Pro", "gemini-4-neon": "Gemini 4 Neon" } },
@@ -27,5 +27,11 @@ describe("workingModel", () => {
   it("names the request's own model otherwise, and nothing while it isn't at work", () => {
     expect(workingModel(request, [request], [handOff("done"), hearing("done")], hosts)).toBe("Claude Opus 4.5");
     expect(workingModel({ id: "t1", state: "queued" }, [request], [handOff("running")], hosts)).toBeUndefined();
+  });
+  it("returns only the short model name when actively handed off to a task model", () => {
+    expect(handedOffModel(request, [handOff("running")], hosts)).toBe("Gemini 3 Pro");
+    expect(handedOffModel(request, [hearing("running")], hosts)).toBeUndefined();
+    expect(handedOffModel(request, [handOff("done")], hosts)).toBeUndefined();
+    expect(handedOffModel({ id: "t1", state: "queued" }, [handOff("running")], hosts)).toBeUndefined();
   });
 });

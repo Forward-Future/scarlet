@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
-import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { useShallow } from "zustand/react/shallow";
 import { ThreadAction } from "../../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../../components/review/threadEditState";
 import { editTransitionWord } from "../../../lib/editDetail";
@@ -10,10 +11,11 @@ import { lengthLabel } from "../../../lib/format";
 import { editKey } from "../../../lib/keptEdits";
 import { madeSentence } from "../../../lib/madeSentence";
 import { inListOrder, tabShown, type ListOrder, type ReviewLinger, type RowPlace } from "./reviewTabsBeta";
+import { runNow } from "../../../lib/runNow";
 import { type Thread } from "../../../lib/threads";
 import { useKeepSelectedInView } from "../../../lib/uiHooks";
 import { useProjectStore } from "../../../stores/project";
-import { useWorkingModel } from "../../../lib/workingModel";
+import { useHandedOffModel, useWorkingModel } from "../../../lib/workingModel";
 import { useShownCut } from "../../../stores/shownCut";
 import { EditResultLink, entryKeys, namedEdit, nestsUnder, passEntries, passMade, selectedRowKey, useListOpen, usePassFacts, useReveal, useThreadFacts, threadRowPlaces, type Entry } from "../passRows";
 import { useReviewRailReporter, type RailEditMember, type RailRow, type RailSubRow } from "../railStore";
@@ -266,6 +268,10 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       combinable,
       value: row.value,
       word: row.word,
+      ...(row.workingStatus && { workingStatus: row.workingStatus }),
+      ...(row.workingTaskId && { workingTaskIds: [row.workingTaskId] }),
+      ...(row.workingRunId && { workingRunId: row.workingRunId }),
+      ...(row.isCardAction && { isCardAction: true }),
       decision: row.decision,
       needs: row.needs,
       asks: row.asks,
@@ -352,6 +358,13 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   askingRowKey?: string }) {
   const facts = useThreadFacts({ projectId, thread, edits, rejected, actions });
   const modelAt = useWorkingModel();
+  const handedOffAt = useHandedOffModel();
+  const activeTaskEvents = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
+    if (!isWorking(t.state)) return [];
+    const own = s.current?.taskEvents[t.id];
+    return own ? [[t.id, own] as const] : [];
+  }))));
+  const taskById = useMemo(() => new Map(thread.tasks.map(t => [t.id, t])), [thread.tasks]);
   const { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
   const [open, setOpen] = list;
   const [host, reveal] = useReveal(open);
@@ -428,6 +441,16 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const isRevising = !!revisingNow;
       const busy = !!revisingNow && isWorking(revisingNow.state);
       const word = revisionWord(revisingNow, { rejecting: rowEdits.some(rejecting), adding: rowEdits.some(adding), nextQueuedId: actions.nextQueuedId });
+      const workingStatus = busy ? (handedOffAt(revisingNow) ?? word) : word;
+      const revisingTaskIds = [...new Set(rowEdits.flatMap(e => {
+        const r = revising(e);
+        return r && taskById.has(r.id) ? [r.id] : [];
+      }))];
+      const revisingTask = revisingNow ? taskById.get(revisingNow.id) : undefined;
+      const workingRunId = revisingTask ? (revisingTask.resumeRootId ?? revisingTask.id) : undefined;
+      const isCardAction = (!!revisingTask && (isAddRequest(revisingTask) || isRejectRequest(revisingTask))) || rowEdits.some(adding) || rowEdits.some(rejecting);
+      const liveEvents = busy && revisingTask ? activeTaskEvents[revisingTask.id] : undefined;
+      const liveStep = liveEvents?.length ? runNow(liveEvents) : undefined;
       const asks = asksEditor(revisingNow);
       const revised = shown.check === REVISED_CHECK && !reviewed(shown) && !isRevising;
       const decided = isKept && !isRevising;
@@ -512,6 +535,10 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         combinable,
         value,
         word,
+        ...(workingStatus && { workingStatus }),
+        ...(revisingTaskIds.length > 0 && { workingTaskIds: revisingTaskIds }),
+        ...(workingRunId && { workingRunId }),
+        ...(isCardAction && { isCardAction: true }),
         decision,
         needs,
         asks,
@@ -530,7 +557,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         spent: spentText,
         tipText: rowTip.tip,
         tipMeta: brollTipMeta ?? rowTip.meta,
-        tipDetail: brollTipDetail ?? rowTip.detail ?? checkTitle,
+        tipDetail: liveStep ?? brollTipDetail ?? rowTip.detail ?? checkTitle,
         logControl: "open-edit",
         logLabel: "Edit",
         open: () => actions.openEdit(thread, shown),
