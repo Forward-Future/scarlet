@@ -385,6 +385,20 @@ describe("telling an edit that only left a marker for the editor", () => {
       .toMatchObject({ kinds: ["cut", "other"], markers: [false, true] });
   });
 
+  it("preserves ranged todo marker spans and keeps back-to-back ranged to-dos separate", () => {
+    const ranged = change([
+      { op: "addMarker", marker: { id: "part1", time: 10, end: 22, kind: "todo", text: "Show checking a solved Sudoku grid." } },
+      { op: "addMarker", marker: { id: "part2", time: 22, end: 38, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+    ]);
+    expect(classifyEdits(ranged, [{ start: 10, end: 22 }, { start: 22, end: 38 }])).toEqual({
+      kinds: ["other", "other"],
+      markers: [true, true],
+      asks: ["Show checking a solved Sudoku grid.", "Animate brute-forcing a blank Sudoku grid."],
+      restated: [true, true],
+      nothing: [false, false],
+    });
+  });
+
   it("classifies engine upgrade effects, blendMode, reverse/freeze/speedKeyframes, track effects, and master audioEffects", () => {
     expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [{ type: "deesser", params: { intensity: 0.5 }, enabled: true }] } }]), [one], { before: base }))
       .toEqual(["audio"]);

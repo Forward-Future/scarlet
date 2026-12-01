@@ -27,16 +27,20 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
 - Keep overlays clear of faces, eyes and mouths, of text already burned into the picture, and of anything the viewer is meant to be looking at. A lower third sits low and to one side, inside the frame's safe margins, never over the speaker's chin.
 - Size for the screen the video will be watched on (including phones): titles and key labels large enough to read at a glance, secondary lines smaller but never squinting size.
 
-## Timing
+## Timing and motion
 
 - Bring a graphic in on a beat: as a person is introduced, as a point is made, on a cut. Not mid-word, and not in the same instant as another change on screen.
-- Hold it long enough to read twice at a relaxed pace, about three seconds for a name and role, longer for more words, then take it off before it overstays. Leave it off the last moments before a cut unless it is meant to carry across.
-- For titles, lower thirds, and callouts, keep motion quick and quiet: a short ease in and out, a few tenths of a second, with nothing that bounces, spins, or competes with the speaker. For custom explanatory motion graphics, animate purposefully to show the concept in motion while staying clear and easy to follow.
+- **Size the hold to what the graphic is doing — never default every explainer to 3 seconds:**
+  - For **lower thirds, names, titles and single-stat callouts**, hold long enough to read comfortably twice (roughly 3–5 seconds, longer for more words), then take it off cleanly before a cut unless it is meant to carry across.
+  - For **explanatory motion graphics, diagrams, UI demos and multi-part analogies**, stay on screen across the **whole spoken explanation** (often 8–30+ seconds) so each step plays out alongside the words instead of flashing briefly and cutting away while the speaker is still explaining the same idea or moving into its second half.
+- **Keep motion purposeful and alive — never a static slide that freezes after entrance:**
+  - For **titles, lower thirds, and simple callouts**, keep motion quick and quiet: a short ease in and out (a few tenths of a second) with nothing that bounces, spins, or competes with the speaker.
+  - For **custom explanatory motion graphics, comparisons and UI demos**, never render a motionless page or reveal everything in the first 0.3 seconds and sit frozen for the rest of the clip. Choreograph the animation to the transcript's exact word timestamps (using CSS animation timelines or `window.scarletSeek(seconds)` for procedural and multi-step motion) so the visual builds progressively as each phrase is spoken: animate the process itself (scanning and checking, typing and masking, trying combinations and backtracking, characters scrambling/unscrambling, feedback loops iterating, live timers/counters, subtle camera pans/zooms into the active focus, and clean state transitions from part one to part two). Keep purposeful movement running throughout so no stretch sits completely dead.
 
 ## Restraint
 
-One graphic at a time, and only where it helps the viewer: who is speaking, where we are, a figure worth seeing. When in doubt, leave it out and say so to the editor.
+One graphic at a time, and only where it helps the viewer: who is speaking, where we are, a figure worth seeing, or an idea or analogy worth visualizing. When in doubt, leave it out and say so to the editor.
 
-Once a graphic is in the edit, look at it there (`timeline_frame` at the moment it is fully in) and watch it play with the words (`watch_video`, or `watch` when you can’t watch yourself): the check frames `graphic_render` draws come before it meets the cuts, captions and other pictures round it.
+Once a graphic is in the edit, look at it across multiple beats (`timeline_frame` near the opening, key reveals/transitions, and closing hold) and watch the full stretch play with the words (`watch_video`, or `watch` when you can’t watch yourself): verify that motion progresses smoothly in sync with the speech, never freezes prematurely or cuts off mid-explanation, and works cleanly with the cuts, captions and other pictures round it.
 
 `graphic_render`, `graphic_get`, `timeline_propose`, `timeline_frame` and `watch_video` or `watch` cover what this needs.

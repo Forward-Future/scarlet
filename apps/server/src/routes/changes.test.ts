@@ -202,6 +202,48 @@ it("lists each to-do of a save that named no edits as an edit of its own", async
     [15, "B-roll: the Move 37 clip."], [18, "B-roll: the Lean repo, scrolling."]]);
 });
 
+it("preserves ranged todo marker spans across unnamed, point-named, and back-to-back saves", async () => {
+  const { ctx } = workspace;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "/b-roll", createdBy: { type: "human", name: "Editor" } });
+  const startedAt = new Date().toISOString();
+  ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] });
+  const attempt = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
+
+  // Unnamed ranged marker keeps its full span instead of collapsing to a ±1.5 s point window.
+  const unnamed = await api("POST", `/projects/${project.id}/changes?summary=true`, { taskId: task.id, intent: "requested",
+    description: "Plan checkout visual", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "r1", time: 2, end: 14, kind: "todo", text: "Animate a checkout screen encrypting card details." } }] }, attempt);
+  expect(unnamed.status, await unnamed.clone().text()).toBe(201);
+
+  // Back-to-back ranged markers keep their own labels, reasons, and spans, and a point-named edit expands to its marker's end.
+  const paired = await api("POST", `/projects/${project.id}/changes?summary=true`, { taskId: task.id, intent: "requested",
+    description: "Plan Sudoku analogy", skipRender: true,
+    ops: [
+      { op: "addMarker", marker: { id: "r2", time: 20, end: 32, kind: "todo", text: "Animate checking rows and columns on a solved Sudoku." } },
+      { op: "addMarker", marker: { id: "r3", time: 32, end: 50, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+      { op: "addMarker", marker: { id: "r4", time: 52, end: 59, kind: "todo", text: "Animate hashing and verifying a paper title." } },
+    ],
+    timelineEdits: [
+      { label: "Checking a solved Sudoku", range: { start: 20, end: 32 }, reason: "Shows how fast verification is." },
+      { label: "Solving a blank Sudoku", range: { start: 32, end: 50 }, reason: "Shows why brute forcing takes much longer." },
+      { label: "Paper title hash", range: { start: 52, end: 52 }, reason: "Shows how the hash verifies the title later." },
+    ] }, attempt);
+  expect(paired.status, await paired.clone().text()).toBe(201);
+
+  const { edits } = await (await api("GET", `/projects/${project.id}/threads/${task.id}/edits`)).json() as
+    { edits: Array<{ label: string; marker?: boolean; todo?: string; reason?: string; at?: number; range: { start: number; end: number } }> };
+  expect(edits).toMatchObject([
+    { label: "Animate a checkout screen encrypting card details.", marker: true, range: { start: 2, end: 14 } },
+    { label: "Checking a solved Sudoku", marker: true, reason: "Shows how fast verification is.", range: { start: 20, end: 32 } },
+    { label: "Solving a blank Sudoku", marker: true, reason: "Shows why brute forcing takes much longer.", range: { start: 32, end: 50 } },
+    { label: "Paper title hash", marker: true, reason: "Shows how the hash verifies the title later.", range: { start: 52, end: 59 } },
+  ]);
+  expect(edits.every(e => e.at === undefined)).toBe(true);
+});
+
 it("records kept edits whose summary exceeds 180 characters or whose marker note exceeds 120", async () => {
   const { ctx } = workspace;
   const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/dialogue-pass", createdBy: { type: "human", name: "Editor" } });

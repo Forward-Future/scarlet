@@ -666,7 +666,13 @@ export function putBackLooks(head: Timeline, before: Timeline, after: Timeline, 
 export function putBackMarkers(head: Timeline, before: Timeline, after: Timeline, range: TimeRange, fps: number): Timeline | undefined {
   const had = new Set(before.markers.map(m => m.id));
   const near = 1 / fps;
-  const added = new Set(after.markers.filter(m => !had.has(m.id) && m.time >= range.start - near && m.time <= range.end + near).map(m => m.id));
+  const inRange = (m: Timeline["markers"][number]) => {
+    if (range.end > range.start + near && m.end !== undefined && m.end > m.time + near) {
+      return Math.min(m.end, range.end) - Math.max(m.time, range.start) > near;
+    }
+    return m.time >= range.start - near && m.time <= range.end + near;
+  };
+  const added = new Set(after.markers.filter(m => !had.has(m.id) && inRange(m)).map(m => m.id));
   if (!head.markers.some(m => added.has(m.id))) return;
   return { ...head, markers: head.markers.filter(m => !added.has(m.id)) };
 }

@@ -57,7 +57,7 @@ type Placed = {
   clipId?: string;
   placedClip?: PlacedClip;
 };
-type MarkerFields = { time?: unknown; text?: unknown; kind?: unknown; resolved?: unknown };
+type MarkerFields = { time?: unknown; end?: unknown; text?: unknown; kind?: unknown; resolved?: unknown };
 
 const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
 /** Effects that change only sound. Any other effect changes the picture. */
@@ -386,7 +386,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
       case "splitClip": case "removeTrack":
         return [{ facet: "neutral" }];
       case "addMarker": case "updateMarker": {
-        // A marker added or changed is left on the timeline, at its point. One marked resolved asks nothing more.
+        // A marker added or changed is left on the timeline, at its point or across its span. One marked resolved asks nothing more.
         const patch = op.op === "addMarker" ? op.marker as MarkerFields | undefined
           : op.patch && typeof op.patch === "object" ? op.patch as MarkerFields : undefined;
         if (patch?.resolved === true) return [{ facet: "neutral" }];
@@ -395,10 +395,12 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
           : (typeof op.markerId === "string" ? op.markerId : undefined);
         const saved = op.op === "updateMarker" ? markerNow(op.markerId) : undefined;
         const time = typeof patch?.time === "number" ? patch.time : saved?.time;
+        const rawEnd = typeof patch?.end === "number" ? patch.end : saved?.end;
         const text = typeof patch?.text === "string" ? patch.text : saved?.text;
         const kind = patch?.kind ?? saved?.kind;
         const at = time !== undefined ? now(time) : undefined;
-        return [{ facet: "marker", range: at !== undefined ? { start: at, end: at } : undefined,
+        const to = at !== undefined && rawEnd !== undefined && rawEnd > time! ? Math.max(at, now(rawEnd)) : at;
+        return [{ facet: "marker", range: at !== undefined ? { start: at, end: to! } : undefined,
           ...(markerId && { markerId }),
           ...(kind === "todo" && text?.trim() && { ask: text.trim(), restated: typeof patch?.text === "string" }) }];
       }
