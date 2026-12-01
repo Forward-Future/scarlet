@@ -80,8 +80,8 @@ async function fixture(t) {
     }
     throw new Error("Unexpected API request: " + method + " " + route);
   };
-  return Object.assign(state, { directory, publish: (options = {}) => publishDesktopRelease({ version, directory,
-    repository: "Forward-Future/scarlet", sha, token: "fixture-token", fetchImpl, ...options }) });
+  return Object.assign(state, { directory, fetchImpl, publish: (options = {}) => publishDesktopRelease({ version, directory,
+    repository: "Forward-Future/scarlet", sha, token: "fixture-token", fetchImpl, retryDelayMs: 0, log: () => {}, ...options }) });
 }
 
 test("publishes one verified stable release and leaves a subsequent rerun read-only", async t => {
@@ -183,7 +183,7 @@ test("a concurrent tag change blocks publication after all the uploads", async t
 test("a failure to create its tag leaves a draft that a rerun resumes", async t => {
   const remote = await fixture(t);
   remote.rejectTag = true;
-  await assert.rejects(remote.publish(), /503/);
+  await assert.rejects(remote.publish({ maxAttempts: 1 }), /503/);
   assert.equal(remote.ref, null);
   assert.equal(remote.release.draft, true);
   assert.deepEqual(remote.writes, ["POST /releases", "POST /git/refs"]);
@@ -192,4 +192,31 @@ test("a failure to create its tag leaves a draft that a rerun resumes", async t 
   assert.equal(await remote.publish(), remote.draft.html_url);
   assert.equal(remote.writes[0], "POST /git/refs");
   assert.ok(!remote.writes.includes("POST /releases"));
+});
+
+test("automatically retries transient GitHub 502/503 errors and cleans up starter placeholders", async t => {
+  const remote = await fixture(t);
+  let tagRejects = 1;
+  let uploadRejects = 1;
+  const delays = [];
+  const customFetch = async (url, init) => {
+    const endpoint = new URL(url);
+    const route = endpoint.pathname.replace("/repos/Forward-Future/scarlet", "");
+    if (init.method === "POST" && route === "/git/refs" && tagRejects-- > 0) {
+      return new Response("temporarily unavailable", { status: 503, headers: { "retry-after": "2" } });
+    }
+    if (init.method === "POST" && route === "/releases/17/assets" && endpoint.searchParams.get("name") === names[1] && uploadRejects-- > 0) {
+      remote.assets.push({ name: names[1], id: 99, state: "starter", size: 0 });
+      return new Response("bad gateway", { status: 502 });
+    }
+    return remote.fetchImpl(url, init);
+  };
+  assert.equal(await remote.publish({
+    fetchImpl: customFetch,
+    retryDelayMs: 50,
+    sleep: async ms => { delays.push(ms); },
+  }), remote.draft.html_url);
+  assert.equal(remote.release.draft, false);
+  assert.ok(remote.writes.includes("DELETE /releases/assets/99"));
+  assert.deepEqual(delays, [2000, 100]);
 });

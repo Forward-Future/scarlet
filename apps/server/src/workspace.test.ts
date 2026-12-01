@@ -23,6 +23,7 @@ import { AnalysisCache } from "./services/analysisCache.js";
 import { encodeWaveformCache, heardAudioKey, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
+import { sharedDialogueDetector } from "./services/dialogueDetections.js";
 import { continueReadyRuns, continueWhenReady, recoverTasks } from "./services/taskRecovery.js";
 import { OpenAIProvider } from "./transcribe/openai.js";
 import { importTranscriptionPolicy } from "./transcribe/index.js";
@@ -4854,6 +4855,66 @@ it("tells the closing check which staged cuts have no recommendation and which o
   // Nothing left to take back is said so, not taken as done.
   const again = await api("POST", `/projects/${project.id}/edit-flags`, { withdraw: true, changeId: cut.id, spot: 0, taskId: task.id });
   expect([again.status, (await again.json()).error.code]).toEqual([400, "no_flag"]);
+});
+
+/** Lays `words` ([text, start, end] in seconds) on the mic as its saved transcript. */
+function micWords(words: Array<[string, number, number]>) {
+  const { ctx } = workspace;
+  const said = words.map(([text, start, end]) => ({ text, start, end }));
+  const transcript = ctx.repos.transcripts.put({ id: "mic-words", projectId: project.id, mediaId: "mic", language: "en", provider: "whispercpp",
+    segments: [{ id: "seg", start: said[0]!.start, end: said.at(-1)!.end, text: said.map(w => w.text).join(" "), words: said }], createdAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", hasAudio: true, duration: 20, transcriptId: transcript.id }, "ready");
+  return said;
+}
+
+it("counts a retake as staged only while its staged cut would take it out, not once the pass or the editor keeps that cut", async () => {
+  const { ctx } = workspace;
+  const { task, base, submit, assess, choose, listed } = dialoguePassInParts();
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "running", startedAt: new Date().toISOString() });
+  await micSpeech();
+  // “these are some of the most, [0.3 s] these are some of the most difficult math problems”
+  micWords([["these", 1, 1.2], ["are", 1.2, 1.4], ["some", 1.4, 1.6], ["of", 1.6, 1.7], ["the", 1.7, 1.8], ["most,", 1.8, 2.1],
+    ["these", 2.4, 2.6], ["are", 2.6, 2.8], ["some", 2.8, 3], ["of", 3, 3.1], ["the", 3.1, 3.2], ["most", 3.2, 3.5], ["difficult", 3.5, 4],
+    ["math", 4, 4.3], ["problems.", 4.3, 4.8]]);
+  const check = async () => {
+    const response = await api("POST", projectsPath() + `/tasks/${task.id}/repeat-audit`, { version: ctx.repos.projects.header(project.id)!.head! });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  // The pass stages a cut of the first try: the retake waits on that cut.
+  const { review } = await submit(base, [{ start: .95, end: 2.35, review: true, reason: "False start." }]);
+  const [[start, end]] = await listed(review) as [[number, number]];
+  expect(await check()).toMatchObject({ heard: 1, staged: 1, remaining: 0, repeats: [] });
+  // Kept, meaning to take the retake out some other way: the first try plays, and the check lists the retake.
+  expect((await assess(review, [{ index: 0, start, end, verdict: "keep", reason: "Will remove it in the repeat check." }])).status).toBe(200);
+  const kept = await check();
+  expect(kept).toMatchObject({ heard: 1, staged: 0, remaining: 1, repeats: [{ restart: true, phrase: "these are some of the most,", first: { start: 1, end: 2.1 } }] });
+  // The editor's call stands over the pass's verdict: cut, it waits on the staged cut again; kept, it plays.
+  expect((await choose(review, [{ index: 0, choice: "cut" }])).status).toBe(200);
+  expect(await check()).toMatchObject({ staged: 1, repeats: [] });
+  expect((await choose(review, [{ index: 0, choice: "keep" }])).status).toBe(200);
+  expect(await check()).toMatchObject({ staged: 0, repeats: [{ id: kept.repeats[0].id }] });
+});
+
+it("lists a restart the transcript holds where the dialogue scan dropped the first try, and one restart both read once", async () => {
+  const { ctx } = workspace;
+  const { task, base } = dialoguePassInParts();
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "running", startedAt: new Date().toISOString() });
+  await micSpeech();
+  // Said: “the backbone of the internet, in terms of crypto–, in terms of cryptography. And so, and so it matters.”
+  const said = micWords([["the", 1, 1.1], ["backbone", 1.1, 1.5], ["of", 1.5, 1.6], ["the", 1.6, 1.7], ["internet,", 1.7, 2.2],
+    ["in", 2.7, 2.8], ["terms", 2.8, 3], ["of", 3, 3.1], ["crypto", 3.1, 3.5], ["in", 3.7, 3.8], ["terms", 3.8, 4], ["of", 4, 4.1],
+    ["cryptography.", 4.1, 4.9], ["And", 5.5, 5.6], ["so,", 5.6, 5.9], ["and", 6.2, 6.3], ["so", 6.3, 6.5], ["it", 6.5, 6.6], ["matters.", 6.6, 7.1]]);
+  // The scan heard the second try alone, and the stumble later on. (Where it dropped words it reads a silence too.)
+  const scanned = said.filter(w => w.start < 2.6 || w.start > 3.6);
+  vi.spyOn(sharedDialogueDetector(ctx), "savedWords").mockResolvedValue({ words: scanned, covered: [{ start: 0, end: 20 }] });
+  const response = await api("POST", projectsPath() + `/tasks/${task.id}/repeat-audit`, { version: base });
+  expect(response.status).toBe(200);
+  const found = await response.json();
+  expect(found.repeats).toEqual([
+    expect.objectContaining({ restart: true, phrase: "in terms of crypto", secondPhrase: "in terms of cryptography.", first: { start: 2.7, end: 3.5 } }),
+    expect.objectContaining({ phrase: "And so," }),
+  ]);
 });
 
 it("takes back only the run's own doubt about an edit, never another request's", async () => {

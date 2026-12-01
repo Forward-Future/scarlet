@@ -64,7 +64,7 @@ class DesktopPermissionsTest < Minitest::Test
     ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
     job = ci.fetch("jobs").fetch("build-and-test")
     rust = job.dig("strategy", "matrix", "include").to_h { |entry| [entry.fetch("name"), entry["rust"]] }
-    assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "push", "Windows engine" => nil}, rust)
+    assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always", "Windows engine" => nil}, rust)
     assert_equal "${{ matrix.rust == 'always' || (matrix.rust == 'push' && github.event_name == 'push') }}",
       job.dig("env", "RUST_TESTS")
     setup = job.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
@@ -72,6 +72,17 @@ class DesktopPermissionsTest < Minitest::Test
     tests = job.fetch("steps").find { |step| step["name"] == "Rust tests" }
     assert_equal "env.RUST_TESTS == 'true'", tests.fetch("if")
     assert_includes tests.fetch("run"), "cargo test --locked"
+  end
+
+  def test_release_watchdog_uses_minimal_permissions_and_targets_main_desktop
+    watchdog = YAML.safe_load(File.read(File.expand_path("../workflows/release-watchdog.yml", __dir__)))
+    trigger = watchdog["on"] || watchdog.fetch(true)
+    assert_equal ["Desktop"], trigger.dig("workflow_run", "workflows")
+    assert_equal ["main"], trigger.dig("workflow_run", "branches")
+    assert_equal({"actions" => "write", "contents" => "read", "issues" => "write"}, watchdog.fetch("permissions"))
+    assert_equal false, watchdog.dig("concurrency", "cancel-in-progress")
+    refute_includes watchdog.to_s, "secrets."
+    assert_equal false, watchdog.dig("jobs", "watch", "steps").first.dig("with", "persist-credentials")
   end
 
   def test_every_action_outside_the_repository_is_pinned_to_a_commit
@@ -86,12 +97,13 @@ class DesktopPermissionsTest < Minitest::Test
     end
   end
 
-  def test_only_automatic_test_builds_share_runners_with_newer_main_pushes
-    # Pushes that publish keep their own group, so a newer push never cancels a release, its Linux package included.
-    condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
-    assert_equal "${{ github.workflow }}-${{ #{condition} && github.ref || github.run_id }}",
+  def test_only_automatic_test_builds_cancel_in_progress_main_runs
+    # Pushes that publish share one queue with cancel-in-progress: false, so a newer push never cancels an in-progress
+    # release (its Linux package included), while queued intermediate commits collapse to the latest main.
+    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
+    assert_equal "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}",
       @entry.fetch("concurrency").fetch("group")
-    assert_equal true, @entry.fetch("concurrency").fetch("cancel-in-progress")
+    assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
     # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on
     # the run that called it.
     refute @linux_workflow.key?("concurrency")

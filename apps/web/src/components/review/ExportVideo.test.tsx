@@ -74,3 +74,32 @@ it("never falls back to the reason as it came: a failure with nothing prepared f
   await act(async () => button("Report this problem")!.click());
   expect(send.mock.calls[0]![0].about).toBe("Export failed");
 });
+
+it("shows rounded remaining render time beside the percentage and drops it when finishing", async () => {
+  const baseJob = {
+    file: { name: "cracked 3.mp4", format: "mp4" as const, video: { kind: "export" as const, quality: "delivery" as const, exportOptions: { bestQuality: true } } },
+    context: fullRenderContext(data.project),
+    version: data.project.head!,
+    phase: "rendering" as const,
+    progress: 0.39,
+    reused: { seconds: 211, progress: 0.21 },
+    cancel: () => {},
+  };
+
+  // Warmup (no estimate yet): percentage only.
+  await act(async () => useExports.setState({ jobs: { [PRJ]: baseJob } }));
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Exporting · 39%");
+
+  // Once the estimator reports remainingSeconds, show rounded time beside the percent.
+  await act(async () => useExports.setState({ jobs: { [PRJ]: { ...baseJob, remainingSeconds: 245 } } }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Exporting · 39% · About 4 min left");
+
+  // Under 45 seconds shows "Less than a minute left".
+  await act(async () => useExports.setState({ jobs: { [PRJ]: { ...baseJob, progress: 0.91, remainingSeconds: 25 } } }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Exporting · 91% · Less than a minute left");
+
+  // Once picture encoding reaches 97%, switch cleanly to "Finishing…" with no lingering countdown.
+  await act(async () => useExports.setState({ jobs: { [PRJ]: { ...baseJob, progress: 0.97, remainingSeconds: 10 } } }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Finishing…");
+});

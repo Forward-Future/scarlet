@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
 - A first cut comes back sooner when Scarlet has several of its kept stretches to correct, since it now corrects them all in one go.
+- Scarlet's last check of a dialogue cut now catches a repeated line that only one of its two transcripts heard, and one left playing behind a held cut it decided to keep.
 - Scarlet can now see and act on everything happening across your project when you ask: inspect or manage edits in Needs review, Safe edits, Working, and Done, work across mixes and version history, manage queued or paused tasks, adjust project and media settings, update notes, learnings, and skills, and start exports or YouTube uploads.
 - Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.

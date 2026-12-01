@@ -1,5 +1,5 @@
 import { isHandOff, taskDialogueOperation, RepeatAuditRequest, type Task } from "@scarlet/shared";
-import { makeTimeMap, mergeRanges, TimeRange } from "@scarlet/timeline";
+import { makeTimeMap, mergeRanges, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, notFound } from "../errors.js";
@@ -9,6 +9,16 @@ import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
+
+/**
+ * The staged cuts of a pass that leave their footage in as things stand, on its proposal's timeline: the editor's call
+ * where they made one, else the pass's own verdict. A cut asked about or not yet checked still waits on a decision.
+ */
+function staysIn(change: Change): TimeRange[] {
+  const chosen = new Map(change.cutChoices?.map(c => [c.index, c]));
+  const verdicts = (change.cutAssessments ?? []).filter(a => !a.provisional && a.verdict === "keep" && !chosen.has(a.index));
+  return [...[...chosen.values()].filter(c => c.choice === "keep"), ...verdicts].map(({ start, end }) => ({ start, end }));
+}
 
 export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<typeof RepeatAuditRequest>, signal: AbortSignal) {
   if (taskDialogueOperation(task) === "local-pauses") throw badRequest("local_pauses", "This request only tightens local pauses.");
@@ -74,14 +84,20 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         if (ranges.success) mapRanges(data.version, ranges.data, protectedRanges);
       }
     }
+    // The proposal lives on the picture frame grid. Its first or last speech frame can straddle that grid.
+    const frame = 1 / project.settings.fps;
     // A pending ripple already covers this hearing. It belongs to the pass's review.
     const changes = ctx.repos.changes.select(`project_id = ? AND (json_extract(json,'$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json,'$.threadId') = ?)
       AND (state = 'ready' OR json_array_length(json_extract(json,'$.restoredCuts')) > 0)`, [projectId, ids, owner.context.threadId ?? root]);
     for (const change of changes) {
       if (change.state === "ready") {
+        // Only while it would still take its footage out. A staged cut the editor or the pass has decided to keep plays
+        // on, and so does what it holds: a pass kept its held cut of a retake "to remove it in the repeat check", this
+        // check counted the retake as staged, and it played on in the finished edit (2026-12-01).
+        const keeps = staysIn(change);
         const ranges = (change.ops ?? []).flatMap(op => {
           const parsed = op.op === "rippleDelete" && TimeRange.safeParse(op);
-          return parsed && parsed.success ? [parsed.data] : [];
+          return parsed && parsed.success && !keeps.some(k => k.start <= parsed.data.start + frame && k.end >= parsed.data.end - frame) ? [parsed.data] : [];
         });
         mapRanges(change.fromVersion, ranges, stagedRanges);
         if (change.cutReasons?.length) {
@@ -111,8 +127,6 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       for (const k of fresh) kept.add(k.id);
     }
     const overlaps = (word: TimeRange, ranges: TimeRange[]) => ranges.some(p => p.start < word.end && p.end > word.start);
-    // The proposal lives on the picture frame grid. Its first or last speech frame can straddle that grid.
-    const frame = 1 / project.settings.fps;
     const staged = check.repeats.filter(r => [r.first, r.second].some(w => stagedRanges.some(p =>
       p.start < w.end && p.end > w.start && p.start <= w.start + frame && p.end >= w.end - frame)));
     const pending = new Set(staged.map(r => r.id));

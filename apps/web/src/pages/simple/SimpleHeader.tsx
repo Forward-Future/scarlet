@@ -59,7 +59,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
 
   const warnings = [menuSays, exportWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
-  const activity = [exportStatus.running ? exportStatus.status : undefined].filter(Boolean) as string[];
+  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
   const summary = [...warnings, ...activity].join(". ") || undefined;
   const showLine = exportStatus.running;
   const lineProgress = exportStatus.progress;

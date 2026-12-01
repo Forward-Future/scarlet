@@ -273,6 +273,7 @@ export function startYouTubePublish(
     reusedRender,
     phase: reusedRender ? "uploading" : "rendering",
     progress: reusedRender ? 0 : render.progress,
+    ...(reusedRender ? {} : render.remainingSeconds !== undefined ? { remainingSeconds: render.remainingSeconds } : {}),
     title: req.title,
     visibility: req.visibility,
     createdAt: now(),
@@ -305,7 +306,7 @@ export function startYouTubePublish(
 async function waitForRenderReady(
   ctx: Ctx,
   render: Render,
-  onProgress: (progress: number) => void,
+  onProgress: (progress: number, remainingSeconds?: number) => void,
   signal: AbortSignal,
 ): Promise<Render> {
   if (render.state === "done") return render;
@@ -326,7 +327,7 @@ async function waitForRenderReady(
     };
     const check = (current: Render | null | undefined) => {
       if (!current) return;
-      if (current.state === "running") onProgress(current.progress);
+      if (current.state === "running") onProgress(current.progress, current.remainingSeconds);
       if (current.state === "done") finish(() => resolve(current));
       else if (current.state === "failed" || current.state === "cancelled") {
         finish(() => reject(new HttpError(500, "render_failed", current.error || "Rendering the video stopped before uploading.")));
@@ -369,12 +370,13 @@ async function runPublishPipeline(
   let retries = 0;
   try {
     let lastProgressAt = 0;
-    const render = await waitForRenderReady(ctx, initialRender, progress => {
-      if (progress === entry.job.progress) return;
+    const render = await waitForRenderReady(ctx, initialRender, (progress, remainingSeconds) => {
+      if (progress === entry.job.progress && remainingSeconds === entry.job.remainingSeconds) return;
       const t = Date.now();
-      if (t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
+      const cleared = entry.job.remainingSeconds !== undefined && remainingSeconds === undefined;
+      if (!cleared && t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
       lastProgressAt = t;
-      update({ phase: "rendering", progress });
+      update({ phase: "rendering", progress, remainingSeconds });
     }, signal);
     signal.throwIfAborted();
 
@@ -387,7 +389,7 @@ async function runPublishPipeline(
 
     if (!entry.job.reusedRender) ctx.log(`[youtube] upload id=${entry.job.id} render ready after ${humanDuration(Date.now() - started)}`);
     const uploadStarted = Date.now();
-    update({ phase: "uploading", progress: 0, bytesUploaded: 0, bytesTotal: info.size });
+    update({ phase: "uploading", progress: 0, remainingSeconds: undefined, bytesUploaded: 0, bytesTotal: info.size });
 
     // Marked done the moment YouTube names the video, before anything else can stop the upload.
     const finish = (videoId: string) => {
