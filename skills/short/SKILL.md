@@ -28,7 +28,7 @@ Fewer strong seconds beat a full minute of weak ones. Don't pad a moment to reac
 
 ## Building it
 
-Build the short from the source with `timeline_first_cut`: the chosen lines as keeps by their transcript words, in the order the short plays, hook first. Keep every synchronized track, camera and screen together.
+Build the short from the source with `timeline_first_cut`: the chosen lines as keeps by their transcript words, in the order the short plays, hook first.
 
 Cut tight and keep the energy up the whole way. A short moves faster than the long video:
 

@@ -7,7 +7,7 @@ runs: dialogue-pass, tighten-pauses-here
 
 # Dialogue pass
 
-Make the conversation easier to follow with cuts alone. Keep the speaker’s meaning, the order of the exchange and the timing between synchronized tracks. The editor’s brief sets the pace and identifies any passage to protect. Use straight picture and audio cuts. Smoothing, mixing, color, framing, cutaways, music and captions each need an explicit request.
+Make the conversation easier to follow with cuts alone. Keep the speaker’s meaning and the order of the exchange. The editor’s brief sets the pace and identifies any passage to protect. Use straight picture and audio cuts. Smoothing, mixing, color, framing, cutaways, music and captions each need an explicit request.
 
 Sync matters most where someone talks to camera: a voice even a little off the lips is noticed at once on a face, and hardly at all on a wide shot or over a screen. A recording that plays plainly out of time goes back in time (`lip_sync` measures it, and `timeline_picture_sync` moves it).
 
@@ -19,6 +19,6 @@ Cut tight. A pause earns its length by doing something: a beat before a reveal, 
 
 Mark a meaningful pause or a phrase to protect as a keep. When a word or a line was said twice, the first delivery is usually the one to take out, unless it is clearly the better performance: cleaner edges don't decide it. In a stumble like “that that changes everything”, taking out the first “that” tends to play best, since the join lands where the speaker broke off and the second runs on into the rest of the line as said, while cutting the second can jump from the broken word straight into the next. That is a guide, not a rule: use the words, measured sound and picture to choose the join that plays most naturally. Hear a join you doubt, such as a restart that begins on the word the first take broke off on. Where no clean place to join can be found, prefer a join in running speech to a try left in: a cut with cleaner edges that leaves part of the retake playing is the worse cut.
 
-Check the joined dialogue in context. Each speaker’s words should play whole, with questions and answers still making sense together. A clipped word or an accidental restart that the cuts introduced or left behind is not finished work.
+Check the joined dialogue in context. Each speaker’s words should play whole, with questions and answers still making sense together. A piece left between two cuts plays well when it reads as a whole thought; one that leaves a stray word, a sentence without its end or a clause without what it depends on usually wants repairing. Part of an abandoned take left playing beside a join goes out with the rest of it. A clipped word or an accidental restart that the cuts introduced or left behind is not finished work.
 
 When a picture cut returns to a speaker, the brief sets how quickly their voice should enter (`timeline_join_audit` measures it). Judge a trim by the sound around the word's start, especially a quiet consonant or a word that begins before the picture changes.

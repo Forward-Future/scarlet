@@ -12,7 +12,6 @@ Cut a multi-camera podcast, interview or conversation so the viewer stays inside
 
 - Every angle and microphone plays in sync, so no switch shows lips off the voice (`timeline_sync_multicam` lines them up, `audio_sync` looks closer at one track). A silent camera with no shared sound to match needs a sync point from the editor.
 - Keep the clean microphones audible and mute camera scratch tracks so room tone and voice quality stay steady across every picture cut.
-- Dialogue cuts and angle switches keep every angle and microphone locked together, in either order.
 
 ## Know each angle and voice
 
