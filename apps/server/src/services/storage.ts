@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, renameSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
@@ -63,14 +63,26 @@ const lstatOf = (path: string) => lstat(path).catch((error: NodeJS.ErrnoExceptio
   throw error;
 });
 
+function diskFromStats(info: { bsize: number | bigint; bavail: number | bigint; blocks: number | bigint }): StorageDisk {
+  const bsize = Number(info.bsize);
+  const freeBytes = Math.max(0, Math.floor(Number(info.bavail) * bsize));
+  const totalBytes = Math.max(0, Math.floor(Number(info.blocks) * bsize));
+  return { freeBytes, totalBytes, low: freeBytes < LOW_DISK_BYTES };
+}
+
 /** Free and total space on the volume hosting Scarlet's library. */
 export async function libraryDisk(ctx: Ctx): Promise<StorageDisk | undefined> {
   try {
-    const info = await statfs(ctx.paths.root);
-    const bsize = Number(info.bsize);
-    const freeBytes = Math.max(0, Math.floor(Number(info.bavail) * bsize));
-    const totalBytes = Math.max(0, Math.floor(Number(info.blocks) * bsize));
-    return { freeBytes, totalBytes, low: freeBytes < LOW_DISK_BYTES };
+    return diskFromStats(await statfs(ctx.paths.root));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Synchronous free-space check for paths that should only yield to prune caches when the drive is critically low. */
+export function libraryDiskSync(ctx: Ctx): StorageDisk | undefined {
+  try {
+    return diskFromStats(statfsSync(ctx.paths.root));
   } catch {
     return undefined;
   }
@@ -608,6 +620,12 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
     });
   }
   return job;
+}
+
+/** Whether the library volume currently has less than `CRITICAL_DISK_BYTES` (4 GiB) free. */
+export function isLibraryDiskCritical(ctx: Ctx): boolean {
+  const disk = libraryDiskSync(ctx);
+  return !!disk && disk.freeBytes < CRITICAL_DISK_BYTES;
 }
 
 /**
