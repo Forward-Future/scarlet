@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::detect::cli_binary;
 use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, run_native_installer, INSTALL_LOCK};
-use super::spawn::{find_on_path, resolve_cli, spawn_lines, SpawnLinesOptions};
+use super::spawn::{find_on_path, resolve_cli, spawn_lines, SpawnLinesOptions, SpawnOutcome};
 use super::types::{AgentAvailability, CLI_AGENTS};
 use crate::util::child_env;
 
@@ -303,13 +303,14 @@ pub async fn update(agent: &str, home: &Path) -> Result<(), String> {
     log::info!("[update] cli-start provider={agent} via={}", updater.kind());
     log::info!("updating {agent} at {binary} ({updater:?})");
     let options = |cwd: PathBuf, env: HashMap<String, String>| -> SpawnLinesOptions { install_spawn_options(cwd, env, None) };
+    let started = |spawned: anyhow::Result<SpawnOutcome>| -> Result<SpawnOutcome, String> {
+        spawned.map_err(|e| {
+            log::warn!("cannot update {agent}: the updater did not start: {e:#}");
+            "The update couldn't start. Try again.".to_string()
+        })
+    };
     let outcome = match &updater {
-        Updater::SelfUpdate => spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), env), Box::new(log_line(agent)))
-            .await
-            .map_err(|e| {
-                log::warn!("cannot update {agent}: the updater did not start: {e:#}");
-                "The update couldn't start. Try again.".to_string()
-            })?,
+        Updater::SelfUpdate => started(spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), env), Box::new(log_line(agent))).await)?,
         Updater::Npm { prefix } => {
             let npm_name = if cfg!(windows) { "npm.cmd" } else { "npm" };
             // The npm beside the install first (nvm and Homebrew keep one per Node), then whichever is on PATH.
@@ -320,26 +321,17 @@ pub async fn update(agent: &str, home: &Path) -> Result<(), String> {
             };
             let package = format!("{}@latest", npm_package(agent).unwrap_or_default());
             let args = ["install", "--global", "--registry=https://registry.npmjs.org", "--no-fund", "--no-audit", &package].map(String::from);
-            spawn_lines(&npm, &args, options(prefix.clone(), install_env(env, prefix)), Box::new(log_line(agent)))
-                .await
-                .map_err(|e| {
-                    log::warn!("cannot update {agent}: the updater did not start: {e:#}");
-                    "The update couldn't start. Try again.".to_string()
-                })?
+            started(spawn_lines(&npm, &args, options(prefix.clone(), install_env(env, prefix)), Box::new(log_line(agent))).await)?
         }
         Updater::Homebrew => {
             let Some(brew) = find_on_path("brew", &env) else {
                 return Err("Codex came from Homebrew, which Scarlet can't find. Update it with Homebrew.".into());
             };
             let args = ["upgrade", "codex"].map(String::from);
-            spawn_lines(&brew, &args, options(home.to_path_buf(), env), Box::new(log_line(agent)))
-                .await
-                .map_err(|e| {
-                    log::warn!("cannot update {agent}: the updater did not start: {e:#}");
-                    "The update couldn't start. Try again.".to_string()
-                })?
+            started(spawn_lines(&brew, &args, options(home.to_path_buf(), env), Box::new(log_line(agent))).await)?
         }
         Updater::Standalone { codex_home, install_dir } => {
+            // The installer's own prompts answer "no" on their own, and it updates the copy where it is.
             let mut extra = vec![
                 ("CODEX_NON_INTERACTIVE", "1".to_string()),
                 ("CODEX_HOME", codex_home.to_string_lossy().into_owned()),

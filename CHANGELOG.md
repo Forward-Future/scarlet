@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Codex installed on its own (the way Scarlet installs it, or with OpenAI's installer) can now be updated from Scarlet when a newer version is out, so its newest models keep showing up in the model selector.
+- Exported logs and problem reports now say which version of Claude Code, Codex and Gemini is installed, whether a newer one is out, how each is signed in and how many models it offers, so a missing model is quicker to explain.
 - Gemini's remaining quota no longer drops because of separate Claude/GPT usage on the same Antigravity account, the hover label now shows both the 5-hour and weekly limits, and quota updates appear as soon as each provider answers instead of waiting for slower ones.
 - Style guides are now called Styles across Settings, the chat `@` menu, and project settings.
 - Timestamps, ranges, and named edits inside Scarlet’s questions are now clickable: clicking zooms to that section on the timeline with an amber highlight and plays it while keeping the question open to answer (press Esc to clear).
