@@ -2277,4 +2277,142 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps Safe edits folded after finishing Needs review via Keep, Revise, or ArrowDown, and steps into Safe edits on ArrowDown only when unfolded", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    let currentData: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useHostsStore.setState({ hosts: db.hosts });
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: currentData.project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Flagged cut A", range: { start: 1, end: 2 }, previous: [], check: "Check join A." },
+        { changeId: change.id, spot: 1, label: "Flagged zoom B", range: { start: 4, end: 6 }, previous: [], check: "Check framing B." },
+        { changeId: change.id, spot: 2, label: "Safe music bed", range: { start: 0, end: 10 }, previous: [] },
+        { changeId: change.id, spot: 3, label: "Safe captions", range: { start: 2, end: 5 }, previous: [] },
+      ] : [],
+    }));
+    const createTask = vi.spyOn(api, "createTask").mockImplementation(async (projectId, body) => {
+      const task = Task.parse({
+        id: "task_revise_last_flagged", projectId, kind: "edit", agent: "claude", instruction: body.instruction, state: "queued",
+        createdBy: { type: "human", name: "Editor" }, changeIds: [], createdAt: "2026-11-30T16:30:00.000Z", context: body.context,
+      });
+      currentData = { ...currentData, tasks: [...currentData.tasks, task] };
+      useProjectStore.setState({ current: currentData });
+      return { task };
+    });
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      const safeToggle = () => container.querySelector<HTMLButtonElement>(".review-tier-toggle")!;
+      const safeBody = () => container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
+      const openRowTitle = () => container.querySelector('#simple-review-rail [aria-current="true"] .simple-pass-words')?.textContent;
+      const flaggedRows = () => [...container.querySelectorAll<HTMLButtonElement>('#simple-review-rail [role="group"][aria-label="Needs review"] > ol > li > button')];
+      const pressKey = (key: string, init: KeyboardEventInit = {}) => act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+      });
+
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Stepping with ArrowDown past the last flagged edit while Safe edits is folded stays on the last flagged edit.
+      await act(async () => flaggedRows()[0]!.click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged cut A");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Once Safe edits is manually unfolded, ArrowDown steps into Safe edits and ArrowUp returns to Needs review.
+      await act(async () => safeToggle().click());
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("true");
+      await pressKey("ArrowDown");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Safe music bed");
+      await pressKey("ArrowUp");
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+
+      // Refold Safe edits, then Keep through all remaining Needs review items: card closes and Safe edits stays folded.
+      await act(async () => safeToggle().click());
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+      await act(async () => flaggedRows()[0]!.click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged cut A");
+
+      const keepBtn = () => [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
+        .find(b => b.textContent?.trim() === "Keep")!;
+      await act(async () => keepBtn().click());
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+      await act(async () => keepBtn().click());
+      await act(async () => {});
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(openRowTitle()).toBeUndefined();
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+
+      // Undo Keep on the last flagged edit (⌘Z reopens it), then Revise it: card closes and Safe edits still stays folded.
+      await pressKey("z", { metaKey: true });
+      await act(async () => {});
+      await act(async () => {});
+      expect(openRowTitle()).toBe("Flagged zoom B");
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+      await act(async () => { useUiStore.getState().setAgentDraft("Zoom a little less"); });
+      await act(async () => {});
+      const send = container.querySelector<HTMLButtonElement>(".composer-send")!;
+      expect(send.disabled).toBe(false);
+      await act(async () => send.click());
+      await act(async () => {});
+      await act(async () => {});
+      expect(createTask).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(openRowTitle()).toBeUndefined();
+      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(safeBody().hidden).toBe(true);
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
 });

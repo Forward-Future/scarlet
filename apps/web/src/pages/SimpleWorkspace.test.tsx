@@ -16692,3 +16692,43 @@ it("opens Notes mode on a raw file from Media's Take notes, with Esc or Back to 
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(container.querySelector(".notes-mode-head")).toBeNull();
 }));
+
+it("closes the card and keeps Safe edits folded after deciding the last waiting call in the new layout", async () => {
+  await inNewLayout(async () => {
+    flagged();
+    appliedEdits();
+    idle();
+    const approve = vi.fn().mockResolvedValue({ outcome: "applied" });
+    useProjectStore.setState({ current: data, approve });
+    await showFolded();
+    await act(async () => {});
+
+    const safeToggle = () => editsColumn().querySelector<HTMLButtonElement>(".review-tier-toggle")!;
+    const safeBody = () => editsColumn().querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
+    expect(columnRows("Needs review").map(columnWords)).toEqual(["wrap", "Breath before the price.", "The corrected image-input take belongs here."]);
+    expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(safeBody().hidden).toBe(true);
+
+    // Go through every waiting row in Needs review: flagged edit, then both pass calls.
+    await click(columnRows("Needs review")[0]!);
+    await act(async () => {});
+    expect(columnOpen()).toBe("wrap");
+    await press("k");
+    await act(async () => {});
+    expect(columnOpen()).toBe("Breath before the price.");
+    expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await press("k");
+    await act(async () => {});
+    expect(columnOpen()).toBe("The corrected image-input take belongs here.");
+    expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await press("k");
+    await act(async () => {});
+    await act(async () => {});
+    expect(editPanel()).toBeNull();
+    expect(columnOpen()).toBeUndefined();
+    expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(safeBody().hidden).toBe(true);
+  });
+});
