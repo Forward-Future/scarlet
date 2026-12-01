@@ -536,7 +536,7 @@ export function dipBetween(page: NonNullable<JoinPage["edges"]>, from: number, t
 }
 
 /** A breath sits at least this far under the word before it. */
-const BREATH_UNDER_WORD_DB = 20;
+export const BREATH_UNDER_WORD_DB = 20;
 /**
  * What a cut that starts after a kept word does with a breath between the word and the quiet: `cut` starts it in the
  * room right after the word, so the breath goes; `keep` starts it in the quiet after the breath, so the breath plays.
@@ -622,6 +622,59 @@ export function roomAfterBreath(page: NonNullable<JoinPage["edges"]>, kept: Word
   if (quiet.end - quiet.start < 2 * quietMargin - 1e-6 || quiet.start <= run.end + 1e-6 || keptSoundsPast(page, quiet, kept, "end")) return;
   const found = breathBetween(page, kept, run, quiet);
   return found && { ...found, room: quiet };
+}
+
+/**
+ * A sound no word explains between the quiet run `run` and the kept word after a cut, with the level down under the
+ * trough bar between it and the word: the room right before the word's own sound, and the sound before that room. A
+ * speech detector that wakes on such a sound stays on through the low stretch into the word, so the quiet run the edge
+ * is padded into ends at the sound, and the edge put it in the join. After “from a day ago” a hum sounded 0.4 s before
+ * “Just”, with 0.26 s under -48 dBFS between them, and the cut played “ago ‖ mm. Just” (2026-12-01); a breath 0.12 s
+ * before “which” played the same way, 16 dB under the word, too loud to count as a breath (2026-11-22). Neither is the
+ * kept word's voice, which starts after the low stretch. Undefined when a word of either reading sounds there, when
+ * the word starts inside the low stretch, or when the stretch is too short to hold an edge.
+ */
+export function soundBeforeWord(page: NonNullable<JoinPage["edges"]>, kept: Word, run: TimeRange): (BreathAfterWord & { room: TimeRange }) | undefined {
+  const levels = page.levels;
+  if (!levels || run.end >= kept.start) return;
+  const { trough } = levelBars(levels);
+  const index = (t: number) => Math.floor((t - levels.from) / levels.step + 1e-6), at = (i: number) => levels.from + i * levels.step;
+  // Back from the word's first sound: the low stretch before it, then the sound before that, down to the quiet run.
+  let i = Math.min(levels.db.length - 1, index(kept.start + keptSlack));
+  while (i >= 0 && at(i) > run.end && levels.db[i]! > trough) i--;
+  const roomEnd = i + 1;
+  while (i >= 0 && at(i) > run.end && levels.db[i]! <= trough) i--;
+  const roomStart = i + 1;
+  while (i >= 0 && at(i + 1) > run.end && levels.db[i]! > trough) i--;
+  const soundStart = i + 1;
+  if (roomStart >= roomEnd || soundStart >= roomStart) return;
+  const room = { start: at(roomStart), end: at(roomEnd) }, sound = { start: at(soundStart), end: room.start };
+  if (room.end - room.start < 2 * quietMargin - 1e-6 || kept.start < room.end - keptSlack - 1e-6) return;
+  // Sound a word of the page's reading covers, the kept word's own start included, is that word's.
+  if (page.words.some(w => w.end > w.start && w.start < room.end - keptSlack && w.end > sound.start + wordMargin)) return;
+  const loudest = extremeLevel(page, kept.start, kept.end, "highest"), db = extremeLevel(page, sound.start, sound.end - 1e-6, "highest")?.db ?? -Infinity;
+  return { breath: sound, db, ...(loudest && Number.isFinite(db) && { underWord: loudest.db - db }), room };
+}
+
+/**
+ * The kept word beside a cut as the page that measures the edge reads it, when the cut's own reading ends it earlier
+ * (`side` start) or starts it later (`side` end) and the page's word sounds on at speaking level over the difference.
+ * A speech reading that spells words letter by letter read “MIT” as “am i t”, the “t” 40 ms of its release; the page,
+ * the transcript and the ear had the word to 2019.88 s. Measured from the “t”, the end of the word read as quiet, a
+ * removal of the “he's basically one of the” after it started in the closure before the release, and the join played
+ * “MI‖ basically” (2026-12-01). Undefined when no word of the page reaches past the cut's reading of the kept word
+ * short of the removed one, or when what it adds is quiet (a timing stretched over a pause).
+ */
+export function keptAsPageReads(page: JoinPage["edges"] | undefined, kept: Word, removed: Word, side: "start" | "end"): Word | undefined {
+  if (!page?.levels) return;
+  const further = page.words.filter(w => w.end > w.start && w.start < kept.end && w.end > kept.start && (side === "start"
+    ? w.end > kept.end + wordMargin && w.end <= removed.start + wordMargin
+    : w.start < kept.start - wordMargin && w.start >= removed.end - wordMargin));
+  const read = side === "start" ? further.toSorted((a, b) => b.end - a.end)[0] : further.toSorted((a, b) => a.start - b.start)[0];
+  if (!read) return;
+  const edge = side === "start" ? kept.end : kept.start;
+  if (!keptSoundsPast(page, { start: edge, end: edge }, read, side)) return;
+  return { text: read.text, start: Math.min(read.start, kept.start), end: Math.max(read.end, kept.end) };
 }
 
 /**

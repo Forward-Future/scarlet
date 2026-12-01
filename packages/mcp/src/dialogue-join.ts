@@ -38,6 +38,7 @@ import {
   reach,
   snapLimit,
   soundAt,
+  soundBeforeWord,
   soundBesideEdge,
   splitLeave,
   troughDepth,
@@ -301,6 +302,15 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
     return { at: framed !== at && sound(framed) === "quiet" && !crossesClip(at, framed) ? framed : at };
   }
 
+  // An end in the low stretch right before the word it resumes with, after a sound no word explains, is beside that
+  // word too: the speech detector stays on from the sound into the word, but the word's voice starts after the stretch
+  // (soundBeforeWord). Moved back into the quiet before the sound, the end played it in the join: “ago ‖ mm. Just”
+  // (2026-12-01).
+  if (direction === -1 && sources.length && sources.every(s => {
+    const word = s.page.words.find(w => w.end > w.start && w.start >= s.at - wordMargin), run = gaps(s.page).findLast(q => q.end <= s.at);
+    const stray = word && run && soundBeforeWord(s.page, word, run);
+    return !!stray && stray.room.start + quietMargin - 1e-6 <= s.at && s.at <= stray.room.end + 1e-6;
+  })) return { at };
   const clippedLabel = quote(sources.flatMap(s => s.clipped.map(plain)));
   const fail = (problem: string): Edge => ({ at, problem: clippedLabel ? "A boundary falls inside "+clippedLabel+". "+problem : problem });
   // Voice activity and word timings place an edge that is on sound, so they are asked of the sources that sound here.
