@@ -463,7 +463,7 @@
 .note-saved-notice > span { color: var(--color-dim); }
 .note-saved-notice > button { padding: 0; border: 0; background: none; font: inherit; color: var(--color-fg); text-decoration: underline;
   text-underline-offset: 3px; text-decoration-color: rgb(255 255 255 / 35%); cursor: pointer; }
-@container (max-width: 640px) { .watch-monitor .note-saved-notice { bottom: 50px; } }
+@container (max-width: 640px) { .cut-preview[data-expanded="true"] .watch-monitor .note-saved-notice { bottom: 50px; } }
 @media (prefers-reduced-motion: reduce) { .note-saved-notice { transition: none; } }
 
 /* Notes mode is a mode of its own (the editor asked for it on 2026-11-29): the edits column steps aside, and the chat's

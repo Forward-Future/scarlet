@@ -36,7 +36,7 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
     };
   }, [url, time, fps]);
   return needed && <img src={url} alt="Selected edit frame" draggable={false}
-    className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-0"
+    className="pointer-events-none absolute inset-0 h-full w-full rounded-[inherit] object-contain opacity-0"
     onLoad={e => { e.currentTarget.style.opacity = "1"; }} />;
 }
 

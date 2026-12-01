@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- The play, playback speed, and full screen buttons now sit directly below the video window instead of floating at the bottom of the player area.
 - Settings → Shortcuts now lets you customize timeline scrolling (including Option/Alt + scroll to zoom and normal scroll to move along the timeline) and rebind timeline zoom, suggestion/to-do, and frame-marking keys.
 - To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
 - An added to-do is now replaced in the list by what Scarlet made for it and ticked off, instead of by a separate "to-do resolved" edit that changed nothing.
