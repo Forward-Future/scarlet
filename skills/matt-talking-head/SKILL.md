@@ -1,12 +1,12 @@
 ---
 name: matt-talking-head
-description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with camera punch-ins and any synchronized screen demo framed around what is shown."
+description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with dialogue sound optimization, camera punch-ins and any synchronized screen demo framed around what is shown."
 category: Examples
 ---
 
 # Matt’s talking-head edit
 
-This style is a /dialogue-pass cut tight, with screen demos framed and the camera punched in. Each part below calls the skill it builds on and says what it changes. A bare `/matt-talking-head` covers the current edit, including camera punch-ins and any screen demos. If I name a pass, source, selection or cut, work just on that. Keep an existing edit’s composition and sync. For separate camera, screen and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice and screen action stay lined up.
+This style is a /dialogue-pass cut tight, with dialogue sound optimized, screen demos framed and the camera punched in. Each part below calls the skill it builds on and says what it changes. A bare `/matt-talking-head` covers the current edit, including dialogue sound optimization, camera punch-ins and any screen demos. If I name a pass, source, selection or cut, work just on that. Keep an existing edit’s composition and sync. For separate camera, screen and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice and screen action stay lined up.
 
 ## Choose the take
 
@@ -43,6 +43,19 @@ The two spacings above hold at every cut, one you place by its seconds included,
 A silence of two seconds or more that you would keep in full goes to me for review: stage its cut, saying what the viewer sees or hears during it.
 
 Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Bring my voice in the moment the picture cuts: about two frames from the cut to my voice, whether the line starts a sentence, carries one on or opens a new topic, and right on the first sound of a word that starts softly. Where the screen plays across the cut and shows a result that needs a longer look, hold it before my voice; on camera, keep only a breath that is part of how I say the line. Keep my timing where my voice already enters naturally. Protect the first consonant and the release of the outgoing word through the crossfade.
+
+## Dialogue sound
+
+/clean-up-audio and /even-levels on my dialogue track once the dialogue cuts are in, so my voice sounds clean, crisp and steady without sounding processed.
+
+Listen to the dialogue first and fix only what is actually there, keeping the whole dialogue track on one consistent chain:
+
+- **White noise and room noise.** Take out steady white noise, hiss, hum or fan noise with gentle noise reduction, and use a light expander if room noise rises in the pauses, leaving natural room tone rather than dead silence. When room echo or uneven background noise still distracts, use `voiceCleanup` blended with the original so my voice stays natural.
+- **Rumble, harshness and mouth noise.** Roll off low-end rumble, plosive thumps and desk bumps under my voice, soften harsh “s” sounds (`deesser`) and take out sharp mouth clicks (`declick`) when you hear them.
+- **Tone and clarity.** Use light EQ only if listening calls for it — easing low-mid muddiness or boxiness, or adding a touch of clarity when the mic sounds dull — without changing how my voice sounds.
+- **Levels and loudness.** Keep my voice even with gentle compression, match levels across recordings if there is more than one mic, and bring the finished mix to online-video loudness (about -14 LUFS with peaks at -1 dBTP or lower). Leave screen audio, music and sound effects out of the voice cleanup.
+
+Listen before and after on quiet speech, hard “s” sounds and word endings, and back off anything that sounds thin, hollow or metallic.
 
 ## Show the demo
 
