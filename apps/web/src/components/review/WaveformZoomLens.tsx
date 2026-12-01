@@ -2,12 +2,12 @@ import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { WaveformResponse } from "@scarlet/shared";
 import {
   audioSpans,
-  barsPath,
   cachedPeaks,
   NO_SPANS,
   readPeaks,
   useStableSpans,
   waveformBars,
+  waveformPaths,
   waveformScale,
   type Span,
   type WaveformMedia,
@@ -142,19 +142,16 @@ export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time,
   // Compute one stable amplitude scale across the surrounding chunk so silence stays flat and heights never pump.
   const scale = useMemo(() => {
     if (!activeWaves?.size || !(chunkDuration > 0)) return undefined;
-    const chunkBars = waveformBars(shown, activeWaves, chunkFrom, chunkDuration, 320).peaks;
-    const refBars = reference.length ? waveformBars(reference, activeWaves, chunkFrom, chunkDuration, 320).peaks : undefined;
+    const chunkBars = waveformBars(shown, activeWaves, chunkFrom, chunkDuration, 320).body;
+    const refBars = reference.length ? waveformBars(reference, activeWaves, chunkFrom, chunkDuration, 320).body : undefined;
     return waveformScale(chunkBars, refBars);
   }, [activeWaves, shown, reference, chunkFrom, chunkDuration]);
 
   const barCount = layout ? Math.max(64, Math.min(180, Math.round(layout.lensWidth / 2.2))) : 0;
   const paths = useMemo(() => {
     if (!layout || !activeWaves?.size || !scale || !barCount) return undefined;
-    const { peaks, body } = waveformBars(shown, activeWaves, layout.windowStart, layout.lensSpan, barCount);
-    return {
-      peak: barsPath(peaks, scale),
-      body: body.some(sample => sample > 0) ? barsPath(body, scale) : undefined,
-    };
+    const { body, clipped } = waveformBars(shown, activeWaves, layout.windowStart, layout.lensSpan, barCount);
+    return waveformPaths(body, scale, clipped);
   }, [layout, activeWaves, shown, scale, barCount]);
 
   if (!layout || !shown.length) return null;
@@ -199,8 +196,8 @@ export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time,
         {lineEnd > lineStart && (
           <line x1={lineStart} x2={lineEnd} y1="50" y2="50" stroke="currentColor" opacity=".24" vectorEffect="non-scaling-stroke" />
         )}
-        {paths?.peak && <path d={paths.peak} stroke="currentColor" strokeWidth={0.78} opacity={paths.body ? ".38" : "1"} />}
-        {paths?.body && <path d={paths.body} stroke="currentColor" strokeWidth={0.78} />}
+        {paths?.bars && <path d={paths.bars} stroke="currentColor" strokeWidth={0.78} />}
+        {paths?.clips && <path className="waveform-clip" d={paths.clips} stroke="var(--color-bad)" strokeWidth={0.78} />}
       </svg>
       <span className="waveform-zoom-needle" />
       <span className="waveform-zoom-mask-l" />
