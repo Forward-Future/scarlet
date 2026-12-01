@@ -50,23 +50,26 @@ export function ExportStarNotice() {
   }
 
   if (!notice && !starVisible) return null;
-  return <aside aria-label="Export complete" className="flex shrink-0 items-center gap-2 border-t border-line bg-panel px-4 py-1.5">
+  return <aside aria-label="Export complete" className="export-notice">
     <span role="status" className="mr-auto flex min-w-0 items-center gap-2 font-medium">
       <span className="inline-flex shrink-0 items-center gap-2">
-        <Icon name="check" /> {exportLabel(notice?.format)}
+        <span className="export-notice-badge" aria-hidden>
+          <Icon name="check" size={12} />
+        </span>
+        {exportLabel(notice?.format)}
       </span>
       {notice && <>
-        <span className="shrink-0 font-normal text-muted" aria-hidden>·</span>
-        <span className="truncate font-normal text-muted" title={notice.path} data-log-private>{fileBaseName(notice.path)}</span>
+        <span className="export-notice-meta shrink-0 font-normal" aria-hidden>·</span>
+        <span className="export-notice-meta truncate font-normal" title={notice.path} data-log-private>{fileBaseName(notice.path)}</span>
       </>}
     </span>
-    {actionError && <span className="truncate text-muted" data-log-private>{actionError}</span>}
-    {notice?.device && <span className="text-muted">{notice.device}</span>}
-    {notice && !notice.device && <button type="button" className="btn-quiet shrink-0 text-fg" data-log-control="reveal-export" onClick={reveal}>Show in folder</button>}
-    {starVisible && <button type="button" className="btn-quiet shrink-0 text-fg" onClick={openRepository}><Icon name="star" /> Star on GitHub</button>}
+    {actionError && <span className="export-notice-error" data-log-private>{actionError}</span>}
+    {notice?.device && <span className="export-notice-meta shrink-0">{notice.device}</span>}
+    {notice && !notice.device && <button type="button" className="export-notice-action" data-log-control="reveal-export" onClick={reveal}>Show in folder</button>}
+    {starVisible && <button type="button" className="export-notice-secondary" onClick={openRepository}><Icon name="star" /> Star on GitHub</button>}
     <button
       type="button"
-      className="btn-icon shrink-0"
+      className="export-notice-dismiss"
       aria-label={starVisible ? "Dismiss GitHub invitation" : "Dismiss export notice"}
       title="Dismiss"
       onClick={dismiss}
