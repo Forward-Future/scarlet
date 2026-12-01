@@ -61,12 +61,14 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
   for (const t of audio) tracks.push(...otioTracks(t, "Audio", rate, media, opts));
   // In Scarlet a picture clip plays its own sound. Other apps put sound on audio tracks, so each picture track that is
   // heard gets one, cut the same way. Scarlet's import drops these again as the clips' linked twins.
+  const soundTracks: string[] = [];
   for (const t of video) {
     if (t.muted) continue;
-    const heard = t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.volume > 0 &&
+    const heard = t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && !c.freezeFrame && c.volume > 0 &&
       (opts.sources ? opts.sources.get(c.mediaId)?.hasAudio === true : !!media.get(c.mediaId) && carriesAudio(media.get(c.mediaId)!)) &&
       media.get(c.mediaId)?.kind !== "audio");
     if (!heard.length) continue;
+    soundTracks.push(t.id);
     const sound: Track = { ...t, kind: "audio", name: `${t.name} sound`, clips: heard };
     for (const lane of otioTracks(sound, "Audio", rate, media, opts) as Array<{ metadata: { scarlet: Record<string, unknown> } }>) {
       lane.metadata = { scarlet: { soundOf: t.id } };
@@ -104,6 +106,7 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
     metadata: {
       scarlet: {
         projectId: project.id,
+        soundTracks,
         version: timeline.version,
         width: project.settings.width,
         height: project.settings.height,

@@ -34,3 +34,29 @@ it("says on the file's row why a LUT couldn't be saved", async () => {
   await vi.waitFor(() => expect(useAttachmentsStore.getState().byProject.prj_1?.[0]).toMatchObject({ state: "failed", error: expect.stringMatching(/35937 rows/) }));
   expect(useUiStore.getState().agentDraft).toBe("");
 });
+
+it.each(["remove", "switch drafts"])("does not insert a pending LUT after %s", async action => {
+  let finish!: (value: { lut: SavedLut }) => void;
+  vi.spyOn(api, "importLut").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const box = useUiStore.getState();
+  box.openDraft("first");
+  const { add, remove, settled } = useAttachmentsStore.getState();
+  add("first", [{ path: "/fixture/color.cube" }]);
+  const done = settled("first");
+  if (action === "remove") remove("first", useAttachmentsStore.getState().byProject.first![0]!.key);
+  else box.openDraft("second");
+  box.setAgentDraft("Current message");
+  const focus = useUiStore.getState().focusComposer;
+  const focused = vi.fn();
+  useUiStore.setState({ focusComposer: focused });
+  try {
+    finish({ lut });
+    await done;
+    expect(useUiStore.getState().agentDraft).toBe("Current message");
+    expect(focused).not.toHaveBeenCalled();
+    expect(useLutsStore.getState().luts).toContainEqual(lut);
+  } finally {
+    useUiStore.setState({ focusComposer: focus });
+    box.openDraft(null);
+  }
+});

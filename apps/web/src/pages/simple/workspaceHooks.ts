@@ -31,6 +31,8 @@ export function useCarryingFootage(projectId: string, working: Timeline | null |
   const kept = useRef<{ projectId: string; timelines: Map<string, Timeline>; asked: Set<string>; failed: Map<string, number> }>(undefined);
   if (kept.current?.projectId !== projectId) kept.current = { projectId, timelines: new Map(), asked: new Set(), failed: new Map() };
   const store = kept.current;
+  const requested = useRef(wanted);
+  requested.current = wanted;
   const [fetched, setFetched] = useState(0);
   const [retry, setRetry] = useState(0);
   const remember = (timeline: Timeline) => {
@@ -38,8 +40,8 @@ export function useCarryingFootage(projectId: string, working: Timeline | null |
     timelines.delete(timeline.version);
     timelines.set(timeline.version, timeline);
     for (const version of [...timelines.keys()]) {
-      if (timelines.size <= KEPT_TIMELINES + wanted.length) break;
-      if (!wanted.includes(version)) timelines.delete(version);
+      if (timelines.size <= KEPT_TIMELINES + requested.current.length) break;
+      if (!requested.current.includes(version)) timelines.delete(version);
     }
   };
   if (working?.version && store.timelines.get(working.version) !== working) remember(working);
@@ -50,6 +52,8 @@ export function useCarryingFootage(projectId: string, working: Timeline | null |
       store.asked.add(version);
       readTimeline(projectId, version).then(timeline => {
         if (kept.current !== store) return;
+        store.asked.delete(version);
+        store.failed.delete(version);
         remember(timeline);
         setFetched(n => n + 1);
       }, () => {

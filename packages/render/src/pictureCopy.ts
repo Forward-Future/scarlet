@@ -17,9 +17,10 @@ interface OriginalPicture {
 /** Only copy one whole original H.264 stream. A cut, including trimming just the end, needs the normal renderer. */
 export async function wholeOriginalPicture(project: Project, picture: Timeline, duration: number,
   size: { width: number; height: number }, opts: RenderOptions): Promise<OriginalPicture | undefined> {
-  const clips = picture.tracks.flatMap(t => t.clips);
-  const clip = clips[0];
-  if (clips.length !== 1 || clip?.kind !== "media" || clip.transitionIn?.type === "dip" || clip.timelineIn !== 0 || clip.sourceIn !== 0 ||
+  const populated = picture.tracks.filter(t => t.clips.length > 0);
+  const track = populated[0];
+  const clip = track?.clips[0];
+  if (!track || populated.length !== 1 || track.clips.length !== 1 || clip?.kind !== "media" || clip.transitionIn?.type === "dip" || clip.timelineIn !== 0 || clip.sourceIn !== 0 ||
       Math.abs(clip.sourceOut - duration) > 1e-6) return;
   const asset = project.media.find(m => m.id === clip.mediaId);
   if (!asset || asset.kind !== "video") return;
@@ -28,7 +29,7 @@ export async function wholeOriginalPicture(project: Project, picture: Timeline, 
   const fps = project.settings.fps, frames = Math.round(duration * fps);
   const span = { local0: 0, pos: 0, vis: duration, clipDur: duration };
   if (probe?.videoBFrames !== 0 || probe.videoFrameCount !== frames || !probe.videoTimeBase ||
-      !directExportPicture(clip, span, asset, probe, size.width, size.height, fps, duration)) return;
+      !directExportPicture(clip, span, asset, probe, size.width, size.height, fps, duration, track.effects)) return;
   return { file, frames, fps, timeBase: probe.videoTimeBase };
 }
 

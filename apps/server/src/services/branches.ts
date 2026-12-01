@@ -1,4 +1,4 @@
-import { skillCommands, type BranchSummary, type Task, type TaskAttempt, type User } from "@scarlet/shared";
+import { archivedMixName, skillCommands, type BranchSummary, type Task, type TaskAttempt, type User } from "@scarlet/shared";
 import { aspectSize, emptyTimeline, ProjectSettings, type Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -38,6 +38,27 @@ export function activeBranchTaskStates(ctx: Ctx, projectId: string): Map<string,
   return byBranch;
 }
 
+/** Historical requests and their changes follow a rename. A retired mix gets its own key so reusing its name starts fresh. */
+export function moveBranchHistory(ctx: Ctx, projectId: string, from: string, to = archivedMixName(from)) {
+  const tasks = ctx.db.prepare(`UPDATE tasks SET json = json_set(json, '$.context.branch', ?)
+    WHERE project_id = ? AND kind != 'transcribe' AND coalesce(json_extract(json, '$.context.branch'), 'main') = ?`)
+    .run(to, projectId, from);
+  const changes = ctx.db.prepare(`UPDATE changes SET json = json_set(json, '$.branch', ?)
+    WHERE project_id = ? AND json_extract(json, '$.taskId') IS NULL AND
+      (json_extract(json, '$.branch') = ? OR (? = 'main' AND json_extract(json, '$.branch') IS NULL AND
+        (json_extract(json, '$.threadId') IS NULL OR json_extract(json, '$.threadId') = id)))`)
+    .run(to, projectId, from, from);
+  const notes = ctx.db.prepare(`UPDATE notes SET json = json_set(json, '$.branch', ?)
+    WHERE project_id = ? AND (json_extract(json, '$.branch') = ? OR (? = 'main'
+      AND json_extract(json, '$.branch') IS NULL AND json_extract(json, '$.mediaId') IS NULL AND json_extract(json, '$.changeId') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM tasks t, json_each(t.json, '$.context.noteIds') linked
+        WHERE t.project_id = notes.project_id AND linked.value = notes.id)))`).run(to, projectId, from, from);
+  if (tasks.changes || changes.changes || notes.changes) {
+    const row = ctx.db.prepare("SELECT branch_id FROM cut_branches WHERE project_id = ? AND name = ?").get(projectId, from) as { branch_id: string } | undefined;
+    ctx.bus.publish({ type: "branch.historyMoved", projectId, branchId: row?.branch_id, from, to });
+  }
+}
+
 export function resolveBranchSettings(base: ProjectSettings, patch?: Partial<ProjectSettings>): ProjectSettings {
   if (!patch) return base;
   const inferred = patch.aspect && patch.width === undefined && patch.height === undefined
@@ -49,14 +70,15 @@ export function resolveBranchSettings(base: ProjectSettings, patch?: Partial<Pro
 export function listBranches(ctx: Ctx, projectId: string, opts: { duration?: boolean; status?: boolean } = {}): ListedBranch[] {
   const project = ctx.repos.projects.header(projectId);
   if (!project) throw notFound("project");
-  const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
-    .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
+  const rows = ctx.db.prepare("SELECT name, head, settings, branch_id FROM cut_branches WHERE project_id = ? ORDER BY name")
+    .all(project.id) as Array<{ name: string; head: string | null; settings: string | null; branch_id: string }>;
   const active = opts.status ? activeBranchTaskStates(ctx, project.id) : undefined;
   return rows.map(row => {
     const duration = opts.duration && row.head ? ctx.repos.versions.duration(project.id, row.head) : undefined;
     const taskState = active?.get(row.name);
     return {
       name: row.name,
+      branchId: row.branch_id,
       head: row.head,
       settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : project.settings,
       ...(duration !== undefined && { duration }),
@@ -84,16 +106,24 @@ export function branchForAttempt(ctx: Ctx, projectId: string, attempt?: TaskAtte
 }
 
 /** Project header resolved for `branchName` (defaulting to the currently open version). */
-export function resolveBranchHeader(ctx: Ctx, projectId: string, branchName?: string): Omit<Project, "media"> {
+export function resolveBranchHeader(ctx: Ctx, projectId: string, branchName?: string, expectedId?: string): Omit<Project, "media"> {
   const header = ctx.repos.projects.header(projectId);
   if (!header) throw notFound("project");
-  if (!branchName || branchName === header.branch) return header;
-  const row = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
-    .get(projectId, branchName) as { head: string | null; settings: string | null } | undefined;
+  const checkId = (branchId?: string) => {
+    if (expectedId && expectedId !== branchId) throw conflict("branch_changed", "This mix has been replaced. Open the mix and send the request again.");
+  };
+  if (!branchName || branchName === header.branch) {
+    checkId(header.branchId);
+    return header;
+  }
+  const row = ctx.db.prepare("SELECT head, settings, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
+    .get(projectId, branchName) as { head: string | null; settings: string | null; branch_id: string } | undefined;
   if (!row) throw conflict("branch_deleted", `Mix “${branchName}” no longer exists.`);
+  checkId(row.branch_id);
   return {
     ...header,
     branch: branchName,
+    branchId: row.branch_id,
     head: row.head,
     settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : header.settings,
   };
@@ -106,8 +136,8 @@ export function resolveBranchProject(ctx: Ctx, projectId: string, branchName?: s
 }
 
 /** Ensure `branchName` has a stored head timeline version, creating an empty one if needed. */
-export function ensureBranchHead(ctx: Ctx, projectId: string, branchName?: string): Omit<Project, "media"> & { head: string } {
-  const header = resolveBranchHeader(ctx, projectId, branchName);
+export function ensureBranchHead(ctx: Ctx, projectId: string, branchName?: string, expectedId?: string): Omit<Project, "media"> & { head: string } {
+  const header = resolveBranchHeader(ctx, projectId, branchName, expectedId);
   if (header.head && ctx.repos.versions.exists(projectId, header.head)) return { ...header, head: header.head };
   const active = ctx.repos.projects.header(projectId);
   if (!active) throw notFound("project");
@@ -217,6 +247,7 @@ export function createVersionBranch(
   const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
     .get(projectId, input.name);
   if (exists) throw conflict("branch_exists", "A mix with this name already exists.");
+  moveBranchHistory(ctx, projectId, input.name);
   const createdSettings = resolveBranchSettings(sourceProject.settings, input.settings);
   if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
     .run(projectId, input.name, fromVersion, JSON.stringify(createdSettings)).changes) {
@@ -248,7 +279,7 @@ export function createVersionBranch(
       },
     });
   }
-  const branch: BranchSummary = { name: input.name, head: fromVersion, settings: createdSettings };
+  const branch: BranchSummary = { name: input.name, branchId: resolveBranchHeader(ctx, projectId, input.name).branchId, head: fromVersion, settings: createdSettings };
   publishBranches(ctx, projectId);
   logActivity(ctx, {
     projectId,

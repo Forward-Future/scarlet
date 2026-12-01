@@ -203,7 +203,6 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const { timeline: shownTimeline } = useShownCut();
   const brollSections = useMemo(() => beta && shownTimeline && listed.some(e => e.kind === "broll")
     ? continuousBrollSections(shownTimeline, media) : undefined, [beta, shownTimeline, media, listed]);
-  const ownerGroups = useMemo(() => beta ? editGroups(listed, brollSections) : [], [beta, listed, brollSections]);
   const reviewed = useReviewed(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
@@ -275,6 +274,40 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const owner = runs.find(run => run.attempts.some(t => passTasks.has(t.id)))
     ?? (pendingPass ? runs.find(run => !aboutOne(run) && run.attempts.some(t => t.id === waitingPass?.taskId)) ?? runs.find(run => !aboutOne(run)) : undefined)
     ?? (beta ? runs.find(run => !aboutOne(run)) : runs[0]);
+  // A follow-up has its own jump target. A revised edit can still belong to the reply that first made it.
+  const replyEdits = useMemo(() => {
+    const byChange = new Map<string, Run>();
+    const byTask = new Map<string, Run>();
+    for (const run of runs) for (const task of run.attempts) {
+      byTask.set(task.id, run);
+      for (const id of task.changeIds) byChange.set(id, run);
+    }
+    for (const change of thread.changes) {
+      const run = change.taskId && byTask.get(change.taskId);
+      if (run) byChange.set(change.id, run);
+    }
+    const groupByReply = (edits: typeof listed) => {
+      const byReply = new Map<Run, typeof listed>();
+      for (const edit of edits) {
+        const assigned = new Set<Run>();
+        for (const ref of [edit, ...edit.previous]) {
+          const run = byChange.get(ref.changeId);
+          if (run) assigned.add(run);
+        }
+        if (!assigned.size && owner) assigned.add(owner);
+        for (const run of assigned) {
+          const group = byReply.get(run);
+          if (group) group.push(edit);
+          else byReply.set(run, [edit]);
+        }
+      }
+      return byReply;
+    };
+    if (!beta) return;
+    const byReply = groupByReply(listed);
+    return { groups: new Map([...byReply].map(([run, edits]) => [run, editGroups(edits, brollSections)])),
+      rejected: groupByReply(rejected) };
+  }, [beta, runs, owner, thread.changes, listed, rejected, brollSections]);
   // A rejected edit keeps its row, also when it was the request's only edit: nothing else says it was rejected (2026-11-23).
   const hasRows = listed.length > 0 || rejected.length > 0 || (summed && (actions.pass?.threadId === thread.id || (listLoaded && hasDecidedCalls)));
   // With no line for the pass (it was thrown away), its list is closed: a pass staged again starts folded. A pass that
@@ -524,72 +557,35 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const displayTimeOf = (edit: Omit<ThreadEdit, "at">) =>
       (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
     const jumpPill: ReactNode = !beta || inside || runIsActive(task) ? null : (() => {
-      if (run === owner) {
-        const openCalls = pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
-        if (openCalls.length > 0 && ownerGroups.length === 0) {
-          if (openCalls.length === 1) {
-            const c = openCalls[0]!;
-            const active = actions.listening?.changeId === pass!.change.id && actions.listening.index === c.index;
-            return <ReplyJumpPill count={1} time={c.start} active={active} onClick={() => pass!.openCall(c.index)} />;
-          }
-          return <ReplyJumpPill count={openCalls.length} active={actions.spotlightThreadId === thread.id}
-            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread) : pass!.openCall(openCalls[0]!.index)} />;
-        }
-        const total = ownerGroups.length + openCalls.length;
-        if (total === 1 && ownerGroups.length === 1) {
-          const g = ownerGroups[0]!;
-          const active = !!actions.showing && g.members.some(m => matchesEdit(actions.showing!, m.edit));
-          const shown = (actions.showing && g.members.find(m => matchesEdit(actions.showing!, m.edit))?.edit) ?? g.members[0]!.edit;
-          const time = g.continuousBroll
-            ? Math.min(...g.members.map(m => (m.edit as ThreadEdit).at ?? m.edit.range.start))
-            : displayTimeOf(shown);
-          return <ReplyJumpPill count={1} time={time} active={active} onClick={() => actions.openEdit(thread, shown)} />;
-        }
-        if (total > 1) {
-          const refs = ownerGroups.map(g => g.members[0]!.edit);
-          return <ReplyJumpPill count={total} active={actions.spotlightThreadId === thread.id}
-            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, refs) : refs[0] ? actions.openEdit(thread, refs[0]) : openCalls[0] && pass?.openCall(openCalls[0].index)} />;
-        }
-        if (rejected.length === 1) {
-          const e = rejected[0]!;
-          const active = !!actions.showing && (matchesEdit(actions.showing, e) || matchesEdit(e as ThreadEdit, actions.showing));
-          return <ReplyJumpPill count={1} time={(e as ThreadEdit).at ?? e.range.start} active={active} onClick={() => actions.openEdit(thread, e)} />;
-        }
-        if (rejected.length > 1) {
-          return <ReplyJumpPill count={rejected.length} active={actions.spotlightThreadId === thread.id}
-            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, rejected) : actions.openEdit(thread, rejected[0]!)} />;
-        }
-        return null;
+      if (run !== owner && final?.state !== "approved") return null;
+      const groups = replyEdits?.groups.get(run) ?? [];
+      const calls = run === owner && pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
+      const refs = groups.length || calls.length ? groups.map(g => g.members[0]!.edit) : replyEdits?.rejected.get(run) ?? [];
+      const count = refs.length + calls.length;
+      if (count > 1) {
+        return <ReplyJumpPill count={count} active={actions.spotlightReplyId === run.root}
+          onClick={() => actions.openReplyEdits ? actions.openReplyEdits(thread, run.root, refs, calls.map(c => c.index))
+            : refs[0] ? actions.openEdit(thread, refs[0]) : pass?.openCall(calls[0]!.index)} />;
       }
-      if (final?.state === "approved") {
-        const runChangeIds = new Set([...run.attempts.flatMap(t => t.changeIds), final.id]);
-        const runEdits = listed.filter(e => runChangeIds.has(e.changeId) || e.previous.some(p => runChangeIds.has(p.changeId)));
-        const runGroups = editGroups(runEdits, brollSections);
-        if (runGroups.length === 1) {
-          const g = runGroups[0]!;
-          const active = !!actions.showing && g.members.some(m => matchesEdit(actions.showing!, m.edit));
-          const shown = (actions.showing && g.members.find(m => matchesEdit(actions.showing!, m.edit))?.edit) ?? g.members[0]!.edit;
-          const time = g.continuousBroll
-            ? Math.min(...g.members.map(m => (m.edit as ThreadEdit).at ?? m.edit.range.start))
-            : displayTimeOf(shown);
-          return <ReplyJumpPill count={1} time={time} active={active} onClick={() => actions.openEdit(thread, shown)} />;
-        }
-        if (runGroups.length > 1) {
-          const refs = runGroups.map(g => g.members[0]!.edit);
-          return <ReplyJumpPill count={runGroups.length} active={actions.spotlightThreadId === thread.id}
-            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, refs) : actions.openEdit(thread, refs[0]!)} />;
-        }
-        const runRejected = rejected.filter(e => runChangeIds.has(e.changeId) || e.previous.some(p => runChangeIds.has(p.changeId)));
-        if (runRejected.length === 1) {
-          const e = runRejected[0]!;
-          const active = !!actions.showing && (matchesEdit(actions.showing, e) || matchesEdit(e as ThreadEdit, actions.showing));
-          return <ReplyJumpPill count={1} time={(e as ThreadEdit).at ?? e.range.start} active={active} onClick={() => actions.openEdit(thread, e)} />;
-        }
-        if (isRevision && (aimed || anyCall)) {
-          const at = aimed ? displayTimeOf(aimed) : anyCall?.start;
-          return <ReplyJumpPill count={1} time={at} active={!!showingTarget}
-            onClick={() => aimed ? actions.openEdit(thread, aimed) : anyCall && pass?.openCall(anyCall.index)} />;
-        }
+      const edit = refs[0];
+      if (edit) {
+        const group = groups[0];
+        const shown = actions.showing && group?.members.find(m => matchesEdit(actions.showing!, m.edit))?.edit;
+        const active = !!shown || (!!actions.showing && matchesEdit(actions.showing, edit));
+        const time = group?.continuousBroll
+          ? Math.min(...group.members.map(m => (m.edit as ThreadEdit).at ?? m.edit.range.start))
+          : displayTimeOf(shown ?? edit);
+        return <ReplyJumpPill count={1} time={time} active={active} onClick={() => actions.openEdit(thread, shown ?? edit)} />;
+      }
+      const callToOpen = calls[0];
+      if (callToOpen) {
+        const active = actions.listening?.changeId === pass!.change.id && actions.listening.index === callToOpen.index;
+        return <ReplyJumpPill count={1} time={callToOpen.start} active={active} onClick={() => pass!.openCall(callToOpen.index)} />;
+      }
+      if (isRevision && (aimed || anyCall)) {
+        const at = aimed ? displayTimeOf(aimed) : anyCall?.start;
+        return <ReplyJumpPill count={1} time={at} active={!!showingTarget}
+          onClick={() => aimed ? actions.openEdit(thread, aimed) : anyCall && pass?.openCall(anyCall.index)} />;
       }
       return null;
     })();

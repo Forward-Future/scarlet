@@ -387,6 +387,19 @@ describe("a waiting call's edges", () => {
     expect(steps()[0]).not.toHaveProperty("name");
   });
 
+  it("records a delayed trim without reopening its closed call or pausing playback", async () => {
+    const answer = deferred<{ change: Change; index: number }>();
+    const setListening = vi.fn();
+    useProjectStore.setState({ reviseStagedCut: vi.fn(() => answer.promise) });
+    await render(calling({ setListening }));
+    await commit({ start: 104, end: 107 });
+    await render({ setListening });
+    await act(async () => answer.resolve({ change: { id: "revised" } as Change, index: 1 }));
+    expect(steps()[0]).toMatchObject({ kind: "callAdjust", changeId: "revised" });
+    expect(setListening).not.toHaveBeenCalled();
+    expect(player.pause).not.toHaveBeenCalled();
+  });
+
   it("says why a revision couldn't be saved, and saves one at a time", async () => {
     const answer = deferred<{ change: Change; index: number }>();
     const reviseStagedCut = vi.fn(() => answer.promise);

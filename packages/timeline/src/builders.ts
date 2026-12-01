@@ -112,6 +112,7 @@ export function detachedAudioClip(
   clip: MediaClip,
   id: string,
   overrides: Partial<Pick<MediaClip, "sourceIn" | "sourceOut" | "timelineIn" | "audioFadeIn" | "audioFadeOut">> = {},
+  trackEffects: Track["effects"] = [],
 ): MediaClip {
   const timelineIn = overrides.timelineIn ?? clip.timelineIn;
   return makeMediaClip(
@@ -123,7 +124,10 @@ export function detachedAudioClip(
       id,
       label: clip.label,
       speed: clip.speed,
-      effects: clip.effects,
+      effects: [...clip.effects, ...trackEffects],
+      ...(clip.reverse && { reverse: true }),
+      ...(clip.freezeFrame && { freezeFrame: true }),
+      ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes }),
       volume: clip.volume,
       audioFadeIn: overrides.audioFadeIn ?? clip.audioFadeIn,
       audioFadeOut: overrides.audioFadeOut ?? clip.audioFadeOut,

@@ -14,6 +14,10 @@ function makeFixture({ mainSha = headSha, runs = [], jobs = [], issues = [], lat
     calls.push({ method, route, body: parsed });
     if (method === "GET" && route === "/git/ref/heads/main") return Response.json({ object: { sha: mainSha } });
     if (method === "GET" && route === "/actions/workflows/desktop.yml/runs") return Response.json({ workflow_runs: runs });
+    if (method === "GET" && /^\/actions\/runs\/\d+$/.test(route)) {
+      const found = runs.find(run => String(run.id) === route.split("/").at(-1));
+      return found ? Response.json(found) : new Response(null, { status: 404 });
+    }
     if (method === "GET" && route.endsWith("/jobs")) return Response.json({ jobs });
     if (method === "GET" && route === "/releases/latest") {
       return latestRelease ? Response.json(latestRelease) : new Response(null, { status: 404 });
@@ -173,4 +177,17 @@ test("scheduled check skips an in-progress run and opens an issue if attempt 2 f
   });
   assert.deepEqual(await stuck.checkLatest(), { action: "opened-issue", issueNumber: 501 });
   assert.equal(stuck.state.issues.length, 1);
+});
+
+test("a late successful retry leaves a newer failed run’s alert open", async () => {
+  const failed = { id: 42, run_number: 12, run_attempt: 2, event: "push", head_branch: "main",
+    head_sha: headSha, conclusion: "failure", html_url: "https://github.com/Forward-Future/scarlet/actions/runs/42" };
+  const fx = makeFixture({ runs: [failed] });
+  await fx.run(failed);
+  const result = await fx.run({ ...failed, id: 40, run_number: 10, conclusion: "success" });
+  assert.equal(result.reason, "newer-alert");
+  const previousAttempt = await fx.run({ ...failed, run_attempt: 1, conclusion: "success" });
+  assert.equal(previousAttempt.reason, "newer-alert");
+  assert.equal(fx.state.issues[0].state, "open");
+  assert.equal(fx.calls.some(call => call.route.endsWith("/comments")), false);
 });

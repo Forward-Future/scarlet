@@ -8,12 +8,15 @@ export function renderCompletion(projectId: string, renderId: string, timeout: n
   onProgress?: (render: Render) => void) {
   return new Promise<Render | undefined>(resolve => {
     if (signal.aborted) { resolve(undefined); return; }
-    const read = () => {
+    let previousRender: Render | undefined;
+    const read = (initial = false) => {
       const current = useProjectStore.getState().current;
       if (current?.id !== projectId) return;
       const render = current.renders.find(r => r.id === renderId);
+      if (render === previousRender) return;
+      previousRender = render;
       if (render && (render.state === "done" || render.state === "cancelled" || render.state === "failed")) finish(render);
-      else if (render && onProgress) onProgress(render);
+      else if (render && !initial) onProgress?.(render);
     };
     const off = useProjectStore.subscribe((state, previous) => {
       if (state.current?.renders !== previous.current?.renders) read();
@@ -27,6 +30,7 @@ export function renderCompletion(projectId: string, renderId: string, timeout: n
       resolve(render);
     }
     signal.addEventListener("abort", stop, {once: true});
-    read();
+    // A terminal snapshot can finish the wait immediately. The caller already has the latest polled progress.
+    read(true);
   });
 }

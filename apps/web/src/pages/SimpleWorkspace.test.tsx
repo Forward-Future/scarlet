@@ -27,7 +27,7 @@ import { draftInserter, useUiStore, type AgentContext } from "../stores/ui";
 import { SimpleWorkspace } from "./SimpleWorkspace";
 import { cutOnWorkingCut, keepGoesTo } from "../lib/passCalls";
 import { cutAudition } from "../lib/cutAudition";
-import { lengthLabel } from "../lib/format";
+import { lengthLabel, preciseRange } from "../lib/format";
 import * as watch from "./WatchPage";
 import { madeSentence, sentenceText } from "../lib/madeSentence";
 import { QueueTray } from "../components/chat/QueueTray";
@@ -9241,7 +9241,7 @@ it("shades and steps over what a later batch of the pass took out, since the vid
   expect(container.querySelector(".edit-card")?.textContent).toContain("Drop the long pause");
 });
 
-it("names a cut another request made round the open cut, and a click on its gap opens that request's edit", async () => {
+it("names a cut another request made round the open cut, and opens it when its mapped edits arrive after the card", async () => {
   // This request's cut took 10–12.4 s out of v_before; another request, asked on its own, then took 6–7 s out of what
   // was left (Matt's \"1:59 – 2:00 cut this\" between a pass's cuts, 2026-12-01). Its gap was nameless, and a press
   // on it only played the footage: no row said which edit made it.
@@ -9261,18 +9261,23 @@ it("names a cut another request made round the open cut, and a click on its gap 
   useProjectStore.setState({ current: data });
   const ownThread = threadWith("chg_approved_2").id, otherThread = threadWith(other.id).id;
   expect(otherThread).not.toBe(ownThread);
-  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: working.version, edits:
+  let release!: () => void;
+  const otherEdits = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => {
+    if (threadId === otherThread) await otherEdits;
+    return { version: working.version, edits:
     threadId === ownThread ? [{ changeId: "chg_approved_2", spot: 0, label: "Keep the image test", range: { start: 7.5, end: 10.5 }, at: 9,
       beforeCut: { version: "v_before", removed: { start: 10, end: 12.4 } }, previous: [] }]
     : threadId === otherThread ? [{ changeId: other.id, spot: 0, label: "Cut the repeated false start", range: { start: 4.5, end: 7.5 }, at: 6,
       beforeCut: { version: "v_mid", removed: { start: 6, end: 7 } }, previous: [] }]
-    : [] }));
+    : [] }; });
   vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_mid" ? mid : working }));
   await show();
   await act(async () => {});
   await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
   await act(async () => {});
   await act(async () => {});
+  await act(async () => release());
   const gap = () => container.querySelector<HTMLElement>(".simple-timeline-gap")!;
   expect(gap().querySelector(".simple-timeline-gap-label")?.textContent).toBe("Cut at 0:06");
   // Pressed, it opens the other request's cut, as a press on its row does.
@@ -16491,6 +16496,29 @@ const flaggedPairOneAsking = () => {
   useProjectStore.setState({ current: data });
 };
 
+it.each(["before", "after"])("answers a Classic card's own revision even when it was asked %s another question in the same thread", async order => {
+  flaggedPairOneAsking();
+  await showFolded();
+  await act(async () => {});
+  const turn = container.querySelector<HTMLElement>('.unit[data-run="task_made"]')!;
+  await click(dockFor(turn).querySelector(".simple-pass-need")!);
+  await click(editRowsIn(turn).find(row => row.querySelector(".simple-pass-words")?.textContent === "wrap")!);
+  expect(openTitle()).toBe("wrap");
+
+  const first = data.tasks.find(task => task.id === "task_ask")!;
+  // The wrap question arrives in this window second. A delayed update can carry an earlier question timestamp.
+  const questionAt = new Date(Date.parse(first.startedAt!) + (order === "before" ? -1000 : 1000)).toISOString();
+  const wrap = { ...first, id: "task_wrap", question: "Keep the final line?", questionAt,
+    context: { ...first.context, editIndex: 2, time: 11.5, end: 16 } };
+  data = { ...data, tasks: [...data.tasks, wrap] };
+  await act(async () => useProjectStore.setState({ current: data }));
+  expect(editPanel()?.querySelector(".edit-card-ask")?.textContent).toContain(wrap.question);
+  const answer = editPanel()!.querySelector<HTMLButtonElement>("button.edit-card-status.is-ask");
+  expect(answer).not.toBeNull();
+  await click(answer!);
+  expect((composer.props as { askedTask?: { id: string } }).askedTask?.id).toBe(wrap.id);
+});
+
 it("goes on from the last flagged edit kept to the same request's edit that says Needs your answer", async () => {
   flaggedPairOneAsking();
   await showFolded();
@@ -17064,6 +17092,21 @@ it("opens Notes mode on a raw file from Media's Take notes, with Esc or Back to 
   expect(composer.props!.notes).toMatchObject({ mediaId: file.id, name: file.name });
   expect(container.querySelectorAll(".simple-timeline-mark").length).toBeGreaterThan(0);
 
+  // Conversion failure leaves the original on the file. Retrying sends that same note once.
+  const note = useProjectStore.getState().current!.notes.find(n => n.id === "note_raw")!;
+  const create = vi.spyOn(api, "createTask").mockRejectedValueOnce(new Error("Engine unavailable"))
+    .mockResolvedValueOnce({ task: data.tasks[0]!, note: { ...note, state: "dismissed" } });
+  await act(async () => composer.props!.notes!.onSaved!(note, note.text));
+  await click(container.querySelector(".note-saved-notice button")!);
+  expect(notesList.querySelector(".notes-list-row")?.textContent).toContain(note.text);
+  expect(container.querySelector(".note-saved-notice [role=alert]")?.textContent).toContain("Engine unavailable");
+  await click(container.querySelector(".note-saved-notice button")!);
+  expect(create).toHaveBeenLastCalledWith(data.id, expect.objectContaining({ fromNoteId: note.id, instruction: note.text,
+    context: expect.objectContaining({ mediaId: file.id, time: note.time, branch: "main" }) }));
+  expect(notesList.querySelector(".notes-list-row")).toBeNull();
+  expect(container.querySelector(".note-saved-notice")?.textContent).toContain("Sent to Scarlet");
+  create.mockRestore();
+
   // The tag's × makes the message an edit; another file, or sending it, puts Notes mode back.
   await act(async () => composer.props!.notes!.onEditInstead());
   expect(composer.props!.notes).toBeUndefined();
@@ -17203,6 +17246,14 @@ it("keeps the timeline ruler, clock, and typed times on the working video's cloc
     const seek = vi.spyOn(player, "seek");
     await act(async () => composer.props!.chipClock!.seek(110));
     expect(seek).toHaveBeenCalledWith(expect.closeTo(130.8, 1), true);
+
+    // The mark and its request keep Before coordinates, while the draft remembers the working-clock text the ruler wrote.
+    await act(async () => useUiStore.getState().setAgentDraft(""));
+    await markOnRuler(35, 75);
+    const marked = (useUiStore.getState().agentContext as AgentContext)?.markedRange;
+    expect(marked?.version).toBe(before.version);
+    expect(marked?.display?.words).toBe(useUiStore.getState().agentDraft.trim());
+    expect(marked?.display?.words).not.toBe(preciseRange(marked!.start, marked!.end));
   });
 });
 

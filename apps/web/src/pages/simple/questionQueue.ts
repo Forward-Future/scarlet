@@ -1,8 +1,15 @@
-import { compareWaitingQuestions, type Task, type TaskEvent } from "@scarlet/shared";
+import { compareWaitingQuestions, matchesExpectedQuestion, type Task, type TaskEvent } from "@scarlet/shared";
+
+type Question = Pick<Task, "id" | "question" | "questionAt">;
+
+export function sameWaitingQuestion(a?: Question, b?: Question): boolean {
+  if (!a || !b) return a === b;
+  return a.id === b.id && matchesExpectedQuestion(b, a);
+}
 
 export interface QuestionQueueState {
   scope: string;
-  entries: { id: string; question: string }[];
+  entries: Question[];
 }
 
 export const isWaitingQuestion = (task: Task) =>
@@ -34,21 +41,15 @@ export function nextQuestionQueue(
   const waiting = tasks.filter(isWaitingQuestion);
   const byId = new Map(waiting.map(t => [t.id, t]));
   const kept = prev && prev.scope === scope
-    ? prev.entries.filter(entry => {
-      const live = byId.get(entry.id);
-      return !!live && live.question === entry.question;
-    })
+    ? prev.entries.filter(entry => sameWaitingQuestion(entry, byId.get(entry.id)))
     : [];
   const keptIds = new Set(kept.map(e => e.id));
   const incoming = waiting
     .filter(t => !keptIds.has(t.id))
     .sort((a, b) => compareWaitingQuestions(a, b, t => latestQuestionEventAt(t, taskEvents)));
-  const entries = [
-    ...kept,
-    ...incoming.map(t => ({ id: t.id, question: t.question! })),
-  ];
+  const questions = [...kept.map(entry => byId.get(entry.id)!), ...incoming];
   return {
-    state: { scope, entries },
-    questions: entries.map(e => byId.get(e.id)!),
+    state: { scope, entries: questions.map(({ id, question, questionAt }) => ({ id, question, questionAt })) },
+    questions,
   };
 }

@@ -14,7 +14,9 @@ export function originalReviewRef(row: readonly ThreadEdit[]): EditRef {
 
 /** The engine's editorial request receives only the editor's actual target. */
 export function requestPosition({ reviewRef: _local, ...position }: AgentContext) {
-  return position;
+  if (!position.markedRange?.display) return position;
+  const { display: _clock, ...markedRange } = position.markedRange;
+  return { ...position, markedRange };
 }
 
 /** The same decision on several edits at once, as Mark all done records Keep on every low-risk edit. */

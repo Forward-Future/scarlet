@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -59,17 +59,6 @@ export class MockClient implements ScarletApi {
   readonly events: Emitter;
   private readonly store: MockStore;
   private readonly trashBin = new Trash();
-  private readonly branchMap = new Map<string, Array<{ name: string; head: string | null; settings: Project["settings"] }>>();
-
-  private projectBranches(project: Project) {
-    let list = this.branchMap.get(project.id);
-    if (!list) {
-      list = [{ name: project.branch ?? "main", head: project.head, settings: { ...project.settings } }];
-      this.branchMap.set(project.id, list);
-    }
-    return list;
-  }
-
   constructor(tokenSource: () => string | undefined, chatLayouts = false) {
     this.store = new MockStore(tokenSource, chatLayouts);
     this.events = this.store.events;
@@ -123,6 +112,7 @@ export class MockClient implements ScarletApi {
       createdAt: now(),
       updatedAt: now(),
     };
+    this.store.projectBranches(project);
     this.store.db.projects.unshift(project);
     this.store.db.summaries[project.id] = { id: project.id, name: project.name, settings: project.settings, head: null, mediaCount: 0, pendingChanges: 0, openNotes: 0, createdAt: project.createdAt, updatedAt: project.updatedAt };
     this.store.db.media[project.id] = [];
@@ -203,8 +193,6 @@ export class MockClient implements ScarletApi {
       const preset = settings.aspect && !settings.width && !settings.height ? aspectSize(settings.aspect, project.settings) : undefined;
       project.settings = { ...project.settings, ...settings, ...preset };
       s.settings = project.settings;
-      const active = this.projectBranches(project).find(b => b.name === (project.branch ?? "main"));
-      if (active) active.settings = { ...project.settings };
       // As in the engine: "Last edited" moves when the video's settings change, not for a new name or an archive.
       project.updatedAt = now();
       s.updatedAt = project.updatedAt;
@@ -472,10 +460,10 @@ export class MockClient implements ScarletApi {
     this.store.emitProject(projectId);
     return { project: { ...project }, change };
   }
-  async branches(projectId: string): Promise<{ branches: { name: string; head: string | null; settings?: Project["settings"] }[] }> {
+  async branches(projectId: string) {
     this.requireAuth();
     const project = this.store.projectById(projectId);
-    return { branches: this.projectBranches(project).map(b => ({ name: b.name, head: b.head, settings: { ...b.settings } })) };
+    return { branches: this.store.projectBranches(project).map(b => ({ name: b.name, branchId: b.branchId, head: b.head, settings: { ...b.settings } })) };
   }
   async switchBranch(
     projectId: string,
@@ -493,25 +481,22 @@ export class MockClient implements ScarletApi {
     // `null` makes the new mix from the one open now, even before the project's first edit.
     const creating = fromVersion !== undefined;
     const from = fromVersion === null ? project.head : fromVersion;
-    const list = this.projectBranches(project);
+    const list = this.store.projectBranches(project);
     const resolveSettings = (base: Project["settings"], patch?: Partial<Project["settings"]>) => {
       if (!patch) return { ...base };
       const inferred = patch.aspect && patch.width === undefined && patch.height === undefined ? aspectSize(patch.aspect, base) : undefined;
       return { ...base, ...patch, ...inferred };
     };
-    const currentEntry = list.find(b => b.name === (project.branch ?? "main"));
-    if (currentEntry) {
-      currentEntry.head = project.head;
-      currentEntry.settings = { ...project.settings };
-    }
     if (creating) {
       if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
-      list.push({ name: trimmed, head: from ?? null, settings: resolveSettings(project.settings, settings) });
+      this.moveBranchHistory(projectId, trimmed);
+      list.push({ name: trimmed, branchId: newId("mix"), head: from ?? null, settings: resolveSettings(project.settings, settings) });
     }
     const target = list.find(b => b.name === trimmed);
     if (!target) throw notFound("Mix");
     if (!creating && settings) target.settings = resolveSettings(target.settings, settings);
     project.branch = target.name;
+    project.branchId = target.branchId;
     project.head = target.head;
     project.settings = { ...target.settings };
     project.updatedAt = now();
@@ -522,23 +507,27 @@ export class MockClient implements ScarletApi {
     this.store.emitProject(projectId);
     return this.latency({ project: { ...project } }, 80);
   }
+  private moveBranchHistory(projectId: string, from: string, to = archivedMixName(from)) {
+    const moved = relocateBranchHistory(this.store.db, projectId, from, to);
+    this.store.db.tasks = moved.tasks;
+    this.store.db.changes = moved.changes;
+    this.store.db.notes = moved.notes;
+    this.store.emit({ type: "branch.historyMoved", projectId, from, to });
+  }
   async renameBranch(projectId: string, currentName: string, nextName: string): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = nextName.trim();
     if (!trimmed) throw new Error("Mix name is required.");
-    const list = this.projectBranches(project);
+    const list = this.store.projectBranches(project);
     const entry = list.find(b => b.name === currentName);
     if (!entry) throw notFound("Mix");
     if (trimmed === currentName) return { project: { ...project } };
     if (list.some(b => b.name !== currentName && b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
     entry.name = trimmed;
     if ((project.branch ?? "main") === currentName) project.branch = trimmed;
-    for (const task of this.store.db.tasks) {
-      if (task.projectId === projectId && ((task.context.branch ?? "main") === currentName)) {
-        task.context = { ...task.context, branch: trimmed };
-      }
-    }
+    this.moveBranchHistory(projectId, trimmed);
+    this.moveBranchHistory(projectId, currentName, trimmed);
     project.updatedAt = now();
     this.store.emitProject(projectId);
     return this.latency({ project: { ...project } }, 80);
@@ -546,14 +535,16 @@ export class MockClient implements ScarletApi {
   async deleteBranch(projectId: string, name: string): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(projectId);
-    const list = this.projectBranches(project);
+    const list = this.store.projectBranches(project);
     const idx = list.findIndex(b => b.name === name);
     if (idx < 0) throw notFound("Mix");
     if (list.length <= 1) throw new Error("A project needs at least one mix.");
+    this.moveBranchHistory(projectId, name);
     list.splice(idx, 1);
     if ((project.branch ?? "main") === name) {
       const fallback = list.find(b => b.name === "main") ?? list[0]!;
       project.branch = fallback.name;
+      project.branchId = fallback.branchId;
       project.head = fallback.head;
       project.settings = { ...fallback.settings };
       const s = this.store.summary(projectId);
@@ -703,14 +694,16 @@ export class MockClient implements ScarletApi {
     await sleep(500);
     return { text: "Keep the pause a little longer, maybe a third of a second, so it still breathes." };
   }
-  async createVoiceNote(projectId: string, audio: Blob, fields: { time: number; end?: number; version?: string; mediaId?: string; clipIds?: string[]; skillIds?: string[]; assignTo?: string; changeId?: string }): Promise<{ note: Note; task?: Task }> {
+  async createVoiceNote(projectId: string, audio: Blob, fields: Omit<CreateNoteRequest, "text" | "voiceTranscript">): Promise<{ note: Note; task?: Task }> {
     this.requireAuth();
-    if (this.store.db.settings.transcription.provider === "none") return this.createNote(projectId, { ...fields, text: "[voice note — transcription not configured]" });
+    const branch = this.store.resolveBranch(this.store.projectById(projectId), fields.branch, fields.branchId);
+    const captured = { ...fields, branch: branch.name, branchId: branch.branchId };
+    if (this.store.db.settings.transcription.provider === "none") return this.createNote(projectId, { ...captured, text: "[voice note — transcription not configured]" });
     await sleep(900); // "transcribing…"
     const seconds = Math.max(1, Math.round(audio.size / 6000));
     const voiceTranscript = `uh so right here, ${seconds > 3 ? "the pacing drags a bit, can we tighten this section" : "tighten this up"}`;
     const text = seconds > 3 ? "The pacing drags here; tighten this section." : "Tighten this up.";
-    return this.createNote(projectId, { ...fields, text, voiceTranscript });
+    return this.createNote(projectId, { ...captured, text, voiceTranscript });
   }
   async notes(projectId: string, state?: string): Promise<{ notes: Note[] }> {
     this.requireAuth();
@@ -771,7 +764,7 @@ export class MockClient implements ScarletApi {
   }
 
   // --- tasks ---------------------------------------------------------------------------
-  async createTask(projectId: string, body: CreateTaskRequest): Promise<{ task: Task }> {
+  async createTask(projectId: string, body: CreateTaskRequest): Promise<{ task: Task; note?: Note }> {
     this.requireAuth();
     return this.latency(createTask(this.store, projectId, body), 200);
   }

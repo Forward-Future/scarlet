@@ -51,7 +51,7 @@ function dialogueTrackId(timeline: Timeline, track: Track): { id: string; exists
   for (;;) {
     const found = timeline.tracks.find(t => t.id === id);
     if (!found) return { id, exists: false };
-    if (found.kind === "audio" && !found.muted) return { id, exists: true };
+    if (found.kind === "audio" && !found.muted && !found.effects?.some(e => e.enabled !== false)) return { id, exists: true };
     id += "_";
   }
 }
@@ -116,7 +116,7 @@ function crossfadePlanner(timeline: Timeline, assets: Map<string, MediaAsset> | 
         }
         const id = uniqueId(`${clip.id}_audio`, ids);
         ids.add(id);
-        const copy = detachedAudioClip(clip, id, patch);
+        const copy = detachedAudioClip(clip, id, patch, track.effects);
         ops.push({ op: "addClip", trackId: target.id, clip: copy }, { op: "updateClip", clipId: clip.id, patch: { volume: 0 } });
       }
       return ops;

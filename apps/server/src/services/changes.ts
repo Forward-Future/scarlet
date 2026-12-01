@@ -13,7 +13,7 @@ export {
 export { cutRevisionReference, reviseChange } from "./changes/cutRevisionPrompts.js";
 export { applySettledCuts, submitDialogueCuts } from "./changes/dialoguePass.js";
 export { flagEdit, keepEdits, keptEdits, openFlagsOf, unkeepEdits } from "./changes/editReviews.js";
-export { foldStrandedPasses, recordLeftOutFootage, retireLeftoverPasses, retireStaleSaves } from "./changes/leftOutAndRepairs.js";
+export { foldStrandedPasses, recordLeftOutFootage, refreshEmptyLeftOut, retireLeftoverPasses, retireStaleSaves } from "./changes/leftOutAndRepairs.js";
 export { approveChange, rejectChange, reopenChange, unapproveChange, wireChangeRenderCompletion } from "./changes/lifecycle.js";
 export { proposeChange } from "./changes/propose.js";
 export { scheduleSpotCheck, withSpotCapability } from "./changes/spotChecks.js";

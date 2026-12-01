@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { agentTarget, type PictureMarks, type Task, type TaskAttachment } from "@scarlet/shared";
+import { agentTarget, expectedQuestionOf, type PictureMarks, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
@@ -126,16 +126,20 @@ interface ComposerProps {
   /** Timeline jump support for timestamps/ranges mentioned in Scarlet's question or its task context. */
   askedTimeline?: QuestionTimeline;
   /** Specific waiting question task to display/answer when a thread has multiple open questions. */
-  askedTask?: Task;
+  askedTask?: Task | null;
+  /** A typed answer keeps its draft until the engine acknowledges the send. */
+  onSendingAnswer?(taskId?: string): void;
   /** A project with nothing asked yet: the box glows softly until the editor starts typing or speaking. */
   welcome?: boolean;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
   dropTarget?: boolean;
   /** Notes mode (`NotesTarget`): the message is saved as a note on the raw file that's on the player. */
   notes?: NotesTarget;
+  /** A saved note whose words are waiting in the box until a model is available. */
+  fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -237,9 +241,11 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   };
 
   const head = project.head ?? undefined;
+  const mix = { branch: project.branch ?? "main", branchId: project.branchId };
   const displayAnchor = context === "whole" ? null : context ?? selectedEdit ?? null;
   const replying = !!thread;
-  const question = replying && (!displayAnchor?.changeId || selectedEdit) ? (askedTask ?? thread.question) : undefined;
+  const question = replying && (!displayAnchor?.changeId || selectedEdit) ? (askedTask === undefined ? thread.question : askedTask) : undefined;
+  const expectedQuestion = question ? expectedQuestionOf(question) : undefined;
   // In Notes mode a new message is a note on the raw file at the moment picked on it, or else at the time on screen.
   const noteMode = !!notes && !replying && !rewording;
   const notePoint = noteMode && displayAnchor?.mediaId === notes.mediaId && !displayAnchor.changeId ? displayAnchor : undefined;
@@ -301,19 +307,19 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
       const answer = anchor?.editIndex !== undefined ? `${[`Edit at ${clock(anchor.time)}`, anchor.label].filter(Boolean).join(" · ")} — ${text}`
         : anchor ? `At ${anchor.markedRange || anchor.end !== undefined ? clockRange(anchor.time, anchor.end ?? anchor.time) : clock(anchor.time)}${sourceName ? ` in ${sourceName}` : ""} — ${text}` : text;
       const runWith = effective && runChoiceDiffers(question, effective) ? effective : undefined;
-      if (carried) await answerTask(question.id, answer, skillIds, runWith, carried);
-      else if (runWith) await answerTask(question.id, answer, skillIds, runWith);
-      else await answerTask(question.id, answer, skillIds);
+      await answerTask(question.id, answer, skillIds, runWith, { ...carried, expectedQuestion });
       return true;
     }
     if (!effective) throw new Error(unavailableReason);
     let context: Parameters<typeof createTask>[1]["context"];
-    if (replying) {
+    if (fromNote) {
+      context = { skillIds, ...guides, version: head, mediaId: fromNote.mediaId, time: fromNote.time, end: fromNote.end, ...carried };
+    } else if (replying) {
       if (anchor?.changeId && ![...thread.changes, ...thread.flagged ?? []].some(c => c.id === anchor.changeId)) throw new Error("That cut or edit isn’t there any more. Open it again and resend.");
       const position = anchor && { ...requestPosition(anchor), ...stoppedAt() };
       // A revision takes no files or referenced media, so one that carries some is a request in the thread, as a reply is.
       if (revising && !carried) {
-        const task = await revise(revising.id, { text, skillIds, ...assignment(effective), ...(position && { position }) });
+        const task = await revise(revising.id, { ...mix, text, skillIds, ...assignment(effective), ...(position && { position }) });
         recordEditReview(project.id, anchor, "revise");
         if (task) recordRevision(task);
         return true;
@@ -323,15 +329,15 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
       context = { skillIds, ...guides, version: anchor.version ?? head, mediaId: anchor.mediaId, time: anchor.time, end: anchor.end, ...carried };
     } else if (anchor && carried) {
       // A note at a moment takes no files or referenced media, so a message that carries some is a request about that moment.
-      context = { skillIds, ...guides, version: anchor.version ?? head, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, markedRange: anchor.markedRange, ...carried };
+      context = { skillIds, ...guides, version: anchor.version ?? head, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, markedRange: requestPosition(anchor).markedRange, ...carried };
     } else if (anchor) {
-      const { task } = await createNote(project.id, { skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective) });
+      const { task } = await createNote(project.id, { ...mix, skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective) });
       if (task) onCreated?.(task);
       return true;
     } else {
       context = { skillIds, ...guides, version: head, ...carried };
     }
-    const task = await createTask(project.id, { kind: "edit", ...effective, instruction: text, context });
+    const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix } });
     // A reply stays in its thread; anything else is a new request the page goes to.
     if (replying) {
       recordEditReview(project.id, anchor, "revise");
@@ -342,7 +348,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   /** A revision sent is one ⌘Z can take back, named as its tag read when it went. */
   function recordRevision(task: Task) {
     const name = targetTag && targetTag !== "Reply" && targetTag !== "Answer" ? targetTag : undefined;
-    recordUndo({ kind: "revision", projectId: project.id, taskId: task.id, ...(name && { name }) });
+    recordUndo({ kind: "revision", projectId: project.id, ...mix, taskId: task.id, ...(name && { name }) });
   }
   /** The frame the editor stopped on, for a message to a cut or an edit. */
   function stoppedAt() {
@@ -408,6 +414,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     setError("");
     setRefused(false);
     setBusy(true);
+    if (question) onSendingAnswer?.(question.id);
     try {
       const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
       // A note carries no files: anything waiting on the line stays for the next edit.
@@ -420,6 +427,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
       requestLog("send-failed", { how: "typed", chars: text.length, ...failure(e) }, "warn");
       setError(errorMessage(e));
     } finally {
+      if (question) onSendingAnswer?.();
       setBusy(false);
     }
   };
@@ -523,10 +531,10 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     ? { start: context.time, end: context.end } : undefined;
   // With `timesInWords`, a stretch marked on the timeline is in the words themselves, so the line over the box doesn't say it again.
   const shownRange = timesInWords ? chosenRange : marked ?? chosenRange;
-  const markedWords = marked ? preciseRange(marked.start, marked.end) : "";
+  const markedWords = marked ? marked.display?.words ?? preciseRange(marked.start, marked.end) : "";
   const rangeInWords = !!timesInWords && !!marked && value.includes(markedWords);
-  const rangeWords = shownRange ? preciseRange(shownRange.start, shownRange.end) : "";
-  const rangePrecise = shownRange ? `${playbackClock(shownRange.start)} – ${playbackClock(shownRange.end)}` : "";
+  const rangeWords = shownRange ? marked?.display?.words ?? preciseRange(shownRange.start, shownRange.end) : "";
+  const rangePrecise = shownRange ? marked?.display?.precise ?? `${playbackClock(shownRange.start)} – ${playbackClock(shownRange.end)}` : "";
   // With `askPanel`, the question the box answers sits on top of it, and says itself who the message goes to: no Answer tag in the box.
   const asked = askPanel && question && tag === "Answer" ? question : undefined;
   const choices = asked?.questionChoices?.length ? asked.questionChoices : undefined;

@@ -1392,3 +1392,32 @@ it("publishes each provider's quota as soon as its probe finishes and retries fa
     await started;
   }
 });
+
+it.each(["agent_unavailable", "not_queued"])("settles a one-shot task after a %s claim conflict", async code => {
+  const stop = new AbortController();
+  const cancellations: string[] = [];
+  const client = new ScarletClient({
+    baseUrl: "https://fixture.test",
+    fetch: async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/register")) return Response.json({ host: { id: "host_1" } });
+      if (url.pathname.endsWith("/claim")) return Response.json({ error: { code, message: code } }, { status: 409 });
+      if (url.pathname.endsWith("/cancel")) {
+        cancellations.push(url.search);
+        return Response.json({ task: { ...task, state: "cancelled" } });
+      }
+      if (url.pathname.endsWith("/" + task.id)) stop.abort();
+      return Response.json({ task: { ...task, state: code === "not_queued" ? "running" : "queued" } });
+    },
+  });
+  const host = new AgentHost({ client, config: { server: "https://fixture.test", token: "fixture" }, workRoot,
+    detect: async () => [], log: () => {} });
+  const result = host.runOne(task.projectId, { kind: "edit", agent: "claude", instruction: task.instruction }, stop.signal, 1);
+  if (code === "agent_unavailable") {
+    await expect(result).rejects.toMatchObject({ code });
+    expect(cancellations).toEqual(["?queuedOnly=1"]);
+  } else {
+    await expect(result).resolves.toMatchObject({ state: "cancelled" });
+    expect(cancellations).toEqual([""]);
+  }
+});

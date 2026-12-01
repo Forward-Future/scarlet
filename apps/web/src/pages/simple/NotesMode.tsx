@@ -95,7 +95,7 @@ export function NotesList({ name, notes, onSeek, onRemove }: {
 export const NOTE_SAVED_MS = 4000;
 
 export type NoteNoticeState =
-  | { kind?: "saved"; note: Note; text: string }
+  | { kind?: "saved"; note: Note; text: string; sending?: boolean; error?: string }
   | { kind: "sent"; time: number };
 
 /**
@@ -112,6 +112,7 @@ export function NoteSavedNotice({ saved, onEditInstead, onBackToEdit, onDone }: 
   useEffect(() => {
     if (!saved) return;
     setLeaving(false);
+    if (saved.kind !== "sent" && (saved.sending || saved.error)) return;
     const fade = setTimeout(() => setLeaving(true), NOTE_SAVED_MS - 200);
     const done = setTimeout(onDone, NOTE_SAVED_MS);
     return () => { clearTimeout(fade); clearTimeout(done); };
@@ -127,6 +128,7 @@ export function NoteSavedNotice({ saved, onEditInstead, onBackToEdit, onDone }: 
   return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
     <Icon name="check" size={12} />Saved as a note at {clock(saved.note.time)}
     <span aria-hidden="true">·</span>
-    <button type="button" onClick={() => onEditInstead(saved)}>Edit now instead</button>
+    <button type="button" disabled={saved.sending} onClick={() => onEditInstead(saved)}>Edit now instead</button>
+    {saved.error && <span role="alert">{saved.error}</span>}
   </div>;
 }

@@ -653,13 +653,11 @@ pub async fn change_library_location(
     if state.host.has_running().await {
         return Err("Scarlet is working on an edit right now. Wait for it to finish before changing the library folder.".into());
     }
-    if mode != "reset" {
-        let engine = state.engine.status();
-        if let (Some(url), Some(token)) = (engine.url.as_deref(), engine.token.as_deref()) {
-            if let Some(work) = crate::quit::under_way(url, token).await {
-                if work.edits > 0 || work.queued > 0 || work.exports > 0 {
-                    return Err("Wait for active edits and exports to finish before changing the library folder.".into());
-                }
+    let engine = state.engine.status();
+    if let (Some(url), Some(token)) = (engine.url.as_deref(), engine.token.as_deref()) {
+        if let Some(work) = crate::quit::under_way(url, token).await {
+            if work.edits > 0 || work.queued > 0 || work.exports > 0 {
+                return Err("Wait for active edits and exports to finish before changing the library folder.".into());
             }
         }
     }

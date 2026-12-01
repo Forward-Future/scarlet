@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTimeMap } from "@scarlet/timeline";
 import { buildDisplayClock, displayClockParts, formatDisplayRange, formatDisplayTime } from "./timelineDisplayClock";
 
 function singleTrackTimeline(version: string, duration: number) {
@@ -144,6 +144,58 @@ describe("timelineDisplayClock", () => {
     // Reverse lookup picks the exact segment
     expect(dc.toView(5)).toBeCloseTo(105, 4);
     expect(dc.toView(45)).toBeCloseTo(30, 4);
+  });
+
+  it("keeps reversed footage on the working clock in either direction", () => {
+    const before = singleTrackTimeline("v_before", 20);
+    const working = { ...before, version: "v_head", tracks: before.tracks.map(track => ({
+      ...track, clips: [makeMediaClip("med_1", 0, 10, 0, { reverse: true }), makeMediaClip("med_1", 10, 20, 10)],
+    })) };
+    for (const [view, head] of [[before, working], [working, before]] as const) {
+      const clock = buildDisplayClock(view, head, 30)!;
+      expect(clock.sample(1)).toEqual({ time: expect.closeTo(9, 5) });
+      expect(clock.toView(9)).toBeCloseTo(1, 5);
+      expect(clock.toDisplay(9.99)).toBeCloseTo(0.01, 5);
+      expect(clock.toDisplay(10)).toBeCloseTo(10, 5);
+      expect(clock.toDisplay(11)).toBeCloseTo(11, 5);
+    }
+    const reversed = { ...working, tracks: before.tracks.map(track => ({
+      ...track, clips: [makeMediaClip("med_1", 0, 20, 0, { reverse: true })],
+    })) };
+    const clock = buildDisplayClock(before, reversed, 30)!;
+    expect(clock.sample(0)).toEqual({ time: 20 });
+    expect(clock.sample(20)).toEqual({ time: 0 });
+    expect(clock.toView(18)).toBe(2);
+  });
+
+  it("uses the incoming frame at an exact reorder boundary and round-trips seeks", () => {
+    const before = singleTrackTimeline("v_before", 20);
+    const working = { ...before, version: "v_head", tracks: before.tracks.map(track => ({
+      ...track, clips: [makeMediaClip("med_1", 10, 20, 0), makeMediaClip("med_1", 0, 10, 10)],
+    })) };
+    const clock = buildDisplayClock(before, working, 30)!;
+    expect(clock.toDisplay(9.99)).toBeCloseTo(19.99, 5);
+    expect(clock.toDisplay(10)).toBe(0);
+    expect(clock.toView(0)).toBe(10);
+    for (const time of [0, 1, 10, 19.99, 20]) expect(clock.toDisplay(clock.toView(time)!)).toBeCloseTo(time, 5);
+    expect(clock.toView(10, 20)).toBe(20);
+  });
+
+  it("maps a symmetric speed ramp with unchanged duration and midpoint in both directions", () => {
+    const before = singleTrackTimeline("v_before", 20);
+    const speedKeyframes = [0.5, 1.5, 0.5, 1.5, 0.5].map((speed, i) => ({ time: 5 * i, speed, ease: "linear" as const }));
+    const working = { ...before, version: "v_head", tracks: before.tracks.map(track => ({
+      ...track, clips: [makeMediaClip("med_1", 0, 20, 0, { speedKeyframes })],
+    })) };
+    for (const [view, head] of [[before, working], [working, before]] as const) {
+      const clock = buildDisplayClock(view, head, 30)!;
+      const map = makeTimeMap(view, head, 30);
+      for (const time of [1, 3, 9, 10, 11, 17.25]) {
+        const expected = map(time)!;
+        expect(clock.sample(time)).toEqual({ time: expect.closeTo(expected, 5) });
+        expect(clock.toView(expected)).toBeCloseTo(time, 5);
+      }
+    }
   });
 
   it("formats marked ranges in working time across kept footage and inside cuts", () => {

@@ -143,7 +143,9 @@ class TasksRepo extends JsonStore<Task> {
       SELECT * FROM pending
       UNION ALL
       SELECT rowid, id, project_id, kind, state, json, created_at FROM tasks
-      WHERE id IN (SELECT json_extract(json, '$.resumeRootId') FROM pending UNION SELECT value FROM json_each(?))
+      WHERE id IN (SELECT json_extract(json, '$.resumeRootId') FROM pending
+        UNION SELECT value FROM json_each(?)
+        UNION SELECT id FROM tasks WHERE json_extract(json, '$.resumeRootId') IN (SELECT json_extract(json, '$.resumeRootId') FROM pending))
         AND id NOT IN (SELECT id FROM pending)
     )
     SELECT rowid AS queueSequence, id, project_id AS projectId, kind, state, created_at AS createdAt,

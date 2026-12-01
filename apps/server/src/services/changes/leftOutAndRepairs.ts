@@ -45,13 +45,31 @@ export function leftOutOf(ctx: Ctx, project: Omit<Project, "media">, change: Cha
     const sources = new Set(whole ? after.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" ? [clip.mediaId] : [])) : []);
     const lengths = new Map(ctx.repos.projects.assets(project.id, sources).flatMap(asset => asset.duration ? [[asset.id, asset.duration] as const] : []));
     const found = leftOutJoins(before, after, project.settings.fps, whole ? lengths : undefined);
-    if (!found) return { joins: [] };
+    if (!found) return { joins: [], reading: LEFT_OUT_READING };
     const original = storeVersion(ctx, project.id, found.original, { parent: change.fromVersion, description: "Footage left out, for review" });
     return { version: original.version, joins: found.joins, reading: LEFT_OUT_READING };
   } catch (err) {
     ctx.log(`[edit] couldn’t read the footage ${change.id} left out: ${errorMessage(err)}`);
     return undefined;
   }
+}
+
+const timingFields = new Set(["mediaId", "sourceIn", "sourceOut", "timelineIn", "timelineOut", "speed", "speedKeyframes", "freezeFrame", "reverse", "enabled", "audioFadeIn", "audioFadeOut"]);
+const placementOps = new Set(["addClip", "removeClip", "moveClip", "splitClip", "rippleDelete", "rippleInsertGap", "addTrack", "removeTrack"]);
+
+/** A previous reading could mark a real cut as empty. Revisit it when the editor opens this project or edit;
+ * successful readings are stamped, so opening it again needs no timeline read. */
+export function refreshEmptyLeftOut(ctx: Ctx, project: Omit<Project, "media">, change: Change): Change {
+  if (change.state !== "approved" || !change.leftOut || change.leftOut.joins.length ||
+      (change.leftOut.reading ?? 1) >= LEFT_OUT_READING || change.firstCut || change.cutReasons?.length || !change.ops?.length ||
+      change.ops.every(op => op.op === "rippleDelete")) return change;
+  // Levels, looks and markers cannot remove footage. Avoid loading both historical versions for these older edits.
+  const couldCut = change.ops.some(op => op.op === "updateClip"
+    ? op.patch && typeof op.patch === "object" && Object.keys(op.patch).some(k => timingFields.has(k))
+    : placementOps.has(String(op.op)));
+  if (!couldCut) return change;
+  const leftOut = leftOutOf(ctx, project, change);
+  return leftOut ? ctx.repos.changes.put({ ...change, leftOut }) : change;
 }
 
 /**

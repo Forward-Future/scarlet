@@ -6,6 +6,8 @@ import { now } from "../../db.js";
 import { badRequest, conflict } from "../../errors.js";
 import { actorFor, logActivity, quote } from "../activity.js";
 import { createTask, parseAssignTo } from "../tasks.js";
+import { resolveBranchHeader } from "../branches.js";
+import { changeBranch } from "./lifecycle.js";
 import { authorsAgent, saveChange, threadOfChange } from "./common.js";
 
 type ReviseRequest = z.output<typeof ReviseRequestSchema>;
@@ -58,6 +60,8 @@ export function cutRevisionReference(change: Change, position: ReviseRequest["po
 
 export function reviseChange(ctx: Ctx, user: User, change: Change, body: ReviseRequest): { change: Change; note: Note; task: Task } {
   if (change.state === "approved") throw conflict("invalid_state", "cannot revise an approved change");
+  const branch = changeBranch(ctx, change, body.branch);
+  const project = resolveBranchHeader(ctx, change.projectId, branch, body.branchId);
   const position = body.position;
   if (position?.version && !ctx.repos.versions.exists(change.projectId, position.version)) throw badRequest("unknown_version", "The selected version does not belong to this project.");
   if (position?.mediaId && ctx.repos.projects.getMedia(position.mediaId)?.projectId !== change.projectId) throw badRequest("unknown_media", "The selected footage does not belong to this project.");
@@ -98,7 +102,7 @@ export function reviseChange(ctx: Ctx, user: User, change: Change, body: ReviseR
     effort: body.effort,
     serviceTier: body.serviceTier,
     instruction: body.text,
-    context: { skillIds: body.skillIds, changeId: change.id, noteIds: [note.id], ...position, version: note.version, time: position?.time ?? note.time, end: position ? position.end : note.end, threadId: threadOfChange(ctx, change), message: body.text },
+    context: { branch, branchId: project.branchId, skillIds: body.skillIds, changeId: change.id, noteIds: [note.id], ...position, version: note.version, time: position?.time ?? note.time, end: position ? position.end : note.end, threadId: threadOfChange(ctx, change), message: body.text },
     createdBy: actorFor(user),
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), noteIds: [...change.noteIds, note.id] });

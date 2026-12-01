@@ -587,13 +587,20 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
 
   const updates: TimelineOp[] = inRange.map(({ clip }) => {
     const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}), frameSec);
+    const mask = clip.mask;
+    const maskKeys = clip.keyframes?.flatMap(k => k.mask ? [k.mask] : []) ?? [];
+    const creativeMask = mask?.shape !== "rect" ? !!mask || maskKeys.length > 0
+      : mask.invert || mask.feather > 0 || !!mask.cornerRadius || maskKeys.some(k => !!k.feather || !!k.cornerRadius);
+    if (creativeMask && (motion.mask || maskKeys.length)) {
+      throw new Error(`Clip ${clip.id} already has a ${mask?.shape ?? "keyframed"} mask. Reframing this passage would replace its mask. Nothing was saved.`);
+    }
     return {
       op: "updateClip",
       clipId: clip.id,
       patch: {
         transform: motion.transform,
         keyframes: motion.keyframes,
-        ...(motion.mask ? { mask: motion.mask } : clip.mask ? { mask: null } : {}),
+        ...(motion.mask ? { mask: motion.mask } : mask && !creativeMask ? { mask: null } : {}),
       },
     };
   });

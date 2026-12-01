@@ -12,10 +12,12 @@ export class MockStore {
   readonly events = new Emitter();
   readonly db: MockDb;
   readonly activityLog: ActivityEntry[];
+  private readonly branchMap = new Map<string, Array<{ branchId: string; name: string; head: string | null; settings: Project["settings"] }>>();
   readonly renderOwners = new Map<string, Set<string>>();
 
   constructor(private readonly tokenSource: () => string | undefined, readonly chatLayouts = false) {
     this.db = buildDb(chatLayouts);
+    for (const project of this.db.projects) this.projectBranches(project);
     for (const render of this.db.renders) {
       if (render.kind === "full" && !render.range) render.key = fullRenderKey(this.projectById(render.projectId), render.version, render.quality ?? "preview", this.db.settings.render);
     }
@@ -65,6 +67,27 @@ export class MockStore {
     s.activity = editing ? [{ kind: "editing", count: editing }] : undefined;
     s.duration = head && timelineDuration(head);
     return s;
+  }
+  projectBranches(project: Project) {
+    let entries = this.branchMap.get(project.id);
+    if (!entries) {
+      project.branch ??= "main";
+      project.branchId ??= newId("mix");
+      entries = [{ name: project.branch, branchId: project.branchId, head: project.head, settings: { ...project.settings } }];
+      this.branchMap.set(project.id, entries);
+    }
+    const current = entries.find(b => b.name === project.branch);
+    if (current) {
+      current.head = project.head;
+      current.settings = { ...project.settings };
+    }
+    return entries;
+  }
+  resolveBranch(project: Project, name = project.branch ?? "main", expectedId?: string) {
+    const branch = this.projectBranches(project).find(b => b.name === name);
+    if (!branch) throw new ScarletApiError(409, "branch_deleted", `Mix “${name}” no longer exists.`);
+    if (expectedId && expectedId !== branch.branchId) throw new ScarletApiError(409, "branch_changed", "This mix has been replaced. Open the mix and send the request again.");
+    return branch;
   }
   projectById(id: string): Project {
     const p = this.db.projects.find((x) => x.id === id);

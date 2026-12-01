@@ -11,11 +11,12 @@ export const SPOT_CONFLICT_MARGIN_S = 5;
 export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
   instruction?: string;
   changeIds?: readonly string[];
-  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
+  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
 };
 
 type EditLineage = Pick<Change, "id" | "timelineEdits"> & {
   ranges?: readonly TimeRange[];
+  toVersion?: string;
   cutReasons?: { readonly length: number };
 };
 
@@ -135,41 +136,52 @@ export function taskSpotRange(task: Pick<QueueTask, "context">): TimeRange | und
   return undefined;
 }
 
-function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimeRange | undefined {
-  const spot = taskSpotRange(task);
+type TimedSpot = TimeRange & { version?: string };
+
+export function locatedSpot(task: Pick<QueueTask, "context">): TimedSpot | undefined {
+  const range = taskSpotRange(task);
+  const marked = task.context.markedRange;
+  return range && { ...range, version: (marked && !marked.mediaId ? marked.version : undefined) ?? task.context.version };
+}
+
+function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimedSpot | undefined {
+  const spot = locatedSpot(task);
   if (spot) return spot;
   const { changeId, editIndex, mediaId, markedRange, time, end } = task.context;
   if (mediaId) return undefined;
-  if (markedRange && !markedRange.mediaId) return normalizeRange(markedRange.start, markedRange.end);
+  if (markedRange && !markedRange.mediaId) return { ...normalizeRange(markedRange.start, markedRange.end), version: markedRange.version ?? task.context.version };
   if (changeId && editIndex !== undefined) {
-    const range = changeById(changeId)?.timelineEdits?.[editIndex]?.range;
-    if (range) return normalizeRange(range.start, range.end);
+    const change = changeById(changeId);
+    const range = change?.timelineEdits?.[editIndex]?.range;
+    if (range) return { ...normalizeRange(range.start, range.end), version: change?.toVersion };
   }
-  if (time !== undefined) return normalizeRange(time, end ?? time);
+  if (time !== undefined) return { ...normalizeRange(time, end ?? time), version: task.context.version };
   return undefined;
 }
 
-function rangesConflict(a: TimeRange, b: TimeRange, margin = SPOT_CONFLICT_MARGIN_S): boolean {
+function rangesConflict(a: TimedSpot, b: TimedSpot, margin = SPOT_CONFLICT_MARGIN_S): boolean {
+  // Seconds from different saved cuts cannot establish that two pieces of footage are disjoint.
+  if (a.version && b.version && a.version !== b.version) return true;
   return a.start <= b.end + margin && b.start <= a.end + margin;
 }
 
-function changeOverlapsRange(change: EditLineage | undefined, range: TimeRange): boolean {
+function changeOverlapsRange(change: EditLineage | undefined, range: TimedSpot): boolean {
   if (!change) return false;
-  if (change.ranges?.some(r => rangesConflict(normalizeRange(r.start, r.end), range))) return true;
-  if (change.timelineEdits?.some(e => rangesConflict(normalizeRange(e.range.start, e.range.end), range))) return true;
+  if (change.ranges?.some(r => rangesConflict({ ...normalizeRange(r.start, r.end), version: change.toVersion }, range))) return true;
+  if (change.timelineEdits?.some(e => rangesConflict({ ...normalizeRange(e.range.start, e.range.end), version: change.toVersion }, range))) return true;
   return false;
 }
 
 function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>(
   whole: T,
-  spot: TimeRange,
+  spot: TimedSpot,
   tasksById: ReadonlyMap<string, T>,
   changes: readonly C[],
   changeById: (id: string) => EditLineage | undefined,
 ): boolean {
   const { dialogueOperation, dialogueRange, message } = whole.context;
   if (dialogueRange) {
-    if (rangesConflict(normalizeRange(dialogueRange.start, dialogueRange.end), spot)) return true;
+    if (rangesConflict(dialogueRange, spot)) return true;
   } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {
     return true;
   }
@@ -181,10 +193,14 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
     if (!maker || !sameRun(whole, maker)) return false;
     return !!c.cutReasons?.length || changeOverlapsRange(changeById(c.id), spot);
   })) return true;
-  if (whole.changeIds?.some(id => {
-    const ch = changeById(id);
-    return !!ch?.cutReasons?.length || changeOverlapsRange(ch, spot);
-  })) return true;
+  // A resumed attempt has its own empty changeIds. Its earlier saves still belong to the same request.
+  for (const attempt of tasksById.values()) {
+    if (!sameRun(whole, attempt)) continue;
+    for (const id of attempt.changeIds ?? []) {
+      const change = changeById(id);
+      if (change?.cutReasons?.length || changeOverlapsRange(change, spot)) return true;
+    }
+  }
   return false;
 }
 
@@ -203,8 +219,8 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
  * same cut or edit comes from requestTargetKey.
  */
 function takeTurns<T extends QueueTask, C extends QueueChange>(
-  a: T, aKey: string | undefined, aSpot: TimeRange | undefined,
-  b: T, bKey: string | undefined, bSpot: TimeRange | undefined,
+  a: T, aKey: string | undefined, aSpot: TimedSpot | undefined,
+  b: T, bKey: string | undefined, bSpot: TimedSpot | undefined,
   tasksById: ReadonlyMap<string, T>,
   changes: readonly C[],
   changeById: (id: string) => EditLineage | undefined,
@@ -285,9 +301,9 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
     if (!keys.has(task)) keys.set(task, targetKey(task, lookup));
     return keys.get(task);
   };
-  const spots = new Map<T, TimeRange | undefined>();
+  const spots = new Map<T, TimedSpot | undefined>();
   const spotOf = (task: T) => {
-    if (!spots.has(task)) spots.set(task, keyOf(task) === undefined ? taskSpotRange(task) : undefined);
+    if (!spots.has(task)) spots.set(task, keyOf(task) === undefined ? locatedSpot(task) : undefined);
     return spots.get(task);
   };
   const others = (task: T, other: T) => task.id !== other.id && task.projectId === other.projectId
@@ -371,8 +387,8 @@ export function queueWait(task: Task, tasks: readonly Task[], changes: readonly 
  * its turn behind (the same edit, or both about the whole video). Steered, the words go to that run as the editor's
  * latest word instead of waiting for it to end. A request Scarlet made itself, or one already begun, has none.
  */
-export function steerTargets<T extends QueueTask & Pick<Task, "startedAt" | "createdBy">>(tasks: readonly T[], changes: readonly QueueChange[],
-  lookup: (id: string) => EditLineage | undefined = () => undefined): (task: T) => T | undefined {
+export function steerTargets<T extends QueueTask>(tasks: readonly T[], changes: readonly QueueChange[],
+  lookup: (id: string) => EditLineage | undefined = lineageOf(changes)): (task: T & Pick<Task, "startedAt" | "createdBy">) => T | undefined {
   const policy = queuePolicy(tasks, changes, lookup);
   return task => {
     if (task.state !== "queued" || task.startedAt || task.resumeRootId || task.createdBy.type !== "human" || !isProjectEditTask(task)) return undefined;

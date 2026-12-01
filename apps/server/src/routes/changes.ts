@@ -5,7 +5,7 @@ import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, 
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { approveChange, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, unapproveChange, withSpotCapability } from "../services/changes.js";
+import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, unapproveChange, withSpotCapability } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
@@ -113,15 +113,15 @@ export function changeRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const state = c.req.query("state");
     const changes = ctx.repos.changes.select("project_id = ?" + (state ? " AND state = ?" : ""),
-      state ? [project.id, ChangeState.parse(state)] : [project.id], "created_at DESC");
+      state ? [project.id, ChangeState.parse(state)] : [project.id], "created_at DESC").map(change => refreshEmptyLeftOut(ctx, project, change));
     for (const change of changes) scheduleSpotCheck(ctx, change, project.settings.fps);
     return c.json({ changes });
   });
 
   r.on("GET", ["/changes/:changeId", "/projects/:projectId/changes/:changeId"], async (c) => {
-    const record = requireChange(c.req.param("changeId"), c.req.param("projectId"));
+    const saved = requireChange(c.req.param("changeId"), c.req.param("projectId"));
+    const record = refreshEmptyLeftOut(ctx, requireProjectHeader(ctx, saved.projectId), saved);
     if (c.req.query("view") === "record") {
-      requireProjectHeader(ctx, record.projectId);
       return c.json({ change: record });
     }
     const change = await withSpots(record);

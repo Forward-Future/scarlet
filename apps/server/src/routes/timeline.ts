@@ -8,7 +8,7 @@ import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
-import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, publishBranches, resolveBranchHeader, resolveBranchSettings } from "../services/branches.js";
+import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, moveBranchHistory, publishBranches, resolveBranchHeader, resolveBranchSettings } from "../services/branches.js";
 import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity } from "../services/activity.js";
@@ -93,6 +93,7 @@ export function timelineRoutes(ctx: Ctx) {
         const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
           .get(project.id, body.name);
         if (exists) throw conflict("branch_exists", "A mix with this name already exists.");
+        moveBranchHistory(ctx, project.id, body.name);
         const createdSettings = resolveBranchSettings(project.settings, body.settings);
         if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
           .run(project.id, body.name, from, JSON.stringify(createdSettings)).changes)
@@ -150,6 +151,9 @@ export function timelineRoutes(ctx: Ctx) {
     const request = (state: string) => `t.state = '${state}' AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS}`;
     if (waits(request("queued"))) return "This mix has a request waiting its turn. Take it out of the queue first.";
     if (waits(request("waiting_for_user"))) return "Scarlet is waiting on your answer for this mix. Answer or stop that edit first.";
+    if (ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ? AND state = 'ready'
+      AND json_extract(json, '$.taskId') IS NULL AND coalesce(json_extract(json, '$.branch'), 'main') = ? LIMIT 1`).get(projectId, branchName))
+      return "This mix has edits waiting on you. Keep or reject them first.";
     if (waits("EXISTS (SELECT 1 FROM changes c WHERE c.project_id = t.project_id AND c.state = 'ready' AND json_extract(c.json, '$.taskId') = t.id)")) {
       return "This mix has edits waiting on you. Keep or reject them first.";
     }
@@ -176,14 +180,12 @@ export function timelineRoutes(ctx: Ctx) {
         const taken = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?) AND name != ?")
           .get(project.id, targetName, oldName);
         if (taken) throw conflict("branch_exists", "A mix with this name already exists.");
+        moveBranchHistory(ctx, project.id, targetName);
+        moveBranchHistory(ctx, project.id, oldName, targetName);
         ctx.db.prepare("UPDATE cut_branches SET name = ? WHERE project_id = ? AND name = ?").run(targetName, project.id, oldName);
         if (project.branch === oldName) {
           ctx.db.prepare("UPDATE projects SET branch = ?, updated_at = ? WHERE id = ?").run(targetName, now(), project.id);
         }
-        ctx.db.prepare(
-          `UPDATE tasks SET json = json_set(json, '$.context.branch', ?)
-           WHERE project_id = ? AND (json_extract(json, '$.context.branch') = ? OR (? = 'main' AND json_extract(json, '$.context.branch') IS NULL))`,
-        ).run(targetName, project.id, oldName, oldName);
       }
       let nextSettings: ProjectSettings | undefined;
       if (body.settings) {
@@ -232,6 +234,7 @@ export function timelineRoutes(ctx: Ctx) {
       }
       const held = waitingWorkOnBranch(project.id, name);
       if (held) throw conflict("branch_busy", held);
+      moveBranchHistory(ctx, project.id, name);
       ctx.db.prepare("DELETE FROM cut_branches WHERE project_id = ? AND name = ?").run(project.id, name);
       if (project.branch === name) {
         const fallback = remaining.find(row => row.name === "main") ?? remaining[0]!;
@@ -251,17 +254,17 @@ export function timelineRoutes(ctx: Ctx) {
 
   for (const action of ["restore", "revert"] as const) {
     r.post(`/projects/:id/versions/:v/${action}`, async c => {
-      const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), allowBackgroundBranch: z.boolean().optional() }));
-      return c.json(recordHistoryEdit(ctx, c.var.user, c.req.param("id"), c.req.param("v"), action, body.expectedHead, body.branch, { allowBackgroundBranch: body.allowBackgroundBranch }));
+      const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), branchId: z.string().optional(), allowBackgroundBranch: z.boolean().optional() }));
+      return c.json(recordHistoryEdit(ctx, c.var.user, c.req.param("id"), c.req.param("v"), action, body.expectedHead, body.branch, { allowBackgroundBranch: body.allowBackgroundBranch, branchId: body.branchId }));
     });
   }
 
   r.post("/projects/:id/rejected-edits", async c => {
     const range = z.object({ start: z.number().nonnegative(), end: z.number().nonnegative() }).refine(r => r.end >= r.start);
-    const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), threadId: z.string(),
+    const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), branchId: z.string().optional(), threadId: z.string(),
       edits: z.array(z.object({ changeId: z.string(), spot: z.number().int().nonnegative(), label: z.string().trim().min(1), range, revised: z.boolean().optional(), marker: z.boolean().optional(),
         at: z.number().nonnegative().optional(), before: z.object({ version: z.string(), removed: range.refine(r => r.end > r.start) }).optional() })).min(1).max(32) }));
-    const rejected = rejectEdits(ctx, c.var.user, c.req.param("id"), body.threadId, body.edits, body.expectedHead, body.branch);
+    const rejected = rejectEdits(ctx, c.var.user, c.req.param("id"), body.threadId, body.edits, body.expectedHead, body.branch, { branchId: body.branchId });
     // The last Reject of what the request left the editor has its decisions read for a rule.
     startDecisionCheck(ctx, rejected.project.id, body.threadId);
     return c.json(rejected);
@@ -272,6 +275,7 @@ export function timelineRoutes(ctx: Ctx) {
     const body = await jsonBody(c, z.object({
       expectedHead: z.string(),
       branch: z.string(),
+      branchId: z.string().optional(),
       threadId: z.string(),
       cut: z.object({
         changeId: z.string(),
@@ -283,7 +287,7 @@ export function timelineRoutes(ctx: Ctx) {
       }),
       removed: range,
     }));
-    const adjusted = adjustAppliedCut(ctx, c.var.user, c.req.param("id"), body.threadId, body.cut, body.removed, body.expectedHead, body.branch);
+    const adjusted = adjustAppliedCut(ctx, c.var.user, c.req.param("id"), body.threadId, body.cut, body.removed, body.expectedHead, body.branch, { branchId: body.branchId });
     return c.json(adjusted);
   });
 
@@ -292,6 +296,7 @@ export function timelineRoutes(ctx: Ctx) {
     const body = await jsonBody(c, z.object({
       expectedHead: z.string(),
       branch: z.string(),
+      branchId: z.string().optional(),
       threadId: z.string(),
       edit: z.object({
         changeId: z.string(),
@@ -302,7 +307,7 @@ export function timelineRoutes(ctx: Ctx) {
       }),
       nextRange: range,
     }));
-    const adjusted = adjustAppliedEdit(ctx, c.var.user, c.req.param("id"), body.threadId, body.edit, body.nextRange, body.expectedHead, body.branch);
+    const adjusted = adjustAppliedEdit(ctx, c.var.user, c.req.param("id"), body.threadId, body.edit, body.nextRange, body.expectedHead, body.branch, { branchId: body.branchId });
     return c.json(adjusted);
   });
 

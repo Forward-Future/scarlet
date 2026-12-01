@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  expectedQuestionOf,
   serializeStyleGuideDefinition,
   slugifyStyleGuideName,
   type StyleGuideAsset,
@@ -439,7 +440,7 @@ export function StyleGuideEditorPage() {
           text,
           undefined,
           undefined,
-          attachments ? { attachments } : undefined,
+          { attachments, expectedQuestion: expectedQuestionOf(edit) },
         );
         setEdit(answered.task);
       } else {

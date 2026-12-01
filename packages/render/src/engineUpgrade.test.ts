@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, makeMediaClip, makeTrack, type Timeline } from "@scarlet/timeline";
+import { applyOps, pictureSyncOps, createProject, makeMediaClip, makeTrack, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
 import { renderProgramAudio } from "./programAudio.js";
@@ -432,6 +432,20 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     const rms = channelRms(polishedAudio, 2400, 45600);
     expect(rms.right).toBeGreaterThan(0.1);
     expect(rms.right).toBeGreaterThan(rms.left * 10);
+  });
+
+  it("preserves decoded reversed and hard-panned audio through picture sync", async () => {
+    const project = makeBaseProject();
+    const before = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"),
+      effects: [{ type: "pan", enabled: true, params: { value: -1 } }],
+      clips: [makeMediaClip("rgb", 0.2, 2.8, 0, { reverse: true })] }]);
+    const synced = applyOps(before, pictureSyncOps(before, project.media, "rgb", 0.1).ops);
+    const range = { start: 0, end: 2.5 };
+    const original = await renderAudioPcm(project, before, range), actual = await renderAudioPcm(project, synced, range);
+    expect(channelRms(original).left).toBeGreaterThan(0.01);
+    expect(channelRms(original).right).toBeLessThan(0.00001);
+    const bytes = (pcm: Float32Array) => Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    expect(bytes(actual).equals(bytes(original))).toBe(true);
   });
 
   it("applies Track.effects and master Timeline.audioEffects across buildFilterGraph, segmentKey, and renderProgramAudio (>16 clips)", async () => {

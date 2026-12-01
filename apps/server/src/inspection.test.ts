@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createScarletMcpServer } from "@scarlet/mcp";
-import { contactSheet, extractFrame, makeProxy, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
+import { contactSheet, extractFrame, makeProxy, probeMedia, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
 import { ScarletClient, type InspectionResult } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
@@ -43,6 +43,31 @@ beforeAll(async () => {
     fetch: (input, init) => workspace.app.request(input, init) });
 });
 afterAll(async () => { await workspace?.ctx.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+it("exports the agent’s selected range and output height through the engine", async () => {
+  const editor = new Client({ name: "export-test", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, { projectId, author: { type: "agent", name: "Fixture" } });
+  await server.connect(engineSide);
+  await editor.connect(editorSide);
+  try {
+    const result = await editor.callTool({ name: "export_manage", arguments: {
+      action: "render_video", version: base, start: 1, end: 2, height: 144, omitCaptions: true,
+    } }) as CallToolResult;
+    const body = result.content.find(block => block.type === "text")?.text ?? "";
+    expect(result.isError, body).toBeFalsy();
+    const { render } = JSON.parse(body);
+    expect(render).toMatchObject({ kind: "export", range: { start: 1, end: 2 } });
+    await expect.poll(async () => (await client.render(render.id)).render.state, { timeout: 15000 }).toBe("done");
+    const { path } = (await client.render(render.id)).render;
+    const output = await probeMedia(join(workspace.ctx.paths.renders(projectId), path!));
+    expect(output.height).toBe(144);
+    expect(output.duration).toBeCloseTo(1, 1);
+  } finally {
+    await editor.close();
+    await server.close();
+  }
+}, 20000);
 
 it("keeps the synchronized presenter in the bottom right of the full dialogue draft and proposed cut", async () => {
   const { ctx } = workspace;

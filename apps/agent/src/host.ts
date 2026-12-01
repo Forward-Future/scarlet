@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import type { AgentAvailability, AgentId, AgentUsage, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
-import { harnessOf, isExtraProvider, isSideCheck, ScarletClient, TaskState } from "@scarlet/shared";
+import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient, TaskState } from "@scarlet/shared";
 import { privateDirectory } from "./private-files.js";
 import type { AgentConfig } from "./config.js";
 import { CLI_AGENTS, cliBinary, detect as detectAgents, findOnPath, runnerEnv } from "./detect.js";
@@ -229,16 +229,23 @@ export class AgentHost {
     const { task } = await this.client.createTask(projectId, request);
     this.log(`asked the engine for task ${task.id}`);
     for (;;) {
-      if (signal.aborted) {
-        await this.client.cancelTask(task.id).catch((err) => this.log(`could not cancel task ${task.id}: ${errMsg(err)}`));
-        break;
-      }
+      if (signal.aborted) break;
       let claimed: Task | null = null;
       try {
         claimed = (await this.client.request<{ task: Task | null }>("POST", `/hosts/${this.config.hostId}/claim?wait=0`, { taskId: task.id, agents: [task.agent] }))?.task ?? null;
       } catch (err) {
-        // No longer queued: another host has it, or it has ended.
-        if (!isStatus(err, 409)) throw err;
+        if (!(err instanceof ScarletApiError) || err.status !== 409) throw err;
+        if (err.code === "agent_unavailable") {
+          // A one-shot request this host cannot run should not start unexpectedly after the command has exited.
+          try {
+            await this.client.cancelTask(task.id, true);
+          } catch (cancelError) {
+            if (!(cancelError instanceof ScarletApiError) || cancelError.code !== "already_started") throw cancelError;
+            break; // A different host claimed the task in the meantime. Follow it below.
+          }
+          throw err;
+        }
+        if (err.code !== "not_queued") throw err;
         break;
       }
       if (claimed) {
@@ -263,8 +270,9 @@ export class AgentHost {
       await delay(pollMs, undefined, { signal }).catch(() => undefined);
     }
     for (;;) {
+      if (signal.aborted) return (await this.client.cancelTask(task.id)).task;
       const { task: now } = await this.client.task(task.id, "none");
-      if (!["queued", "claimed", "running"].includes(now.state) || signal.aborted) return now;
+      if (!["queued", "claimed", "running"].includes(now.state)) return now;
       await delay(pollMs, undefined, { signal }).catch(() => undefined);
     }
   }

@@ -69,7 +69,9 @@ it("lists the versions with the one in use marked, and the cut's branches", asyn
   const { json } = await api("GET", path("/versions"));
   expect(json.versions.map((v: { version: string }) => v.version)).toEqual(expect.arrayContaining([first.version, cut.version]));
   expect(json.versions.find((v: { isHead?: boolean }) => v.isHead)).toMatchObject({ version: cut.version, parent: first.version });
-  expect((await api("GET", path("/branches"))).json).toEqual({ branches: [{ name: "main", head: cut.version, settings: project.settings }] });
+  const main = { name: "main", branchId: project.branchId, head: cut.version, settings: project.settings };
+  expect(main.branchId).toMatch(/^[a-f0-9]{32}$/);
+  expect((await api("GET", path("/branches"))).json).toEqual({ branches: [main] });
   expect(await api("GET", "/projects/prj_missing/versions")).toMatchObject({ status: 404 });
   expect(await api("GET", "/projects/prj_missing/branches")).toMatchObject({ status: 404 });
 });
@@ -81,11 +83,17 @@ it("makes a branch from a version and switches to it, and switches back to one t
   expect(made.json.project).toMatchObject({ branch: "Short cut", head: first.version });
   expect(activity("version.branch")[0]).toMatchObject({ summary: "Created branch “Short cut”",
     data: { branch: "Short cut", version: first.version, fromBranch: "main", fromVersion: cut.version, createdFrom: first.version } });
-  expect((await api("GET", path("/branches"))).json.branches).toEqual(expect.arrayContaining([{ name: "Short cut", head: first.version, settings: project.settings }]));
+  const shortId = made.json.project.branchId;
+  expect(shortId).toMatch(/^[a-f0-9]{32}$/);
+  expect(shortId).not.toBe(project.branchId);
+  expect((await api("GET", path("/branches"))).json.branches).toEqual(expect.arrayContaining([
+    { name: "Short cut", branchId: shortId, head: first.version, settings: project.settings },
+    { name: "main", branchId: project.branchId, head: cut.version, settings: project.settings },
+  ]));
 
   const back = await api("POST", path("/branches"), { name: "main", expectedHead: first.version, expectedBranch: "Short cut" });
   expect(back.status).toBe(200);
-  expect(back.json.project).toMatchObject({ branch: "main", head: cut.version });
+  expect(back.json.project).toMatchObject({ branch: "main", branchId: project.branchId, head: cut.version });
   expect(activity("version.branch").map(a => a.summary)).toContain("Switched to branch “main”");
 });
 

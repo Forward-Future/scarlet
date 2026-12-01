@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
   fullRenderContext,
   ScarletApiError,
-  type YouTubeChapter,
+  type YouTubeChaptersResponse,
   type YouTubeUploadJob,
   type YouTubeVisibility,
 } from "@scarlet/shared";
@@ -70,48 +70,41 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const applyUpload = useYouTubeStore(s => s.applyUpload);
   const clearUpload = useYouTubeStore(s => s.clearUpload);
 
-  const [chapters, setChapters] = useState<YouTubeChapter[]>([]);
-  const [chaptersText, setChaptersText] = useState("");
-  const [loadingChapters, setLoadingChapters] = useState(false);
-  const [chaptersError, setChaptersError] = useState("");
+  const [chapterResult, setChapterResult] = useState<{
+    projectId: string; version: string; response?: YouTubeChaptersResponse; error?: string;
+  }>();
+  const [editedDescription, setEditedDescription] = useState<{ projectId: string; text: string }>();
   const [title, setTitle] = useState(() => project.name.trim().slice(0, 100));
-  const [description, setDescription] = useState("");
+  const forVersion = chapterResult?.projectId === current.id && chapterResult.version === project.head ? chapterResult : undefined;
+  const chapters = forVersion?.response?.chapters ?? [];
+  const chaptersText = forVersion?.response?.chaptersText ?? "";
+  const chaptersError = forVersion?.error ?? "";
+  const description = editedDescription?.projectId === current.id ? editedDescription.text : chaptersText;
+  const loadChapters = active && hasCut && duration > 0 && !!project.head && !forVersion?.response;
+  const loadingChapters = loadChapters && !chaptersError;
   const [visibility, setVisibility] = useState<YouTubeVisibility>("private");
   const [connectBusy, setConnectBusy] = useState(false);
   const [submitBusy, setSubmitBusy] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [copiedChapters, setCopiedChapters] = useState(false);
 
-  const loadedVersionRef = useRef<string | null>(null);
-  const userEditedDescriptionRef = useRef(false);
+  useEffect(() => {
+    if (!loadChapters || !project.head) return;
+    const controller = new AbortController();
+    const projectId = current.id, version = project.head;
+    void api.youtubeChapters(projectId, version, controller.signal).then(response => {
+      if (!controller.signal.aborted) setChapterResult({ projectId, version, response });
+    }, err => {
+      if (!controller.signal.aborted) setChapterResult({ projectId, version, error: errorMessage(err) });
+    });
+    return () => controller.abort();
+  }, [loadChapters, current.id, project.head]);
 
-  const fetchChapters = useCallback(async () => {
-    if (!hasCut || !project.head || !duration) return;
-    if (loadedVersionRef.current === project.head) return;
-    setLoadingChapters(true);
-    setChaptersError("");
-    try {
-      const res = await api.youtubeChapters(current.id, project.head);
-      loadedVersionRef.current = project.head;
-      setChapters(res.chapters);
-      setChaptersText(res.chaptersText);
-      if (!userEditedDescriptionRef.current) {
-        setDescription(res.chaptersText);
-      }
-    } catch (err) {
-      setChaptersError(errorMessage(err));
-    } finally {
-      setLoadingChapters(false);
-    }
-  }, [current.id, duration, hasCut, project.head]);
-
-  // Hydrate YouTube connection, active uploads, and the video's chapters when switching into the tab.
   useEffect(() => {
     if (!active) return;
     void loadStatus();
     void loadProjectUploads(current.id);
-    void fetchChapters();
-  }, [active, current.id, loadStatus, loadProjectUploads, fetchChapters]);
+  }, [active, current.id, loadStatus, loadProjectUploads]);
 
   // Poll gently while OAuth sign-in is waiting or an upload is active (backs up WS events).
   const uploading = isYouTubeUploadActive(upload?.phase);
@@ -135,8 +128,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const failed = upload?.phase === "failed";
 
   const onDescriptionChange = (value: string) => {
-    userEditedDescriptionRef.current = true;
-    setDescription(value);
+    setEditedDescription({ projectId: current.id, text: value });
   };
 
   const connectYouTube = async () => {

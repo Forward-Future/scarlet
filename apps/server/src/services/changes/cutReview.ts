@@ -38,7 +38,7 @@ import { CARRIED, latestAttempt, REVISED, saveChange, threadOfChange } from "./c
 import { cutRevisionReference } from "./cutRevisionPrompts.js";
 import { fadeJoins, fadePlaced, reviewedJoins } from "./joinCrossfades.js";
 import { approveChange } from "./lifecycle.js";
-import { activeStagedCut, requireUnscopedEdit, revisedPass } from "./stagedCutLineage.js";
+import { activeStagedCut, hasPendingCallRevision, requireUnscopedEdit, revisedPass } from "./stagedCutLineage.js";
 
 /** Queue the actual edited media a call will open, including the footage on both sides of the join, as its player asks for it. */
 function queueDecisionPlayback(ctx: Ctx, change: Change, review: CutReview, index: number, owner: string): Render | undefined {
@@ -558,7 +558,7 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
   if (change.state !== "ready") return null;
   const unasked = !change.applyWhenDone && change.intent === "suggestion" && !!change.cutReasons?.length && !!change.cutAssessments?.length
     && change.cutAssessments.every(a => a.verdict !== "ask" && !a.provisional) && !change.error;
-  if (!change.applyWhenDone && !unasked) return null;
+  if (!change.applyWhenDone && !unasked || hasPendingCallRevision(ctx, change)) return null;
   const task = latestAttempt(ctx, change.taskId);
   // Only a run that finished applies it. One still going isn't done, and one that stopped early left staged cuts
   // unchecked: those are the editor's calls now, and applying on their next call would skip the rest unasked.

@@ -2,7 +2,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
-import type { Skill, SkillVersion, Task } from "@scarlet/shared";
+import { expectedQuestionOf, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { api, errorMessage } from "../lib/client";
 import { chatFailure } from "./skills/chatFailure";
@@ -344,7 +344,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     if (!question && !effective) return setAskErr(unavailableReason);
     setSending(true);
     try {
-      if (question && edit) setEdit((await api.answerTask(edit.id, text)).task);
+      if (question && edit) setEdit((await api.answerTask(edit.id, text, undefined, undefined, { expectedQuestion: expectedQuestionOf(edit) })).task);
       else {
         // Scarlet revises the saved skill, so what's on the page is saved first.
         if (unsaved && !(await save())) return;

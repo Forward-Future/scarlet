@@ -62,6 +62,7 @@ export {
   sameRun,
   steerTargets,
   taskSpotRange,
+  locatedSpot,
   type QueueChange,
   type QueueTask,
   type QueueWait,

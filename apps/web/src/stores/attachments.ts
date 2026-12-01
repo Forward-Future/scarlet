@@ -71,9 +71,12 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
       for (const { file, row } of rows) {
         // A LUT isn't a file for one message: it is saved for every project, and the message names it.
         if (isLutFileName(row.name)) {
+          const owner = useUiStore.getState().draftOwner;
           const saving = useLutsStore.getState().add(file).then(lut => {
+            if (!get().byProject[projectId]?.some(item => item.key === row.key)) return;
             get().remove(projectId, row.key);
             const ui = useUiStore.getState();
+            if (ui.draftOwner !== owner) return;
             if (ui.agentDraft.trim()) insertInDraft(lutMention(lut));
             else ui.setAgentDraft(`Use the ${lutMention(lut)} `);
             ui.focusComposer();

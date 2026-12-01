@@ -565,6 +565,18 @@ describe("framingOps", () => {
     expect(tail.mask).toBeUndefined();
   });
 
+  it("preserves a circular picture mask on a reframe and refuses a conflicting split-screen mask", () => {
+    const tl = demo([], 20);
+    const mask = { shape: "circle" as const, radius: 0.25, feather: 0, invert: false };
+    clip(tl, "screen_0").mask = mask;
+    const frame = { at: 0, show: [0.2, 0.2, 0.8, 0.8] as Box, over: 0 };
+    expect(clip(applyOps(tl, framingOps(tl, media, canvas, [frame], { mediaId: "screen" }).ops), "screen_0").mask).toEqual(mask);
+    expect(() => framingOps(tl, media, canvas, [{ ...frame, region: [0, 0, 0.5, 1] }], { mediaId: "screen" })).toThrow("would replace its mask");
+    delete clip(tl, "screen_0").mask;
+    clip(tl, "screen_0").keyframes = [{ time: 0, ease: "linear", mask: { progress: 0.3 } }];
+    expect(() => framingOps(tl, media, canvas, [frame], { mediaId: "screen" })).toThrow("would replace its mask");
+  });
+
   it("rejects invalid region bounds", () => {
     const tl = demo([], 20);
     expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0.7, 0, 0.5, 1], over: 0 }], { mediaId: "screen" }))

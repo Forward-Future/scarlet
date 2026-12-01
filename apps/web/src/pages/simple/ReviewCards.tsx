@@ -10,6 +10,7 @@ import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../compo
 import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
 import { taskModelName } from "../../components/shell/TaskModelsSettings";
+import { useProjectStore } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { editNote } from "../../lib/editKind";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
@@ -115,7 +116,8 @@ function PassageWaiting({ length, error, retry }: { length: string; error?: stri
  * Why the last ⌘Z couldn't take its step back, in the timeline's bottom row.
  */
 export function UndoError({ projectId }: { projectId: string }) {
-  const error = useUndoStore(s => s.error?.projectId === projectId ? s.error : undefined);
+  const branch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const error = useUndoStore(s => s.error?.projectId === projectId && (s.error.branch ?? "main") === branch ? s.error : undefined);
   // The reason goes after a while, as soon as anything else is done or taken back.
   useEffect(() => {
     if (!error) return;
@@ -139,7 +141,8 @@ const UNDO_NOTICE_FADE_MS = 220;
  * an Unkeep taken back says "Kept again". Nothing of it is in the timeline's bottom row.
  */
 export function UndoNotice({ projectId }: { projectId: string }) {
-  const notice = useUndoStore(s => s.notice?.projectId === projectId ? s.notice : undefined);
+  const branch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const notice = useUndoStore(s => s.notice?.projectId === projectId && (s.notice.branch ?? "main") === branch ? s.notice : undefined);
   const [leaving, setLeaving] = useState<number>();
   const id = notice?.id, done = notice?.phase === "done";
   useEffect(() => {
@@ -158,7 +161,8 @@ export function UndoNotice({ projectId }: { projectId: string }) {
 
 /** Whether this card is what the last ⌘Z put back, lit for the moment "Undid …" shows. Its being up finishes the undo. */
 function useRestored(projectId: string, key: string) {
-  const notice = useUndoStore(s => s.notice?.projectId === projectId && s.notice.restored === key ? s.notice : undefined);
+  const branch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const notice = useUndoStore(s => s.notice?.projectId === projectId && (s.notice.branch ?? "main") === branch && s.notice.restored === key ? s.notice : undefined);
   const waiting = notice?.phase === "undoing" ? notice.stepId : undefined;
   useEffect(() => { if (waiting !== undefined) finishUndoNotice(waiting); }, [waiting]);
   return notice?.phase === "done";

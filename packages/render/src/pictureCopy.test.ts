@@ -40,6 +40,12 @@ it("copies every original picture and timestamp while mixing edited audio, and e
     expect((await renderFullCached(project, timeline, cache, output, options)).encoder).toBe("copy");
     expect(await audio()).not.toEqual(originalAudio);
     expect(await packets(output)).toEqual(await packets(source));
+    timeline.tracks[0]!.effects = [{ type: "blur", enabled: true, params: { radius: 8 } }];
+    const filtered = await renderFullCached(project, timeline, join(dir, "track-effect-cache"), output, options);
+    expect(filtered.encoder).toBe("libx264");
+    const picture = async (file: string) => (await runCapture(ffmpeg, ["-v", "error", "-i", file, "-map", "0:v:0", "-f", "hash", "-"])).stdout;
+    expect(await picture(output)).not.toEqual(await picture(source));
+    delete timeline.tracks[0]!.effects;
     camera.transitionIn = { type: "dip", duration: 0.5, direction: "left" };
     expect((await renderFullCached(project, timeline, join(dir, "transition-cache"), output, options)).encoder).toBe("libx264");
     const opening = (await runCapture(ffmpeg, ["-v", "error", "-i", output, "-vf", "format=rgb24,scale=1:1", "-frames:v", "1", "-f", "rawvideo", "-"])).stdout;

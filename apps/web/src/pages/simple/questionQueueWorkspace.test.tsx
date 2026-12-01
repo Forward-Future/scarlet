@@ -8,6 +8,7 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 
@@ -21,6 +22,7 @@ describe("Workspace incoming question queue", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const oldUi = useUiStore.getState();
+  const oldHosts = useHostsStore.getState();
   const oldProject = useProjectStore.getState();
 
   beforeEach(() => {
@@ -37,6 +39,7 @@ describe("Workspace incoming question queue", () => {
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
+    useHostsStore.setState(oldHosts, true);
     useUiStore.setState(oldUi, true);
     useProjectStore.setState(oldProject, true);
     vi.restoreAllMocks();
@@ -126,19 +129,21 @@ describe("Workspace incoming question queue", () => {
     // Answering Question 1 advances to Question 2 (1 of 2).
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_q1", "Keep the setup", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_q1", "Keep the setup", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: t1.question }) });
     expect(askText()).toBe("Which music mood fits?");
     expect(askCount()).toBe("· 1 of 2");
 
     // Answering Question 2 advances to Question 3 (no count left).
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_q2", "Upbeat", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_q2", "Upbeat", undefined, undefined,
+      { expectedQuestion: { question: "Which music mood fits?", questionAt: "2026-12-01T10:02:00.000Z" } });
     expect(askText()).toBe("Keep chapter cards short?");
     expect(askCount()).toBeUndefined();
   });
 
-  it("does not switch away when a parallel task in the same thread asks a new question", async () => {
+  it.each(["a choice", "a typed answer", "another window", "a reconnect with a follow-up"])("keeps concurrent questions in one thread separate across %s", async where => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
@@ -199,9 +204,35 @@ describe("Workspace incoming question queue", () => {
     // Composer stays pinned to revB ("1 of 2") and answers revB when clicked!
     expect(askText()).toBe("Make captions larger or bolder?");
     expect(askCount()).toBe("· 1 of 2");
-    await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
-    await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger", undefined);
+    if (where === "another window" || where === "a reconnect with a follow-up") {
+      const draft = "Use larger captions please";
+      const createTask = vi.fn().mockResolvedValue(revB);
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ createTask });
+      await act(async () => useUiStore.getState().setAgentDraft(draft));
+      const updated = where === "a reconnect with a follow-up"
+        ? { ...revB, question: "Which caption style should I use?", questionChoices: ["Modern", "Classic"] }
+        : { ...revB, state: "queued" as const, question: null, questionAt: undefined, questionChoices: undefined };
+      data = { ...data, tasks: data.tasks.map(t => t.id === revB.id ? updated : t) };
+      await act(async () => useProjectStore.setState({ current: data }));
+      expect(useUiStore.getState().agentDraft).toBe(draft);
+      expect(askText()).toBeUndefined();
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(answerTask).not.toHaveBeenCalled();
+      expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: draft }));
+      return;
+    }
+    if (where === "a typed answer") {
+      await act(async () => useUiStore.getState().setAgentDraft("Larger please"));
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger please", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: revB.question }) });
+      expect(useUiStore.getState().agentDraft).toBe("");
+    } else {
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
+      expect(answerTask).toHaveBeenCalledWith("task_rev_b", "Larger", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: revB.question }) });
+    }
 
     // Next up in the queue: revA!
     expect(askText()).toBe("Cut after the breath?");
@@ -272,7 +303,8 @@ describe("Workspace incoming question queue", () => {
     // Answering Question two returns to the front of the queue (Question one, "1 of 2").
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_sel_2", "Yes 2", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_sel_2", "Yes 2", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: t2.question }) });
     expect(askText()).toBe("Question one?");
     expect(askCount()).toBe("· 1 of 2");
   });
@@ -346,7 +378,8 @@ describe("Workspace incoming question queue", () => {
     // Once the music question is answered, the queued edit question comes up next.
     await act(async () => container.querySelector<HTMLButtonElement>(".composer-ask-choice")!.click());
     await act(async () => {});
-    expect(answerTask).toHaveBeenCalledWith("task_other_q", "Upbeat", undefined);
+    expect(answerTask).toHaveBeenCalledWith("task_other_q", "Upbeat", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: otherQuestion.question }) });
     expect(askText()).toBe("Trim before the breath?");
     expect(askCount()).toBeUndefined();
   });

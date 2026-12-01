@@ -6,6 +6,7 @@ import { applyOps, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { useHotkeys } from "../../lib/hotkeys";
 import { buildDisplayClock } from "../../lib/timelineDisplayClock";
 import { matchesShortcut } from "../../stores/shortcuts";
+import { TimelineRuler } from "./TimelineRuler";
 import { TimelineScrubber, type TimelineGap } from "./TimelineScrubber";
 import { useEditCardShortcuts } from "../../pages/simple/workspaceHooks";
 
@@ -954,4 +955,20 @@ it("does not emit duplicate ruler labels when a tick lands directly on a cut joi
   expect(twenty.left).toBeCloseTo(45 / 50 * 100, 1);
   // No duplicate labels anywhere on the ruler
   expect(new Set(labels).size).toBe(labels.length);
+});
+
+it("places descending ruler ticks over reversed footage and labels the incoming shot at its first frame", async () => {
+  const base = emptyTimeline("prj_1");
+  const before = { ...base, version: "before", tracks: [{ ...base.tracks[0]!, clips: [makeMediaClip("med", 0, 20, 0)] }] };
+  const tickAt = (percent: number) => [...container.querySelectorAll<HTMLElement>(".ruler-major")]
+    .find(tick => Math.abs(parseFloat(tick.style.left) - percent) < 0.0001)?.textContent;
+  const render = (clips: ReturnType<typeof makeMediaClip>[]) => {
+    const working = { ...base, version: "after", tracks: [{ ...base.tracks[0]!, clips }] };
+    const displayClock = buildDisplayClock(before, working, 30);
+    return act(async () => root.render(<TimelineRuler start={0} duration={20} width={1800} endInset={0} displayClock={displayClock} />));
+  };
+  await render([makeMediaClip("med", 0, 10, 0, { reverse: true }), makeMediaClip("med", 10, 20, 10)]);
+  expect([tickAt(0), tickAt(10), tickAt(40), tickAt(50)]).toEqual(["0:10", "0:08", "0:02", "0:10"]);
+  await render([makeMediaClip("med", 10, 20, 0), makeMediaClip("med", 0, 10, 10)]);
+  expect([tickAt(45), tickAt(50), tickAt(55)]).toEqual(["0:19", "0:00", "0:01"]);
 });

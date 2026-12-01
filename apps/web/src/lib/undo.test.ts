@@ -24,6 +24,26 @@ const change = (id: string, state: Change["state"], more: Partial<Change> = {}) 
   ({ id, state, toVersion: `ver_${id}`, createdAt: "2026-11-18T10:00:00Z", ...more }) as Change;
 const noRevert = () => { throw new Error("Nothing should be reverted."); };
 
+it("leaves a pending rejection available on its mix if the editor switches during Undo", async () => {
+  const done = beginPendingUndo("prj", { word: "Reject" });
+  const revert = vi.fn().mockResolvedValue(undefined);
+  const pending = undoLast("prj", { changes: [], tasks: [] }, revert, undefined, { branch: "main", getProject: () => undefined });
+  recordUndo({ projectId: "prj", branch: "main", kind: "revision", word: "Reject", version: "v1" });
+  done();
+  expect(await pending).toBeUndefined();
+  expect(revert).not.toHaveBeenCalled();
+  expect(lastStep(useUndoStore.getState().steps, "prj", "main")).toMatchObject({ version: "v1" });
+});
+
+it("keeps identical timeline versions on two mixes separate for Undo", async () => {
+  recordUndo({ kind: "revision", word: "Adjust", projectId: "prj", branch: "main", version: "v1" });
+  const revert = vi.fn().mockResolvedValue(undefined);
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert, undefined, { branch: "Short" })).toBeUndefined();
+  expect(revert).not.toHaveBeenCalled();
+  await undoLast("prj", { changes: [], tasks: [] }, revert, undefined, { branch: "main" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("v1");
+});
+
 it("takes back the newest step first, one per press, and only in its own project", async () => {
   recordUndo({ kind: "revision", projectId: "prj", taskId: "task_a" });
   recordUndo({ kind: "revision", projectId: "other", taskId: "task_x" });

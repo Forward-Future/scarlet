@@ -149,6 +149,8 @@ export const ApproveResponse = z.object({
 export type ApproveResponse = z.infer<typeof ApproveResponse>;
 
 export const ReviseRequest = ModelTuning.extend({
+  branch: z.string().min(1).optional(),
+  branchId: Id.optional(),
   skillIds: z.array(Id).optional(),
   position: Note.pick({ time: true, end: true, clipIds: true }).extend({ version: Id.optional(), mediaId: Id.optional(), cutIndex: z.number().int().nonnegative().optional(),
     /** A stretch the editor marked on the timeline for this request, besides the cut or edit it is about. */
@@ -206,6 +208,8 @@ export interface KeptEdit { changeId: string; spot: number; label: string; check
 // ---------------------------------------------------------------------------
 
 export const CreateNoteRequest = ModelTuning.extend({
+  branch: z.string().min(1).optional(),
+  branchId: Id.optional(),
   skillIds: z.array(Id).optional(),
   version: Id.optional(),
   /** The raw file the note is about: `time` and `end` are seconds in that file. */

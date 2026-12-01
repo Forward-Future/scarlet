@@ -73,6 +73,8 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
   const createTask = useProjectStore(s => s.createTask);
   const rejectEdits = useProjectStore(s => s.rejectEdits);
   const head = useProjectStore(s => s.current?.project.head ?? undefined);
+  const branch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const branchId = useProjectStore(s => s.current?.project.branchId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function reject() {
@@ -82,6 +84,11 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
     setError("");
     // ⌘Z pressed before the rejection is in waits for it and takes this one back, not the step before it.
     const settled = beginPendingUndo(projectId, { word: "Reject" });
+    const currentHead = () => {
+      const current = useProjectStore.getState().current;
+      if (current?.id !== projectId || (current.project.branch ?? "main") !== branch || current.project.branchId !== branchId) throw new Error("The open mix has changed.");
+      return current.project.head ?? head;
+    };
     try {
       if (edits?.length && editsOn) {
         const engineOutcome = await serializeProjectReject(projectId, async (): Promise<{ version: string; alreadyDone?: boolean } | null> => {
@@ -89,8 +96,8 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
           let expected = editsOn;
           let payload = edits;
           for (let attempt = 0; attempt < 3; attempt++) {
-            const currentHead = useProjectStore.getState().current?.project.head ?? head;
-            const needRefresh = attempt > 0 || (currentHead !== undefined && expected !== currentHead);
+            const liveHead = currentHead();
+            const needRefresh = attempt > 0 || (liveHead !== undefined && expected !== liveHead);
             if (needRefresh) {
               try {
                 const fresh = await api.threadEdits(projectId, thread.id);
@@ -106,6 +113,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
               }
             }
             try {
+              currentHead();
               const version = await rejectEdits(thread.id, expected, payload);
               return { version };
             } catch (e) {
@@ -128,9 +136,9 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
         }
       }
       if (!effective) { setError(unavailableReason); return; }
-      const latestHead = useProjectStore.getState().current?.project.head ?? head;
+      const latestHead = currentHead();
       const task = await createTask(projectId, { kind: "edit", ...effective, instruction: rejectInstruction(target),
-        context: { version: latestHead, ...requestPosition(target), threadId: thread.id, message: REJECT_MESSAGE } });
+        context: { branch, branchId, version: latestHead, ...requestPosition(target), threadId: thread.id, message: REJECT_MESSAGE } });
       recordEditReview(projectId, target, "undo");
       onSent({ task });
     } catch (e) {
@@ -176,6 +184,8 @@ export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFai
   const { effective, unavailableReason } = useAgentAvailability();
   const createTask = useProjectStore(s => s.createTask);
   const head = useProjectStore(s => s.current?.project.head ?? undefined);
+  const branch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const branchId = useProjectStore(s => s.current?.project.branchId);
   const failureKey = `${thread.id} ${target.changeId} ${target.editIndex}`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(() => addFailures.get(failureKey) ?? "");
@@ -189,7 +199,7 @@ export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFai
     // ⌘Z pressed before the request is in waits for it and takes this Add back, not the step before it.
     const settled = beginPendingUndo(projectId, { word: "Add" });
     const sending = createTask(projectId, { kind: "edit", ...effective, instruction: addInstruction(ask),
-      context: { version: head, ...requestPosition(target), threadId: thread.id, message: ADD_MESSAGE } });
+      context: { branch, branchId, version: head, ...requestPosition(target), threadId: thread.id, message: ADD_MESSAGE } });
     const done = target.changeId && target.editIndex !== undefined ? pressAdd(thread.id, target.changeId, target.editIndex) : undefined;
     onPress?.();
     try {

@@ -1887,7 +1887,7 @@ it("reads the footage a change left out as it built the video, when it is applie
   // A step that leaves nothing out says so, and is not read again.
   const quiet = await api("POST", projectsPath() + "/changes", { description: "Lower the level", autoApprove: true, skipRender: true,
     ops: [{ op: "updateClip", clipId: "a", patch: { volume: 0.5 } }] });
-  expect((await quiet.json()).change.leftOut).toEqual({ joins: [] });
+  expect((await quiet.json()).change.leftOut).toEqual({ joins: [], reading: LEFT_OUT_READING });
   // A change an earlier build applied has nothing read. Starting Scarlet reads it, once.
   ctx.repos.changes.put({ ...change, leftOut: undefined });
   recordLeftOutFootage(ctx);
@@ -1896,6 +1896,11 @@ it("reads the footage a change left out as it built the video, when it is applie
   ctx.repos.changes.put({ ...change, id: "chg_ripple", ops: [{ op: "rippleDelete", start: 1, end: 2 }], leftOut: undefined });
   recordLeftOutFootage(ctx);
   expect(ctx.repos.changes.get("chg_ripple")!.leftOut).toEqual({ joins: [] });
+  // Builds that missed the cut stored an empty result. Reading this project's edits refreshes it once.
+  ctx.repos.changes.put({ ...change, leftOut: { joins: [] } });
+  const reopened = await api("GET", projectsPath() + "/changes");
+  expect((await reopened.json()).changes.find((c: Change) => c.id === change.id).leftOut).toEqual(change.leftOut);
+  expect(ctx.repos.changes.get(change.id)!.leftOut).toEqual(change.leftOut);
   // Joins an earlier reading found are read again with this one, once.
   expect(change.leftOut.reading).toBe(LEFT_OUT_READING);
   ctx.repos.changes.put({ ...change, leftOut: { version: change.leftOut.version, joins: [...change.leftOut.joins, { at: 12, removed: { start: 27, end: 28 } }] } });
@@ -5591,6 +5596,9 @@ it.each(["current", "earlier"] as const)("carries the recovered footage and deci
   expect(next.review.cutChoices).toEqual([{ index: 1, choice: "keep", start: 11, end: 13 }]);
   expect(next.review.cutEdits).toEqual([{ index: 0, version: next.review.fromVersion, range: { start: 5.5, end: 8 }, previewVersion: expect.any(String) }]);
   expect(ctx.repos.changes.get(recovered.id)).toMatchObject({ state: "rejected", replacedBy: next.review.id, cutEdits: recovered.cutEdits });
+  // The recovered boundary has been saved, but Scarlet can still move it until the scoped revision finishes.
+  expect((await api("POST", `/changes/${next.review.id}/approve`, { restoredCuts: [1, 2] })).status).toBe(409);
+  expect((await api("POST", `/tasks/${revision.id}/complete`, { state: "done" })).status).toBe(200);
   const approved = await api("POST", `/changes/${next.review.id}/approve`, { restoredCuts: [1, 2] });
   expect(approved.status).toBe(200);
   const applied = ctx.repos.versions.get(project.id, ctx.repos.projects.get(project.id)!.head!)!.timeline;
@@ -6958,6 +6966,11 @@ it("revises the pass that waits now when a queued request names one a revision r
 
   // A version an earlier build left waiting beside it is put away when the pass is applied, and so it asks for nothing.
   const leftover = ctx.repos.changes.put({ ...one, id: "chg_leftover_review", state: "ready", rejectedFrom: undefined, rejectReason: undefined, replacedBy: undefined });
+  // Both requests can keep revising their calls until their runs finish.
+  for (const revision of [first, second]) {
+    expect((await api("POST", `/changes/${two.change.id}/approve`, { restoredCuts: [0] })).status).toBe(409);
+    expect((await api("POST", `/tasks/${revision.id}/complete`, { state: "done" })).status).toBe(200);
+  }
   const approved = await api("POST", `/changes/${two.change.id}/approve`, { restoredCuts: [0] });
   expect(approved.status).toBe(200);
   expect(ctx.repos.changes.get(leftover.id)).toMatchObject({ state: "rejected", rejectedFrom: "ready", replacedBy: two.change.id, rejectReason: "Another version of this pass was applied." });

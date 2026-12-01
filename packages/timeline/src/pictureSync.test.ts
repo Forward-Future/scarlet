@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clipEnd, sourceAt } from "./time.js";
 import { applyOps } from "./ops.js";
 import { emptyTimeline, makeMediaClip } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
@@ -32,6 +33,38 @@ const dialogue = (id: string, muted: boolean, clips: Clip[] = []) => ({
 });
 
 describe("pictureSyncOps", () => {
+  it("keeps track processing and the original source clock on detached sound and leaves held frames silent", () => {
+    const tl = edit(), picture = tl.tracks[0]!;
+    const pan = { type: "pan", params: { value: -1 }, enabled: true };
+    picture.effects = [pan];
+    picture.clips = [
+      makeMediaClip("cam", 10, 15, 0, { id: "reverse", reverse: true }),
+      makeMediaClip("cam", 15, 20, 5, { id: "ramp", speedKeyframes: [{ time: 0, speed: 1.5, ease: "linear" }] }),
+      makeMediaClip("cam", 25, 30, 10, { id: "held", freezeFrame: true }),
+    ];
+    tl.tracks.push({ ...dialogue("v1_dialogue", false), effects: [pan] });
+    const { timeline, report } = sync(tl, 0);
+    expect(report.soundMoved).toEqual(["reverse", "ramp"]);
+    expect(clip(timeline, "reverse_audio")).toMatchObject({ reverse: true, effects: [pan] });
+    expect(clip(timeline, "ramp_audio")).toMatchObject({ speedKeyframes: [{ time: 0, speed: 1.5 }], effects: [pan] });
+    expect(trackOf(timeline, "reverse_audio").id).toBe("v1_dialogue_");
+    expect(clip(timeline, "held_audio")).toBeUndefined();
+  });
+
+  it("clips the correct program edge when a reversed or ramped picture reaches a source boundary", () => {
+    const tl = edit();
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 95, 100, 0, { id: "tail", reverse: true,
+      speedKeyframes: [{ time: 0, speed: 2, ease: "linear" }, { time: 2, speed: 1, ease: "linear" }] })];
+    const old = clip(tl, "tail");
+    const { timeline } = sync(tl, 1), moved = clip(timeline, "tail");
+    expect(moved.timelineIn).toBeGreaterThan(0);
+    expect(clipEnd(moved)).toBeCloseTo(clipEnd(old), 6);
+    for (const at of [moved.timelineIn, 1.2, 2]) {
+      expect(sourceAt(moved, at)).toBeCloseTo(sourceAt(old, at) + 1, 6);
+      expect(sourceAt(clip(timeline, "tail_audio"), at)).toBeCloseTo(sourceAt(old, at), 6);
+    }
+  });
+
   it("keeps the sound where it was and plays the picture later in the recording", () => {
     const { timeline, report } = sync(edit(), 0.65);
     // The sound goes to the dialogue track, as it was: the cuts heard stay where they were.

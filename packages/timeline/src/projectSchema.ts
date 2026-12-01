@@ -40,6 +40,8 @@ export const Project = z.object({
   id: Id,
   archived: z.boolean().optional(),
   branch: z.string().optional(),
+  /** Stable for this mix across head changes and renames. Recreating its name gets a new id. */
+  branchId: Id.optional(),
   name: z.string(),
   settings: ProjectSettings,
   media: z.array(MediaAsset).default([]),

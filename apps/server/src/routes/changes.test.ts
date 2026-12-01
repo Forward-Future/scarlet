@@ -336,3 +336,18 @@ it("records kept edits whose summary exceeds 180 characters or whose marker note
   expect(heard.kept[1]).toMatchObject({ label: "Shortened the pause." });
   expect(heard.kept[2]).toMatchObject({ label: "Add chart", check: longTodo.slice(0, 120) });
 });
+
+it("queues a delayed revision on the mix that owns its suggestion", async () => {
+  const { ctx } = workspace;
+  const version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "mic", [{ start: 0, end: 8 }]),
+    { parent: null, description: "Interview" }).version;
+  ctx.repos.projects.update(project.id, { head: version });
+  const change = ctx.repos.changes.put({ id: "chg_original", projectId: project.id, branch: "main", intent: "suggestion",
+    fromVersion: version, toVersion: version, state: "ready", description: "Cut a pause", noteIds: [], renders: [],
+    ranges: [{ start: 2, end: 3 }], author: { type: "human", name: "Editor" } });
+  expect((await api("POST", `/projects/${project.id}/branches`, { name: "Short", from: version, expectedHead: version, expectedBranch: "main" })).status).toBe(200);
+  const response = await api("POST", `/changes/${change.id}/revise`, { branch: "main", text: "Leave another beat" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ task: { context: { branch: "main", changeId: change.id } } });
+  expect(ctx.repos.projects.header(project.id)?.branch).toBe("Short");
+});

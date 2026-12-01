@@ -57,6 +57,7 @@ function formatIssueBody({ run, failedJobs, latestRelease }) {
   const shortSha = String(run.head_sha ?? "").slice(0, 9);
   const lines = [
     WATCHDOG_MARKER,
+    ...(Number.isInteger(run.run_number) ? [`<!-- desktop-run ${run.run_number} attempt ${run.run_attempt ?? 1} -->`] : []),
     `Automatic Desktop release publishing on \`main\` failed even after an automatic retry (attempt ${run.run_attempt ?? 1}).`,
     "",
     `- **Commit:** \`${shortSha}\` — ${run.display_title || "(no title)"}`,
@@ -74,6 +75,30 @@ function formatIssueBody({ run, failedJobs, latestRelease }) {
   return lines.join("\n") + "\n";
 }
 
+async function reportRecovery(request, run) {
+  const issue = await findWatchdogIssue(request);
+  if (!issue) return { action: "noop", reason: "healthy" };
+  // A late success from an older retry can arrive after a different main run opened the alert.
+  const failedId = issue.body.match(/^- \*\*Failed run:\*\* https:\/\/[^\s]+\/actions\/runs\/(\d+)\s*$/m)?.[1];
+  const recorded = issue.body.match(/<!-- desktop-run (\d+) attempt (\d+) -->/);
+  if (recorded) {
+    const number = Number(recorded[1]), attempt = Number(recorded[2]);
+    if (run.run_number < number || (run.run_number === number && (run.run_attempt ?? 1) < attempt))
+      return { action: "noop", reason: "newer-alert" };
+  } else if (failedId && failedId !== String(run.id)) {
+    const failed = await request(`/actions/runs/${failedId}`, { optional: true });
+    if (failed && run.run_number <= failed.run_number) return { action: "noop", reason: "newer-alert" };
+  }
+  const latestRelease = await request("/releases/latest", { optional: true });
+  const releaseLine = latestRelease ? ` Latest live release: [${latestRelease.tag_name}](${latestRelease.html_url}).` : "";
+  await request(`/issues/${issue.number}/comments`, {
+    method: "POST",
+    body: { body: `Desktop publishing recovered on \`main\` at \`${String(run.head_sha).slice(0, 9)}\` (${run.html_url}).${releaseLine}` },
+  });
+  await request(`/issues/${issue.number}`, { method: "PATCH", body: { state: "closed" } });
+  return { action: "closed-issue", issueNumber: issue.number };
+}
+
 export async function handleDesktopWorkflowRun({
   repository,
   token,
@@ -89,38 +114,18 @@ export async function handleDesktopWorkflowRun({
 
   const request = github(repository, token, fetchImpl, { retryDelayMs, sleep });
 
-  if (run.conclusion === "success") {
-    const existing = await findWatchdogIssue(request);
-    if (!existing) return { action: "noop", reason: "healthy" };
-    const latestRelease = await request("/releases/latest", { optional: true });
-    const releaseLine = latestRelease ? ` Latest live release: [${latestRelease.tag_name}](${latestRelease.html_url}).` : "";
-    await request(`/issues/${existing.number}/comments`, {
-      method: "POST",
-      body: { body: `Desktop publishing recovered on \`main\` at \`${String(run.head_sha).slice(0, 9)}\` (${run.html_url}).${releaseLine}` },
-    });
-    await request(`/issues/${existing.number}`, { method: "PATCH", body: { state: "closed" } });
-    return { action: "closed-issue", issueNumber: existing.number };
-  }
+  if (run.conclusion === "success") return reportRecovery(request, run);
 
   if (run.conclusion !== "failure" && run.conclusion !== "timed_out") {
     return { action: "noop", reason: "ignored-conclusion" };
   }
 
   const recent = await request("/actions/workflows/desktop.yml/runs?branch=main&event=push&per_page=10");
-  const runCreated = Date.parse(run.created_at ?? 0);
-  const newerSucceeded = (recent?.workflow_runs ?? []).find(other =>
-    other.id !== run.id && other.conclusion === "success" && Date.parse(other.created_at ?? 0) >= runCreated);
+  const newerSucceeded = (recent?.workflow_runs ?? []).find(other => other.conclusion === "success" &&
+    (other.run_number > run.run_number || (other.id === run.id && other.run_attempt > run.run_attempt)));
   if (newerSucceeded) {
-    const existing = await findWatchdogIssue(request);
-    if (existing) {
-      await request(`/issues/${existing.number}/comments`, {
-        method: "POST",
-        body: { body: `A newer Desktop release already succeeded on \`main\` (${newerSucceeded.html_url}). Closing this alert.` },
-      });
-      await request(`/issues/${existing.number}`, { method: "PATCH", body: { state: "closed" } });
-      return { action: "closed-issue", issueNumber: existing.number };
-    }
-    return { action: "noop", reason: "newer-run-succeeded" };
+    const recovery = await reportRecovery(request, newerSucceeded);
+    return recovery.reason === "healthy" ? { action: "noop", reason: "newer-run-succeeded" } : recovery;
   }
 
   const mainRef = await request("/git/ref/heads/main");

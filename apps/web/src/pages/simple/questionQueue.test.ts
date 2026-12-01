@@ -78,6 +78,19 @@ describe("nextQuestionQueue", () => {
     expect(step6.questions.map(t => t.id)).toEqual(["t_early", "t_third", "t_late"]);
   });
 
+  it("queues a newly asked question behind the others even when it repeats the words of the previous one", () => {
+    const first = makeTask("first", { state: "waiting_for_user", question: "Which take?" });
+    const second = makeTask("second", { state: "waiting_for_user", question: "Which color?" });
+    const original = nextQuestionQueue(undefined, "project", [first]);
+    const stamped = { ...first, questionAt: "2026-12-01T10:00:00.000Z" };
+    const withBoth = nextQuestionQueue(original.state, "project", [second, stamped]);
+    expect(withBoth.questions.map(t => t.id)).toEqual(["first", "second"]);
+
+    const repeated = { ...stamped, questionAt: "2026-12-01T10:01:00.000Z" };
+    expect(nextQuestionQueue(withBoth.state, "project", [repeated, second]).questions.map(t => t.id))
+      .toEqual(["second", "first"]);
+  });
+
   it("falls back to task question event timestamps on initial load and resets on scope change", () => {
     const a = makeTask("a", { state: "waiting_for_user", question: "Asked second", createdAt: "2026-12-01T10:00:00.000Z" });
     const b = makeTask("b", { state: "waiting_for_user", question: "Asked first", createdAt: "2026-12-01T10:01:00.000Z" });

@@ -9,7 +9,7 @@
  * revises, a feedback note with the attempts before and after it.
  */
 import { taskRecoveryAction, type Task } from "./tasks.js";
-import { cutSummary, isPublishedCall, type Author, type Change, type Note, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { cutSummary, isPublishedCall, newId, type Author, type Change, type Note, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { editsVideo, openDialogueReview, PENDING_STATES, sameRun } from "./taskQueue.js";
 import { waitingCalls } from "./passCalls.js";
 import { brollSectionForEdit, continuousBrollSections, stretchesContiguous } from "./brollSections.js";
@@ -302,6 +302,30 @@ export function requestText(t: Task): string {
   return t.context.message ?? t.instruction;
 }
 
+/** Retain a deleted mix's history under a unique key longer than any user-facing mix name (80 characters). */
+export function archivedMixName(name: string): string {
+  return `${name} (deleted ${newId(undefined, 72)})`;
+}
+
+/** Mirror a mix rename or retirement in a loaded snapshot, including older unscoped requests on main. */
+export function relocateBranchHistory(source: Source, projectId: string, from: string, to: string, branchId?: string) {
+  const matchesId = (id?: string) => !branchId || !id || id === branchId;
+  const linkedNotes = from === "main" ? new Set(source.tasks.flatMap(t => t.context.noteIds ?? [])) : undefined;
+  return {
+    notes: source.notes.map(n => {
+      const legacyMain = linkedNotes && !n.branch && !n.mediaId && !n.changeId && !linkedNotes.has(n.id);
+      return n.projectId === projectId && matchesId(n.branchId) && (n.branch === from || legacyMain) ? { ...n, branch: to } : n;
+    }),
+    tasks: source.tasks.map(t => t.projectId === projectId && t.kind !== "transcribe" && matchesId(t.context.branchId) && (t.context.branch ?? "main") === from
+      ? { ...t, context: { ...t.context, branch: to } } : t),
+    changes: source.changes.map(c => {
+      if (c.projectId !== projectId || c.taskId || !matchesId(c.branchId)) return c;
+      const branch = c.branch ?? (!c.threadId || c.threadId === c.id ? "main" : undefined);
+      return branch === from ? { ...c, branch: to } : c;
+    }),
+  };
+}
+
 /**
  * Scope a project's tasks, changes, and notes to one video version (branch), matching the workspace view.
  * Requests saved before branches existed (no stored branch) belong to `"main"`.
@@ -319,11 +343,13 @@ export function filterBranchReview(source: Source, branch = "main"): Source {
   );
   const changes = source.changes.filter(c => {
     if (c.taskId) return !otherBranchTaskIds.has(c.taskId);
+    if (c.branch) return c.branch === activeBranch;
     if (c.threadId) return branchThreadIds.has(c.threadId) || (!otherBranchThreadIds.has(c.threadId) && activeBranch === "main");
     return activeBranch === "main";
   });
   const changeIds = new Set(changes.map(c => c.id));
   const notes = source.notes.filter(n => {
+    if (n.branch) return n.branch === activeBranch;
     if (n.changeId) return changeIds.has(n.changeId);
     const linked = source.tasks.find(t => t.context.noteIds?.includes(n.id));
     if (linked) return branchTaskIds.has(linked.id);

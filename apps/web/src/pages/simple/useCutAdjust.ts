@@ -20,6 +20,8 @@ const MAX_READOUT_WORDS = 4;
 
 interface UseCutAdjustInputs {
   projectId: string;
+  branch?: string;
+  branchId?: string;
   head: string | null;
   timeline: Timeline | null;
   media: MediaAsset[];
@@ -120,11 +122,15 @@ export function footageEnds(timeline: Timeline, at: number, fps: number) {
 const MOVE_HOLD_MS = 3000;
 
 export function useCutAdjust({
-  projectId, head, timeline, media, fps,
+  projectId, branch = "main", branchId, head, timeline, media, fps,
   focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, leaving, cutKey, appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
   pass, openCall, listening, setListening, conflict, openCallBack, deciding, heard, callTimeline, callView, passRemovals, onDecideCall,
 }: UseCutAdjustInputs): CutAdjustOptions | undefined {
   const busy = useRef(false);
+  // Saves still enter Undo when the user leaves their card. Only the card that initiated one owns playback.
+  const selection = useRef(0);
+  useLayoutEffect(() => () => { selection.current++; },
+    [projectId, branch, branchId, focusThread?.id, reviewingEdit?.changeId, reviewingEdit?.spot, listening?.key]);
   // The edit whose move was last saved, or the pass of the call. The save answers before the edit is read again on the
   // working cut it made (the call, on the pass that took its place), and until then the band is where the move began:
   // an edge moved from it would be worked out against a place the edit has left. Closing the edit lets go of it too.
@@ -331,6 +337,7 @@ export function useCutAdjust({
   const commitApplied = useCallback(async (next: TimeRange) => {
     if (busy.current || !head || !focusThread || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut || !cutKey) return;
     busy.current = true;
+    const origin = selection.current;
     moved.current = { edit: reviewingEdit, at: Date.now() };
     const own = reviewingEdit.beforeCut.removed;
     const deltaStart = next.start - appliedCut.start;
@@ -359,23 +366,24 @@ export function useCutAdjust({
         recordUndo({
           kind: "revision",
           word: "Reject",
-          projectId,
+          projectId, branch, branchId,
           version: res.version,
           threadId: focusThread.id,
           edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
           ...(cutName && { name: cutName }),
         });
-        onAppliedRejected(res.version);
+        if (selection.current === origin) onAppliedRejected(res.version);
       } else {
         recordUndo({
           kind: "revision",
           word: "Adjust",
-          projectId,
+          projectId, branch, branchId,
           version: res.version,
           threadId: focusThread.id,
           edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
           ...(cutName && { name: cutName }),
         });
+        if (selection.current !== origin) return;
         player.pause();
         setCutSide(prev => ({ key: cutKey, side: prev?.key === cutKey ? prev.side : "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
       }
@@ -383,16 +391,18 @@ export function useCutAdjust({
     } catch (e) {
       appLog("action", "adjust-cut-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, name: errorName(e) }, { level: "warn" });
       moved.current = undefined;
+      if (selection.current !== origin) return;
       if (pullsToZero) onEngineLeave?.(false);
-      useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
+      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
     } finally {
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, singleEdit, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
+  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
 
   const commitEdit = useCallback(async (next: TimeRange) => {
     if (busy.current || !head || !focusThread || !reviewingEdit) return;
     busy.current = true;
+    const origin = selection.current;
     const wasPlaying = player.isPlaying();
     moved.current = { edit: reviewingEdit, at: Date.now() };
     const pullsToZero = next.end - next.start <= 0.5 / fps;
@@ -416,23 +426,24 @@ export function useCutAdjust({
         recordUndo({
           kind: "revision",
           word: "Reject",
-          projectId,
+          projectId, branch, branchId,
           version: res.version,
           threadId: focusThread.id,
           edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
           ...(cutName && { name: cutName }),
         });
-        onAppliedRejected(res.version);
+        if (selection.current === origin) onAppliedRejected(res.version);
       } else {
         recordUndo({
           kind: "revision",
           word: "Adjust",
-          projectId,
+          projectId, branch, branchId,
           version: res.version,
           threadId: focusThread.id,
           edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
           ...(cutName && { name: cutName }),
         });
+        if (selection.current !== origin) return;
         player.seek(Math.max(0, movedEdge - 1), true);
         if (wasPlaying) player.play();
       }
@@ -440,12 +451,13 @@ export function useCutAdjust({
     } catch (e) {
       appLog("action", "adjust-edit-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, name: errorName(e) }, { level: "warn" });
       moved.current = undefined;
+      if (selection.current !== origin) return;
       if (pullsToZero) onEngineLeave?.(false);
-      useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
+      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
     } finally {
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, fps, projectId, singleEdit, cutName, onEngineLeave, onAppliedRejected]);
+  }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected]);
 
   const commitCall = useCallback(async (next: TimeRange) => {
     if (busy.current || !pass || !openCall || !listening || !heard) return;
@@ -454,6 +466,7 @@ export function useCutAdjust({
       return;
     }
     busy.current = true;
+    const origin = selection.current;
     moved.current = { pass, at: Date.now() };
     try {
       const nextWorking: TimeRange = callView
@@ -470,12 +483,13 @@ export function useCutAdjust({
       recordUndo({
         kind: "callAdjust",
         word: "Adjust",
-        projectId,
+        projectId, branch, branchId,
         changeId: revised.id,
         replacedId: pass.id,
         index: newIndex,
         ...(cutName && { name: cutName }),
       });
+      if (selection.current !== origin) return;
       player.pause();
       setListening(prev => ({
         changeId: revised.id,
@@ -489,11 +503,11 @@ export function useCutAdjust({
     } catch (e) {
       appLog("action", "adjust-call-failed", { change: pass.id, cut: openCall.index, name: errorName(e) }, { level: "warn" });
       moved.current = undefined;
-      useUndoStore.setState({ error: { projectId, text: errorMessage(e) } });
+      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
     } finally {
       busy.current = false;
     }
-  }, [pass, openCall, listening, heard, callView, callTimeline?.version, fps, projectId, cutName, onDecideCall, setListening]);
+  }, [pass, openCall, listening, heard, callView, callTimeline?.version, fps, projectId, branch, branchId, cutName, onDecideCall, setListening]);
 
   return useMemo<CutAdjustOptions | undefined>(() => {
     if (activeMode === "applied" && appliedBounds) {
