@@ -9067,6 +9067,50 @@ it("shades and steps over what a later batch of the pass took out, since the vid
   expect(container.querySelector(".edit-card")?.textContent).toContain("Drop the long pause");
 });
 
+it("names a cut another request made round the open cut, and a click on its gap opens that request's edit", async () => {
+  // This request's cut took 10–12.4 s out of v_before; another request, asked on its own, then took 6–7 s out of what
+  // was left (Matt's \"1:59 – 2:00 cut this\" between a pass's cuts, 2026-12-01). Its gap was nameless, and a press
+  // on it only played the footage: no row said which edit made it.
+  const mine = { op: "rippleDelete" as const, start: 10, end: 12.4 };
+  const theirs = { op: "rippleDelete" as const, start: 6, end: 7 };
+  const before = { ...data.timeline!, version: "v_before" };
+  const mid = { ...applyOps(before, [mine]), version: "v_mid" };
+  const working = { ...applyOps(mid, [theirs]), version: data.project.head! };
+  const other = data.changes.find(c => c.id === "chg_approved_1")!;
+  data = { ...data, timeline: working, changes: data.changes.map(c => c.id === "chg_approved_2"
+    ? { ...c, ops: [mine], fromVersion: "v_before", toVersion: mid.version, appliedVersion: mid.version,
+      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...mine, reason: "Keep the image test" }] }
+    : c.id === other.id
+      ? { ...c, ops: [theirs], fromVersion: mid.version, toVersion: working.version, appliedVersion: working.version, createdAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+        timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...theirs, reason: "Cut the repeated false start" }] }
+      : c) };
+  useProjectStore.setState({ current: data });
+  const ownThread = threadWith("chg_approved_2").id, otherThread = threadWith(other.id).id;
+  expect(otherThread).not.toBe(ownThread);
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: working.version, edits:
+    threadId === ownThread ? [{ changeId: "chg_approved_2", spot: 0, label: "Keep the image test", range: { start: 7.5, end: 10.5 }, at: 9,
+      beforeCut: { version: "v_before", removed: { start: 10, end: 12.4 } }, previous: [] }]
+    : threadId === otherThread ? [{ changeId: other.id, spot: 0, label: "Cut the repeated false start", range: { start: 4.5, end: 7.5 }, at: 6,
+      beforeCut: { version: "v_mid", removed: { start: 6, end: 7 } }, previous: [] }]
+    : [] }));
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_mid" ? mid : working }));
+  await show();
+  await act(async () => {});
+  await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
+  await act(async () => {});
+  await act(async () => {});
+  const gap = () => container.querySelector<HTMLElement>(".simple-timeline-gap")!;
+  expect(gap().querySelector(".simple-timeline-gap-label")?.textContent).toBe("Cut at 0:06");
+  // Pressed, it opens the other request's cut, as a press on its row does.
+  await act(async () => {
+    gap().dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+    gap().dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+  });
+  await act(async () => {});
+  expect(usePlayerStore.getState().scrubGesture).toBeUndefined();
+  expect(container.querySelector(".edit-card")?.textContent).toContain("Cut the repeated false start");
+});
+
 it("opens a cut on the version before an earlier batch's cut beside it, so that cut shows as a gap too", async () => {
   // The pass's first batch took out 14–16 s; its next batch took out 8.5–9.5 s, a few seconds before it.
   const first = { op: "rippleDelete" as const, start: 14, end: 16 };

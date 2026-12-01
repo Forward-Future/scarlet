@@ -46,14 +46,25 @@ interface AppliedCutInputs {
   quietOpen: RefObject<boolean>;
   /** The waiting pass's calls the editor hasn't made, on the video as it runs now: After steps over them as staged. */
   stagedCalls: readonly StagedCall[];
+  /**
+   * Every request's edits on the video as it runs now, each with its request. A cut round the open one that another
+   * request made is named by its edit and opens it, as one of the open request's own does.
+   */
+  everyEdit?: readonly ThreadEditOf[];
 }
+
+/** An edit with the request that made it. */
+export interface ThreadEditOf { thread: Thread; edit: ThreadEdit }
+
+/** A cut round the open one: where it is now, the footage it took out, and the edit that made it when one is known. */
+export interface OtherCut { at: string; removed: TimeRange; label?: string; edit?: ThreadEdit; thread?: Thread }
 
 /**
  * The applied cut open on the card, and how it plays: the version before it it opens on, the version its After
  * plays, the pass's other cuts around it, and the listen the editor started on it.
  */
 export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimeline, threadEdits, head, timeline, fps, cutSide, setCutSide,
-  preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls }: AppliedCutInputs) {
+  preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls, everyEdit }: AppliedCutInputs) {
   // An applied cut is gone from the working cut, so it plays on the version before it, where the timeline shades
   // what came out. After steps over it, as the video plays now; Before plays through it. When an earlier batch made a
   // cut round it, that's the version before the earliest of them, so every cut round it shows (`cutViewBase`).
@@ -111,34 +122,42 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     : afterTimeline?.version === head ? afterTimeline : timeline?.version === head ? timeline : undefined;
   // The pass's other cuts, in this cut's clock. Each goes by its time in the video as it runs now, as its row in the
   // pass's list and its tag in the message box do: "Cut at 3:04".
-  const sameVersion = useMemo(() => appliedCut ? threadEdits.flatMap(e => e !== reviewingEdit && e.beforeCut?.version === beforeCut!.version
-    ? [{ at: clockLabel(e.at ?? e.range.start), label: e.label as string | undefined, removed: e.beforeCut.removed, edit: e as ThreadEdit | undefined }] : []) : [], [appliedCut, threadEdits, reviewingEdit, beforeCut]);
+  const sameVersion = useMemo(() => appliedCut ? threadEdits.flatMap((e): OtherCut[] => e !== reviewingEdit && e.beforeCut?.version === beforeCut!.version
+    ? [{ at: clockLabel(e.at ?? e.range.start), label: e.label, removed: e.beforeCut.removed, edit: e, thread: focusThread }] : []) : [],
+  [appliedCut, threadEdits, reviewingEdit, beforeCut, focusThread]);
   // A pass applies its cuts in batches, and this cut's version is the one before its own batch. What came out since,
   // in later batches, revisions or other requests, isn't in the video as it runs now either: it's shaded here the
   // same way, by its time now, and After steps over it.
   const since = useMemo(() => appliedCut && beforeTimeline && workingAfter && workingAfter.version !== beforeTimeline.version
     ? removedSince(beforeTimeline, workingAfter, fps) : undefined, [appliedCut, beforeTimeline, workingAfter, fps]);
-  const otherEdits = useMemo(() => {
+  const otherEdits = useMemo((): OtherCut[] => {
     if (!since || !appliedCut) return sameVersion;
     const shown = new Set<ThreadEdit>([reviewingEdit!, ...sameVersion.flatMap(o => o.edit ? [o.edit] : [])]);
+    // The open request's own cuts first; then any other request's, as the column lists them on the video now. On
+    // Matt's video a cut asked for in its own request ("1:59 – 2:00 cut this") sat between the pass's cuts as a
+    // nameless grey gap a press couldn't open, and no row said which edit made it (2026-12-01).
+    const own = threadEdits.map(edit => ({ thread: focusThread, edit }));
+    const others = (everyEdit ?? []).filter(o => o.thread.id !== focusThread?.id);
     const match = (at: number, removed: TimeRange) => {
       const len = removed.end - removed.start;
-      return threadEdits.filter(e => !shown.has(e) && e.beforeCut && Math.abs((e.at ?? e.range.start) - at) < 2 / fps)
+      const nearest = (list: readonly { thread?: Thread; edit: ThreadEdit }[]) => list
+        .filter(({ edit: e }) => !shown.has(e) && e.beforeCut && Math.abs((e.at ?? e.range.start) - at) < 2 / fps)
         .sort((a, b) => {
-          const da = Math.abs((a.beforeCut!.removed.end - a.beforeCut!.removed.start) - len);
-          const db = Math.abs((b.beforeCut!.removed.end - b.beforeCut!.removed.start) - len);
+          const da = Math.abs((a.edit.beforeCut!.removed.end - a.edit.beforeCut!.removed.start) - len);
+          const db = Math.abs((b.edit.beforeCut!.removed.end - b.edit.beforeCut!.removed.start) - len);
           return da - db;
         })[0];
+      return nearest(own) ?? nearest(others);
     };
     return [...sameVersion,
       ...besides(since, [
         { removed: appliedCut, at: reviewingEdit?.at },
         ...sameVersion.map(o => ({ removed: o.removed, at: o.edit?.at })),
-      ], fps).map(({ removed, at }) => {
-        const edit = match(at, removed);
-        return { at: clockLabel(at), removed, label: edit?.label, edit };
+      ], fps).map(({ removed, at }): OtherCut => {
+        const made = match(at, removed);
+        return { at: clockLabel(at), removed, label: made?.edit.label, edit: made?.edit, thread: made?.thread };
       })].sort((a, b) => a.removed.start - b.removed.start);
-  }, [sameVersion, since, appliedCut, threadEdits, reviewingEdit, fps]);
+  }, [sameVersion, since, appliedCut, threadEdits, everyEdit, focusThread, reviewingEdit, fps]);
   const otherCuts = useMemo(() => otherEdits.map(o => o.removed), [otherEdits]);
   // The calls still waiting on the editor round this cut, in this cut's clock. Their footage is still in the video, so
   // they aren't in the join's clock; After steps over each the way Scarlet staged it, so what plays round this cut is
