@@ -9,6 +9,7 @@ import {
 } from "@scarlet/timeline";
 import { audibleClipsByTrack, audibleMediaClips } from "./analysis.js";
 import { dialogueAudioStream } from "./dialogue-join.js";
+import { DIP_DEFAULTS } from "./music-dips.js";
 
 /**
  * The audible clip edges a saved timeline cuts at that the version it replaces did not: each start (`in`) and end
@@ -42,7 +43,14 @@ export function newClipEdges(before: Timeline | null, next: Timeline, media: Rea
   return edges;
 }
 
-export const DOUBLED_SOUND = "Nothing was saved. Copies of one moment in sync add up in the mix, so that stretch would play louder than the edit started. Make the change named for it, which turns down the copy the edit added or changed, and another when that one alone can't, over that stretch alone and leaves the mix the edit started from everywhere else, and propose the edit again with that change. Pass layeredSound: true instead only if the editor asked to hear it layered.";
+export const DOUBLED_SOUND = "Nothing was saved. Copies of one moment in sync add up in the mix, so that stretch would play louder than the edit started. Make the change named for it, which turns down the copy the edit added or changed, and another when that one alone can't, over that stretch alone and leaves the mix the edit started from everywhere else, and propose the edit again with that change. Pass layeredSound: true instead when the layering is meant.";
+
+/** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
+export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {
+  const r = (n: number) => +n.toFixed(3);
+  return doubled.slice(0, 20).map(d => ({ mediaId: d.mediaId, clips: d.copies.length ? d.copies : d.clipIds, at: [r(d.overlap.start), r(d.overlap.end)],
+    source: [r(d.source.start), r(d.source.end)], level: { before: r(d.level.before), after: r(d.level.after) } }));
+}
 
 /**
  * A louder stretch as the refusal names it, with the change that turns down each copy it names there alone: split off
@@ -75,9 +83,9 @@ export function doubledSoundText(d: LouderDoubledSound, next: Timeline): string 
   return `${pair}: ${d.turnDown.map(turnDown).join("; and ")}`;
 }
 
-export const OPS_DOC = `Op types (all times are seconds; timeline times are positions in the edit, source times are positions in the media file):
+export const OPS_DOC = `Op types (times in seconds; timeline times are positions in the edit, source times positions in the media file):
 - addClip: {"op":"addClip","trackId":"v1","clip":{"id":"clip_x","kind":"media","mediaId":"m1","sourceIn":12.5,"sourceOut":20,"timelineIn":0}} — place a media clip (also kind "caption" {timelineOut,text} or "color" {timelineOut,color}). Clip duration on the timeline = (sourceOut-sourceIn)/speed.
-- removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (use rippleDelete to close gaps).
+- removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (rippleDelete closes gaps).
 - updateClip: {"op":"updateClip","clipId":"clip_x","patch":{"audioFadeIn":0.066,"audioFadeOut":0.066}} — patch any clip fields (sourceIn/sourceOut, volume, speed, opacity, transform, mask, keyframes, label, enabled, effects, text/style; null clears transitionIn/splitEdit/mask/keyframes).
 - moveClip: {"op":"moveClip","clipId":"clip_x","timelineIn":42.0,"trackId":"v2"} — move to a timeline position (and optionally another track).
 - splitClip: {"op":"splitClip","clipId":"clip_x","at":30.0,"newClipId":"clip_y"} — split at a timeline time into two clips.
@@ -91,7 +99,7 @@ export const OPS_DOC = `Op types (all times are seconds; timeline times are posi
 - removeMarker: {"op":"removeMarker","markerId":"mk1"}
 - updateMarker: {"op":"updateMarker","markerId":"mk1","patch":{"resolved":true}}
 - setTimeline: {"op":"setTimeline","patch":{"name":"Short v2","background":"#000000","captionStyle":{"fontSize":0.06},"audioEffects":[{"type":"limiter","params":{"limitDb":-1}}]}} — \`audioEffects\` runs on the final mix.
-- duckUnderSpeech: {"op":"duckUnderSpeech","clipId":"music1"} — dips a clip, such as music, under the speech transcribed on the other clips: replaces its volumeKeyframes to go down depthDb (default -18) over fadeDown s (0.3) as each line starts and up over fadeUp s (0.8) after it, rising only in pauses of minGap s (2) or more; ranges [[start, end], …] in timeline seconds dips under those instead. musicDips in the result lists the dips and any speech still over it at full level (speechNotUnder).
+- duckUnderSpeech: {"op":"duckUnderSpeech","clipId":"music1"} — dips a clip, such as music, under the speech transcribed on the other clips: replaces its volumeKeyframes to go down depthDb over fadeDown s as each line starts and up over fadeUp s after it, rising only in pauses of minGap s or more (if omitted ${DIP_DEFAULTS.depthDb}, ${DIP_DEFAULTS.fadeDown}, ${DIP_DEFAULTS.fadeUp}, ${DIP_DEFAULTS.minGap}; your skill says which); ranges [[start, end], …] in timeline seconds dips under those. musicDips in the result lists the dips and any speech still at full level over it (speechNotUnder).
 
 Clip fields:
 - volume is linear gain (1 = unchanged, 0 = mute). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.

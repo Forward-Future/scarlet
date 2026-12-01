@@ -246,6 +246,21 @@ describe("framingOps", () => {
     expect(stretches[0]!.moves[0]!.to).toBeCloseTo(8, 0);
   });
 
+  it("says how sharp each hold is: the source's pixels across the frame for each pixel across the video", () => {
+    const tl = emptyTimeline(createProject("Punch").id);
+    // A 4K recording in a 1080p video, whole and then punched in to 2x and 3x.
+    tl.tracks[0]!.clips.push(makeMediaClip("screen", 0, 30, 0, {
+      id: "punch",
+      keyframes: [
+        { time: 0, transform: Transform.parse({ scale: 1 }), ease: "hold" },
+        { time: 10, transform: Transform.parse({ scale: 2 }), ease: "hold" },
+        { time: 20, transform: Transform.parse({ scale: 3 }), ease: "hold" },
+      ],
+    }));
+    const [stretch] = framingReport(null, tl, media, canvas);
+    expect(stretch!.holds.map(h => h.sourcePixels)).toEqual([2, 1, 0.67]);
+  });
+
   it("supports expoOut and custom cubic-bezier easing on framing moves", () => {
     const tl = demo([], 20);
     const { ops } = framingOps(tl, media, canvas, [
