@@ -479,14 +479,14 @@ ${OPS_DOC}`,
 
   tool(
     "version_create",
-    "Create a new independent version of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen version, without switching the editor away from the version they are viewing. Each version gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new version right away (runs in parallel with other versions; the editor sees a live Editing badge in the Versions menu). Pass `skills` (such as `[\"add-captions\"]`) to load specific skills for that version's run, and `message` for the short chat heading shown when the editor opens that version.",
+    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix right away (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). Pass `skills` (such as `[\"add-captions\"]`) to load specific skills for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
     {
-      name: z.string().trim().min(1).max(80).describe("Unique plain-English version name shown in the Versions menu (e.g. 'Clip 1 - Hot take on agents')"),
-      aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional().describe("Video shape for the new version (e.g. '16:9' for horizontal or '9:16' for vertical). Defaults to the source version's shape."),
-      fromVersion: z.string().min(1).optional().describe("Timeline version id to branch from; defaults to the current version's head."),
-      instruction: z.string().trim().min(1).max(16000).optional().describe("Complete, self-contained edit brief to run automatically on the new version. Include exact timestamps/words, framing guidance, and caption/style instructions; the new version's run does not see this chat."),
-      message: z.string().trim().min(1).max(400).optional().describe("Short plain-English request heading shown in the new version's chat (defaults to instruction)."),
-      skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("Optional skill names to activate on the new version's run (e.g. ['add-captions'])."),
+      name: z.string().trim().min(1).max(80).describe("Unique plain-English mix name shown in the Mixes menu (e.g. 'Clip 1 - Hot take on agents')"),
+      aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional().describe("Video shape for the new mix (e.g. '16:9' for horizontal or '9:16' for vertical). Defaults to the source mix's shape."),
+      fromVersion: z.string().min(1).optional().describe("Timeline version id to branch from; defaults to the current mix's head."),
+      instruction: z.string().trim().min(1).max(16000).optional().describe("Complete, self-contained edit brief to run automatically on the new mix. Include exact timestamps/words, framing guidance, and caption/style instructions; the new mix's run does not see this chat."),
+      message: z.string().trim().min(1).max(400).optional().describe("Short plain-English request heading shown in the new mix's chat (defaults to instruction)."),
+      skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("Optional skill names to activate on the new mix's run (e.g. ['add-captions'])."),
     },
     async ({ name, aspect, fromVersion, instruction, message, skills }) => {
       const res = await client.createBranch(projectId, {

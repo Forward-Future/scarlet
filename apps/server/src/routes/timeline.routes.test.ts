@@ -120,16 +120,16 @@ it("hints at other versions in the prompt and returns their durations on demand"
       context: {}, createdBy: { type: "human", name: "Editor" } });
     return (await api("GET", `/tasks/${task.id}/prompt`)).json.systemPrompt as string;
   };
-  // One version: nothing added to the prompt.
-  expect(await promptOf()).not.toContain("other version");
+  // One mix: nothing added to the prompt.
+  expect(await promptOf()).not.toContain("other mix");
 
   expect((await api("POST", path("/branches"), { name: "Short 1", from: first.version, expectedHead: cut.version, expectedBranch: "main",
     settings: { ...project.settings, aspect: "9:16", width: 1080, height: 1920 } })).status).toBe(200);
   expect((await api("POST", path("/branches"), { name: "Short 2", from: cut.version, expectedHead: first.version, expectedBranch: "Short 1" })).status).toBe(200);
 
-  // Prompt gets only a compact count hint; full version details are fetched on demand.
+  // Prompt gets only a compact count hint; full mix details are fetched on demand.
   const prompt = await promptOf();
-  expect(prompt).toContain('Version "Short 2" (2 other versions in this project; `project_get` lists them).');
+  expect(prompt).toContain('Mix "Short 2" (2 other mixes in this project; `project_get` lists them).');
   expect(prompt).not.toContain(`version ${first.version}`);
 
   // On demand, GET /branches?include=duration returns each version's duration; plain GET /branches stays unchanged.
@@ -183,7 +183,7 @@ it("stores independent aspect ratios and resolutions per version, and renames an
   expect(await api("PATCH", path("/branches/Reels"), { name: "TikTok" })).toMatchObject({ status: 409, code: "branch_busy" });
   const whileRunning = await api("DELETE", path("/branches/Reels"));
   expect(whileRunning).toMatchObject({ status: 409, code: "branch_busy" });
-  expect(whileRunning.json.error.message).toBe("Wait for Scarlet to finish editing this version, or stop the edit first.");
+  expect(whileRunning.json.error.message).toBe("Wait for Scarlet to finish editing this mix, or stop the edit first.");
   workspace.ctx.repos.tasks.put({ ...runningTask, state: "done" });
 
   // Renaming after the task finishes migrates the task's context.branch.
@@ -220,17 +220,17 @@ it("keeps a version that still has a request waiting its turn, a question, or an
     expect(refused).toMatchObject(busy);
     return refused.json.error.message as string;
   };
-  expect(await held()).toBe("This version has a request waiting its turn. Take it out of the queue first.");
+  expect(await held()).toBe("This mix has a request waiting its turn. Take it out of the queue first.");
   ctx.repos.tasks.put({ ...request, state: "waiting_for_user" });
-  expect(await held()).toBe("Scarlet is waiting on your answer for this version. Answer or stop that edit first.");
+  expect(await held()).toBe("Scarlet is waiting on your answer for this mix. Answer or stop that edit first.");
 
-  // Finished, with a pass whose calls wait on the editor: it could never go in once its version had gone.
+  // Finished, with a pass whose calls wait on the editor: it could never go in once its mix had gone.
   ctx.repos.tasks.put({ ...request, state: "done" });
   const at = new Date().toISOString();
   const pass: Change = { id: "chg_calls", projectId: project.id, taskId: request.id, description: "Tightened the dialogue", author: { type: "agent", id: "claude", name: "Claude" },
     state: "ready", intent: "suggestion", noteIds: [], renders: [], ranges: [], fromVersion: cut.version, toVersion: cut.version, ops: [], createdAt: at, updatedAt: at };
   ctx.repos.changes.put(pass);
-  expect(await held()).toBe("This version has edits waiting on you. Keep or reject them first.");
+  expect(await held()).toBe("This mix has edits waiting on you. Keep or reject them first.");
   // The same request on another version holds nothing here.
   expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 200 });
   expect(branchOf()).toBe("Short");

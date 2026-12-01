@@ -623,7 +623,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   // Project summary. A long timeline lists only the clips near where the request points, if it points anywhere.
   const summary = typeof ctx.project === "string" ? ctx.project : summarizeProject(ctx.project.project, ctx.project.timeline, { most: PROMPT_CLIPS, near: requestRange(ctx.task), requestedAt: ctx.task?.createdAt });
   const otherVersionsHint = ctx.otherVersions?.count
-    ? `Version "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "version" : "versions"} in this project; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
+    ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
     : "";
   parts.push(`# Project\n\n${[summary, otherVersionsHint].filter(Boolean).join("\n\n")}`);
 

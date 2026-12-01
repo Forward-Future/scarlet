@@ -60,7 +60,7 @@ export function resolveBranchHeader(ctx: Ctx, projectId: string, branchName?: st
   if (!branchName || branchName === header.branch) return header;
   const row = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
     .get(projectId, branchName) as { head: string | null; settings: string | null } | undefined;
-  if (!row) throw conflict("branch_deleted", `Version “${branchName}” no longer exists.`);
+  if (!row) throw conflict("branch_deleted", `Mix “${branchName}” no longer exists.`);
   return {
     ...header,
     branch: branchName,
@@ -114,7 +114,7 @@ export function updateBranchHead(
   }
   const updated = ctx.db.prepare("UPDATE cut_branches SET head = ? WHERE project_id = ? AND name = ?")
     .run(targetHead, projectId, branchName);
-  if (!updated.changes) throw conflict("branch_deleted", `Version “${branchName}” no longer exists.`);
+  if (!updated.changes) throw conflict("branch_deleted", `Mix “${branchName}” no longer exists.`);
   ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), projectId);
   return { project: resolveBranchProject(ctx, projectId, branchName), isActive: false };
 }
@@ -168,7 +168,7 @@ export function createVersionBranch(
   parentTask?: Task,
 ): { branch: BranchSummary; task?: Task } {
   if (parentTask && (parentTask.kind === "hand_off" || parentTask.context.spawnedFromTaskId)) {
-    throw badRequest("nested_version_create", "A version created by another request cannot create more versions.");
+    throw badRequest("nested_version_create", "A mix created by another request cannot create more mixes.");
   }
   const rootId = parentTask ? (parentTask.resumeRootId ?? parentTask.id) : undefined;
   if (rootId) {
@@ -176,7 +176,7 @@ export function createVersionBranch(
       "SELECT count(*) AS count FROM activity WHERE project_id = ? AND type = 'version.branch' AND json_extract(json, '$.data.createdByTaskId') = ?",
     ).get(projectId, rootId) as { count: number };
     if (spawned.count >= MAX_SPAWNED_VERSIONS) {
-      throw badRequest("too_many_versions", `A single request can create up to ${MAX_SPAWNED_VERSIONS} versions.`);
+      throw badRequest("too_many_versions", `A single request can create up to ${MAX_SPAWNED_VERSIONS} mixes.`);
     }
   }
   const sourceProject = ensureBranchHead(ctx, projectId, parentTask?.context.branch);
@@ -186,11 +186,11 @@ export function createVersionBranch(
     .run(JSON.stringify(sourceProject.settings), projectId, sourceProject.branch);
   const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
     .get(projectId, input.name);
-  if (exists) throw conflict("branch_exists", "A version with this name already exists.");
+  if (exists) throw conflict("branch_exists", "A mix with this name already exists.");
   const createdSettings = resolveBranchSettings(sourceProject.settings, input.settings);
   if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
     .run(projectId, input.name, fromVersion, JSON.stringify(createdSettings)).changes) {
-    throw conflict("branch_exists", "A version with this name already exists.");
+    throw conflict("branch_exists", "A mix with this name already exists.");
   }
   ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), projectId);
   let task: Task | undefined;
@@ -224,7 +224,7 @@ export function createVersionBranch(
     projectId,
     actor: actorFor(user),
     type: "version.branch",
-    summary: `Created version “${input.name}”`,
+    summary: `Created mix “${input.name}”`,
     data: {
       branch: input.name,
       version: fromVersion,

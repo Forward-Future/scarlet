@@ -384,18 +384,18 @@ describe("the chat before a request", () => {
   });
 });
 
-describe("the project's other versions", () => {
+describe("the project's other mixes", () => {
   const task = { kind: "edit" as const, instruction: "Make it about something the other shorts don't cover", agent: "claude" as const, context: {} };
 
-  it("hints in one line that other versions exist and project_get lists them", () => {
+  it("hints in one line that other mixes exist and project_get lists them", () => {
     const two = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "Short 2", count: 2 } });
-    expect(two).toContain('Version "Short 2" (2 other versions in this project; `project_get` lists them).');
-    expect(two).not.toContain("# Other versions");
+    expect(two).toContain('Mix "Short 2" (2 other mixes in this project; `project_get` lists them).');
+    expect(two).not.toContain("# Other mixes");
     const one = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "Short 1", count: 1 } });
-    expect(one).toContain('Version "Short 1" (1 other version in this project; `project_get` lists it).');
+    expect(one).toContain('Mix "Short 1" (1 other mix in this project; `project_get` lists it).');
   });
 
-  it("adds nothing when the project has one version", () => {
+  it("adds nothing when the project has one mix", () => {
     expect(buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "main", count: 0 } })).toBe(buildSystemPrompt({ project: "", skills: [], task }));
   });
 });

@@ -165,7 +165,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "timeline_framing": return field(input, "preview") === true ? "Trying a framing" : "Framing the picture";
     case "version_create": {
       const label = field(input, "name");
-      return typeof label === "string" && label.trim() ? `Creating version “${label.trim().slice(0, 40)}”` : "Creating a new version";
+      return typeof label === "string" && label.trim() ? `Creating mix “${label.trim().slice(0, 40)}”` : "Creating a new mix";
     }
     case "captions_generate": return "Making captions";
     case "captions_import_srt": return "Importing captions";

@@ -181,7 +181,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     {showVersionBanner && (
       <div className="mb-3 flex items-center gap-2 rounded-md border border-line bg-bg/70 px-3 py-1.5 text-[12px] text-muted">
         <AspectGlyph aspect={project.settings.aspect} size={13} />
-        <span>Version: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
+        <span>Mix: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
         <span className="ml-auto tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
       </div>
     )}

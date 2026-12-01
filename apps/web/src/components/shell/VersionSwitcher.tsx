@@ -182,7 +182,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
     if (!renaming || busy) return;
     const trimmed = renaming.draft.trim();
     if (!trimmed) {
-      setMenuErr("Enter a name for this version.");
+      setMenuErr("Enter a name for this mix.");
       return;
     }
     if (trimmed === renaming.current || (renaming.current === "main" && trimmed === "Main")) {
@@ -211,8 +211,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
           className="version-pill"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`Version: ${activeLabel}, ${aspectTag}`}
-          title="Switch version or create a new one"
+          aria-label={`Mix: ${activeLabel}, ${aspectTag}`}
+          title="Switch mix or create a new one"
           onClick={() => setMenuOpen(v => !v)}
         >
           <span className="version-pill-icon"><AspectGlyph aspect={settings.aspect} size={14} /></span>
@@ -223,15 +223,15 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
         </button>
 
         {menuOpen && (
-          <div className="version-menu" role="menu" aria-label="Video versions">
+          <div className="version-menu" role="menu" aria-label="Mixes">
             <div className="version-menu-head">
               <span className="version-menu-title">
-                <span className="eyebrow">Versions</span>
+                <span className="eyebrow">Mixes</span>
                 <button
                   ref={helpBtnRef}
                   type="button"
                   className="version-help-btn"
-                  aria-label="What is a version?"
+                  aria-label="What is a mix?"
                   aria-expanded={helpOpen}
                   aria-describedby={helpOpen ? helpTipId : undefined}
                   onPointerEnter={e => { if (e.pointerType !== "touch") setHelpHover(true); }}
@@ -266,9 +266,9 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                   className="version-help-tip"
                   data-pinned={helpPinned || undefined}
                 >
-                  <span className="version-help-tip-title">What is a version?</span>
+                  <span className="version-help-tip-title">What is a mix?</span>
                   <span>
-                    A separate edit inside the same project — like a vertical Short from a widescreen Main edit. Each version has its own shape, timeline, and chat; your footage, transcripts, and style guides stay shared.
+                    A separate edit inside the same project — like a vertical Short or social clips from a widescreen Main edit. Each mix has its own shape, timeline, and chat; your footage, transcripts, and style guides stay shared.
                   </span>
                 </div>
               )}
@@ -292,7 +292,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                           className="field version-rename-input"
                           value={renaming.draft}
                           disabled={busy}
-                          aria-label="Version name"
+                          aria-label="Mix name"
                           onChange={e => setRenaming({ current: item.name, draft: e.target.value })}
                         />
                         <button type="submit" className="btn-icon version-row-btn" disabled={busy} aria-label="Save name" title="Save">
@@ -319,7 +319,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                             <span className="version-row-detail tnum">{detail}</span>
                           </span>
                           {editingBranches.has(item.name) && (
-                            <span className="version-row-editing" title="Scarlet is editing this version">
+                            <span className="version-row-editing" title="Scarlet is editing this mix">
                               <StepMark state="working" />
                               <span>Editing</span>
                             </span>
@@ -377,7 +377,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
               }}
             >
               <Icon name="plus" size={13} />
-              <span>New version…</span>
+              <span>New mix…</span>
             </button>
           </div>
         )}
@@ -396,8 +396,8 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         title={deleting ? `Delete “${versionDisplayName(deleting)}”?` : ""}
-        body={deleting ? `This removes the “${versionDisplayName(deleting)}” version and its timeline edits. Your other versions and imported footage stay untouched.` : ""}
-        confirmLabel="Delete version"
+        body={deleting ? `This removes the “${versionDisplayName(deleting)}” mix and its timeline edits. Your other mixes and imported footage stay untouched.` : ""}
+        confirmLabel="Delete mix"
         danger
         onConfirm={async () => {
           if (!deleting) return;
@@ -458,7 +458,7 @@ export function NewVersionModal({ open, onClose, onCreated }: { open: boolean; o
     <Modal
       open={open}
       onClose={() => { if (!busy) onClose(); }}
-      title="New version"
+      title="New mix"
       width={460}
       footer={
         <>
@@ -472,13 +472,13 @@ export function NewVersionModal({ open, onClose, onCreated }: { open: boolean; o
             disabled={busy || !name.trim()}
           >
             {busy && <Spinner className="size-3" />}
-            Create version
+            Create mix
           </button>
         </>
       }
     >
       <p className="text-muted text-[12.5px] leading-relaxed mb-4">
-        Starts from your current <span className="text-fg font-medium">{currentLabel}</span> edit with its own shape and timeline. Footage, transcripts, and style guides stay shared.
+        Starts from your current <span className="text-fg font-medium">{currentLabel}</span> mix with its own shape and timeline. Footage, transcripts, and style guides stay shared.
       </p>
       <form id="new-version-form" onSubmit={e => void handleSubmit(e)}>
         <Field label="Name" htmlFor="new-version-name">
