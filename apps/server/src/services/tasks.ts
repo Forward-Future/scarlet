@@ -617,15 +617,32 @@ export function steerTask(ctx: Ctx, user: User, task: Task): Task {
  * The words steered into this run that it hasn't heard yet, taken: each request they came in leaves the queue, never
  * started, and the words are kept on the run (`steers`) for the chat, under the request they changed.
  */
-export function takeSteers(ctx: Ctx, run: Task): { taskId: string; text: string; at: string }[] {
+export function takeSteers(ctx: Ctx, run: Task): { taskId: string; text: string; at: string; agentText?: string }[] {
   const waiting = ctx.repos.tasks.select("project_id = ? AND state = 'queued' AND json_extract(json, '$.steeringInto') = ?", [run.projectId, run.id])
     .filter(task => !task.startedAt && !task.resumeRootId)
     .sort((a, b) => (a.queueSequence ?? 0) - (b.queueSequence ?? 0) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
   if (!waiting.length) return [];
   const at = now();
-  const heard = waiting.map(task => ({ taskId: task.id, text: task.context.message ?? task.instruction, at }));
+  const projectMedia = waiting.some(t => t.context.mediaIds?.length) ? ctx.repos.projects.get(run.projectId)?.media ?? [] : [];
+  const heard = waiting.map(task => {
+    const text = task.context.message ?? task.instruction;
+    if (!task.context.mediaIds?.length) return { taskId: task.id, text, at };
+    const refs = task.context.mediaIds.map(id => {
+      const m = projectMedia.find(asset => asset.id === id);
+      return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
+    }).join(", ");
+    return { taskId: task.id, text, at, agentText: `${text}\n[Referenced project media: ${refs}]` };
+  });
+  const steeredMediaIds = waiting.flatMap(task => task.context.mediaIds ?? []);
+  const mergedMediaIds = steeredMediaIds.length
+    ? [...new Set([...(run.context.mediaIds ?? []), ...steeredMediaIds])].slice(0, 20)
+    : undefined;
   for (const task of waiting) cancelTask(ctx, task, { steered: true });
-  saveTask(ctx, { ...run, steers: [...run.steers ?? [], ...heard] });
+  saveTask(ctx, {
+    ...run,
+    ...(mergedMediaIds && { context: { ...run.context, mediaIds: mergedMediaIds } }),
+    steers: [...run.steers ?? [], ...heard.map(({ taskId, text, at }) => ({ taskId, text, at }))],
+  });
   ctx.log(`[task] ${run.id} heard ${heard.length} steer${heard.length === 1 ? "" : "s"}: ${waiting.map(task => task.id).join(", ")}`);
   return heard;
 }

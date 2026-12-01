@@ -5,7 +5,7 @@ import { runTask, retryAttempt, runRetry, stopTask } from "./runs";
 import type { MockStore } from "./store";
 import { now, sleep } from "./util";
 
-type AnswerFiles = { attachments: TaskAttachment[]; pictureMarks?: PictureMarks };
+type AnswerFiles = { attachments?: TaskAttachment[]; pictureMarks?: PictureMarks; mediaIds?: string[] };
 
 export function createTask(store: MockStore, projectId: string, body: CreateTaskRequest) {
   const project = store.projectById(projectId);
@@ -129,11 +129,15 @@ export function answerTask(store: MockStore, taskId: string, text: string, skill
   const task = store.taskById(taskId);
   if (task.state !== "waiting_for_user") throw new ScarletApiError(409, "not_waiting", "This request isn’t waiting for an answer.");
   if (skillIds?.length) task.context.skillIds = [...new Set([...(task.context.skillIds ?? []), ...skillIds])];
-  // Files sent with the answer are kept with the request, as its own are.
-  if (files?.attachments.length) {
+  // Files and project media sent with the answer are kept with the request, as its own are.
+  if (files?.attachments?.length) {
     const kept = task.context.attachments ?? [];
     task.context = { ...task.context, attachments: [...kept, ...files.attachments.filter(a => !kept.some(k => k.id === a.id))],
       ...(files.pictureMarks && !task.context.pictureMarks && { pictureMarks: files.pictureMarks }) };
+  }
+  if (files?.mediaIds?.length) {
+    const kept = task.context.mediaIds ?? [];
+    task.context = { ...task.context, mediaIds: [...kept, ...files.mediaIds.filter(id => !kept.includes(id))] };
   }
   const operation = dialogueCommand(text, store.db.skills);
   if (operation && operation !== task.context.dialogueOperation) {

@@ -117,7 +117,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       const panel = note.current;
       // A control that leaves (the card moves on to the next edit) or turns off takes its note with it. So does one
       // whose press opened a dialog, which is drawn over the page and the note.
-      const dialog = document.querySelector("dialog[open]");
+      const dialog = document.querySelector("dialog[open]:not(.is-non-modal)");
       if (!shown.host.isConnected || (shown.host as HTMLButtonElement).disabled || (dialog && !dialog.contains(shown.host))) { hideRef.current(); return; }
       if (panel) {
         const box = shown.host.getBoundingClientRect();

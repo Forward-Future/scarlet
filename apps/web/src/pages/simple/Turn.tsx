@@ -756,7 +756,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
               bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
           {revTarget && <RevisionTargetHeader target={revTarget} />}
           <div className={revTarget ? "unit-bubble is-revision" : "unit-bubble"}>
-            <MessageAttachments projectId={projectId} attachments={task.context.attachments} excludeId={task.context.pictureMarks?.attachmentId} />
+            <MessageAttachments projectId={projectId} attachments={task.context.attachments} mediaIds={task.context.mediaIds} excludeId={task.context.pictureMarks?.attachmentId} />
             <Said fixed lead={<>{!revTarget && (about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
             {quietMetrics && metrics}
           </div>
@@ -770,7 +770,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
           {asksUnder && <span className="unit-state"><span className="unit-dot" aria-hidden /></span>}
           {need > 0 && <span className="unit-need" title={`${need} ${need === 1 ? "needs" : "need"} you`}>Needs review<span className="unit-need-count">{need}</span></span>}
           {headingEnd}</>}</div>}
-      {!beta && request && <MessageAttachments projectId={projectId} attachments={task.context.attachments} excludeId={task.context.pictureMarks?.attachmentId} />}
+      {!beta && request && <MessageAttachments projectId={projectId} attachments={task.context.attachments} mediaIds={task.context.mediaIds} excludeId={task.context.pictureMarks?.attachmentId} />}
       {bundle}
       {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}

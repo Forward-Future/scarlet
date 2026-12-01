@@ -129,7 +129,7 @@ export function MediaButton({ importing, importFailed, onOpen }: {
   onOpen(): void;
 }) {
   const { warning, description, title, active, progress } = useMediaSummary(importing, importFailed);
-  return <button type="button" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
+  return <button type="button" data-media-toggle="" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
     aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={onOpen}>
     <Icon name="film" size={14} />
     {active && <ProgressLine progress={progress} />}

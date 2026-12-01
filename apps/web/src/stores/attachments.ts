@@ -26,13 +26,19 @@ export const MAX_ATTACHMENTS = 20;
 interface AttachmentsState {
   /** By project: the next message there carries them, whichever request the box is aimed at. */
   byProject: Record<string, PendingAttachment[]>;
+  /** By project: project media asset IDs dragged from the Media shelf into the message box as context. */
+  mediaByProject: Record<string, string[]>;
   /** Add files: a browser's or a pasted file's bytes, or a path on this computer, as the desktop app's drops give. */
   add(projectId: string, files: ReadonlyArray<File | { path: string }>): void;
   remove(projectId: string, key: string): void;
+  /** Reference a project media asset on the next message (deduplicated, up to MAX_ATTACHMENTS). */
+  addMedia(projectId: string, mediaId: string): boolean;
+  /** Remove a referenced project media asset from the next message. */
+  removeMedia(projectId: string, mediaId: string): void;
   /** The files ready to go, once any still being added have landed. */
   settled(projectId: string): Promise<PendingAttachment[]>;
-  /** Take the files a message carried off the line, with any that failed. */
-  sent(projectId: string, keys: readonly string[]): void;
+  /** Take the files and media references a message carried off the line, with any that failed. */
+  sent(projectId: string, keys: readonly string[], mediaIds?: readonly string[]): void;
 }
 
 const uploads = new Map<string, Promise<void>>();
@@ -44,6 +50,7 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
   }));
   return {
     byProject: {},
+    mediaByProject: {},
     add: (projectId, files) => {
       // A frame the editor marked goes out as one of the message's files, so it takes one of the places.
       const marked = usePictureMarksStore.getState().byProject[projectId]?.marks.length ? 1 : 0;
@@ -95,13 +102,27 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => a.key !== key) },
       };
     }),
+    addMedia: (projectId, mediaId) => {
+      const current = get().mediaByProject?.[projectId] ?? [];
+      if (current.includes(mediaId) || current.length >= MAX_ATTACHMENTS) return false;
+      set(state => ({
+        mediaByProject: { ...state.mediaByProject, [projectId]: [...(state.mediaByProject?.[projectId] ?? []), mediaId] },
+      }));
+      return true;
+    },
+    removeMedia: (projectId, mediaId) => set(state => ({
+      mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => id !== mediaId) },
+    })),
     settled: async projectId => {
       const waiting = (get().byProject[projectId] ?? []).flatMap(a => uploads.get(a.key) ?? []);
       await Promise.all(waiting);
       return (get().byProject[projectId] ?? []).filter(a => a.state === "ready");
     },
-    sent: (projectId, keys) => set(state => ({
+    sent: (projectId, keys, mediaIds) => set(state => ({
       byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => !keys.includes(a.key) && a.state !== "failed") },
+      ...(mediaIds?.length && {
+        mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => !mediaIds.includes(id)) },
+      }),
     })),
   };
 });

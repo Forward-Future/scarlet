@@ -661,8 +661,8 @@ export class ScarletClient extends ClientTransport {
   continueWhenReady(taskId: string, on: boolean) {
     return this.post<{ task: Task; resumed?: Task }>(`/tasks/${taskId}/continue-when-ready`, { on });
   }
-  /** Answer Scarlet's question. Files attached to the answer are kept with the request, as its own are. */
-  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: { attachments: TaskAttachment[]; pictureMarks?: PictureMarks }) {
+  /** Answer Scarlet's question. Files and project media attached to the answer are kept with the request, as its own are. */
+  answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, files?: { attachments?: TaskAttachment[]; pictureMarks?: PictureMarks; mediaIds?: string[] }) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/answer`, { ...runWith, text, skillIds, ...files });
   }
   /** Keep a queued request from starting while the editor changes its words, or let it go. Renew it to keep holding. */

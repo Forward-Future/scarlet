@@ -14,6 +14,8 @@ export interface QueuedRequest {
   revisionTarget?: RevisionTargetInfo;
   /** Files attached to this queued request. */
   attachments?: readonly TaskAttachment[];
+  /** Project media assets referenced on this queued request. */
+  mediaIds?: readonly string[];
   /** Marked frame attachment id, shown separately rather than as a file pill. */
   excludeAttachmentId?: string;
   /** Scarlet made this request itself, so its words aren't the editor's to change. */
@@ -78,7 +80,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
       {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
       <div className={item.revisionTarget ? "queue-bubble is-revision" : "queue-bubble"}>
-        {projectId && <MessageAttachments projectId={projectId} attachments={item.attachments} excludeId={item.excludeAttachmentId} />}
+        {projectId && <MessageAttachments projectId={projectId} attachments={item.attachments} mediaIds={item.mediaIds} excludeId={item.excludeAttachmentId} />}
         <p className="queue-bubble-text">
           {!item.revisionTarget && item.target && <span className="queue-target">{item.target}</span>}
           <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span>
@@ -145,7 +147,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
  */
 export function queueRuns(items: readonly QueuedRequest[], { keepFirst, apart }: { keepFirst?: boolean; apart?: string } = {}) {
   const runs: { run: QueuedRequest[]; index: number }[] = [];
-  const joins = (item: QueuedRequest, i: number) => !!item.target && !item.attachments?.some(a => a.id !== item.excludeAttachmentId) && item.id !== apart && !(keepFirst && i === 0);
+  const joins = (item: QueuedRequest, i: number) => !!item.target && !item.attachments?.some(a => a.id !== item.excludeAttachmentId) && !item.mediaIds?.length && item.id !== apart && !(keepFirst && i === 0);
   items.forEach((item, i) => {
     const last = runs.at(-1);
     const prev = last?.run.at(-1);
