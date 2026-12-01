@@ -58,6 +58,32 @@ export interface ShortPiece { id: string; from: number; to: number; seconds: num
  * cuts made apart, and the pass reads the recording, not the edit it leaves (benchmarks/dead-air-sol-2026-11-21).
  */
 export const SHORT_PIECE_SECONDS = 1;
+/**
+ * A spoken phrase this many dB quieter (85th-percentile RMS) than neighboring speech on both sides (or 3 dB quieter
+ * still at the start or end of a track with speech on only one side) is flagged as muttered or off-energy dialogue.
+ */
+export const QUIET_PHRASE_DROP_DB = 12;
+/** A spoken phrase still playing on the edit that is much quieter than the speech beside it (muttered dialogue or aside). */
+export interface QuietDialogue {
+  id: string;
+  start: number;
+  end: number;
+  seconds: number;
+  mediaId: string;
+  /** Where the phrase sits in its source recording. */
+  source: TimeRange;
+  text: string;
+  before: string;
+  after: string;
+  /** 85th-percentile RMS of this phrase as played (with clip volume), in dBFS. */
+  levelDbfs: number;
+  /** 85th-percentile RMS of neighboring speech just before this phrase, in dBFS. */
+  beforeDbfs?: number;
+  /** 85th-percentile RMS of neighboring speech just after this phrase, in dBFS. */
+  afterDbfs?: number;
+  /** True when the phrase borders a cut on either side. */
+  atJoin: boolean;
+}
 /** A join whose sound, read letter by letter, doesn't match the words the transcript says it plays. */
 export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; issue: "clipped" | "fragment"; heard: string;
   /** A clipped word: the transcript's word the cut goes through. */
@@ -96,6 +122,8 @@ export interface RepeatAuditResult {
   silences?: SilenceLeft[];
   /** Pieces between two cuts shorter than the length asked, that the pass has neither changed nor kept. They count in `remaining`. */
   shortPieces?: ShortPiece[];
+  /** Spoken phrases still playing that are much quieter than the speech beside them (muttered dialogue or aside), that the pass has neither cut nor kept. They count in `remaining`. */
+  quietPhrases?: QuietDialogue[];
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.

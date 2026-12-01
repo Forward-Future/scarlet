@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hearJoin, joinSides, sentenceWords, silencesLeft, type Heard, type JoinSide } from "./dialogueRepeatAudit.js";
+import type { MediaClip } from "@scarlet/timeline";
+import { hearJoin, joinSides, quietPhrasesLeft, sentenceWords, silencesLeft, type Heard, type JoinSide, type WaveformLevelSource } from "./dialogueRepeatAudit.js";
 
 const side = (over: Partial<JoinSide>): JoinSide => ({ mediaId: "mic", clipId: "a", trackId: "A1", timelineStart: 0, timelineEnd: 10,
   source: { start: 0, end: 10 }, heard: [], said: [], ...over });
@@ -165,5 +166,106 @@ describe("silences left in the edit", () => {
     expect(silencesLeft(spoken, 1.0, withLateStray)).toMatchObject([
       { start: 11.5, end: 15.2, seconds: 3.7, source: 111.5, after: "you.", before: "Next" },
     ]);
+  });
+});
+
+describe("quiet phrases left in the edit", () => {
+  const mkClip = (id: string, mediaId: string, timelineIn: number, sourceIn: number, sourceOut: number, over: Partial<MediaClip> = {}): MediaClip => ({
+    id, kind: "media", mediaId, timelineIn, sourceIn, sourceOut,
+    speed: 1, volume: 1, opacity: 1, enabled: true, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0,
+    ...over,
+  });
+  const mkPlacement = (clip: MediaClip, track = "A1") => ({ track, clip, source: { start: clip.sourceIn, end: clip.sourceOut } });
+  const mkWord = (said: string, clip: MediaClip, source: number, sourceEnd: number, track = "A1"): Heard => {
+    const start = clip.timelineIn + (source - clip.sourceIn) / (clip.speed ?? 1);
+    const end = clip.timelineIn + (sourceEnd - clip.sourceIn) / (clip.speed ?? 1);
+    return {
+      text: said.toLowerCase().replace(/[^a-z0-9]/g, ""),
+      said, start, end, source, sourceEnd,
+      mediaId: clip.mediaId, clip: clip.id, track,
+      clipStart: clip.timelineIn, clipEnd: clip.timelineIn + (clip.sourceOut - clip.sourceIn) / (clip.speed ?? 1),
+    };
+  };
+  const mkWaveform = (duration: number, at: (sourceTime: number) => number, pps = 100): WaveformLevelSource => ({
+    pointsPerSecond: pps,
+    rms: Float32Array.from({ length: Math.ceil(duration * pps) }, (_, i) => at((i + 0.5) / pps)),
+  });
+
+  it("catches a muttered clip isolated between two tight dialogue cuts", () => {
+    // Mirrors the real failure mode: full-voice speech -> cut -> muttered "and so much more." -> cut -> full-voice speech.
+    const c1 = mkClip("c1", "mic", 0, 283, 285.3);
+    const c2 = mkClip("c2", "mic", 2.3, 286.3, 287.4);
+    const c3 = mkClip("c3", "mic", 3.4, 291.6, 294.5);
+    const current = [c1, c2, c3].map(c => mkPlacement(c));
+    const spoken = [
+      mkWord("keeping", c1, 283.6, 284.1), mkWord("your", c1, 284.1, 284.4),
+      mkWord("data", c1, 284.4, 284.8), mkWord("safe", c1, 284.8, 285.2),
+      mkWord("and", c2, 286.38, 286.58), mkWord("so", c2, 286.58, 286.78),
+      mkWord("much", c2, 286.78, 287.02), mkWord("more.", c2, 287.02, 287.32),
+      mkWord("Now", c3, 291.74, 292.1), mkWord("what's", c3, 292.1, 292.6),
+      mkWord("kind", c3, 292.6, 293.0), mkWord("of", c3, 293.0, 293.2), mkWord("crazy", c3, 293.2, 294.2),
+    ];
+    const wf = mkWaveform(300, t => (t >= 286.3 && t <= 287.4 ? 0.007 : 0.04)); // -43 dBFS vs -28 dBFS
+    const found = quietPhrasesLeft(current, new Set(["c1", "c2", "c3"]), spoken, new Map([["mic", wf]]));
+    expect(found).toEqual([{
+      id: expect.any(String),
+      start: 2.38,
+      end: 3.32,
+      seconds: 0.94,
+      mediaId: "mic",
+      source: { start: 286.38, end: 287.32 },
+      text: "and so much more.",
+      before: "keeping your data safe",
+      after: "Now what's kind of crazy",
+      levelDbfs: -43,
+      beforeDbfs: -28,
+      afterDbfs: -28,
+      atJoin: true,
+    }]);
+    // Out-of-scope clip is excluded.
+    expect(quietPhrasesLeft(current, new Set(["c1", "c3"]), spoken, new Map([["mic", wf]]))).toEqual([]);
+    // Missing waveform degrades cleanly without findings.
+    expect(quietPhrasesLeft(current, new Set(["c1", "c2", "c3"]), spoken, new Map())).toEqual([]);
+  });
+
+  it("merges continuous punch-in splits and ignores quieter second microphones on the same track", () => {
+    // Punch-in split inside a single loud sentence must not treat the second half as a separate phrase at a join.
+    const a = mkClip("a", "host", 0, 0, 3);
+    const b = mkClip("b", "host", 3, 3, 6);
+    const guest = mkClip("g", "guest", 6, 10, 12);
+    const c = mkClip("c", "host", 8, 6, 10);
+    const current = [a, b, guest, c].map(clip => mkPlacement(clip));
+    const spoken = [
+      mkWord("First", a, 0.2, 1.5), mkWord("part", a, 1.5, 2.9),
+      mkWord("still", b, 3.05, 4.5), mkWord("going.", b, 4.5, 5.8),
+      // Guest mic sits 14 dB quieter than host mic, which is a mic-gain difference, not muttered dialogue.
+      mkWord("Yeah,", guest, 10.2, 10.9), mkWord("totally.", guest, 10.9, 11.8),
+      mkWord("Next", c, 6.2, 7.8), mkWord("thought.", c, 7.8, 9.6),
+    ];
+    const waveforms = new Map<string, WaveformLevelSource>([
+      ["host", mkWaveform(15, () => 0.05)],  // -26 dBFS
+      ["guest", mkWaveform(15, () => 0.01)], // -40 dBFS
+    ]);
+    expect(quietPhrasesLeft(current, new Set(["a", "b", "g", "c"]), spoken, waveforms)).toEqual([]);
+  });
+
+  it("uses a stricter 15 dB drop when speech only exists on one side, and respects clip volume", () => {
+    const c1 = mkClip("c1", "mic", 0, 0, 3);
+    const c2 = mkClip("c2", "mic", 3, 5, 6.5);
+    const current = [c1, c2].map(clip => mkPlacement(clip));
+    const spoken = [
+      mkWord("Main", c1, 0.2, 1.4), mkWord("line.", c1, 1.4, 2.8),
+      mkWord("okay", c2, 5.1, 5.6), mkWord("cut.", c2, 5.6, 6.2),
+    ];
+    // 10 dB drop at track end (-26 -> -36 dBFS): normal trailing drop, not flagged.
+    expect(quietPhrasesLeft(current, new Set(["c1", "c2"]), spoken, new Map([["mic", mkWaveform(10, t => t < 4 ? 0.05 : 0.016)]]))).toEqual([]);
+    // 18 dB drop at track end (-26 -> -44 dBFS): muttered tag at end, flagged.
+    const wfMuttered = new Map([["mic", mkWaveform(10, t => t < 4 ? 0.05 : 0.0063)]]);
+    expect(quietPhrasesLeft(current, new Set(["c1", "c2"]), spoken, wfMuttered)).toMatchObject([
+      { text: "okay cut.", levelDbfs: -44, beforeDbfs: -26, atJoin: true },
+    ]);
+    // Boosting the quiet clip back up to speaking volume clears the finding.
+    const boosted = [mkPlacement(c1), mkPlacement({ ...c2, volume: 6 })];
+    expect(quietPhrasesLeft(boosted, new Set(["c1", "c2"]), spoken, wfMuttered)).toEqual([]);
   });
 });

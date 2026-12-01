@@ -140,4 +140,33 @@ describe("quiet transcribed phrases", () => {
     expect(quietPhrases(words, full, 5.2)).toEqual([]);
     expect(quietPhrases(words, full, 5.5)).toHaveLength(1);
   });
+
+  it("catches muttered dialogue 12+ dB quieter than neighbors even above -45 dBFS, and ignores normal < 12 dB drops", () => {
+    // -28 dBFS (~0.04) normal speech around -41 dBFS (~0.0089) muttered cue: 13 dB drop, louder than -45 dBFS.
+    const muttered = recording(0.04, 0.0089, 0.045);
+    expect(quietPhrases(words, muttered)).toEqual([{ start: 2.4, end: 3, text: "move it over", fromWord: 2, toWord: 4,
+      levelDbfs: -41, beforeDbfs: -28, afterDbfs: -27 }]);
+    // Hotter mic: -18 dBFS (~0.126) around -32 dBFS (~0.025) muttered phrase: 14 dB drop.
+    expect(quietPhrases(words, recording(0.126, 0.025, 0.112))).toEqual([{ start: 2.4, end: 3, text: "move it over", fromWord: 2, toWord: 4,
+      levelDbfs: -32, beforeDbfs: -18, afterDbfs: -19 }]);
+    // Ordinary conversational drop of ~10 dB (-28 dBFS around -38 dBFS) stays unflagged.
+    expect(quietPhrases(words, recording(0.04, 0.0126, 0.04))).toEqual([]);
+  });
+
+  it("walks past an adjacent short quiet phrase to find neighboring full-voice speech", () => {
+    const seq = [
+      { text: "Normal", start: 0.2, end: 1.0 }, { text: "before.", start: 1.0, end: 2.2 },
+      { text: "uh", start: 2.8, end: 3.1 },
+      { text: "and", start: 3.7, end: 4.0 }, { text: "more.", start: 4.0, end: 4.5 },
+      { text: "Normal", start: 5.1, end: 6.2 }, { text: "after.", start: 6.2, end: 7.4 },
+    ];
+    const measured = levels(t => {
+      if (!seq.some(w => w.start <= t && w.end > t)) return 0;
+      return t >= 2.7 && t < 4.7 ? 0.007 : 0.04;
+    });
+    expect(quietPhrases(seq, measured)).toEqual([
+      { start: 2.8, end: 3.1, text: "uh", fromWord: 2, toWord: 2, levelDbfs: -43, beforeDbfs: -28, afterDbfs: -28 },
+      { start: 3.7, end: 4.5, text: "and more.", fromWord: 3, toWord: 4, levelDbfs: -43, beforeDbfs: -28, afterDbfs: -28 },
+    ]);
+  });
 });
