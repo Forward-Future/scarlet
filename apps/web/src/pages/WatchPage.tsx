@@ -136,6 +136,8 @@ interface PreviewProps {
     holdPassage?: boolean;
     /** Passage a pending check asks the editor to see on the working cut. */
     reviewRange?: TimeRange;
+    /** A section the editor jumped to from Scarlet's question, to play once on the working cut. */
+    questionPassage?: { key: string; range: TimeRange };
     /** Full range and earliest change when a continuous B-roll section combines multiple edits into one line item. */
     editSection?: { range: TimeRange; beforeChange?: Change };
     /**
@@ -462,7 +464,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id, picture, review: simple.markReview });
   };
   const reviewPassage = selectedEdit && simple.reviewRange && !playingBefore ? editPlaybackRange(simple.reviewRange, duration) : undefined;
-  const passage = simple.holdPassage ? undefined : reached?.range ?? reviewPassage ?? selectedPassage;
+  const questionPassage = !selectedEdit && !source && simple.questionPassage ? editPlaybackRange(simple.questionPassage.range, duration) : undefined;
+  const passage = simple.holdPassage ? undefined : reached?.range ?? reviewPassage ?? selectedPassage ?? questionPassage;
   useLayoutEffect(() => { shownPassage.current = passage; }, [passage]);
   useLayoutEffect(() => { beforeShown.current = playingBefore; }, [playingBefore]);
   const overlay = playingBefore ? "before-clip" : framing ? "framing" : undefined;
@@ -496,7 +499,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => {
     // An edit goes by its first version: a revision that lands under it is still the passage the editor chose.
     const first = selectedEdit?.previous[0] ?? selectedEdit;
-    const chosen = `${first?.changeId}/${first?.spot}/${threadView?.request}`;
+    const chosen = selectedEdit
+      ? `${first?.changeId}/${first?.spot}/${threadView?.request}`
+      : simple.questionPassage ? `question:${simple.questionPassage.key}` : "";
     // Before plays a clip of its own. Back on After, the passage plays from its top.
     if (!passage || playingBefore) played.current = undefined;
     if (!passage && !playingBefore) openedChosen.current = undefined;
@@ -525,7 +530,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const stillAt = paused ? passage.start : undefined;
     return simple.passageSkips ? player.previewRange(passage, fps, stillAt, again, false, simple.passageSkips)
       : player.previewRange(passage, fps, stillAt, again);
-  }, [threadView?.request, passage?.start, passage?.end, framing?.beforeVersion, playingBefore, selectedEdit?.at, active, playable, fps, selection, duration, reached, skipsKey]);
+  }, [threadView?.request, simple.questionPassage?.key, passage?.start, passage?.end, framing?.beforeVersion, playingBefore, selectedEdit?.at, active, playable, fps, selection, duration, reached, skipsKey]);
 
   // Decode the selected edit's paused frame, including effects and overlays.
   const editedVersion = draft?.version ?? head;

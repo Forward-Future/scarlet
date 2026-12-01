@@ -6,7 +6,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Timestamps, ranges, and named edits inside Scarlet’s questions are now clickable: clicking zooms to that section on the timeline with an amber highlight and plays it while keeping the question open to answer (press Esc to clear).
 - `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.
+- Videos import again on a computer where an old copy of FFprobe sits ahead of a newer FFmpeg (they failed with "Option not found"): Scarlet now uses the FFprobe that came with your FFmpeg, skips copies too old to open videos, and offers Install FFmpeg when none will do.
 - Style guides now hold reusable graphics, overlays, stings, intros/outros, and video sting transitions alongside looks, transitions, and sounds — drop files into a style guide (or have Scarlet save an HTML graphic), preview them on the live stage with alpha and audio, and Scarlet automatically reuses them across projects.
 - After plays the current shot when you revisit a cut whose surrounding footage has changed.
 - Undoing a zoom clears it from Needs review. A zoom on part of a split clip follows the piece that still uses it.

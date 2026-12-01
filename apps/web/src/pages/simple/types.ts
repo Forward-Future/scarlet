@@ -162,6 +162,12 @@ export interface ChatActions {
   answering?: string;
   /** The earliest-queued waiting question in `thread`, so chat Answer links follow the workspace's FIFO queue. */
   firstQuestionId?(thread: Thread): string | undefined;
+  /** Working-cut duration in seconds for clickable timestamps in waiting questions (classic layout). */
+  questionDuration?: number;
+  /** Currently highlighted question section on the timeline, if any. */
+  activeQuestionSpot?: { taskId: string; range: TimeRange };
+  /** Zoom, highlight, and play a section mentioned in a waiting question on the timeline. */
+  showQuestionRange?(thread: Thread, taskId: string, range: TimeRange): void;
   revise(thread: Thread, change: Change): void;
   /**
    * What a request about one cut is called while that cut is a call of the pass waiting now, or an edit of its request

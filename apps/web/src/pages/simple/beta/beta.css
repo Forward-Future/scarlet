@@ -34,6 +34,18 @@
 [data-new-layout] .composer-ask-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); }
 [data-new-layout] .composer-ask-label { flex: 1 1 auto; display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 [data-new-layout] .composer-ask-subject { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-fg); }
+[data-new-layout] .composer-ask-subject.is-link {
+  flex: 0 1 auto; overflow: hidden; padding: 1px 5px; margin: 0 -2px; border: 0; border-radius: 5px;
+  background: transparent; font: inherit; cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+[data-new-layout] .composer-ask-subject.is-link:is(:hover, :focus-visible) { background: rgb(255 255 255 / 9%); }
+[data-new-layout] .composer-ask-subject.is-link:is(:hover, :focus-visible) .composer-ask-time { color: var(--color-muted); }
+[data-new-layout] .composer-ask-subject.is-link:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-focus); }
+[data-new-layout] .composer-ask-subject.is-link.is-active { background: rgb(255 255 255 / 11%); }
+@media (prefers-reduced-motion: reduce) {
+  [data-new-layout] .composer-ask-subject.is-link { transition: none; }
+}
 [data-new-layout] .composer-ask-subject-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-new-layout] .composer-ask-time { flex: none; font-size: 11px; font-family: var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; }
 [data-new-layout] .composer-ask-count { flex: none; font-variant-numeric: tabular-nums; }

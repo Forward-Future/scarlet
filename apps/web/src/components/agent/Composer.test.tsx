@@ -2532,3 +2532,52 @@ it("saves a note with no model signed in", async () => {
   await submit();
   expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, text: "Use the wide shot here" }));
 });
+
+it("turns question timestamps, fallback sections, and the question subject into timeline jump buttons", async () => {
+  const asking = buildThreads(current).find(t => t.question)!;
+  const onJump = vi.fn();
+  const onOpenSubject = vi.fn();
+  const onHoverSubject = vi.fn();
+  const rangedTask = {
+    ...asking.question!,
+    question: "At 2:35–2:36 you’re mid-sentence. Compare 1:10–1:15 or leave it?",
+    questionChoices: ["Cut it", "Leave it as is"],
+  };
+  await show({
+    thread: { ...asking, question: rangedTask },
+    targetTag: "Answer",
+    askPanel: true,
+    askedTask: rangedTask,
+    askedSubject: { time: "1:53", label: "Cut 14-second silence", onOpen: onOpenSubject, onHover: onHoverSubject },
+    askedTimeline: { duration: 300, activeRange: { start: 155, end: 156 }, onJump },
+  });
+  const subjectBtn = container.querySelector<HTMLButtonElement>("button.composer-ask-subject.is-link")!;
+  expect(subjectBtn).not.toBeNull();
+  expect(subjectBtn.textContent).toContain("1:53");
+  expect(subjectBtn.textContent).toContain("Cut 14-second silence");
+  await act(async () => subjectBtn.click());
+  expect(onOpenSubject).toHaveBeenCalledTimes(1);
+
+  const jumps = Array.from(container.querySelectorAll<HTMLButtonElement>(".composer-ask-text .composer-ask-jump"));
+  expect(jumps.map(b => b.textContent)).toEqual(["2:35–2:36", "1:10–1:15"]);
+  expect(jumps[0]!.classList.contains("is-active")).toBe(true);
+  expect(jumps[1]!.classList.contains("is-active")).toBe(false);
+  expect(container.querySelector(".composer-ask-text")?.textContent).toBe(rangedTask.question);
+  await act(async () => jumps[1]!.click());
+  expect(onJump).toHaveBeenCalledExactlyOnceWith({ start: 70, end: 75 });
+
+  // Without timestamps in prose, the fallback section renders as a compact trailing jump pill.
+  const onFallback = vi.fn();
+  const plainTask = { ...asking.question!, question: "Should I trim this section tighter?" };
+  await show({
+    thread: { ...asking, question: plainTask },
+    targetTag: "Answer",
+    askPanel: true,
+    askedTask: plainTask,
+    askedTimeline: { duration: 300, fallback: { label: "2:35–2:36", onOpen: onFallback }, onJump },
+  });
+  const trailJump = container.querySelector<HTMLButtonElement>(".composer-ask-text .composer-ask-jump.is-trail")!;
+  expect(trailJump?.textContent).toBe("2:35–2:36");
+  await act(async () => trailJump.click());
+  expect(onFallback).toHaveBeenCalledTimes(1);
+});
