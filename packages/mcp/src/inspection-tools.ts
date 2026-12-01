@@ -447,7 +447,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     async ({ mediaId, version, from, to, slow, question, again }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
-      const pinned = mediaId ? undefined : version ?? (await getHeader()).project.head ?? undefined;
+      const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
       const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question, ...(again && { again }) }, waitLeft(10));
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);

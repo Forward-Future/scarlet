@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
 - A first cut comes back sooner when Scarlet has several of its kept stretches to correct, since it now corrects them all in one go.
+- When Scarlet edits a clip in the background, the checks it runs on it now listen to and watch that clip, in its own shape, instead of the mix you have open.
 - Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
 
 ## November 30, 2026

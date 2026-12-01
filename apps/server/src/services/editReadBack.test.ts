@@ -200,7 +200,9 @@ describe("reading the finished edit back", () => {
     expect(withBundled.provider?.modelLabel).toBe(bundledWhisperModel.displayName);
   });
 
-  it("validates, keeps, and filters readBack findings through /repeat-audit", async () => {
+  // Its stand-in for Whisper is a shell script, which Windows can't run: there the audit reads nothing back, and the
+  // failure held every Desktop release from #953 (2026-11-30) on.
+  it.skipIf(process.platform === "win32")("validates, keeps, and filters readBack findings through /repeat-audit", async () => {
     const { dir, app } = setupApp();
     const { ctx } = app;
     const project = ctx.repos.projects.insert(createProject("AuditReadBack"));

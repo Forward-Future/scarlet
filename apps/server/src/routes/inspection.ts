@@ -468,7 +468,8 @@ export function inspectionRoutes(ctx: Ctx) {
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);
     // What a model watching on is likely to ask for next, drawn once the stretch asked for is.
     for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
-    return answer(editCacheKey, range, shown, async () => {
+    // The pieces stay while they are read into the clip, whatever other versions are watched meanwhile.
+    return answer(editCacheKey, range, shown, () => editPieces.use(group, async () => {
       const drawn = await Promise.all(needed.map(i => editPieces.get(group, i, drawPiece(i))));
       const starts = pieceOf(first).start;
       if (drawn.length === 1) return await fromFile(drawn[0]!, starts)();
@@ -483,7 +484,7 @@ export function inspectionRoutes(ctx: Ctx) {
       } finally {
         await rm(work, { recursive: true, force: true });
       }
-    }, false);
+    }), false);
   });
 
   r.post("/projects/:id/sound-picture", async c => {

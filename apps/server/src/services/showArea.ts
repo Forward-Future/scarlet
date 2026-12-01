@@ -205,7 +205,7 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
       taken.push(second);
       const at = Math.round(second * 100) / 100;
       watched.push(createTask(ctx, { projectId: media.projectId, kind: "area_check", agent: asker.agent, model: asker.model, effort: asker.effort, fast: asker.fast,
-        serviceTier: asker.serviceTier, instruction: `What viewers may see of ${media.name ?? media.id} at ${at} s`, context: { checksTaskId: asker.id, areaCheck: { mediaId: media.id, at } },
+        serviceTier: asker.serviceTier, instruction: `What viewers may see of ${media.name ?? media.id} at ${at} s`, context: { checksTaskId: asker.id, ...(asker.context.branch && { branch: asker.context.branch }), areaCheck: { mediaId: media.id, at } },
         createdBy: asker.createdBy }));
       asked++; started++;
     }

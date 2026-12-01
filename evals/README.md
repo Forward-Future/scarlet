@@ -190,10 +190,12 @@ node_modules/.bin/tsx evals/src/inUse.ts                # your library; add --si
   rest it missed. A call a pass applied is counted once, as the call. An edit flagged only because the editor had it
   revised isn't Scarlet's doubt and doesn't count as sent.
 - **Revisions.** Of each revision the editor asked for, of a call or an edit, whether they kept what came back, sent it
-  back again or rejected it.
-- **Speed and tokens.** Medians per request kind (first cut, revision, rejection, edit) and per model for first cuts:
-  time from the request to its first save with an edit in it, to done, the time Scarlet worked, and the tokens of the
-  request's runs and the checks it started. A first cut's tokens are also given per minute of footage.
+  back again or rejected it. A request about a To do while it was one ("Add it" on a spot for B-roll) has Scarlet do
+  the work the To do named: it is counted apart, as a To do done, and the edit it made is judged as Scarlet's own.
+- **Speed and tokens.** Medians per request kind (first cut, revision, rejection, to do, edit) and per model for first
+  cuts: time from the request to its first save with an edit in it, to done, the time Scarlet worked, and the tokens of
+  the request's runs and the checks it started. A first cut's tokens are also given per minute of footage: the length
+  of each recording its dialogue plays, which it reads whole, not the length of the cut.
 - **By week**, once there is more than one, so a change shows as a trend.
 
 Deleting a project deletes its history from the library, so each run of the editor's own library saves what it read to

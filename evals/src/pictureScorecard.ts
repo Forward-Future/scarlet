@@ -191,6 +191,11 @@ export interface PictureCard {
   /** Each recording's passes as their Overall: what the ± on that row is read from. */
   overallByCase: Record<string, Stat | null>;
   overall: number | null;
+  /**
+   * How many factors had a figure, of all of them: Overall is their mean alone. A cut with no screen marks measured
+   * only its flash shots, and read 100% Overall with three of the four factors unmeasured (2026-11-30).
+   */
+  measured: number;
 }
 
 const mean = (values: number[]) => values.length ? r1(values.reduce((a, b) => a + b, 0) / values.length) : null;
@@ -206,7 +211,7 @@ export function pictureCard(label: string, trials: readonly PictureTrial[]): Pic
   }
   const factors = Object.fromEntries(PICTURE_FACTORS.map(f => [f.id, acrossCases(Object.values(byCase).map(c => c[f.id]))])) as Record<PictureFactorId, Stat | null>;
   return { label, trials: trials.length, cases: [...groups.keys()], factors, byCase, overallByCase,
-    overall: overallOf(PICTURE_FACTORS.map(f => factors[f.id]?.mean ?? null)) };
+    overall: overallOf(PICTURE_FACTORS.map(f => factors[f.id]?.mean ?? null)), measured: PICTURE_FACTORS.filter(f => factors[f.id]).length };
 }
 
 const cell = (value: number | null, perCase: Record<string, Stat | null>) => {
@@ -223,7 +228,9 @@ export function pictureMarkdown(cards: readonly PictureCard[], details?: Picture
     const change = two ? ` ${compareFigure(cases[0]!, cases[1]!, values[0] !== null && values[1] !== null ? values[1]! - values[0]! : null).text} |` : "";
     lines.push(`| ${name} | ${values.map((v, i) => cell(v, cases[i]!)).join(" | ")} |${change} ${means} |`);
   };
-  row("**Overall**", cards.map(c => c.overall), cards.map(c => c.overallByCase), "the mean of the factors below");
+  const measured = cards.map(c => `${c.measured} of ${PICTURE_FACTORS.length}`).join(" and ");
+  row("**Overall**", cards.map(c => c.overall), cards.map(c => c.overallByCase),
+    `the mean of the factors below that have a figure: ${measured}${cards.some(c => c.measured < PICTURE_FACTORS.length) ? " (a factor read from screen marks has none without them)" : ""}`);
   for (const f of PICTURE_FACTORS) {
     row(f.label, cards.map(c => c.factors[f.id]?.mean ?? null), cards.map(c => Object.fromEntries(Object.entries(c.byCase).map(([id, s]) => [id, s[f.id]]))), f.means);
   }

@@ -60,3 +60,44 @@ it("forgets a piece that failed, and removes the folder of a version let go", as
   await new Promise(r => setTimeout(r, 20));
   expect(existsSync(file)).toBe(false);
 });
+
+// Four watches of four versions at once let the oldest version's folder go between its piece being drawn and FFmpeg
+// opening it (2026-11-30).
+it("keeps a version while its pieces are read, however many others are asked for meanwhile, and lets it go after", async () => {
+  const pieces = new DrawnPieces(root, 1, 1);
+  const g = gate();
+  const reading = pieces.use("v1", async () => {
+    const file = await pieces.get("v1", 0, async out => writeFileSync(out, "v1"));
+    // Another version takes the one turn, and v1's next piece waits behind it while a third version is asked for.
+    const v2 = pieces.get("v2", 0, g.draw("v2"));
+    await vi.waitFor(() => expect(g.started).toEqual(["v2"]));
+    const later = pieces.get("v1", 1, async out => writeFileSync(out, "v1 piece 1"));
+    expect(pieces.queued).toEqual(["v1:1"]);
+    const v3 = pieces.get("v3", 0, async out => writeFileSync(out, "v3"));
+    // v2 is let go for v3; v1, in use, keeps its waiting piece.
+    expect(pieces.queued).toEqual(["v1:1", "v3:0"]);
+    await g.let("v2");
+    await Promise.all([v2, later, v3]);
+    await new Promise(r => setTimeout(r, 20));
+    return { file, read: readFileSync(file, "utf8") + readFileSync(await later, "utf8") };
+  });
+  const { file, read } = await reading;
+  expect(read).toBe("v1v1 piece 1");
+  // Read, it is let go like any other version past the latest.
+  await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+});
+
+it("draws a version asked for again after it was let go into a folder of its own, which the old one's removal leaves alone", async () => {
+  const pieces = new DrawnPieces(root, 2, 1);
+  const g = gate();
+  // v1's piece is still being drawn when v2 lets v1 go, so v1's folder is removed only once that draw settles.
+  const old = pieces.get("v1", 0, g.draw("old"));
+  await vi.waitFor(() => expect(g.started).toEqual(["old"]));
+  await pieces.get("v2", 0, async out => writeFileSync(out, "v2"));
+  const again = await pieces.get("v1", 0, async out => writeFileSync(out, "again"));
+  await g.let("old");
+  await old;
+  await new Promise(r => setTimeout(r, 20));
+  expect(again).not.toBe(await old);
+  expect(readFileSync(again, "utf8")).toBe("again");
+});
