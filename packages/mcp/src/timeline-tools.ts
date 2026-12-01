@@ -37,6 +37,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { FULL_TIMELINE_DEFAULTS, fullTimelinePage, round3, summarizeTimelinePage } from "./analysis.js";
+import { BriefPicturesInput } from "./brief-pictures.js";
 import { joinAudio } from "./dialogue-join.js";
 import { editReasonInput, makeIntentInput, timelineEditsInput } from "./mcp-schema.js";
 import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-session.js";
@@ -45,7 +46,7 @@ import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
-import { DOUBLED_SOUND, doubledSoundText, OPS_DOC, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, layeredSoundFound, OPS_DOC, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -156,7 +157,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_propose",
-    `Propose an edit to the timeline: EITHER \`ops\`, operations on the base version, OR \`timeline\`, a full replacement. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the editor asked to hear it layered. Returns the change id, state, affected timeline ranges, the new version id and a diff.
+    `Propose an edit to the timeline: EITHER \`ops\`, operations on the base version, OR \`timeline\`, a full replacement. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
 
 ${OPS_DOC}`,
     {
@@ -172,28 +173,31 @@ ${OPS_DOC}`,
         presenter: InsetPresenter.optional(),
         framing: InsetFraming.optional(),
       }), z.literal("asPlaced")]).optional()
-        .describe("A camera inset over the two clips' overlap, bottom right, placed on the presenter where `faces` finds one face: `presenter` sets how much of them shows, its shape, size and corners as the editor's skill asks (head and shoulders at a quarter size when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
+        .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       intent: intentInput,
       timelineEdits: timelineEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
       skipRender: z.boolean().optional().describe("Skip before/after renders (metadata-only changes like markers)"),
       withdraws: z.array(z.string()).max(20).optional().describe("Change ids of this request's own suggestions or alternatives, still waiting for the editor, that this one replaces, such as a draft; they leave the review when this one is saved."),
-      layeredSound: z.boolean().optional().describe("The editor asked to hear the same moment of a recording on two clips at once. Leave it out otherwise"),
+      layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
+      briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, batchTitle, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, withdraws, layeredSound }) => {
+    async ({ ops, timeline, description, batchTitle, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
       // the first sound of the next word, and said the word now played in full (2026-11-12).
       // A second audible copy of the same moment of a recording doubles that sound in the mix. One edit asked to keep the
       // original audio and played it twice as loud, on the video clip and again on A1 (#18). A directly requested edit
-      // applies as it's saved, so the model hears of it first, and an editor who asked for the layering still gets it.
-      // It reads no audio, so it runs before any of the edit's edges are measured and refuses sooner.
+      // applies as it's saved, so the model hears of it first; a layering it means it says so with `layeredSound`, and
+      // the save keeps it and lists what plays louder. It reads no audio, so it runs before any of the edit's edges are
+      // measured and refuses sooner.
+      let layered: ReturnType<typeof layeredSoundFound> = [];
       const refuseDoubledSound = async (next: Timeline) => {
-        if (layeredSound) return;
         const doubled = await getProject()
           .then(({ project }) => introducedDoubledSound(before, next, project.media))
           .catch(without("failed to check the edit for sound it plays louder", [] as LouderDoubledSound[]));
+        if (layeredSound) { layered = layeredSoundFound(doubled); return; }
         if (doubled.length) throw new Error(doubled.slice(0, 6).map(d => doubledSoundText(d, next)).join("; ") +
           `${doubled.length > 6 ? `; and ${doubled.length - 6} more` : ""}. ${DOUBLED_SOUND}`);
       };
@@ -316,8 +320,9 @@ ${OPS_DOC}`,
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
       }
-      const result = await propose(body, before, frameChanges);
-      const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined].filter((n): n is string => !!n);
+      const result = await propose(body, before, frameChanges, { briefPictures });
+      const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
+        layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.
       if (splitJoins.length && !result.isError) {
         const said = new Map<string, TranscriptWord[] | null>();
@@ -383,8 +388,8 @@ ${OPS_DOC}`,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
       duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join; each type's own length when omitted. Your skill says which."),
-      direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out"),
-      color: z.string().optional().describe("dip: the colour it passes through, default black"),
+      direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out. Left, or in for zoom, when omitted; your skill says which"),
+      color: z.string().optional().describe("dip: the colour it passes through, black when omitted; your skill says which"),
       packId: z.string().optional().describe("pack: id of an imported transition pack"),
       packName: z.string().optional().describe("pack: name of an imported transition pack (resolved automatically if packId is omitted)"),
       packMode: TransitionPackMode.optional().describe("pack: optional compositing override (alpha, luma, or screen)"),

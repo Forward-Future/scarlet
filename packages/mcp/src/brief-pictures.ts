@@ -1,4 +1,5 @@
 import { applyOps, clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { z } from "zod/v3";
 import { round3 } from "./analysis.js";
 import { pictureBox, type Box } from "./framing.js";
 
@@ -327,20 +328,31 @@ export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that pic
   "and `changed` is how much of what the clip shows changed there, in percent: to keep it off screen, end or start the clip on that cut, " +
   "or take the picture from a stretch of the recording that holds.";
 
-export const BRIEF_FADE_NEXT = "When `throughFade` is true, a graphic or overlay fades out to reveal the picture beneath briefly (or dips through it at a touching join) and another fades straight back in. " +
-  "Never fade out of one graphic, flash A-roll briefly, and fade into another: either combine them into one continuous graphic, cut or crossfade directly between them (with `transitionIn` and no fade-out/fade-in revealing A-roll), or hold A-roll long enough to feel intentional.";
+export const BRIEF_FADE_NEXT = "When `throughFade` is true, a graphic or overlay fades out to show the picture beneath for that moment (or dips through it at a touching join) and another fades straight back in. " +
+  "Where the picture beneath shouldn't show, join the two into one graphic, cut or crossfade straight from one to the other (`transitionIn`, with no fade out or in), or hold the picture beneath longer.";
 
 export const briefPicturesNext = (brief: readonly BriefPicture[]) =>
   brief.some(b => b.throughFade) ? `${BRIEF_PICTURES_NEXT} ${BRIEF_FADE_NEXT}` : BRIEF_PICTURES_NEXT;
 
-/** A picture this short between two others is a flash: no one means it, so its edge goes onto the cut beside it. */
+/** A picture this short between two others is a flash: its edge goes onto the cut beside it unless the save says `briefPictures: "keep"`. */
 export const FLASH_SECONDS = 0.1;
+
+/**
+ * Whether a save moves the edges of the pictures it would show for a moment (`flashesOntoCuts`, `edgesOntoRecordingCuts`)
+ * or keeps them where the model placed them. The editor said of a picture shown under a second "it should never do that"
+ * (2026-11-18), so moving them is the default, as the stock skills ask in words; an editor whose skill wants such a
+ * picture gets it with `keep`, and a run that finds a move wrong puts the edge back with it.
+ */
+export const BriefPicturesInput = z.enum(["move", "keep"]).optional().describe(
+  `A picture this save would show for a moment between two others: \`move\` (the default) puts its edge on the cut beside it, one of ${FLASH_SECONDS} s or less laid over the edit onto the edit's cut (metCut) and an insert that runs under ${BRIEF_PICTURE_SECONDS} s past a cut in its own recording onto that cut (metRecordingCut); \`keep\` saves every edge where you placed it and lists such pictures in briefPictures. Your skill says which.`);
+export type BriefPicturesChoice = z.infer<typeof BriefPicturesInput>;
 
 /** A flash an edit made that Scarlet closed: `clips` had their edges at `from` and now meet the cut at `to`. */
 export interface MetCut { from: number; to: number; seconds: number; clips: string[] }
 
 /**
- * The ops that move each flash the edit makes onto the cut beside it. At 0:55 of one pass the screen insert ended two
+ * The ops that move each flash the edit makes onto the cut beside it, unless the save keeps its edges
+ * (`briefPictures: "keep"`). At 0:55 of one pass the screen insert ended two
  * frames before the camera cut to the next take, so the camera showed full frame, still looking at the screen, then cut
  * again (2026-11-17); briefPictures reported it and the run left it. The edges that move are those of pictures laid
  * over the edit, when the cut is in the bottom picture and they are silent: the bottom track holds the dialogue's cut
@@ -405,8 +417,11 @@ export function flashesOntoCuts(before: Timeline | null, after: Timeline, media:
   return { ops, met };
 }
 
+/** How to put a moved edge back: saved again without `keep`, it is moved again. */
+const KEEP_EDGES = "If it cut into the wrong moment or looks abrupt, place the edge where you want it and save with briefPictures: \"keep\", which leaves every edge of that save as placed: saved without it, the edge is moved onto the cut again.";
+
 export const MET_CUT_NEXT = `Each stretch in metCut showed a picture for ${FLASH_SECONDS} s or less between two others: Scarlet moved the listed ` +
-  "clips' edges onto the cut beside it, so the shot over it now changes on that cut. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense — if it cut into the wrong moment or looks abrupt, adjust it.";
+  "clips' edges onto the cut beside it, so the shot over it now changes on that cut. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
 
 /** An insert's edge Scarlet moved onto a cut in its recording: it was at `from` and is now at `to`, on `source` seconds of the recording. */
 export interface MetRecordingCut { from: number; to: number; seconds: number; clips: string[]; source: number }
@@ -416,8 +431,8 @@ export interface MetRecordingCut { from: number; to: number; seconds: number; cl
  * screen insert that started on the game's menu and switched to the game 0.45 s later, and others that ended a moment
  * after the recording switched to a search page or scrolled, so the viewer saw a picture for a moment between two
  * others (2026-11-18). briefPictures told the run with the cut's time, and its next pass left five of them: it frames
- * from a few frames and never sees the switch. The editor: "it should never do that". No one lays a picture of the
- * recording that plays under a second before it changes, so the edge goes onto the cut, and every picture's edge at
+ * from a few frames and never sees the switch. The editor: "it should never do that". So unless the save keeps its edges
+ * (`briefPictures: "keep"`, for an editor whose skill wants such a picture), the edge goes onto the cut, and every picture's edge at
  * that time goes with it (the camera inset beside the screen, the next insert, the camera's change of framing), so the
  * change of picture is then the recording's own cut. A run of brief pictures at the edge goes with it, as at 1:20 of
  * that pass, where the reply showed, then another window for 0.87 s, then the reply for 0.33 s: the insert ends where
@@ -494,4 +509,4 @@ function fillsFrame(tl: Timeline, media: readonly MediaAsset[], canvas: { width:
 
 export const MET_RECORDING_CUT_NEXT = "Each edge in metRecordingCut ran past a cut in its recording by pictures that each played under a second, " +
   "so the viewer saw them for a moment before the picture changed again: Scarlet moved the listed clips' edges from `from` to `to`, onto the recording's cut " +
-  "at `source` seconds of it, so the picture now changes there. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense — if it cut into the wrong moment or looks abrupt, adjust it.";
+  "at `source` seconds of it, so the picture now changes there. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;

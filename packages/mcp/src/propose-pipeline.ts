@@ -14,6 +14,7 @@ import {
   diffTimelines,
   frameAligned,
   onFrame,
+  pictureSyncOnly,
   snapRangeToCutJoins,
   timelineCutJoins,
   timelineDuration,
@@ -32,6 +33,7 @@ import {
   MET_CUT_NEXT,
   MET_RECORDING_CUT_NEXT,
   newBriefPictures,
+  type BriefPicturesChoice,
   type MetCut,
   type MetRecordingCut,
 } from "./brief-pictures.js";
@@ -41,11 +43,13 @@ import {
   BENEATH_NEXT,
   INSET_LOOK_NEXT,
   INSET_LOOK_WIDTH,
+  OUT_OF_STEP_NEXT,
   UNFRAMED_NEXT,
   addedSounds,
   backgroundShows,
   pictureBeneathShows,
   insetsToLook,
+  outOfStep,
   unframedBeside,
   type InsetToLook,
 } from "./clip-framing.js";
@@ -67,6 +71,13 @@ const PICTURE_FROM_SOUND_NEXT = "Each recording in pictureFromSound has pictures
   "`soundLeads` is the seconds a picture plays later in its recording than the sound beside it (0 is as recorded), on `clips` clips between `from` and `to` in seconds of the edit, " +
   "and `unmoved` is where most of the recording's other pictures play. Unless the recording drifts, a mouth keeps time at one distance all through it: " +
   "timeline_picture_sync sets that for every clip of the recording at once, replacing what each had.";
+
+/**
+ * Said when a save only put pictures in time with their own sound: the engine lists such a save as one edit, however
+ * its timelineEdits named its places (`pictureSyncOnly` in `apps/server/src/services/changes/propose.ts`).
+ */
+const ONE_EDIT_NEXT = "This save only puts pictures in time with their own sound, so the editor's list has it as one edit, named by `description`, " +
+  "over the stretch it moves, with the first reason, check and replaces you gave: timelineEdits above is that row, in place of the ones you listed.";
 
 
 /**
@@ -295,7 +306,12 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     return { insets, content };
   }
 
-  async function propose(body: ProposeChangeRequest, before: Timeline | null, onWholeFrames: FrameAdjustment[] = []): Promise<ToolResult> {
+  /**
+   * `briefPictures` is the model's choice for the pictures the edit would show for a moment: moved onto the cut beside
+   * them (the default) or kept where it placed them.
+   */
+  async function propose(body: ProposeChangeRequest, before: Timeline | null, onWholeFrames: FrameAdjustment[] = [],
+    placing: { briefPictures?: BriefPicturesChoice } = {}): Promise<ToolResult> {
     // The project is read once for every check this save makes, before and after it: each used to read it again.
     let projectRead: ReturnType<typeof getProject> | undefined;
     const readProject: ProjectRead = () => projectRead ??= getProject();
@@ -308,14 +324,15 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         throw new Error("Give reason for the change so the editor can see why you made it.");
       }
     }
-    // A picture the edit leaves on screen for a flash between two others goes onto the cut beside it, reported as metCut.
+    // A picture the edit leaves on screen for a flash between two others goes onto the cut beside it, reported as
+    // metCut, unless the save keeps its edges as placed.
     let metCut: MetCut[] = [];
     let metRecordingCut: MetRecordingCut[] = [];
     let early: Awaited<ReturnType<typeof cutsRead>> | undefined;
     // The ops laid on the base for the checks below, and the request they were laid for: an edit that moved no edge
     // onto a cut is the same request after them, and laying its ops again cost as long as the checks on a long edit.
     let askedFor: typeof body | undefined, askedMade: Timeline | undefined;
-    if (author.type === "agent" && before && (body.timeline || body.ops)) {
+    if (author.type === "agent" && before && (body.timeline || body.ops) && placing.briefPictures !== "keep") {
       const asked = body.timeline ?? (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })();
       if (asked) {
         askedFor = body;
@@ -360,6 +377,11 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const unframed = made && !notApplied ? unframedBeside(before, made) : [];
     const loud = made && !notApplied ? await readProject().then(({ project }) => addedSounds(before, made, project.media)).catch(withoutOnce("failed to check the sound of the pictures this edit added", [])) : [];
     const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
+    const stepped = before && made && !notApplied ? await readProject().then(({ project }) => outOfStep(before, made, project.media, 0.5 / project.settings.fps))
+      .catch(withoutOnce("failed to check whether this edit keeps its recordings in step", [])) : [];
+    // The engine saves a picture-sync-only edit as one row, whatever rows the model listed: it is told so.
+    const asOneEdit = author.type === "agent" && before && made && body.timelineEdits?.length
+      ? await readProject().then(({ project }) => !!pictureSyncOnly(before, made, 0.5 / project.settings.fps)).catch(() => false) : false;
     // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;
@@ -430,6 +452,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
+      ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
+      ...(asOneEdit && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext: ONE_EDIT_NEXT }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
       ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.
@@ -466,7 +490,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const shown = `${area}, at scale ${f.scale}${f.cornerRadius ? ` with corners rounded ${f.cornerRadius}` : ""}`;
     return preset.whole
       ? `The inset isn't placed on the presenter: ${preset.whole}. It shows ${camera}'s ${shown}. Give framing to set it yourself.`
-      : `The inset holds the presenter (${want?.show ?? "shoulders"}): ${camera} shows ${shown}, around the face found in ${preset.presenter!.seconds} s of it. Change presenter, or give framing, to set it otherwise.`;
+      : `The inset holds the presenter (${want?.show ?? "shoulders"}) in the ${want?.corner ?? "bottom-right"} corner: ${camera} shows ${shown}, around the face found in ${preset.presenter!.seconds} s of it. Change presenter, or give framing, to set it otherwise.`;
   };
 
   return {

@@ -515,7 +515,7 @@ describe("timeline_first_cut", () => {
       const inset = ProposeChangeRequest.parse(posts().at(-1)!.body).timeline!.tracks[1]!.clips[0]!;
       expect(inset).toMatchObject({ transform: { scale: 0.25, x: 0.35, y: 0.35 } });
       expect(inset.kind === "media" && inset.transform!.cropLeft).toBeGreaterThan(.1);
-      expect(textOf(framed)).toMatch(/The inset holds the presenter \(shoulders\): cam shows \[[\d., ]+\] percent of its picture, at scale 0.25, around the face found in 60 s of it\./);
+      expect(textOf(framed)).toMatch(/The inset holds the presenter \(shoulders\) in the bottom-right corner: cam shows \[[\d., ]+\] percent of its picture, at scale 0.25, around the face found in 60 s of it\./);
       // As the editor's skill asks it: larger, 1.5:1, down to the desk, corners rounded.
       mock.state.extra = (req, res) => {
         if (req.method !== "GET" || req.path !== "/projects/prj_test/media/cam/faces") return false;
@@ -803,7 +803,7 @@ describe("timeline_propose", () => {
     expect(JSON.parse(textOf(r))).toMatchObject({ onWholeFrames: [{ asked: [0.987, 1.513], removed: [1, 1.5] }] });
   });
 
-  it("refuses an edit that plays the same moment of a recording on two audible clips, before it can apply, unless the editor asked for it layered", async () => {
+  it("refuses an edit that plays the same moment of a recording on two audible clips, before it can apply, unless the model means it layered", async () => {
     const old = { timeline: mock.state.timeline, waveform: mock.state.waveform };
     mock.state.waveform = (id, from, to, points) => spokenWaveform(id, from, to, points, transcript.segments.flatMap(s => s.words));
     const c = await connect();
@@ -824,11 +824,14 @@ describe("timeline_propose", () => {
       expect(doubled.isError).toBe(true);
       expect(textOf(doubled)).toContain("clips video-clip and audio-clip both play m1 from 0 to 5 s, at 0–5 s on the timeline, where their volumes add up to 2 and the edit started at 1: audio-clip plays only there, so set its volume to 0");
       expect(textOf(doubled)).toContain("Nothing was saved");
+      expect(textOf(doubled)).toContain("Pass layeredSound: true instead when the layering is meant.");
       expect(changes()).toBe(saved);
-      // The editor asked to hear it twice.
+      // The layering is meant: it saves, and the result lists what plays louder.
       const layered = await propose(tl, { ops: [added], layeredSound: true });
       expect(layered.isError).toBeFalsy();
       expect(changes()).toBe(saved + 1);
+      expect(textOf(layered)).toContain(`layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify([
+        { mediaId: "m1", clips: ["video-clip", "audio-clip"], at: [0, 5], source: [0, 5], level: { before: 1, after: 2 } }])}`);
 
       // From the same one-clip timeline: the same addition with the video copy muted, which is the fix, and a copy
       // offset by 5 ms, under a frame, which may be deliberate. Neither is refused.
