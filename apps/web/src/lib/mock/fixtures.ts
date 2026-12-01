@@ -704,6 +704,8 @@ export function buildDb(chatLayouts = false): MockDb {
     defaultAgent: "claude",
     mediaStorage: "auto",
     checkIn: "balanced",
+    cutsAsItGoes: true,
+    learningChecks: true,
     talkingToYou: "",
     listening: "auto",
     watching: "auto",

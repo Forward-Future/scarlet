@@ -2665,6 +2665,31 @@ describe("first-cut dialogue save checkpoints", () => {
     expect(JSON.parse(textOf(await scan(116)))).toMatchObject({ from: 116, to: 176 });
   });
 
+  it("saves in sections only while the editor sees a pass's cuts as it goes", async () => {
+    const many = () => editor.callTool({ name: "dialogue_apply_cuts", arguments: {
+      version: mock.state.project.head, description: "Remove the pauses.",
+      cuts: Array.from({ length: 13 }, (_, i) => ({ start: 10 + i * 10, end: 11 + i * 10, kind: "pause", decision: "cut", reason: "Dead air.", summary: "Dead air." })),
+    } });
+    // On, as by default: a save holds at most 12 decisions, and the refusal says what to send instead.
+    const capped = await many();
+    expect(capped.isError).toBe(true);
+    expect(textOf(capped)).toContain("Save up to 12 nearby cut or review decisions");
+    // Off: every page is handed out with no section to save, and a save of any size is taken.
+    const prior = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.path !== "/settings") return prior(req, res);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ settings: { cutsAsItGoes: false } }));
+      return true;
+    };
+    await scan(0);
+    expect(JSON.parse(textOf(await scan(58)))).not.toHaveProperty("saveCheckpoint");
+    const next = await scan(116);
+    expect(next.isError, textOf(next)).toBeFalsy();
+    expect(JSON.parse(textOf(next))).toMatchObject({ from: 116, to: 176 });
+    expect(textOf(await many())).not.toContain("Save up to");
+  });
+
   it("lets a session that opens on a pass with saved work re-read freely", async () => {
     await editor.close();
     const task = Task.parse({ id: "checking", projectId: mock.state.timeline!.projectId, kind: "edit", agent: "claude", state: "running", changeIds: ["chg_saved"],

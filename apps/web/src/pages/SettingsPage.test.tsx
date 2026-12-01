@@ -234,6 +234,27 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   expect(card.querySelector(".transcription-status")?.textContent).toContain("or that picked between takes on taste, and about half of the lines you said twice");
 });
 
+it("turns off saving a pass's cuts as it goes in Checking with you, and learning checks in Learnings, each saved as it is switched", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
+  await open();
+  const asItGoes = el.querySelector(".check-in-preferences")!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show a pass’s cuts as it goes"]')!;
+  // On until the editor says otherwise: a pass's first cuts reach them while it reads on.
+  expect(asItGoes.getAttribute("aria-checked")).toBe("true");
+  await act(async () => asItGoes.click());
+  expect(save).toHaveBeenLastCalledWith({ cutsAsItGoes: false });
+  expect(asItGoes.getAttribute("aria-checked")).toBe("false");
+  // Learnings sits right under Checking with you, and says what a read costs while it is on.
+  const learnings = el.querySelector(".learning-preferences")!;
+  expect(el.querySelector(".check-in-preferences")!.nextElementSibling).toBe(learnings);
+  expect(learnings.querySelector("h2")?.textContent).toBe("Learnings");
+  expect(learnings.querySelector(".transcription-status")?.textContent).toContain("Each read is a short model run.");
+  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Offer rules"]')!;
+  expect(offer.getAttribute("aria-checked")).toBe("true");
+  await act(async () => offer.click());
+  expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
+  expect(learnings.querySelector(".transcription-status")?.textContent).toBe("Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings.");
+});
+
 const typeInto = (field: HTMLInputElement, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));

@@ -47,7 +47,7 @@ import {
 } from "./dialogue-plan.js";
 import { audibleSourcePoints } from "./dialogue-reading.js";
 import { acousticRetakeJoin } from "./dialogue-retake-join.js";
-import { FIRST_CUT_BATCH_SIZE } from "./dialogue-scan-batch.js";
+import { FIRST_CUT_BATCH_SIZE, showsCutsAsItGoes } from "./dialogue-scan-batch.js";
 import type { GapSound } from "./gap-sound.js";
 import {
   createAudioOption,
@@ -278,7 +278,7 @@ With \`cuts\`, \`joins\` come back in order, and a range that can't be checked c
     });
 
   tool("dialogue_apply_cuts",
-    `Save your decisions on an assembled version: cut, review (staged for the editor) or keep ranges, sorted and nonoverlapping; cuts apply together, and a range left out stays, as does footage between removals. ${cutCoordinates} Save a long pass in parts, each on the last part's \`continueFrom\`; on a first dialogue pass, send at most ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions as soon as they are ready, with the keep or protected ranges they depend on.
+    `Save your decisions on an assembled version: cut, review (staged for the editor) or keep ranges, sorted and nonoverlapping; cuts apply together, and a range left out stays, as does footage between removals. ${cutCoordinates} Save a long pass in parts, each on the last part's \`continueFrom\`. While the editor sees a pass's cuts as it goes (their setting), a first dialogue pass saves at most ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions at a time, as soon as they are ready, with the keep or protected ranges they depend on.
 
 Scarlet measures every edge. One on sound moves a few frames onto silence, or onto the low point between two words said in one breath, and applies; between named words said straight through it goes where the transcript parts them. A larger move narrows the cut and stages it. An edge that can't leave sound is held; its reason says what the join plays and, for a range in seconds, the nearest quiet or low point either side. A retake with no quiet to start in, resuming on the word the first take broke off on, starts where that word's first delivery begins, matched on sound, and is staged; with unsureJoins cut it and a narrowed cut apply. If such a range leaves kept words playing twice, it is placed as given and the gate says from where a cut also takes them. A resumeWith quote the scan reads differently doesn't hold its cut: its gate line says what the scan reads. Left out with evidence in \`notSaved\`, while the rest saves: a coaching cut whose productionQuote doesn't verify; a cut whose join would play words twice or a kept word too quietly, or that removes a restart and runs on past it, taking edge words nothing either side of the join says again; a pause trim whose range holds speaking-level sound no word explains, or words the transcript doesn't have; a removeRepeat retake whose pair this version's check doesn't list.
 
@@ -304,7 +304,8 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       const unnamed = requested.flatMap((c, i) => c.decision !== "keep" && c.picture !== "protect" && !c.summary ? [i] : []);
       if (unnamed.length) throw new Error(`Give a summary for each cut and review: what it takes out and where, by the words beside it. Missing at cuts ${unnamed.join(", ")} (zero-based). Nothing was saved.`);
       const operation = await dialogueOperation();
-      if (taskId && operation === "first-cut" && requested.filter(c => c.decision !== "keep" && c.picture !== "protect").length > FIRST_CUT_BATCH_SIZE)
+      if (taskId && operation === "first-cut" && requested.filter(c => c.decision !== "keep" && c.picture !== "protect").length > FIRST_CUT_BATCH_SIZE
+        && await showsCutsAsItGoes(client))
         throw new Error(`Save up to ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions in each first-pass batch, with their keep and protected ranges. Send the first settled group now. For the next group use source word references or map its positions on continueFrom with timeline_at.`);
       const localPauses = operation === "local-pauses";
       const tl = await peekTimeline(version);

@@ -526,6 +526,17 @@ export const ServerSettings = z.object({
   /** How many of a pass's cuts, the ones Scarlet thinks most likely to be wrong, the editor is asked to check. */
   checkIn: CheckIn.default("balanced"),
   /**
+   * Whether a dialogue pass shows its cuts as it goes: on, it saves them in small sections while it reads on, so the
+   * editor sees the first ones sooner (`FIRST_CUT_BATCH_SIZE` in packages/mcp/src/dialogue-scan-batch.ts); off, it saves
+   * when it chooses.
+   */
+  cutsAsItGoes: z.boolean().default(true),
+  /**
+   * Whether Scarlet reads each request, and the editor's decisions once a request's are done, for a rule to offer for
+   * their skills (Learnings). Each read is a short model run of its own; off, none is started and none is offered.
+   */
+  learningChecks: z.boolean().default(true),
+  /**
    * How Scarlet writes to the editor, in their own words: in the chat and on its cards, in every project, whichever
    * model runs the request. Their own instructions for Claude Code, Codex or Gemini are for their own chats and never
    * reach Scarlet's runs, so this is where they say it for Scarlet. Empty = nothing added.

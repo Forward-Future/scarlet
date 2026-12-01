@@ -132,8 +132,8 @@ export function skillRoutes(ctx: Ctx) {
       const task = ctx.repos.tasks.get(c.req.param("taskId"));
       if (!task || task.projectId !== projectId) throw notFound("task in this project");
       requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
-      const { learning, skill } = suggestLearning(ctx, task, body);
-      return { learning, skill: { id: skill.id, name: skill.name } };
+      const { learning, skill, ...reported } = suggestLearning(ctx, task, body);
+      return { learning, skill: { id: skill.id, name: skill.name }, ...reported };
     }, "immediate")();
     return c.json(result, 201);
   });

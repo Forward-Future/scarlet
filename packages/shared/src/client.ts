@@ -869,7 +869,10 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ learnings: Learning[] }>(`/projects/${projectId}/learnings`);
   }
   suggestLearning(projectId: string, taskId: string, body: SuggestLearningRequest) {
-    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name"> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
+    // What the offer reports beside it: how many rules the request had already offered, and earlier rules for the skill
+    // that come from some of the same decisions (`shared` of the `of` this rule cites).
+    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name">; alsoOffered?: number;
+      overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
   }
   approveLearning(projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/approve`, body);
