@@ -92,7 +92,7 @@ It goes to the same PostHog project and host as usage reports (`SCARLET_POSTHOG_
 | `about` | The error on screen the report was opened from, up to 2,000 characters |
 | `page` | The page's path and the names of its query parameters |
 | `onScreen` | Up to five errors the window showed in the last 15 minutes, as the log records them |
-| `system` | The system report from Export logs: version, OS, engine and agent status, desktop settings |
+| `system` | The system report from Export logs: version, OS, engine and agent status, desktop settings. For each assistant it says whether it is installed and signed in, how (subscription or API key), its plan, its version, any newer version Scarlet can update it to and how many models it lists, never the models' names, an address or a key |
 | `recentProblems` | The newest 12 warning and error lines from the cleaned log |
 | `log` | The newest 300 KB of the cleaned log, and `logTruncated` when older lines were left out |
 

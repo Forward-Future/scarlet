@@ -346,6 +346,20 @@ fn known_sentence(detail: &str) -> Option<String> {
     Some(out.split(' ').filter(|field| !field.ends_with('=')).collect::<Vec<_>>().join(" "))
 }
 
+/// Sanitize the fixed summary written by `host::catalog::describe_agents`, keeping only known provider IDs,
+/// version numbers, sign-in state, auth mode, and model counts. Any segment that does not match that exact
+/// shape is dropped so free text or private values can never cross the support boundary.
+fn sanitize_assistants_summary(summary: &str) -> Option<String> {
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+        r"^(?:claude|codex|gemini|ollama|lmstudio|openrouter|custom)",
+        r"(?: not installed",
+        r"|(?: [0-9][A-Za-z0-9._+-]{0,47})? \((?:signed in|signed out)(?:, (?:subscription|api_key))?, (?:\d{1,5} models|no model list)\)",
+        r")$",
+    )).expect("valid assistant summary pattern"));
+    let kept: Vec<&str> = summary.split("; ").filter(|part| ENTRY.is_match(part)).collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
+}
+
 fn write_ui_event(out: &mut String, ui: &regex::Captures<'_>) {
     let (event, mut fields) = (&ui[3], &ui[4]);
     let _ = write!(out, "[ui] [{}] {} {event}", &ui[1], &ui[2]);
@@ -502,6 +516,16 @@ pub(super) fn support_log(text: &str) -> String {
                 if let Some(code) = safe_error_code(message) { let _ = write!(out, " code={code}"); }
             } else if message.starts_with("release update: installed ") {
                 out.push_str("[desktop] release-update-installed");
+            } else if let Some(rest) = message.strip_prefix("assistants: ") {
+                out.push_str("[host] assistants");
+                if let Some(clean) = sanitize_assistants_summary(rest) {
+                    let _ = write!(out, " {clean}");
+                }
+            } else if let Some(rest) = message.strip_prefix("model list read on a later try; assistants: ") {
+                out.push_str("[host] assistants-retry");
+                if let Some(clean) = sanitize_assistants_summary(rest) {
+                    let _ = write!(out, " {clean}");
+                }
             } else {
                 out.push_str("[desktop]");
             }
@@ -658,7 +682,7 @@ mod tests {
             "[engine] [youtube] couldn't read the page at private.example",
         ].map(|line| format!("{RECORD} {line}\n")).concat();
         let safe = support_log(&raw);
-        let kept: Vec<&str> = safe.lines().map(|line| line.splitn(2, "[INFO] ").nth(1).unwrap()).collect();
+        let kept: Vec<&str> = safe.lines().map(|line| line.split_once("[INFO] ").unwrap().1).collect();
         assert_eq!(kept, [
             "[stall] blocked ms=251",
             "[stall] blocked ms=411 requests=2 background=1",
@@ -819,6 +843,31 @@ mod tests {
             assert!(safe.contains(expected), "missing {expected:?} in:\n{safe}");
         }
         for private in ["private", "ana", "export.mp4", "clip.mp4", "secret", "拒绝访问", "better_sqlite3"] {
+            assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
+        }
+    }
+
+    #[test]
+    fn preserves_assistant_summaries_and_cli_updates_without_leaking_paths_or_tokens() {
+        let raw = [
+            "assistants: claude 2.1.330 (signed in, subscription, 4 models); codex 0.160.0-alpha.1 (signed in, subscription, 10 models); gemini (signed out, no model list); ollama not installed; custom (signed in, 2 models)",
+            "model list read on a later try; assistants: codex 0.172.0 (signed in, api_key, 13 models); bogus /Users/ana/secret (signed in, 1 models); codex sk-secret1234567890 (signed in, 2 models)",
+            "[update] cli-start provider=codex via=standalone",
+            "[update] cli-finished provider=codex via=standalone",
+            "[update] cli-failed provider=codex via=standalone exitCode=1 binary=/Users/ana/.codex/codex",
+            "updating codex at /Users/ana/.local/bin/codex (Standalone { codex_home: \"/Users/ana/.codex\" })",
+        ].map(|line| format!("{RECORD} {line}\n")).concat();
+        let safe = support_log(&raw);
+        let kept: Vec<&str> = safe.lines().map(|line| line.split_once("[INFO] ").unwrap().1).collect();
+        assert_eq!(kept, [
+            "[host] assistants claude 2.1.330 (signed in, subscription, 4 models); codex 0.160.0-alpha.1 (signed in, subscription, 10 models); gemini (signed out, no model list); ollama not installed; custom (signed in, 2 models)",
+            "[host] assistants-retry codex 0.172.0 (signed in, api_key, 13 models)",
+            "[update] cli-start provider=codex via=standalone",
+            "[update] cli-finished provider=codex via=standalone",
+            "[update] cli-failed provider=codex via=standalone exitCode=1",
+            "[desktop]",
+        ]);
+        for private in ["ana", "bogus", "sk-secret", "binary=", "/Users"] {
             assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
         }
     }

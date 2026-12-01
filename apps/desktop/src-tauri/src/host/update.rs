@@ -5,16 +5,19 @@
 //! - Claude Code and the Antigravity CLI update themselves (`claude update`, `agy update`), whichever way they came.
 //! - Codex installed with npm is updated by npm in the folder it is in (Scarlet's own or the editor's).
 //! - Codex installed with Homebrew is updated by Homebrew.
+//! - Codex installed standalone (by Scarlet or OpenAI's official installer) is updated in place with Scarlet's checked
+//!   copy of that installer.
 //! - Any other Codex (the one inside the ChatGPT app, say) updates with whatever brought it, and Scarlet offers nothing.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use super::detect::cli_binary;
-use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, INSTALL_LOCK};
-use super::spawn::{find_on_path, resolve_cli, spawn_lines, SpawnLinesOptions};
+use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, run_native_installer, INSTALL_LOCK};
+use super::spawn::{find_on_path, resolve_cli, spawn_lines, SpawnLinesOptions, SpawnOutcome};
 use super::types::{AgentAvailability, CLI_AGENTS};
 use crate::util::child_env;
 
@@ -35,6 +38,19 @@ pub enum Updater {
     Npm { prefix: PathBuf },
     /// A Homebrew formula or cask.
     Homebrew,
+    /// A standalone install managed by OpenAI's official Codex installer (`codex.sh` / `codex.ps1`).
+    Standalone { codex_home: PathBuf, install_dir: Option<PathBuf> },
+}
+
+impl Updater {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::SelfUpdate => "self",
+            Self::Npm { .. } => "npm",
+            Self::Homebrew => "homebrew",
+            Self::Standalone { .. } => "standalone",
+        }
+    }
 }
 
 /// How the CLI at `binary` can be updated, or None when Scarlet can't do it in place.
@@ -47,10 +63,93 @@ pub fn updater_for(agent: &str, binary: &Path) -> Option<Updater> {
                 return Some(Updater::Npm { prefix });
             }
             let real = std::fs::canonicalize(binary).ok()?;
-            real.components().any(|c| matches!(c.as_os_str().to_str(), Some("Cellar" | "Caskroom"))).then_some(Updater::Homebrew)
+            if real.components().any(|c| matches!(c.as_os_str().to_str(), Some("Cellar" | "Caskroom"))) {
+                return Some(Updater::Homebrew);
+            }
+            let parent_real = binary.parent().and_then(|p| std::fs::canonicalize(p).ok());
+            standalone_codex_from(binary, &real, parent_real.as_deref(), cfg!(windows))
         }
         _ => None,
     }
+}
+
+fn eq_component(name: Option<&OsStr>, expected: &str) -> bool {
+    name.and_then(OsStr::to_str).is_some_and(|s| s.eq_ignore_ascii_case(expected))
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else { return path.to_path_buf() };
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn has_standalone_components(path: &Path) -> bool {
+    let parts: Vec<&str> = path.components().filter_map(|c| c.as_os_str().to_str()).collect();
+    parts.windows(2).any(|w| w[0].eq_ignore_ascii_case("packages") && w[1].eq_ignore_ascii_case("standalone"))
+}
+
+fn codex_home_from_release_dir(dir: &Path) -> Option<PathBuf> {
+    let release_dir = if eq_component(dir.file_name(), "bin") { dir.parent()? } else { dir };
+    let release_name = release_dir.file_name().and_then(OsStr::to_str)?;
+    if release_name.is_empty() || release_name.eq_ignore_ascii_case("releases") {
+        return None;
+    }
+    let releases = release_dir.parent()?;
+    if !eq_component(releases.file_name(), "releases") {
+        return None;
+    }
+    let standalone = releases.parent()?;
+    if !eq_component(standalone.file_name(), "standalone") {
+        return None;
+    }
+    let packages = standalone.parent()?;
+    if !eq_component(packages.file_name(), "packages") {
+        return None;
+    }
+    let codex_home = packages.parent()?;
+    if codex_home.as_os_str().is_empty() {
+        return None;
+    }
+    Some(strip_windows_verbatim(codex_home))
+}
+
+fn codex_home_from_release_binary(path: &Path) -> Option<PathBuf> {
+    if !eq_component(path.file_name(), "codex") && !eq_component(path.file_name(), "codex.exe") {
+        return None;
+    }
+    codex_home_from_release_dir(path.parent()?)
+}
+
+/// Detect OpenAI's standalone Codex layout (`<codex_home>/packages/standalone/releases/<ver>-<target>[/bin]/codex[.exe]`)
+/// reached via its managed visible link/junction or `packages/standalone/current`. A copy pinned directly inside
+/// `releases/<ver>` or a legacy non-junction Windows folder is left alone so the updater never fails or updates a
+/// different path than the one Scarlet runs.
+fn standalone_codex_from(binary: &Path, real: &Path, parent_real: Option<&Path>, require_junction_parent: bool) -> Option<Updater> {
+    // A path pointing directly at a versioned release folder won't move when `current` is updated.
+    if codex_home_from_release_binary(binary).is_some() {
+        return None;
+    }
+    let codex_home = codex_home_from_release_binary(real)?;
+    if require_junction_parent {
+        let parent_home = parent_real.and_then(codex_home_from_release_dir)?;
+        if !parent_home.to_string_lossy().eq_ignore_ascii_case(&codex_home.to_string_lossy()) {
+            return None;
+        }
+    }
+    let parent = binary.parent()?;
+    let clean_parent = strip_windows_verbatim(parent);
+    let standalone_root = codex_home.join("packages").join("standalone");
+    let install_dir = if has_standalone_components(&clean_parent) || clean_parent.starts_with(&standalone_root) {
+        None
+    } else {
+        Some(clean_parent)
+    };
+    Some(Updater::Standalone { codex_home, install_dir })
 }
 
 /// The npm prefix `binary` was installed into, when npm put it there: on Windows the `.cmd` sits in the prefix beside
@@ -201,10 +300,17 @@ pub async fn update(agent: &str, home: &Path) -> Result<(), String> {
     let Some(updater) = updater_for(agent, Path::new(&binary)) else {
         return Err("Scarlet can't update this copy. Update it the way you installed it.".into());
     };
+    log::info!("[update] cli-start provider={agent} via={}", updater.kind());
     log::info!("updating {agent} at {binary} ({updater:?})");
     let options = |cwd: PathBuf, env: HashMap<String, String>| -> SpawnLinesOptions { install_spawn_options(cwd, env, None) };
+    let started = |spawned: anyhow::Result<SpawnOutcome>| -> Result<SpawnOutcome, String> {
+        spawned.map_err(|e| {
+            log::warn!("cannot update {agent}: the updater did not start: {e:#}");
+            "The update couldn't start. Try again.".to_string()
+        })
+    };
     let outcome = match &updater {
-        Updater::SelfUpdate => spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), env), Box::new(log_line(agent))).await,
+        Updater::SelfUpdate => started(spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), env), Box::new(log_line(agent))).await)?,
         Updater::Npm { prefix } => {
             let npm_name = if cfg!(windows) { "npm.cmd" } else { "npm" };
             // The npm beside the install first (nvm and Homebrew keep one per Node), then whichever is on PATH.
@@ -215,25 +321,36 @@ pub async fn update(agent: &str, home: &Path) -> Result<(), String> {
             };
             let package = format!("{}@latest", npm_package(agent).unwrap_or_default());
             let args = ["install", "--global", "--registry=https://registry.npmjs.org", "--no-fund", "--no-audit", &package].map(String::from);
-            spawn_lines(&npm, &args, options(prefix.clone(), install_env(env, prefix)), Box::new(log_line(agent))).await
+            started(spawn_lines(&npm, &args, options(prefix.clone(), install_env(env, prefix)), Box::new(log_line(agent))).await)?
         }
         Updater::Homebrew => {
             let Some(brew) = find_on_path("brew", &env) else {
                 return Err("Codex came from Homebrew, which Scarlet can't find. Update it with Homebrew.".into());
             };
             let args = ["upgrade", "codex"].map(String::from);
-            spawn_lines(&brew, &args, options(home.to_path_buf(), env), Box::new(log_line(agent))).await
+            started(spawn_lines(&brew, &args, options(home.to_path_buf(), env), Box::new(log_line(agent))).await)?
         }
-    }
-    .map_err(|e| {
-        log::warn!("cannot update {agent}: the updater did not start: {e:#}");
-        "The update couldn't start. Try again.".to_string()
-    })?;
+        Updater::Standalone { codex_home, install_dir } => {
+            // The installer's own prompts answer "no" on their own, and it updates the copy where it is.
+            let mut extra = vec![
+                ("CODEX_NON_INTERACTIVE", "1".to_string()),
+                ("CODEX_HOME", codex_home.to_string_lossy().into_owned()),
+            ];
+            if let Some(dir) = install_dir {
+                extra.push(("CODEX_INSTALL_DIR", dir.to_string_lossy().into_owned()));
+            }
+            run_native_installer(agent, "update", home, env, &extra, Box::new(log_line(agent))).await?
+        }
+    };
     if outcome.code != Some(0) {
-        log::warn!("{agent} update failed (exit code {:?})", outcome.code);
+        if let Some(code) = outcome.code {
+            log::warn!("[update] cli-failed provider={agent} via={} exitCode={code}", updater.kind());
+        } else {
+            log::warn!("[update] cli-failed provider={agent} via={}", updater.kind());
+        }
         return Err(install_failure_reason(&outcome, "The update didn't finish. Check your connection and try again.").into());
     }
-    log::info!("{agent} updater finished");
+    log::info!("[update] cli-finished provider={agent} via={}", updater.kind());
     Ok(())
 }
 
@@ -347,6 +464,105 @@ mod tests {
         assert_eq!(updater_for("claude", &found), Some(Updater::SelfUpdate));
         std::fs::remove_file(&program).unwrap();
         assert_eq!(installed_cli("claude", &env), None);
+    }
+
+    #[test]
+    fn standalone_codex_updates_in_place_on_unix_and_windows_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+
+        #[cfg(unix)]
+        {
+            // Standard macOS/Linux package layout: ~/.local/bin/codex -> ~/.codex/packages/standalone/current/bin/codex
+            // -> ~/.codex/packages/standalone/releases/<ver>-<target>/bin/codex.
+            let codex_home = root.join(".codex");
+            let release = codex_home.join("packages/standalone/releases/0.160.0-aarch64-apple-darwin");
+            std::fs::create_dir_all(release.join("bin")).unwrap();
+            std::fs::write(release.join("bin/codex"), "").unwrap();
+            let current = codex_home.join("packages/standalone/current");
+            std::os::unix::fs::symlink(&release, &current).unwrap();
+            let local_bin = root.join(".local/bin");
+            std::fs::create_dir_all(&local_bin).unwrap();
+            std::os::unix::fs::symlink(current.join("bin/codex"), local_bin.join("codex")).unwrap();
+
+            assert_eq!(
+                updater_for("codex", &local_bin.join("codex")),
+                Some(Updater::Standalone { codex_home: codex_home.clone(), install_dir: Some(local_bin.clone()) }),
+            );
+            assert_eq!(
+                offer(&installed("codex", "0.160.0"), Some("0.172.0"), Some(&local_bin.join("codex"))).as_deref(),
+                Some("0.172.0"),
+            );
+            // Reached through packages/standalone/current directly: updates codex_home without overriding install_dir.
+            assert_eq!(
+                updater_for("codex", &current.join("bin/codex")),
+                Some(Updater::Standalone { codex_home: codex_home.clone(), install_dir: None }),
+            );
+            // A hardcoded path directly inside a versioned release folder won't move when `current` updates.
+            assert_eq!(updater_for("codex", &release.join("bin/codex")), None);
+
+            // Legacy standalone layout without a `bin/` subfolder.
+            let legacy_home = root.join(".codex-legacy");
+            let legacy_release = legacy_home.join("packages/standalone/releases/0.155.0-x86_64-unknown-linux-musl");
+            std::fs::create_dir_all(&legacy_release).unwrap();
+            std::fs::write(legacy_release.join("codex"), "").unwrap();
+            let legacy_current = legacy_home.join("packages/standalone/current");
+            std::os::unix::fs::symlink(&legacy_release, &legacy_current).unwrap();
+            let custom_bin = root.join("custom-bin");
+            std::fs::create_dir_all(&custom_bin).unwrap();
+            std::os::unix::fs::symlink(legacy_current.join("codex"), custom_bin.join("codex")).unwrap();
+            assert_eq!(
+                updater_for("codex", &custom_bin.join("codex")),
+                Some(Updater::Standalone { codex_home: legacy_home, install_dir: Some(custom_bin) }),
+            );
+
+            // Daemon-only package layout is not the standalone CLI install.
+            let daemon_release = codex_home.join("packages/app-server-daemon/releases/0.160.0-aarch64-apple-darwin/bin");
+            std::fs::create_dir_all(&daemon_release).unwrap();
+            std::fs::write(daemon_release.join("codex"), "").unwrap();
+            let daemon_bin = root.join("daemon-bin");
+            std::fs::create_dir_all(&daemon_bin).unwrap();
+            std::os::unix::fs::symlink(daemon_release.join("codex"), daemon_bin.join("codex")).unwrap();
+            assert_eq!(updater_for("codex", &daemon_bin.join("codex")), None);
+        }
+
+        // Windows junction layout (tested across platforms via standalone_codex_from):
+        // LocalAppData/Programs/OpenAI/Codex/bin (junction) -> .codex/packages/standalone/releases/<ver>/bin.
+        let win_bin = Path::new("/users/alice/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe");
+        let win_real_dir = Path::new("/users/alice/.codex/packages/standalone/releases/0.160.0-x86_64-pc-windows-msvc/bin");
+        let win_real = win_real_dir.join("codex.exe");
+        assert_eq!(
+            standalone_codex_from(win_bin, &win_real, Some(win_real_dir), true),
+            Some(Updater::Standalone {
+                codex_home: PathBuf::from("/users/alice/.codex"),
+                install_dir: Some(PathBuf::from("/users/alice/AppData/Local/Programs/OpenAI/Codex/bin")),
+            }),
+        );
+        // Legacy Windows layout without `bin/` subfolder.
+        let win_legacy_dir = Path::new("/users/alice/.codex/packages/standalone/releases/0.155.0-x86_64-pc-windows-msvc");
+        assert_eq!(
+            standalone_codex_from(win_bin, &win_legacy_dir.join("codex.exe"), Some(win_legacy_dir), true),
+            Some(Updater::Standalone {
+                codex_home: PathBuf::from("/users/alice/.codex"),
+                install_dir: Some(PathBuf::from("/users/alice/AppData/Local/Programs/OpenAI/Codex/bin")),
+            }),
+        );
+        // On Windows, a lone file symlink inside a non-junction directory is refused so codex.ps1 won't fail Ensure-Junction.
+        assert_eq!(
+            standalone_codex_from(win_bin, &win_real, Some(Path::new("/users/alice/AppData/Local/Programs/OpenAI/Codex/bin")), true),
+            None,
+        );
+        // Legacy non-junction Windows standalone directory is also left alone so codex.ps1 won't fail non-interactively.
+        assert_eq!(
+            standalone_codex_from(win_bin, win_bin, Some(Path::new("/users/alice/AppData/Local/Programs/OpenAI/Codex/bin")), true),
+            None,
+        );
+        // Direct pinned release binary on Windows is left alone.
+        assert_eq!(standalone_codex_from(&win_real, &win_real, Some(win_real_dir), true), None);
+
+        // Windows verbatim prefixes from canonicalize() are stripped before passing CODEX_HOME to PowerShell.
+        assert_eq!(strip_windows_verbatim(Path::new(r"\\?\C:\Users\alice\.codex")), PathBuf::from(r"C:\Users\alice\.codex"));
+        assert_eq!(strip_windows_verbatim(Path::new(r"\\?\UNC\server\share\.codex")), PathBuf::from(r"\\server\share\.codex"));
     }
 
     #[tokio::test]

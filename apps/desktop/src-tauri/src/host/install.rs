@@ -110,9 +110,9 @@ fn is_installed(binary: &str, env: &HashMap<String, String>) -> bool {
 }
 
 pub async fn install(agent: &str, home: &Path) -> Result<InstallResult, String> {
-    let Some(native) = native_installer(agent) else {
+    if native_installer(agent).is_none() {
         return Err("This assistant cannot be installed by Scarlet.".into());
-    };
+    }
     let _guard = INSTALL_LOCK.lock().await;
     let env = child_env(home);
     let binary = cli_binary(agent);
@@ -120,8 +120,8 @@ pub async fn install(agent: &str, home: &Path) -> Result<InstallResult, String> 
         log::info!("{agent} ({binary}) is already installed");
         return Ok(InstallResult::Installed);
     }
-    match install_via_script(agent, binary, native, home, env.clone()).await {
-        Ok(result) => return Ok(result),
+    match install_via_script(agent, binary, home, env.clone()).await {
+        Ok(result) => Ok(result),
         Err(native_err) => {
             // Claude Code and Codex ship standalone native binaries, so non-developers don't need Node.js.
             // If the standalone install fails on a machine that already has npm, try the npm package as a fallback.
@@ -169,33 +169,42 @@ async fn install_via_npm(
     Ok(InstallResult::Installed)
 }
 
-/// Install a standalone native assistant CLI with Scarlet's reviewed copy of its official installer script (no Node.js
-/// required). The script downloads the program over HTTPS and checks its checksum.
-async fn install_via_script(
+/// Run Scarlet's reviewed copy of an official standalone installer script (no Node.js required).
+/// The script downloads the program over HTTPS and checks its checksum. `extra_env` adds controlled
+/// overrides (such as `CODEX_NON_INTERACTIVE`, `CODEX_HOME`, or `CODEX_INSTALL_DIR`) after `install_env`
+/// strips inherited environment variables.
+pub(super) async fn run_native_installer(
     agent: &str,
-    binary: &str,
-    installer: NativeInstaller,
+    verb: &str,
     home: &Path,
     env: HashMap<String, String>,
-) -> Result<InstallResult, String> {
+    extra_env: &[(&str, String)],
+    on_line: super::spawn::LineHandler,
+) -> Result<super::spawn::SpawnOutcome, String> {
+    let Some(installer) = native_installer(agent) else {
+        return Err("This assistant cannot be installed by Scarlet.".into());
+    };
     let copy = if cfg!(windows) { &installer.ps1 } else { &installer.sh };
     let label = installer.label;
     let source = copy.source;
     let Some(script) = verified_body(copy).map(str::to_string) else {
-        log::error!("cannot install {agent}: Scarlet's copy of {source} does not match its pinned SHA-256");
+        log::error!("cannot {verb} {agent}: Scarlet's copy of {source} does not match its pinned SHA-256");
         return Err(format!("Scarlet’s copy of the {label} installer failed its safety check. Reinstall Scarlet and try again."));
     };
-    log::info!("installing {agent} ({label}) with Scarlet's checked copy of {source}");
+    log::info!("{verb} {agent} ({label}) with Scarlet's checked copy of {source}");
     let prefix = assistant_prefix(home);
-    let restricted_env = install_env(env, &prefix);
+    let mut restricted_env = install_env(env, &prefix);
+    for (key, value) in extra_env {
+        restricted_env.insert((*key).to_string(), value.clone());
+    }
 
     let outcome = if cfg!(windows) {
         let mut tmp = tempfile::Builder::new().suffix(".ps1").tempfile().map_err(|e| {
-            log::warn!("cannot install {agent}: failed to create temp script: {e}");
+            log::warn!("cannot {verb} {agent}: failed to create temp script: {e}");
             "Scarlet could not write the assistant files. Check your folder permissions and try again.".to_string()
         })?;
         std::io::Write::write_all(&mut tmp, script.as_bytes()).map_err(|e| {
-            log::warn!("cannot install {agent}: failed to write temp script: {e}");
+            log::warn!("cannot {verb} {agent}: failed to write temp script: {e}");
             "Scarlet could not write the assistant files. Check your folder permissions and try again.".to_string()
         })?;
         // Close the write handle before PowerShell opens the script, while still removing the temp file on drop.
@@ -211,17 +220,38 @@ async fn install_via_script(
         ]
         .map(String::from);
         let options = install_spawn_options(home.to_path_buf(), restricted_env, None);
-        spawn_lines("powershell.exe", &args, options, Box::new(|_| false)).await
+        spawn_lines("powershell.exe", &args, options, on_line).await
     } else {
         let shell = find_on_path("bash", &restricted_env).unwrap_or_else(|| "/bin/sh".into());
         let args = ["-s".to_string()];
         let options = install_spawn_options(home.to_path_buf(), restricted_env, Some(script));
-        spawn_lines(&shell, &args, options, Box::new(|_| false)).await
+        spawn_lines(&shell, &args, options, on_line).await
     }
     .map_err(|e| {
-        log::warn!("cannot install {agent}: installer did not start: {e:#}");
-        format!("Could not start the {label} installer. Try again.")
+        log::warn!("cannot {verb} {agent}: installer did not start: {e:#}");
+        if verb == "update" {
+            "The update couldn't start. Try again.".to_string()
+        } else {
+            format!("Could not start the {label} installer. Try again.")
+        }
     })?;
+    Ok(outcome)
+}
+
+/// Install a standalone native assistant CLI with Scarlet's reviewed copy of its official installer script (no Node.js
+/// required). The script downloads the program over HTTPS and checks its checksum.
+async fn install_via_script(
+    agent: &str,
+    binary: &str,
+    home: &Path,
+    env: HashMap<String, String>,
+) -> Result<InstallResult, String> {
+    let extra: &[(&str, String)] = if agent == "codex" {
+        &[("CODEX_NON_INTERACTIVE", "1".to_string())]
+    } else {
+        &[]
+    };
+    let outcome = run_native_installer(agent, "install", home, env, extra, Box::new(|_| false)).await?;
 
     let found = is_installed(binary, &child_env(home));
     if outcome.code != Some(0) || !found {
