@@ -399,6 +399,38 @@ it.each([
   expect(encode).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a preview-quality export when caching pauses, including one restored after quitting", async () => {
+  const { ctx } = workspace;
+  const hold = Promise.withResolvers<void>();
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    await hold.promise;
+    writeFileSync(out, "exported preview");
+  });
+  const input = { ...section(), kind: "full", quality: "preview", range: null } as const;
+  const save = { ticket: 17, name: "Review.mp4" };
+  const owner = crypto.randomUUID();
+  try {
+    const cache = ctx.renders.request(input, "cache");
+    const exported = ctx.renders.request(input, owner, save);
+    expect(exported.id).toBe(cache.id);
+    ctx.repos.projects.update(project.id, { mediaPaused: true });
+    ctx.renders.stopProject(project.id, true);
+    expect(ctx.repos.renders.get(exported.id)?.state).toBe("running");
+    expect(() => ctx.renders.request(input, "another-cache")).toThrow("Resume caching");
+    expect(ctx.renders.request(input, owner, save).id).toBe(exported.id);
+    hold.resolve();
+    await settle();
+    const done = ctx.repos.renders.get(exported.id)!;
+    expect(done.state).toBe("done");
+
+    rmSync(join(ctx.paths.renders(project.id), done.path!));
+    ctx.repos.renders.put({ ...done, state: "queued", path: null, progress: 0, finishedAt: undefined });
+    ctx.renders.recover();
+    await settle();
+    expect(ctx.repos.renders.get(exported.id)).toMatchObject({ state: "done", export: { owner, ...save } });
+  } finally { hold.resolve(); }
+});
+
 it("encodes exports and previews as the hardware setting says: software for none, hardware for auto or a named device", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_project, _timeline, _cache, file) => {

@@ -327,7 +327,10 @@ describe("drawing a graphic", () => {
     expect(logs.filter(l => l.includes("check-picture-failed"))).toEqual([`[graphics] check-picture-failed stage=overlay task=none project=${project.id} at=1.00 overlay failed`]);
     logs.length = 0;
     const gone = new AbortController();
-    gone.abort();
+    drawing.renderTimelineFrame.mockImplementationOnce(async () => {
+      gone.abort();
+      throw gone.signal.reason;
+    });
     await draw({ options: { duration: 2, checkTimes: [1], checkAt: 0, pictures: true } }, {}, gone.signal);
     expect(logs.filter(l => l.includes("check-picture-failed"))).toEqual([]);
   });

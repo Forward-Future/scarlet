@@ -7,6 +7,7 @@ import type { WsEvent, YouTubePublishRequest, YouTubeUploadJob } from "@scarlet/
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { pruneCaches } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 import { getYouTubeStatus } from "./youtubeAuth.js";
 import {
@@ -219,6 +220,60 @@ it("uploads a render that is already finished straight away and lists uploads ne
   expect([...created].sort().reverse()).toEqual(created);
   expect(listProjectYouTubeUploads(workspace.ctx, "prj_other")).toEqual([]);
   expect((await api("GET", "/youtube/uploads/ytup_missing")).status).toBe(404);
+});
+
+it("publishes at preview size while caching is paused and reuses a finished preview when available", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { mediaPaused: true });
+  const quick = await publishAndSettle({ quality: "preview" });
+  expect(quick.phase).toBe("done");
+  expect(ctx.repos.renders.get(quick.renderId!)?.height).toBe(Math.min(ctx.settings().render.previewHeight, project.settings.height));
+
+  ctx.repos.projects.update(project.id, { mediaPaused: false });
+  const preview = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "preview" });
+  await settle();
+  ctx.repos.projects.update(project.id, { mediaPaused: true });
+  const reused = await publishAndSettle({ quality: "preview" });
+  expect(reused).toMatchObject({ phase: "done", renderId: preview.id, reusedRender: true });
+});
+
+it("finishes an upload from the preview already rendering when media preparation is paused", async () => {
+  const { ctx } = workspace;
+  holdRender();
+  const preview = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "preview" }, "cache");
+  const upload = publish({ quality: "preview" });
+  expect(upload.renderId).toBe(preview.id);
+  ctx.repos.projects.update(project.id, { mediaPaused: true });
+  ctx.renders.stopProject(project.id, true);
+  ctx.renders.release(preview.id, "cache");
+  openRender!();
+  await settle();
+  expect(getYouTubeUpload(ctx, upload.id)?.phase).toBe("done");
+});
+
+it("stops a paused cache when the upload that still needed it is cancelled", async () => {
+  const { ctx } = workspace;
+  holdRender();
+  const preview = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "preview" }, "cache");
+  const upload = publish({ quality: "preview" });
+  ctx.repos.projects.update(project.id, { mediaPaused: true });
+  ctx.renders.stopProject(project.id, true);
+  expect(ctx.repos.renders.get(preview.id)?.state).toBe("running");
+  cancelYouTubeUpload(ctx, upload.id);
+  expect(ctx.repos.renders.get(preview.id)?.state).toBe("cancelled");
+});
+
+it("keeps the video being uploaded when the active project needs to free disk space", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "source footage");
+  const init = onInit;
+  onInit = async call => {
+    await pruneCaches(ctx, { activeProjectId: project.id, freeBytes: 0 });
+    return init(call);
+  };
+  const upload = await publishAndSettle();
+  expect(upload.phase).toBe("done");
 });
 
 it("renders a custom export when a height or best quality is asked", async () => {
