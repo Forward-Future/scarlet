@@ -2424,7 +2424,15 @@
   .usage-storage-row { flex-wrap: wrap; gap: 6px 12px; }
 }
 
-/* Settings → Shortcuts: preset picker + click-to-rebind key table in Scarlet's achromatic studio palette. */
+/* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */
+.shortcuts-scroll-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 18px 20px 14px;
+}
+.shortcuts-scroll-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  padding: 0 20px 16px;
+}
 .shortcuts-editor-card { overflow: hidden; }
 .shortcuts-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -2500,6 +2508,7 @@
   font-size: 12px; color: var(--color-dim);
 }
 @media (max-width: 640px) {
+  .shortcuts-scroll-fields { grid-template-columns: minmax(0, 1fr); }
   .shortcuts-row-where, .shortcuts-group-detail { display: none; }
   .shortcuts-row-keys { min-width: auto; }
 }

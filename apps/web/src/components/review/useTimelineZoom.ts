@@ -1,5 +1,17 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { usePlayerStore } from "../../stores/player";
+import { isMacPlatform, useShortcutsStore, type WheelPanBinding, type WheelZoomBinding } from "../../stores/shortcuts";
+
+function matchesWheelMod(event: WheelEvent, mod: WheelZoomBinding | WheelPanBinding, mac: boolean): boolean {
+  if (mod === "alt") return event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+  if (mod === "shift") return event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+  if (mod === "mod") {
+    return mac
+      ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  }
+  return false;
+}
 
 interface TimeWindow { from: number; span: number }
 
@@ -246,7 +258,49 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
       const dx = event.deltaX * unit;
       const dy = event.deltaY * unit;
+      const { wheelZoom, wheelPan } = useShortcutsStore.getState();
+      const mac = isMacPlatform();
 
+      // Explicit modifier + scroll zoom (e.g. Alt/Option + scroll, ⌘/Ctrl + scroll, or Shift + scroll).
+      if (wheelZoom !== "scroll" && wheelZoom !== "off" && matchesWheelMod(event, wheelZoom, mac)) {
+        const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+        if (!delta) return;
+        // On Windows/Linux, Ctrl+wheel is also WebView2 pinch, so preserve pan breakout when zoom is on Mod (Ctrl).
+        if (wheelZoom === "mod" && !mac && mode === "pan") {
+          pendingPinchWheel += delta;
+          if (Math.abs(pendingPinchWheel) < CTRL_WHEEL_BREAKOUT_PX) return;
+          const excess = pendingPinchWheel - Math.sign(pendingPinchWheel) * CTRL_WHEEL_BREAKOUT_PX;
+          mode = "pinch";
+          pendingPinchWheel = 0;
+          gestureAt = now;
+          zoomWheel(excess, event.clientX, true);
+          return;
+        }
+        mode = "zoom";
+        pendingX = 0;
+        pendingY = 0;
+        pendingPinchWheel = 0;
+        gestureAt = now;
+        zoomWheel(delta, event.clientX, false);
+        return;
+      }
+
+      // Explicit modifier + scroll pan (default: Shift + scroll, or Alt/Option / ⌘/Ctrl + scroll).
+      if (wheelPan !== "scroll" && wheelPan !== "sideways" && matchesWheelMod(event, wheelPan, mac)) {
+        mode = "pan";
+        pendingX = 0;
+        pendingY = 0;
+        pendingPinchWheel = 0;
+        const delta = dx || dy;
+        if (delta) {
+          gestureAt = now;
+          if (pendingPinchScale && lastGestureScale) pendingPinchScale = lastGestureScale;
+          panBy(delta);
+        }
+        return;
+      }
+
+      // Trackpad pinch on WebView2/Chromium arrives as Ctrl + wheel (and stays active unless Ctrl was explicitly mapped to pan).
       if (event.ctrlKey) {
         if (mode === "pan") {
           pendingPinchWheel += dy;
@@ -270,13 +324,16 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       // Keep plain wheel drift out of a pinch and its brief post-pinch settle window.
       if (mode === "pinch") return;
 
-      if (event.shiftKey) {
-        mode = "pan";
-        pendingX = 0;
-        pendingY = 0;
-        pendingPinchWheel = 0;
-        const delta = dx || dy;
+      // When plain scroll is not mapped to zoom, normal scrolling moves along the timeline (or sideways-only if chosen).
+      if (wheelZoom !== "scroll") {
+        const delta = wheelPan === "scroll"
+          ? (Math.abs(dx) >= Math.abs(dy) ? dx : dy)
+          : dx;
         if (delta) {
+          mode = "pan";
+          pendingX = 0;
+          pendingY = 0;
+          pendingPinchWheel = 0;
           gestureAt = now;
           if (pendingPinchScale && lastGestureScale) pendingPinchScale = lastGestureScale;
           panBy(delta);

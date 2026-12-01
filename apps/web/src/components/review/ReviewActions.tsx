@@ -15,8 +15,12 @@ export function ReviewActions({ lead, beside, approve, revise, disabled, approva
 }) {
   const keepBinding = useShortcutsStore(s => s.bindings.keep);
   const reviseBinding = useShortcutsStore(s => s.bindings.revise);
+  const applyBinding = useShortcutsStore(s => s.bindings.applySuggestion);
+  const doneBinding = useShortcutsStore(s => s.bindings.markDone);
   const isKeep = approveLabel === "Keep" || approveLabel.startsWith("Keep ");
-  const effectiveApprove = isKeep ? keepBinding : approveKey;
+  const isApply = approveLabel === "Apply" || approveLabel === "Applying…";
+  const isDone = approveLabel === "Done";
+  const effectiveApprove = isKeep ? keepBinding : isApply ? applyBinding : isDone ? doneBinding : approveKey;
   const effectiveRevise = reviseLabel === "Revise" ? reviseBinding : reviseKey;
   const shownApprove = shortKeyLabel(effectiveApprove);
   const shownRevise = shortKeyLabel(effectiveRevise);
