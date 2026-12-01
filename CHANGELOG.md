@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
+- An added to-do is now replaced in the list by what Scarlet made for it and ticked off, instead of by a separate "to-do resolved" edit that changed nothing.
 - `/b-roll` and `/motion-graphics` now plan across complete analogies and multi-part explanations with ranged To dos (preserving their full span instead of collapsing to 3-second pins), vary lengths naturally to match the narration, and keep visuals actively animated in sync with speech.
 - Finishing the items waiting on you in Needs review now closes the card instead of opening and expanding Safe edits.
 - Exporting a style guide now includes its rendered preview and attached files so re-importing restores the full guide right away, and importing a `.style.json` without a saved preview shows its confirmation notice, imported rules and color swatches, full-rules view, and a one-click Render preview button instead of an empty page.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyTimeline, makeMediaClip } from "./builders.js";
+import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import { applyOps, shiftClip, splitClip, trimHead, type TimelineOp } from "./ops.js";
 import { HistoryConflict, historyLineage, planRevert, replayHistoryEdit } from "./history.js";
 import { crossfadeJoins, rippleJoins } from "./joinCrossfade.js";
@@ -246,6 +246,35 @@ describe("replaying an edit onto a cut that moved", () => {
     expect(() => replayHistoryEdit(from, edited, gone, null, 30)).toThrow(HistoryConflict);
     // Both sides added a clip under the same id.
     expect(() => replayHistoryEdit(from, applyOps(from, [add("same", 0)]), applyOps(from, [add("same", 8)]), null, 30)).toThrow("depends on same");
+  });
+
+  it("merges two to-dos filled at once, each adding its graphic and ticking off its own to-do", () => {
+    const from = base();
+    from.markers = [
+      { id: "todo1", time: 5, kind: "todo", text: "Show a checkout", resolved: false },
+      { id: "todo2", time: 25, kind: "todo", text: "Show a Sudoku", resolved: false },
+    ];
+    const fill = (n: number, at: number): TimelineOp[] => [
+      { op: "addTrack", track: makeTrack("video", `Graphic ${n}`, `g${n}`) },
+      { op: "addClip", trackId: `g${n}`, clip: makeMediaClip(`gfx${n}`, 0, 3, at, { id: `gfx${n}` }) },
+      { op: "updateMarker", markerId: `todo${n}`, patch: { resolved: true } },
+    ];
+    const onto = applyOps(from, fill(1, 5));
+    const ops = fill(2, 25);
+    const merged = replayHistoryEdit(from, applyOps(from, ops), onto, { ops, ranges: [] } as unknown as Change, 30);
+    expect(merged.tracks.map(t => t.id).sort()).toEqual(["a1", "g1", "g2", "v1"]);
+    expect(merged.markers).toMatchObject([{ id: "todo1", resolved: true }, { id: "todo2", resolved: true }]);
+    // Both ticking off the same to-do still conflicts.
+    const same = [...fill(2, 25).slice(0, 2), { op: "updateMarker", markerId: "todo1", patch: { resolved: true } } as TimelineOp];
+    expect(() => replayHistoryEdit(from, applyOps(from, same), onto, { ops: same, ranges: [] } as unknown as Change, 30)).toThrow(HistoryConflict);
+  });
+
+  it("still replays a marker an edit placed when the cut under it moved", () => {
+    const from = base();
+    const onto = applyOps(from, [{ op: "rippleDelete", start: 2, end: 4 }]);
+    const ops: TimelineOp[] = [{ op: "addMarker", marker: { id: "note", time: 15, kind: "note", text: "Check", resolved: false } }];
+    const merged = replayHistoryEdit(from, applyOps(from, ops), onto, { ops, ranges: [] } as unknown as Change, 30);
+    expect(merged.markers).toMatchObject([{ id: "note", time: 13 }]);
   });
 
   it("refuses an edit that changed timing when its ops weren't saved or can't be replayed exactly", () => {
