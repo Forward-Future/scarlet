@@ -279,6 +279,13 @@ describe("dialogue plan", () => {
     const plan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.3, end: 2.45, kind: "pause" })] }, sources);
     expect(plan).toMatchObject({ outcome: "ready", decisions: [{ start: 2.3, end: 2.5, review: false }] });
     if (plan.outcome === "ready") expect(dialogueGate(plan).decisions[0]!.evidence).toContain("The end met the join at 2.5 s: the 50 ms between would have played as a flash");
+    // A staged review cut stopping a few frames short of an earlier join also meets it, keeping outcome "review".
+    const reviewPlan = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.3, end: 2.45, kind: "retake", decision: "review" })] }, sources);
+    expect(reviewPlan).toMatchObject({ outcome: "ready", decisions: [{ start: 2.3, end: 2.5, review: true }] });
+    if (reviewPlan.outcome === "ready") expect(dialogueGate(reviewPlan).decisions[0]).toMatchObject({
+      outcome: "review",
+      evidence: expect.stringContaining("The end met the join at 2.5 s: the 50 ms between would have played as a flash"),
+    });
     // With a crossfade the two sounds overlap around the cut; the join is the middle of the overlap.
     const faded = laidOut([take(0, 2.5, 0), take(3, 5, 2.5), { track: 1, clip: makeMediaClip("mic", 0, 2.533, 0) }, { track: 1, clip: makeMediaClip("mic", 2.967, 5, 2.467) }]);
     faded.tl.tracks[1]!.clips = faded.tl.tracks[1]!.clips.slice(-2);
@@ -287,6 +294,40 @@ describe("dialogue plan", () => {
     // Further off than a few frames, the footage between is the agent's to keep.
     const apart = await planDialogueCuts({ tl, localPauses: false, cuts: [cut({ start: 2.27, end: 2.35, kind: "pause" })] }, sources);
     expect(apart).toMatchObject({ outcome: "ready", decisions: [{ start: 2.27, end: 2.35 }] });
+  });
+
+  it("closes 1–3 frame slivers between consecutive cuts in the same batch while respecting kept footage", async () => {
+    const { tl, sources } = fixture();
+    // Two applied cuts 2 frames (67 ms) apart close the sliver so no flash plays between them.
+    const bothCut = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause" }), cut({ start: 2.8667, end: 3.1, kind: "pause" })] }, sources);
+    if (bothCut.outcome !== "ready") throw new Error(bothCut.outcome);
+    expect(bothCut.decisions[0]!.end).toBeCloseTo(2.8667, 6);
+    expect(bothCut.decisions[1]!.start).toBeCloseTo(2.8667, 6);
+    expect(dialogueGate(bothCut).decisions[0]!.evidence).toContain("The end met the neighboring cut");
+
+    // Applied cut followed by a staged review cut 2 frames later: the review cut's start meets the applied cut so
+    // rejecting the review cut preserves the footage while approving it leaves no flash.
+    const cutThenReview = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause", decision: "cut" }), cut({ start: 2.8667, end: 3.1, kind: "pause", decision: "review" })] }, sources);
+    if (cutThenReview.outcome !== "ready") throw new Error(cutThenReview.outcome);
+    expect(cutThenReview.decisions[0]).toMatchObject({ start: 2.5, end: 2.8, review: false });
+    expect(cutThenReview.decisions[1]).toMatchObject({ start: 2.8, end: 3.1, review: true });
+
+    // Staged review cut followed by an applied cut 2 frames later: the review cut's end meets the applied cut.
+    const reviewThenCut = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause", decision: "review" }), cut({ start: 2.8667, end: 3.1, kind: "pause", decision: "cut" })] }, sources);
+    if (reviewThenCut.outcome !== "ready") throw new Error(reviewThenCut.outcome);
+    expect(reviewThenCut.decisions[0]).toMatchObject({ start: 2.5, end: 2.8667, review: true });
+    expect(reviewThenCut.decisions[1]).toMatchObject({ start: 2.8667, end: 3.1, review: false });
+
+    // An explicit keep between the two cuts stops the sliver from closing.
+    const keptBetween = await planDialogueCuts({ tl, localPauses: false, cuts: [
+      cut({ start: 2.5, end: 2.8, kind: "pause" }),
+      cut({ start: 2.8, end: 2.8667, kind: "pause", decision: "keep" }),
+      cut({ start: 2.8667, end: 3.1, kind: "pause" })] }, sources);
+    if (keptBetween.outcome !== "ready") throw new Error(keptBetween.outcome);
+    expect(keptBetween.decisions.map(d => [d.start, d.end])).toEqual([[2.5, 2.8], [2.8667, 3.1]]);
   });
 
   it("returns a pause trim whose words either side are the same, the gap of a restart", async () => {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { taskDialogueOperation, type StagedCutRevision, type User } from "@scarlet/shared";
-import { frameAligned, isPublishedCall, ProjectSettings, type Change, type CutAssessment } from "@scarlet/timeline";
+import { cutSliverLimit, frameAligned, isPublishedCall, onFrame, ProjectSettings, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Change, type CutAssessment } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../../errors.js";
@@ -118,9 +118,46 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     // 2026-11-21 the pass moves it as any staged cut: the model decides, and the default is in the skill. The mark
     // stays only on a cut left where Scarlet placed it, since a moved cut has another join.
     const unheard = !!change.cutReasons?.some(r => r.unheard && r.start < old.end - 1e-6 && r.end > old.start + 1e-6);
-    const aFrame = 1 / project.settings.fps;
-    const moves = Math.abs(range.start - old.start) > aFrame + 1e-6 || Math.abs(range.end - old.end) > aFrame + 1e-6;
-    const placement = placeRevision(ctx, project, change, review, index, body, range, task, scoped, named.fromVersion);
+    const fps = project.settings.fps;
+    const aFrame = 1 / fps;
+    let effective = range;
+    // An agent revision stopping a few frames short of an existing cut join meets that join so no 1–3 frame flash stays between them.
+    if (!body.keep && !local && (!!task || body.author?.type === "agent")) {
+      const namedVersion = body.version ?? named.fromVersion;
+      const input = namedVersion === change.fromVersion ? review.original : resolveTimeline(ctx, project, namedVersion);
+      const joins = timelineCutJoins(input);
+      if (joins.length) {
+        const tlDur = timelineDuration(input);
+        let min = 0, max = tlDur;
+        if (namedVersion === change.fromVersion) {
+          const before = cuts[index - 1], after = cuts[index + 1];
+          if (before) min = Math.max(min, before.end + aFrame);
+          if (after) max = Math.min(max, after.start - aFrame);
+        } else {
+          const locate = currentCutRanges(ctx, project, change, review, input);
+          for (let i = 0; i < review.cuts.length; i++) {
+            if (i === index) continue;
+            const other = locate(i);
+            if (other.kind === "gone" || !other.range) continue;
+            if (other.range.end <= range.start + 1e-6) min = Math.max(min, other.range.end + aFrame);
+            if (other.range.start >= range.end - 1e-6) max = Math.min(max, other.range.start - aFrame);
+          }
+        }
+        const met = snapRangeToCutJoins(range, joins, cutSliverLimit(fps), { min, max });
+        if (met.snapped.length) {
+          effective = {
+            start: met.snapped.some(s => s.side === "start") ? onFrame(met.range.start, fps) : range.start,
+            end: met.snapped.some(s => s.side === "end") ? onFrame(met.range.end, fps) : range.end,
+          };
+        }
+      }
+    }
+    let placement = placeRevision(ctx, project, change, review, index, body, effective, task, scoped, named.fromVersion);
+    if ("conflict" in placement && effective !== range) {
+      effective = range;
+      placement = placeRevision(ctx, project, change, review, index, body, range, task, scoped, named.fromVersion);
+    }
+    const moves = Math.abs(effective.start - old.start) > aFrame + 1e-6 || Math.abs(effective.end - old.end) > aFrame + 1e-6;
     if ("conflict" in placement) {
       const { reason: conflictReason, range: conflictRange } = placement.conflict;
       const currentVersion = project.head!;

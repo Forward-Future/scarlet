@@ -9,9 +9,13 @@ import {
 import {
   applyOps,
   clipById,
+  cutSliverLimit,
   describeDiff,
   diffTimelines,
   frameAligned,
+  onFrame,
+  snapRangeToCutJoins,
+  timelineCutJoins,
   timelineDuration,
   unevenPictures,
   type Author,
@@ -115,24 +119,41 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // the engine puts a task's removals on whole frames itself, by the base's end, and would make a move left out here
     // without reporting it.
     let ends = base, known = !taskId;
+    const pureGlobalRipples = !!before && ops.every(op => op.op === "rippleDelete" && !op.trackIds);
+    const sliver = cutSliverLimit(fps);
+    let cur: Timeline | undefined = pureGlobalRipples ? before : undefined;
     const drift = rippleDrift();
     return ops.map(op => {
       if (op.op !== "rippleDelete" || typeof op.start !== "number" || typeof op.end !== "number") {
         known = false;
         ends = base;
+        cur = undefined;
         return op;
       }
       const placed = drift.place(op);
+      const met = cur && placed.end > placed.start
+        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) })
+        : { range: placed, snapped: [] };
       // A removal that runs to the end of the edit keeps its end, which need not be on a frame.
-      const runsToEnd = placed.end >= ends - 1e-6;
-      const aligned = { start: frameAligned(placed, fps).start, end: runsToEnd ? (Math.abs(placed.end - ends) < 1e-6 ? ends : placed.end) : frameAligned(placed, fps).end };
+      const runsToEnd = met.range.end >= ends - 1e-6;
+      const raw = frameAligned(met.range, fps);
+      const startSnapped = met.snapped.some(s => s.side === "start");
+      const endSnapped = met.snapped.some(s => s.side === "end");
+      const aligned = {
+        start: startSnapped ? onFrame(met.range.start, fps) : raw.start,
+        end: runsToEnd ? (Math.abs(met.range.end - ends) < 1e-6 ? ends : met.range.end) : (endSnapped ? onFrame(met.range.end, fps) : raw.end),
+      };
       if (Math.abs(aligned.start - op.start) > 1e-6 || Math.abs(aligned.end - op.end) > 1e-6) {
         const movedBy = round3(placed.start - op.start);
         onWholeFrames.push({ asked: [op.start, op.end], removed: [round3(aligned.start), round3(aligned.end)], ...(movedBy && { movedBy }) });
       }
+      const nextOp = { ...op, ...aligned };
+      if (cur) {
+        try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+      }
       if (!op.trackIds) drift.removed(op, aligned);
       if (known && !op.trackIds && aligned.start < ends) ends = Math.max(aligned.start, ends - (aligned.end - aligned.start));
-      return { ...op, ...aligned };
+      return nextOp;
     });
   }
 

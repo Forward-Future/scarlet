@@ -69,6 +69,19 @@ describe("boundedRippleOps", () => {
     expect(() => boundedRippleOps([ripple(9.9, 10.5)], { start: 10, end: 20 }, 30, 60)).toThrow(/inside the selected timeline range/);
     expect(() => boundedRippleOps([ripple(1, 2), ripple(3, 9.5)], { start: 0, end: 10 }, 30, 20)).toThrow(/inside the selected timeline range/);
   });
+
+  it("closes a 2-frame sliver against an existing join inside scope without crossing outside scope", () => {
+    const tl = emptyTimeline("project");
+    // Existing joins at 9.95 (outside scope 10..20) and 15 (inside scope 10..20).
+    tl.tracks[0]!.clips = [
+      makeMediaClip("camera", 0, 9.95, 0),
+      makeMediaClip("camera", 12, 17.05, 9.95),
+      makeMediaClip("camera", 20, 40, 15),
+    ];
+    // End stops 2 frames short of join at 15 (inside scope) -> snaps to 15; start stops 2 frames past join at 9.95 (outside scope) -> stays at 10.
+    const ops = boundedRippleOps([ripple(10, 15 - 2 / 30)], { start: 10, end: 20 }, 30, 35, tl);
+    expect(ops).toEqual([ripple(10, 15)]);
+  });
 });
 
 it("maps a selected source through playback speed and distinguishes separate placements", () => {

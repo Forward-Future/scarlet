@@ -3769,6 +3769,65 @@ it("measures the recording beside a staged cut's new edges with no scan read, an
   }
 });
 
+it("snaps a dialogue_revise_cut edge onto an adjacent existing cut join instead of leaving a 1–3 frame sliver", async () => {
+  const task = Task.parse({ id: "revise-sliver", state: "running", projectId: mock.state.project.id, kind: "edit", agent: "claude",
+    instruction: "Tighten the staged cut", context: {}, createdBy: { type: "human", name: "Editor" } });
+  const scoped = await connect(task.id, undefined, task);
+  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, project: mock.state.project };
+  const ntsc = 29.9700461927599;
+  const joinAt = 150 / ntsc; // ~5.005 s — exact frame join from an earlier cut removing source 5..9 s
+  const tl = emptyTimeline(mock.state.project.id);
+  tl.version = "pass-from";
+  tl.tracks[0]!.clips = [
+    makeMediaClip("m1", 0, joinAt, 0, { volume: 0 }),
+    makeMediaClip("m1", joinAt + 4, joinAt + 10, joinAt, { volume: 0 }),
+  ];
+  tl.tracks[1]!.clips = [
+    makeMediaClip("m1", 0, joinAt + 1 / ntsc, 0, { volume: 1, audioFadeOut: 2 / ntsc }),
+    makeMediaClip("m1", joinAt + 4 - 1 / ntsc, joinAt + 10, joinAt - 1 / ntsc, { volume: 1, audioFadeIn: 2 / ntsc }),
+  ];
+  const saved: Array<{ start: number; end: number }> = [];
+  let reviewCuts = [{ at: 2, removed: { start: 2, end: 4.5 }, beforeClip: 0 }];
+  try {
+    mock.state.project = { ...mock.state.project, settings: { ...mock.state.project.settings, fps: ntsc } };
+    mock.state.timeline = tl;
+    mock.state.waveform = (_id, from, to, bins = 60) => ({ from, to, rms: Array(bins).fill(0.0005), peaks: Array(bins).fill(0.0005), speechActivity: [] });
+    mock.state.extra = (req, res) => {
+      let result;
+      if (req.path === "/projects/prj_test/changes/pass") result = { change: { id: "pass", projectId: "prj_test", intent: "suggestion", state: "ready",
+        fromVersion: "pass-from", toVersion: "pass-to" } };
+      else if (req.path === "/projects/prj_test/changes/pass/cut-review") result = { review: { cuts: reviewCuts } };
+      else if (req.path === "/projects/prj_test/changes/pass/staged-cuts/0") {
+        saved.push(req.body as { start: number; end: number });
+        result = { change: { id: "pass2", state: "ready", description: "Review 1 optional dialogue cut", fromVersion: "pass-from", toVersion: "pass2-to" } };
+      } else return false;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(result));
+      return true;
+    };
+    // Revising to end 53 ms (~1.6 frames) before the existing join snaps cleanly onto the exact join.
+    const r = await scoped.callTool({ name: "dialogue_revise_cut", arguments: {
+      changeId: "pass", index: 0, start: 2, end: joinAt - 0.053, reason: "Tighten callback cleanly." } }) as CallToolResult;
+    expect(r.isError, textOf(r)).toBeFalsy();
+    const body = firstJson(r);
+    expect(saved.at(-1)!.end).toBeCloseTo(joinAt, 9);
+    expect(body.audio).toContain("The end met the join");
+
+    // When a sibling staged cut starts right at the join, snapping respects sibling clearance instead of colliding.
+    reviewCuts = [
+      { at: 2, removed: { start: 2, end: 4.5 }, beforeClip: 0 },
+      { at: 5, removed: { start: joinAt + 0.01, end: joinAt + 1 }, beforeClip: 1 },
+    ];
+    const r2 = await scoped.callTool({ name: "dialogue_revise_cut", arguments: {
+      changeId: "pass", index: 0, start: 2, end: joinAt - 0.053, reason: "Stay clear of sibling cut." } }) as CallToolResult;
+    expect(r2.isError, textOf(r2)).toBeFalsy();
+    expect(saved.at(-1)!.end).toBeCloseTo(joinAt - 0.053, 6);
+  } finally {
+    Object.assign(mock.state, original);
+    await scoped.close();
+  }
+});
+
 const dialogueSkill = { source: "bundled", id: "skl_dialogue", name: "first-cut-dialogue", description: "First cut", content: "# First cut", scope: "team" as const,
   ownerId: null, projectId: null, agents: [], enabled: true, version: 1 };
 

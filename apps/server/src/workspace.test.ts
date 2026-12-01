@@ -6396,13 +6396,14 @@ it("saves a removal that meets a staged cut between two frames, holding the stag
   expect(refused.status).toBe(400);
 });
 
-it("preserves picture between a new cut and the join made by an earlier part", async () => {
+it("closes a 1–3 frame sliver against an earlier join unless kept, while preserving wider picture between cuts", async () => {
   const { ctx } = workspace;
   const { base, task } = dialoguePassInParts();
   const fps = ctx.repos.projects.get(project.id)!.settings.fps;
   /** Apply one cut and return the version it made, with that version's clips as [timeline start, source start, source end]. */
-  const cut = async (fromVersion: string, start: number, end: number) => {
+  const cut = async (fromVersion: string, start: number, end: number, kept?: Array<{ start: number; end: number }>) => {
     const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion, description: "Part",
+      ...(kept && { kept }),
       cuts: [{ start, end, review: false, reason: "Stray word." }] });
     expect(res.status).toBe(201);
     const version = ((await res.json()).changes as Change[])[0]!.toVersion;
@@ -6414,13 +6415,28 @@ it("preserves picture between a new cut and the join made by an earlier part", a
   // The first part removes 5 to 8 s, which leaves a join at 5 s.
   const one = await cut(base, 5, 8);
   expect(one.clips).toEqual([[0, 0, 5], [5, 8, 20]]);
-  // A stray word starts 10 ms past that join. The next whole frame starts the new removal.
-  const two = await cut(one.version, 5.01, 5.5);
-  expect(two.clips).toHaveLength(3);
-  expect(two.clips[0]).toEqual([0, 0, 5]);
-  expect(two.clips[1]![1]).toBeCloseTo(8, 9);
-  expect(two.clips[1]![2]).toBeCloseTo(8 + 1 / fps, 9);
-  expect(two.clips[2]![1]).toBeCloseTo(8.5, 9);
+  // When the 10 ms past that join is explicitly marked kept, the next whole frame starts the removal and preserves 1 frame.
+  const preserved = await cut(one.version, 5.01, 5.5, [{ start: 5, end: 5.01 }]);
+  expect(preserved.clips).toHaveLength(3);
+  expect(preserved.clips[0]).toEqual([0, 0, 5]);
+  expect(preserved.clips[1]![1]).toBeCloseTo(8, 9);
+  expect(preserved.clips[1]![2]).toBeCloseTo(8 + 1 / fps, 9);
+  expect(preserved.clips[2]![1]).toBeCloseTo(8.5, 9);
+
+  // A second cut further along creates a join at 10 s (total prior cuts: 3 + (0.5 - 1/fps) + 1 = 4.5 - 1/fps).
+  const two = await cut(preserved.version, 10, 11);
+  // A cut starting 10 ms past that join with nothing marked kept meets the join instead of leaving a 1-frame flash.
+  const snapped = await cut(two.version, 10.01, 10.5);
+  expect(snapped.clips).toHaveLength(two.clips.length);
+  const afterJoin = snapped.clips.find(c => Math.abs(c[0]! - 10) < 1e-6);
+  expect(afterJoin?.[1]).toBeCloseTo(15 - 1 / fps, 9);
+
+  // A cut starting 4+ frames (5.14 -> 5 frames after 5) past an earlier join preserves the picture between them.
+  const three = await cut(snapped.version, 12, 13);
+  const wider = await cut(three.version, 12.14, 12.5);
+  const gapClip = wider.clips.find(c => Math.abs(c[0]! - 12) < 1e-6);
+  expect(gapClip).toBeDefined();
+  expect(gapClip![2]! - gapClip![1]!).toBeCloseTo(5 / fps, 9);
 });
 
 it("keeps selected and protected sub-frame boundaries intact in persisted dialogue removals", async () => {

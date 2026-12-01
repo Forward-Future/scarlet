@@ -19,6 +19,7 @@ export * from "./otioImport.js";
 export * from "./captions.js";
 export * from "./builders.js";
 export * from "./cutReview.js";
+export * from "./cutJoins.js";
 export * from "./stagedCutMapping.js";
 export * from "./joinCrossfade.js";
 export * from "./doubledSound.js";
