@@ -17,6 +17,8 @@ export interface ProgressFocus {
   undecided?: boolean;
   /** The editor rejected the edit a moment ago: its band fades where it is, and takes no press meanwhile. */
   leaving?: boolean;
+  /** Keep the timeline's current zoom and scroll position steady instead of zooming to this band or zooming back out when it clears. */
+  keepView?: boolean;
 }
 
 /** Above this share of the video a band says nothing about where the change is, so the line stays whole. */

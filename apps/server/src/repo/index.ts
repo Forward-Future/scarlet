@@ -146,12 +146,14 @@ class TasksRepo extends JsonStore<Task> {
         AND id NOT IN (SELECT id FROM pending)
     )
     SELECT rowid AS queueSequence, id, project_id AS projectId, kind, state, created_at AS createdAt,
+      json_extract(json, '$.instruction') AS instruction, json_extract(json, '$.changeIds') AS changeIds,
       json_extract(json, '$.resumeRootId') AS resumeRootId, json_extract(json, '$.resumesAfterProjectStop') AS resumesAfterProjectStop,
       json_extract(json, '$.startsBeforeCalls') AS startsBeforeCalls, json_extract(json, '$.context') AS context
     FROM queue`).all(projectId, JSON.stringify(reviewMakers)) as
-      (Omit<QueueTask, "context" | "resumeRootId" | "resumesAfterProjectStop" | "startsBeforeCalls"> &
-        { context: string | null; resumeRootId: string | null; resumesAfterProjectStop: number | null; startsBeforeCalls: number | null })[];
-    return rows.map(row => ({ ...row, resumeRootId: row.resumeRootId ?? undefined,
+      (Omit<QueueTask, "context" | "instruction" | "changeIds" | "resumeRootId" | "resumesAfterProjectStop" | "startsBeforeCalls"> &
+        { context: string | null; instruction: string | null; changeIds: string | null; resumeRootId: string | null; resumesAfterProjectStop: number | null; startsBeforeCalls: number | null })[];
+    return rows.map(row => ({ ...row, instruction: row.instruction ?? undefined,
+      changeIds: row.changeIds ? JSON.parse(row.changeIds) : undefined, resumeRootId: row.resumeRootId ?? undefined,
       resumesAfterProjectStop: row.resumesAfterProjectStop === 1, startsBeforeCalls: row.startsBeforeCalls === 1, context: row.context ? JSON.parse(row.context) : {} }));
   }
 }

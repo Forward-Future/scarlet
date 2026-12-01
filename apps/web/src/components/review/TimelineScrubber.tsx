@@ -180,9 +180,12 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   // The timeline this one takes the place of, when all that changed is the working cut under it. Its zoom is kept
   // only while it still shows the band: built again for another version (a pass's next batch, the version that still
   // has the footage round a call), the same cut can sit somewhere else, and a band out of view draws nothing (#686).
+  const keepHighlightView = !!highlight?.keepView;
   const [carried] = useState(() => {
     const was = kept.current;
-    if (was?.subject !== subject || was.highlight !== highlightKey) return undefined;
+    if (was?.subject !== subject) return undefined;
+    if (keepHighlightView) return was;
+    if (was.highlight !== highlightKey) return undefined;
     if (!highlightBand || !was.banded || !was.view) return was;
     const span = Math.min(was.view.span, total);
     const view = { from: Math.max(start, Math.min(was.view.from, end - span)), span };
@@ -196,13 +199,16 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     if (total > 0) kept.current = { subject, highlight: highlightKey, view: shownView, banded: !highlightBand || showsBand(shownView, highlightBand) };
   }, [kept, subject, highlightKey, shownFrom, shownSpan, total, highlightBand?.start, highlightBand?.end]); // eslint-disable-line react-hooks/exhaustive-deps
   // A carried view was already zoomed to its change, or left it since: it isn't zoomed to it a second time.
-  const fittedHighlight = useRef(carried ? highlightKey : undefined);
+  const fittedHighlight = useRef<{ key: string; keepView: boolean } | undefined>(
+    carried ? { key: highlightKey, keepView: keepHighlightView } : undefined,
+  );
   useLayoutEffect(() => {
     const previous = fittedHighlight.current;
-    fittedHighlight.current = highlightKey;
-    if (previous === highlightKey || (previous === undefined && !highlightKey)) return;
+    fittedHighlight.current = { key: highlightKey, keepView: keepHighlightView };
+    if (previous?.key === highlightKey || (previous === undefined && !highlightKey)) return;
+    if (keepHighlightView) return;
     if (highlightView) fitRange(highlightView.start, highlightView.end, previous !== undefined);
-    else fitRange();
+    else if (!previous?.keepView) fitRange();
   }, [highlightKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // The same change placed again on this timeline keeps its key, so the zoom stays as the editor left it. When it moves
   // out of a view that showed it, it is zoomed to again: the band on the card is never left off the timeline.
@@ -210,10 +216,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   useLayoutEffect(() => {
     const was = placedBand.current;
     placedBand.current = { key: highlightKey, band: highlightBand };
-    if (!highlightView || !highlightBand || !was.band || was.key !== highlightKey) return;
+    if (keepHighlightView || !highlightView || !highlightBand || !was.band || was.key !== highlightKey) return;
     if (was.band.start === highlightBand.start && was.band.end === highlightBand.end) return;
     if (showsBand(shownView, was.band) && !showsBand(shownView, highlightBand)) fitRange(highlightView.start, highlightView.end);
-  }, [highlightKey, highlightBand?.start, highlightBand?.end]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [highlightKey, highlightBand?.start, highlightBand?.end, keepHighlightView]); // eslint-disable-line react-hooks/exhaustive-deps
   // The caller asked for the whole timeline. A timeline built since hasn't been asked.
   const fitAsked = useRef(fit);
   useLayoutEffect(() => {

@@ -67,8 +67,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; steering: number;
     }>;
   // Only the columns the queue reads: an open pass's cut reasons are counted in SQL, never parsed, and an edit's
-  // lineage is read only for a request about an applied edit.
-  const lineage = ctx.db.prepare("SELECT json_extract(json, '$.timelineEdits') AS edits FROM changes WHERE id = ?");
+  // lineage and ranges are read lazily when needed to check concurrent edit/spot overlap.
+  const lineage = ctx.db.prepare("SELECT json_extract(json, '$.timelineEdits') AS edits, json_extract(json, '$.ranges') AS ranges, json_array_length(json_extract(json, '$.cutReasons')) AS cuts FROM changes WHERE id = ?");
   function readQueue(projectId: string, editingPaused: boolean) {
     const changes = (ctx.db.prepare(`SELECT id, project_id AS projectId, state, json_extract(json, '$.intent') AS intent,
         json_extract(json, '$.taskId') AS taskId, json_extract(json, '$.threadId') AS threadId,
@@ -80,11 +80,16 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
         ({ ...change, taskId: taskId ?? undefined, threadId: threadId ?? undefined, cutReasons: { length: cuts } }));
     const snapshot = ctx.repos.tasks.queue(projectId, changes.flatMap(change => change.taskId ? [change.taskId] : []));
     const tasks = editingPaused ? snapshot.filter(task => !editsDialogue(task.kind) || FINISHED_TASK.has(task.state)) : snapshot;
-    const edits = new Map<string, Pick<Change, "id" | "timelineEdits"> | undefined>();
+    const edits = new Map<string, (Pick<Change, "id" | "timelineEdits"> & { ranges?: Change["ranges"]; cutReasons?: { readonly length: number } }) | undefined>();
     const lookup = (id: string) => {
       if (!edits.has(id)) {
-        const row = lineage.get(id) as { edits: string | null } | undefined;
-        edits.set(id, row?.edits ? { id, timelineEdits: JSON.parse(row.edits) } : undefined);
+        const row = lineage.get(id) as { edits: string | null; ranges: string | null; cuts: number | null } | undefined;
+        edits.set(id, row ? {
+          id,
+          ...(row.edits && { timelineEdits: JSON.parse(row.edits) }),
+          ...(row.ranges && { ranges: JSON.parse(row.ranges) }),
+          ...(row.cuts ? { cutReasons: { length: row.cuts } } : {}),
+        } : undefined);
       }
       return edits.get(id);
     };

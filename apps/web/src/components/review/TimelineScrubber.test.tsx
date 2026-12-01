@@ -782,3 +782,41 @@ it("resets carried zoom when subjectKey changes across video versions", async ()
   expect(zoomSlider().value).toBe("0");
   expect(zoomSlider().getAttribute("aria-valuetext")).toBe("Showing the whole video");
 });
+
+it("keeps the current timeline zoom and scroll steady when entering or clearing a keepView highlight", async () => {
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:main" start={0} duration={300} playhead={120} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} />,
+  ));
+  const zoomSlider = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+  });
+  await zoomed();
+  const zoomBefore = zoomSlider().value;
+  const viewTextBefore = zoomSlider().getAttribute("aria-valuetext");
+  expect(Number(zoomBefore)).toBeGreaterThan(0);
+
+  // Entering a keepView highlight renders the band without re-zooming or panning the timeline.
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:main" start={0} duration={300} playhead={120} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "spot:tsk_1:1", view: { start: 114, end: 125 }, band: { start: 119, end: 120 }, bandLabel: "Working · 1.0 s", tone: "kept", undecided: true, keepView: true }} />,
+  ));
+  await zoomed();
+  expect(container.querySelector(".simple-timeline-band.is-kept.is-proposed")).not.toBeNull();
+  expect(zoomSlider().value).toBe(zoomBefore);
+  expect(zoomSlider().getAttribute("aria-valuetext")).toBe(viewTextBefore);
+
+  // Clearing a keepView highlight also leaves the timeline zoom where the editor had it.
+  await act(async () => root.render(
+    <TimelineScrubber subjectKey="prj:main" start={0} duration={300} playhead={120} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} />,
+  ));
+  await zoomed();
+  expect(container.querySelector(".simple-timeline-band")).toBeNull();
+  expect(zoomSlider().value).toBe(zoomBefore);
+  expect(zoomSlider().getAttribute("aria-valuetext")).toBe(viewTextBefore);
+});

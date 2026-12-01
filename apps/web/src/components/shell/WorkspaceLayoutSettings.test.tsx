@@ -2871,4 +2871,159 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => {});
     expect(container.querySelectorAll(".reply-jump-pill")).toHaveLength(0);
   });
+
+  it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const runningGraphics = Task.parse({
+      id: "task_graphics_running",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      model: "opus",
+      instruction: "Simplify all graphics waiting for review",
+      state: "running",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: { branch: "main" },
+      createdAt: "2026-12-01T10:00:00.000Z",
+      startedAt: "2026-12-01T10:00:01.000Z",
+    });
+    const createdSpotTask = Task.parse({
+      id: "task_spot_cut_1",
+      projectId: PRJ,
+      kind: "note",
+      agent: "claude",
+      model: "opus",
+      instruction: "0:07 – 0:09 cut this",
+      state: "running",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: { branch: "main", time: 7, end: 9, version: project.head! },
+      createdAt: "2026-12-01T10:01:00.000Z",
+      startedAt: "2026-12-01T10:01:00.100Z",
+    });
+    let data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running" && t.state !== "queued"), runningGraphics],
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    const createNote = vi.fn(async () => {
+      data = { ...data, tasks: [...data.tasks, createdSpotTask] };
+      useProjectStore.setState({ current: data });
+      return { note: { id: "note_spot_1", projectId: PRJ, version: project.head!, time: 7, end: 9, clipIds: [], text: "0:07 – 0:09 cut this", author: { type: "human" as const, name: "Editor" }, state: "in_progress" as const, createdAt: "2026-12-01T10:01:00.000Z", updatedAt: "2026-12-01T10:01:00.000Z" }, task: createdSpotTask };
+    });
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({
+      current: data,
+      status: "ready",
+      load: vi.fn(),
+      refreshHead: vi.fn(),
+      loadTaskEvents: vi.fn().mockResolvedValue(undefined),
+      createNote: createNote as never,
+    });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Animated P = NP graphic", range: { start: 11, end: 15 }, previous: [], check: "Check the graphic." },
+      ] : [],
+    }));
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      // Open the existing edit so its card is open and the composer shows Revising.
+      const graphicRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
+        .find(b => b.textContent?.includes("Animated P = NP graphic"))!;
+      expect(graphicRow).toBeTruthy();
+      await act(async () => graphicRow.click());
+      await act(async () => {});
+      expect(container.querySelector(".edit-card")).not.toBeNull();
+      expect(container.querySelector(".composer-aim")?.textContent).toContain("Revising");
+
+      // Detach from revising the old edit, mark a new timeline range (0:07 – 0:09), and submit "0:07 – 0:09 cut this".
+      const clearAim = container.querySelector<HTMLButtonElement>(".composer-aim-clear")!;
+      expect(clearAim).not.toBeNull();
+      await act(async () => clearAim.click());
+      await act(async () => {
+        useUiStore.getState().setAgentContext({ version: project.head!, time: 7, end: 9, clipIds: [], markedRange: { start: 7, end: 9 } });
+        useUiStore.getState().setAgentDraft("0:07 – 0:09 cut this");
+      });
+      await act(async () => {});
+      const sendBtn = container.querySelector<HTMLButtonElement>(".composer-send")!;
+      expect(sendBtn.disabled).toBe(false);
+      await act(async () => sendBtn.click());
+      await act(async () => {});
+
+      expect(createNote).toHaveBeenCalledTimes(1);
+      // Old edit card is closed and the composer does NOT snap back to Revising the old edit.
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(container.querySelector(".composer-aim")).toBeNull();
+
+      // Working opens in the Edits column with the submitted spot row highlighted and running.
+      const workingBody = container.querySelector<HTMLElement>('.review-sec-body[aria-label="Working"]')!;
+      expect(workingBody.hidden).toBe(false);
+      const spotBtn = [...workingBody.querySelectorAll<HTMLButtonElement>("button.simple-edit")]
+        .find(b => b.textContent?.includes("Cut this"))!;
+      expect(spotBtn).toBeTruthy();
+      expect(spotBtn.getAttribute("aria-current")).toBe("true");
+      expect(spotBtn.classList.contains("is-on")).toBe(true);
+      expect(spotBtn.textContent).toContain("0:07");
+      expect(spotBtn.textContent).toContain("Working…");
+
+      // The submitted 0:07–0:09 range stays highlighted on the timeline.
+      const band = container.querySelector<HTMLElement>(".simple-timeline-band.is-kept.is-proposed");
+      expect(band).not.toBeNull();
+      expect(band?.textContent).toContain("Working");
+
+      // Esc clears the submitted highlight cleanly.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await act(async () => {});
+      expect(spotBtn.classList.contains("is-on")).toBe(false);
+      expect(container.querySelector(".simple-timeline-band")).toBeNull();
+
+      // Clicking the Working row re-highlights it; completing the task removes the pending row cleanly.
+      await act(async () => spotBtn.click());
+      await act(async () => {});
+      expect(spotBtn.classList.contains("is-on")).toBe(true);
+      expect(container.querySelector(".simple-timeline-band.is-kept.is-proposed")).not.toBeNull();
+
+      data = {
+        ...data,
+        tasks: data.tasks.map(t => t.id === createdSpotTask.id ? Task.parse({ ...t, state: "done", finishedAt: "2026-12-01T10:01:20.000Z" }) : t),
+      };
+      await act(async () => { useProjectStore.setState({ current: data }); });
+      await act(async () => {});
+      expect(workingBody.hidden).toBe(true);
+      expect(container.querySelector(".simple-timeline-band")).toBeNull();
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
 });

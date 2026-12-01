@@ -1008,3 +1008,60 @@ it("validates referenced project mediaIds on create, answer, and steer, and incl
   expect(steers[0]!.text).toContain('Use this music under it');
   expect(steers[0]!.text).toContain('"bed.wav" (audio, mediaId med_music)');
 });
+
+it("claims non-conflicting highlighted spot edits beside a whole-video run, and holds conflicting ones", async () => {
+  const send = async (instruction: string, body: Record<string, unknown> = {}) =>
+    (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: "edit", agent: "claude", instruction, ...body })).body.task;
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const claim = async () => {
+    for (;;) {
+      const { task } = (await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, {})).body;
+      if (task?.kind !== "learning_check") return task?.id ?? null;
+    }
+  };
+  const ts = new Date().toISOString();
+
+  // Whole-video graphics cleanup starts first.
+  const graphics = await send("Simplify all graphics waiting for review");
+  expect(await claim()).toBe(graphics.id);
+
+  // A highlighted spot cut at 1:59–2:00 is claimed right away in parallel, and a second far-away spot at 5:00–5:02 too.
+  const spot1 = await send("1:59 – 2:00 cut this", { kind: "note", context: { time: 119, end: 120 } });
+  const spotOverlap = await send("1:58 – 2:02 tighten this", { kind: "note", context: { time: 118, end: 122 } });
+  const spotFar = await send("5:00 – 5:02 cut this", { kind: "note", context: { time: 300, end: 302 } });
+  expect(await claim()).toBe(spot1.id);
+  // Overlapping spot waits behind spot1, while the distant spot starts immediately.
+  expect((await readQueue()).wait(spotOverlap.id)).toMatchObject({ kind: "run", task: { id: spot1.id } });
+  expect(await claim()).toBe(spotFar.id);
+  expect(await claim()).toBeNull();
+
+  // Finish the spot edits, then attach an overlapping change to the running graphics pass: a new spot there now waits.
+  await api("POST", `/tasks/${spot1.id}/complete`, { state: "done" });
+  expect(await claim()).toBe(spotOverlap.id);
+  await api("POST", `/tasks/${spotOverlap.id}/complete`, { state: "done" });
+  await api("POST", `/tasks/${spotFar.id}/complete`, { state: "done" });
+
+  app.ctx.repos.changes.put({
+    id: "chg_gfx_overlap", projectId: project.id, fromVersion: "v1", toVersion: "v2",
+    description: "Simplified graphic", author: { type: "agent", name: "Claude" }, noteIds: [],
+    timelineEdits: [{ label: "P = NP graphic", range: { start: 116, end: 122 } }],
+    ranges: [{ start: 116, end: 122 }], state: "approved", renders: [], createdAt: ts, updatedAt: ts,
+  } as never);
+  const runningGfx = app.ctx.repos.tasks.get(graphics.id)!;
+  saveTask(app.ctx, { ...runningGfx, changeIds: ["chg_gfx_overlap"] });
+
+  const spotNowConflicting = await send("1:59 – 2:00 cut this", { kind: "note", context: { time: 119, end: 120 } });
+  expect((await readQueue()).wait(spotNowConflicting.id)).toMatchObject({ kind: "run", task: { id: graphics.id } });
+  expect(await claim()).toBeNull();
+
+  // Once graphics finishes, a broad dialogue-cut pass also blocks spot edits.
+  await api("POST", `/tasks/${graphics.id}/complete`, { state: "done" });
+  expect(await claim()).toBe(spotNowConflicting.id);
+  await api("POST", `/tasks/${spotNowConflicting.id}/complete`, { state: "done" });
+
+  const dialoguePass = await send("Cut out all repeats and silences");
+  expect(await claim()).toBe(dialoguePass.id);
+  const spotDuringDialogue = await send("3:10 – 3:12 cut this", { kind: "note", context: { time: 190, end: 192 } });
+  expect((await readQueue()).wait(spotDuringDialogue.id)).toMatchObject({ kind: "run", task: { id: dialoguePass.id } });
+  expect(await claim()).toBeNull();
+});
