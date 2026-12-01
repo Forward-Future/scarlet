@@ -9,7 +9,7 @@ import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
-import type { StorageCleanup, StorageProject } from "./storage.js";
+import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { TransitionPack } from "./transitions.js";
@@ -911,7 +911,7 @@ export class ScarletClient extends ClientTransport {
   }
 
   storage() {
-    return this.get<{ projects: StorageProject[] }>("/storage");
+    return this.get<StorageResponse>("/storage");
   }
   cleanStorage(selection: StorageCleanup) {
     return this.post<{ projects: number }>("/storage/cleanup", selection);

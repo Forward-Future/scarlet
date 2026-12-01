@@ -1,6 +1,6 @@
 import { clipRange, firstIndex, historyLineage, makeTimeMap, straightenJoinFades, timelineDuration, withHandles, type Change, type Clip, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
-import { filterSupersededEdits, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
+import { filterSupersededEdits, matchesEdit, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
 const SAME_PLACE = 1;
@@ -573,6 +573,12 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     if (spot) atJoin.set(spot, [...atJoin.get(spot) ?? [], cut]);
   }
   const folded = new Set<ThreadEdit>();
+  /** `from` is one cut with `into` now: whatever names it, or its earlier versions, finds `into`. */
+  const fold = (into: ThreadEdit, from: ThreadEdit) => {
+    const refs = [{ changeId: from.changeId, spot: from.spot }, ...from.previous, ...from.joined ?? []];
+    into.joined = [...into.joined ?? [], ...refs.filter(ref => !matchesEdit(into, ref))];
+    folded.add(from);
+  };
   for (const [spot, cuts] of atJoin) {
     const skipped = Math.max(...spot.gaps.map(gap => gap.end - gap.start));
     let left = skipped, last: ThreadEdit | undefined;
@@ -585,7 +591,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       left -= take;
       if (take <= 0.5 / fps && last) {
         note(last, cut);
-        folded.add(cut);
+        fold(last, cut);
         continue;
       }
       if (take < length(removed) - 0.5 / fps) {
@@ -609,7 +615,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       into!.beforeCut = { ...into!.beforeCut!, removed };
       for (const cut of rest) {
         joinWords(into!, cut);
-        folded.add(cut);
+        fold(into!, cut);
       }
       if (most.summary) into!.summary = most.summary;
       else delete into!.summary;

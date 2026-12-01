@@ -468,7 +468,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
     onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
-    frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
+    waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
   const liveBandLabel = cutTrim.liveBand && cutAdjust?.bandPrefix
     ? cutTrim.liveBand.end - cutTrim.liveBand.start <= 0.5 / fps ? (cutAdjust.removeLabel ?? "Put back") : `${cutAdjust.bandPrefix} · ${lengthLabel(cutTrim.liveBand.end - cutTrim.liveBand.start)}`
@@ -499,7 +499,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     </div>
   </div>;
 
-  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise ?? cutTrim.precise;
+  // Cut/edit edge drags embed their zoomed audio strip inside the compact loupe above the timeline so the timeline waveform and cut edge stay uncovered.
+  const waveLens = lens ? { time: lens.frame / fps, at: lens.at } : marking.precise;
   const waveZoomActive = !!waveform && !!waveLens
     && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
     && hasZoomableAudio(waveform, waveLens.time, start, end);

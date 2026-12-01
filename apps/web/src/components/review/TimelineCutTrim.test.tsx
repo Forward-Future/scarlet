@@ -2,9 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { MediaAsset } from "@scarlet/timeline";
+import { api } from "../../lib/client";
 import { pauseForScrub, player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
-import { HOLD_MS } from "./TimelineRange";
+import { CUT_PRECISE_DOWN_PX, CUT_PRECISE_UP_PX } from "./TimelineCutTrim";
+import { HOLD_MS, LOUPE_PX_PER_FRAME } from "./TimelineRange";
 import { TimelineScrubber } from "./TimelineScrubber";
 
 const FPS = 30;
@@ -58,32 +61,58 @@ function finishAudition() {
   expect(usePlayerStore.getState().playing).toBe(false);
 }
 
-async function mountCut(onCommit: () => void = () => {}) {
+const audibleClip = (id: string): MediaAsset => ({
+  id,
+  kind: "video",
+  name: `${id}.mp4`,
+  path: `${id}.mp4`,
+  hash: id,
+  duration: 20,
+  status: "ready",
+  hasAudio: true,
+});
+
+async function mountCut(
+  onCommit: (next: { start: number; end: number }) => void = () => {},
+  options?: { withAudio?: boolean },
+) {
+  const source = options?.withAudio ? audibleClip("cut_trim_audio") : undefined;
   await act(async () => root.render(
     <TimelineScrubber
       start={0}
       duration={20}
       playhead={5}
       fps={FPS}
+      waveform={source ? { source, media: [source] } : undefined}
       frameAt={() => undefined}
       onSeek={t => player.seek(t, true)}
       onScrubStart={pauseForScrub}
       highlight={{ key: "cut-1", view: { start: 0, end: 10 }, band: { start: 2, end: 4 }, bandLabel: "Cut · 2.0 s" }}
-      cutAdjust={{ bounds: { minStart: 1, maxStart: 4, minEnd: 2, maxEnd: 6 }, tone: "cut", bandPrefix: "Cut", onCommit }}
+      cutAdjust={{
+        bounds: { minStart: 1, maxStart: 4, minEnd: 2, maxEnd: 6 },
+        tone: "cut",
+        bandPrefix: "Cut",
+        describeEdge: (_edge, oldTime, newTime) => ({
+          text: newTime > oldTime ? "Put back “really”" : "Cut “and”",
+          tone: newTime > oldTime ? "put-back" : "take-out",
+          delta: `${newTime > oldTime ? "+" : "−"}${Math.abs(newTime - oldTime).toFixed(2)} s`,
+        }),
+        onCommit,
+      }}
     />,
   ));
   return container.querySelector<HTMLButtonElement>('[data-cut-handle="start"]')!;
 }
 
-const down = (el: Element, id: number, x: number) => act(async () => {
-  el.dispatchEvent(new PointerEvent("pointerdown", { pointerId: id, button: 0, isPrimary: true, clientX: x, bubbles: true }));
+const down = (el: Element, id: number, x: number, y = 70) => act(async () => {
+  el.dispatchEvent(new PointerEvent("pointerdown", { pointerId: id, button: 0, isPrimary: true, clientX: x, clientY: y, bubbles: true }));
 });
-const move = (id: number, x: number) => act(async () => {
-  document.dispatchEvent(new PointerEvent("pointermove", { pointerId: id, clientX: x, bubbles: true }));
+const move = (id: number, x: number, y = 70) => act(async () => {
+  document.dispatchEvent(new PointerEvent("pointermove", { pointerId: id, clientX: x, clientY: y, bubbles: true }));
   await new Promise(requestAnimationFrame);
 });
-const up = (id: number, x: number) => act(async () => {
-  document.dispatchEvent(new PointerEvent("pointerup", { pointerId: id, clientX: x, bubbles: true }));
+const up = (id: number, x: number, y = 70) => act(async () => {
+  document.dispatchEvent(new PointerEvent("pointerup", { pointerId: id, clientX: x, clientY: y, bubbles: true }));
 });
 const esc = () => act(async () => {
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -105,12 +134,12 @@ it.each<{
     committed: false,
   },
   {
-    name: "holding still for the frame close-up then releasing without moving",
+    name: "dragging up for the frame close-up then releasing without moving horizontally",
     gesture: async start => {
-      await down(start, 1, 200);
-      await act(async () => { await new Promise(done => setTimeout(done, HOLD_MS + 100)); });
+      await down(start, 1, 200, 70);
+      await move(1, 200, 70 - CUT_PRECISE_UP_PX - 6);
       expect(container.querySelector(".timeline-range-loupe")).not.toBeNull();
-      await up(1, 200);
+      await up(1, 200, 70 - CUT_PRECISE_UP_PX - 6);
     },
     committed: false,
   },
@@ -147,4 +176,175 @@ it("still plays on after cancelling an edge drag started while the video was pla
   expect(video.paused).toBe(true);
   await esc();
   expect(video.paused).toBe(false);
+});
+
+/** An open cut at 2–4 s, 100 px a second, whose start can go back to 1 s, where `stop` says what is there. */
+async function mountStopped(cutAdjust: Partial<import("./TimelineCutTrim").CutAdjustOptions> = {}) {
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={5} fps={FPS} frameAt={() => undefined} onSeek={t => player.seek(t, true)}
+      onScrubStart={pauseForScrub}
+      highlight={{ key: "cut-1", view: { start: 0, end: 10 }, band: { start: 2, end: 4 }, bandLabel: "Cut · 2.0 s" }}
+      cutAdjust={{ bounds: { minStart: 1, maxStart: 4, minEnd: 2, maxEnd: 6 }, tone: "cut", bandPrefix: "Cut", onCommit: () => {},
+        stops: { start: { at: 1, why: "Up to the cut before" }, end: { at: 6, why: "Up to the edit after" } },
+        describeEdge: () => ({ text: "Cut “so”", tone: "take-out", delta: "−0.80 s" }), ...cutAdjust }} />,
+  ));
+  return (which: "start" | "end") => container.querySelector<HTMLButtonElement>(`[data-cut-handle="${which}"]`)!;
+}
+const stopLine = () => container.querySelector<HTMLElement>(".timeline-cut-stop");
+const readoutText = () => container.querySelector(".timeline-cut-readout-text")?.textContent;
+
+it("marks where a dragged edge stops from the moment it moves, and says what stops it once it gets there", async () => {
+  const handle = await mountStopped();
+  expect(stopLine()).toBeNull();
+
+  // On its way out, the place it can't pass is marked on the timeline, so a limit is seen before the edge reaches it.
+  await down(handle("start"), 1, 200);
+  await move(1, 150);
+  expect(stopLine()?.style.left).toBe("10%");
+  expect(stopLine()?.classList.contains("is-reached")).toBe(false);
+  expect(readoutText()).toBe("Cut “so”");
+
+  // Pulled past it, the edge stays there, and the readout says what is there, keeping how much the move changes.
+  await move(1, 40);
+  expect(stopLine()?.classList.contains("is-reached")).toBe(true);
+  expect(readoutText()).toBe("Up to the cut before");
+  expect(container.querySelector(".timeline-cut-readout-delta")?.textContent).toBe("−0.80 s");
+
+  // Let go, the mark goes with the readout.
+  await up(1, 40);
+  expect(stopLine()).toBeNull();
+
+  // The other edge has its own stop.
+  await down(handle("end"), 2, 400);
+  await move(2, 900);
+  expect(stopLine()?.style.left).toBe("60%");
+  expect(readoutText()).toBe("Up to the edit after");
+  await esc();
+  expect(stopLine()).toBeNull();
+});
+
+it("marks the cut an edge meets, and with Shift held the place it stops short of it", async () => {
+  const handle = await mountStopped({ meets: { start: { at: 1, short: 1.5, sliver: 1.5 } } });
+  await down(handle("start"), 1, 200);
+  await move(1, 40);
+  // Landing on the cut beside it, the readout says it joins it, and the mark is where that cut is.
+  expect(stopLine()?.style.left).toBe("10%");
+  expect(readoutText()).toBe("Cut “so”");
+  expect(handle("start").classList.contains("is-meeting")).toBe(true);
+
+  // Shift keeps footage between them: the edge stops short, and so does the mark.
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  expect(stopLine()?.style.left).toBe("15%");
+  expect(readoutText()).toBe("Up to the cut before");
+  await esc();
+});
+
+it("does not open precise zoom when pausing on a cut edge or pausing mid-drag", async () => {
+  vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 200) => ({
+    mediaId, from, to,
+    peaks: Array.from({ length: points }, () => 0.5),
+    rms: Array.from({ length: points }, () => 0.25),
+  }));
+  const onCommit = vi.fn();
+  const start = await mountCut(onCommit, { withAudio: true });
+  expect(start.title).toContain("drag up for frame steps");
+
+  // Holding still on the handle never opens the close-up.
+  await down(start, 1, 200, 70);
+  await act(async () => { await new Promise(done => setTimeout(done, HOLD_MS + 120)); });
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(container.querySelector(".waveform-zoom-lens")).toBeNull();
+
+  // Dragging to a new spot and pausing keeps normal coarse drag and readout without opening precise zoom.
+  await move(1, 250, 70);
+  await act(async () => { await new Promise(done => setTimeout(done, HOLD_MS + 120)); });
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(container.querySelector(".waveform-zoom-lens")).toBeNull();
+  expect(container.querySelector(".timeline-slider")?.classList.contains("is-wave-zoom")).toBe(false);
+  expect(container.querySelector(".timeline-cut-readout")?.textContent).toContain("Put back “really”");
+
+  await up(1, 250, 70);
+  expect(onCommit).toHaveBeenCalledExactlyOnceWith({ start: 2.5, end: 4 });
+});
+
+it("enters compact precise zoom on drag-up without covering the timeline waveform, and exits smoothly on drag-down", async () => {
+  vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 200) => ({
+    mediaId, from, to,
+    peaks: Array.from({ length: points }, (_, i) => i % 6 < 3 ? 0.65 : 0.12),
+    rms: Array.from({ length: points }, (_, i) => i % 6 < 3 ? 0.32 : 0.05),
+  }));
+  const onCommit = vi.fn();
+  const start = await mountCut(onCommit, { withAudio: true });
+
+  // Drag coarsely to 2.5 s (250 px).
+  await down(start, 1, 200, 70);
+  await move(1, 250, 70);
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(video.currentTime).toBeCloseTo(2.5, 5);
+
+  // Drag up to enter compact precise zoom.
+  const liftedY = 70 - CUT_PRECISE_UP_PX - 6;
+  await move(1, 250, liftedY);
+  await act(async () => { await Promise.resolve(); });
+
+  const loupe = container.querySelector<HTMLElement>(".timeline-range-loupe");
+  expect(loupe).not.toBeNull();
+  expect(loupe!.classList.contains("is-compact")).toBe(true);
+  expect(loupe!.classList.contains("is-cut-trim")).toBe(true);
+  expect(loupe!.textContent).toContain("Put back “really”");
+  // Zoomed waveform sits embedded inside the loupe above the timeline — never covering or dimming the timeline's own waveform.
+  expect(loupe!.querySelector(".waveform-zoom-inline")).not.toBeNull();
+  expect(loupe!.querySelector(".waveform-zoom-band.is-cut")).not.toBeNull();
+  expect(loupe!.querySelector(".waveform-zoom-origin")).not.toBeNull();
+  expect(container.querySelector(".waveform-zoom-lens")).toBeNull();
+  expect(container.querySelector(".timeline-slider")?.classList.contains("is-wave-zoom")).toBe(false);
+
+  // Jog 3 frames right in precise mode: +30 px = +3/30 s = 2.6 s (not 2.8 s).
+  await move(1, 250 + 3 * LOUPE_PX_PER_FRAME, liftedY);
+  expect(video.currentTime).toBeCloseTo(2.6, 5);
+
+  // Slight vertical drift inside the hysteresis band stays in precise mode.
+  await move(1, 250 + 3 * LOUPE_PX_PER_FRAME, 70 - CUT_PRECISE_DOWN_PX - 2);
+  expect(container.querySelector(".timeline-range-loupe")).not.toBeNull();
+
+  // Dragging back down exits precise mode with zero jump in edge position.
+  const returnedY = 70 - CUT_PRECISE_DOWN_PX + 4;
+  await move(1, 280, returnedY);
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(container.querySelector(".timeline-cut-readout")).not.toBeNull();
+  expect(video.currentTime).toBeCloseTo(2.6, 5);
+
+  // Coarse dragging resumes 1:1 from 2.6 s (+20 px = +0.2 s -> 2.8 s).
+  await move(1, 300, returnedY);
+  expect(video.currentTime).toBeCloseTo(2.8, 5);
+
+  // Dragging up a second time re-enters precise mode at 2.8 s and steps 1 frame forward.
+  await move(1, 300, liftedY);
+  expect(container.querySelector(".timeline-range-loupe")).not.toBeNull();
+  await move(1, 300 + LOUPE_PX_PER_FRAME, liftedY);
+  expect(video.currentTime).toBeCloseTo(2.8 + 1 / FPS, 5);
+
+  await up(1, 300 + LOUPE_PX_PER_FRAME, liftedY);
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(onCommit).toHaveBeenCalledTimes(1);
+  expect(onCommit.mock.calls[0]![0].start).toBeCloseTo(2.8 + 1 / FPS, 5);
+  expect(onCommit.mock.calls[0]![0].end).toBe(4);
+});
+
+it("cancels cleanly on Esc while in drag-up precise mode without committing", async () => {
+  const onCommit = vi.fn();
+  const start = await mountCut(onCommit);
+  await down(start, 1, 200, 70);
+  await move(1, 250, 70);
+  const liftedY = 70 - CUT_PRECISE_UP_PX - 6;
+  await move(1, 250, liftedY);
+  await move(1, 250 + 2 * LOUPE_PX_PER_FRAME, liftedY);
+  expect(container.querySelector(".timeline-range-loupe")).not.toBeNull();
+
+  await esc();
+  expect(container.querySelector(".timeline-range-loupe")).toBeNull();
+  expect(onCommit).not.toHaveBeenCalled();
 });

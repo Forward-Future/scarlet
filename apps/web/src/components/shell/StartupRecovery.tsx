@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { appLog, errorName } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
+import { useAuthStore } from "../../stores/auth";
 import { ReportLink } from "./ReportLink";
 
 /**
@@ -10,6 +11,8 @@ import { ReportLink } from "./ReportLink";
  */
 export function StartupRecovery({ title, detail, showLogs = false, waiting = false }: { title: string; detail: string; showLogs?: boolean; waiting?: boolean }) {
   const [feedback, setFeedback] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const customLibraryMissing = detail.includes("Custom library folder unavailable");
 
   async function openLogs() {
     try {
@@ -18,6 +21,19 @@ export function StartupRecovery({ title, detail, showLogs = false, waiting = fal
       setFeedback("");
     } catch (error) {
       setFeedback(`Couldn’t open logs. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function useDefaultLibrary() {
+    setResetting(true);
+    setFeedback("");
+    try {
+      await desktop.changeLibraryLocation("", "reset");
+      await useAuthStore.getState().bootstrap();
+    } catch (error) {
+      setFeedback(`Couldn’t switch back to the default library. ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -39,7 +55,12 @@ export function StartupRecovery({ title, detail, showLogs = false, waiting = fal
         <h1 className="text-lg font-semibold">{title}</h1>
         <p role="status" className="text-muted whitespace-pre-wrap break-words select-text">{detail}</p>
         <div className="flex flex-wrap gap-2">
-          <ReportLink className={waiting ? "btn-ghost" : "btn-primary"} label="Report a problem" about={`${title}: ${detail}`} />
+          {customLibraryMissing && (
+            <button className="btn-primary" disabled={resetting} onClick={useDefaultLibrary}>
+              {resetting ? "Switching…" : "Use default library"}
+            </button>
+          )}
+          <ReportLink className={waiting || customLibraryMissing ? "btn-ghost" : "btn-primary"} label="Report a problem" about={`${title}: ${detail}`} />
           {showLogs && <button className="btn-ghost" onClick={openLogs}>Open logs</button>}
           <button className="btn-ghost" onClick={copyDetails}>Copy error details</button>
         </div>

@@ -1,22 +1,60 @@
-//! Read-only disk accounting. All project paths are derived from the local library.
+//! Disk accounting and custom library location management. All project paths are derived from the local library.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, io, path::{Component, Path, PathBuf}};
-use tauri::State;
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read},
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+use tauri::{AppHandle, State};
 use crate::AppState;
+
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+const MOVE_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
+const LIBRARY_SUBDIR_NAME: &str = "Scarlet Library";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedGraphicFiles {
+    media_file: String,
+    #[serde(default)]
+    graphic_dir: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFiles {
     id: String,
     deleted_at: Option<String>,
+    #[serde(default)]
     segments: Vec<String>,
+    #[serde(default)]
+    renders: Vec<String>,
+    #[serde(default)]
+    proxies: Vec<String>,
+    #[serde(default)]
+    unused_graphics: Vec<UnusedGraphicFiles>,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Size {
     bytes: u64,
     files: u64,
     estimated: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    segment_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    render_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    proxy_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    graphic_bytes: u64,
     #[cfg(unix)]
     #[serde(skip)]
     links: HashMap<(u64, u64), u64>,
@@ -102,37 +140,90 @@ fn single_name(s: &str) -> bool {
     matches!(parts.next(), Some(Component::Normal(n)) if n == s) && parts.next().is_none()
 }
 
-fn measure_projects(data: &Path, projects: Vec<ProjectFiles>) -> io::Result<HashMap<String,Size>> {
+fn measure_named_files(size: &mut Size, folder: &Path, names: &[String], label: &str, allow_dirs: bool) -> io::Result<u64> {
+    let before = size.bytes;
+    if !names.is_empty() && plain_dir(folder)? {
+        for name in names {
+            if !single_name(name) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Invalid {label} name")));
+            }
+            let entry = folder.join(name);
+            // A replaced file/link must never expand the scope of this scan.
+            if let Ok(meta) = entry.symlink_metadata() {
+                if !linked(&meta) && (meta.is_file() || (allow_dirs && meta.is_dir())) {
+                    size.measure(&entry)?;
+                }
+            }
+        }
+    }
+    Ok(size.bytes.saturating_sub(before))
+}
+
+fn measure_projects(data: &Path, projects: Vec<ProjectFiles>) -> io::Result<HashMap<String, Size>> {
     let base = data.join("projects");
     let library_exists = plain_dir(&base)?;
     let mut out = HashMap::new();
     for p in projects {
         if !single_name(&p.id) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid project ID")); }
+        // Validate every supplied name even if the folder isn't present yet.
+        for name in &p.segments {
+            if !single_name(name) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid segment name")); }
+        }
+        for name in &p.renders {
+            if !single_name(name) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid render name")); }
+        }
+        for name in &p.proxies {
+            if !single_name(name) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid proxy name")); }
+        }
+        for g in &p.unused_graphics {
+            if !single_name(&g.media_file) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid graphic file name")); }
+            if let Some(ref gd) = g.graphic_dir {
+                if !single_name(gd) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid graphic directory name")); }
+            }
+        }
         let dir = base.join(&p.id);
         let mut size = Size::default();
         if library_exists && plain_dir(&dir)? {
             if p.deleted_at.is_some() {
                 size.measure(&dir)?;
             } else {
-                let segments = dir.join("segments");
-                if plain_dir(&segments)? {
-                    for name in p.segments {
-                        if !single_name(&name) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid segment name")); }
-                        let file = segments.join(name);
-                        // A replaced file must never expand the scope of this scan.
-                        if file.symlink_metadata().is_ok_and(|m| m.is_file()) { size.measure(&file)?; }
+                size.segment_bytes = measure_named_files(&mut size, &dir.join("segments"), &p.segments, "segment", false)?;
+                size.render_bytes = measure_named_files(&mut size, &dir.join("renders"), &p.renders, "render", false)?;
+                size.proxy_bytes = measure_named_files(&mut size, &dir.join("proxies"), &p.proxies, "proxy", true)?;
+                if !p.unused_graphics.is_empty() {
+                    let before = size.bytes;
+                    let media_dir = dir.join("media");
+                    let graphics_dir = dir.join("graphics");
+                    let has_media = plain_dir(&media_dir)?;
+                    let has_graphics = plain_dir(&graphics_dir)?;
+                    for g in &p.unused_graphics {
+                        if has_media {
+                            let f = media_dir.join(&g.media_file);
+                            if f.symlink_metadata().is_ok_and(|m| m.is_file() && !linked(&m)) {
+                                size.measure(&f)?;
+                            }
+                        }
+                        if has_graphics {
+                            if let Some(ref gd) = g.graphic_dir {
+                                let d = graphics_dir.join(gd);
+                                if d.symlink_metadata().is_ok_and(|m| m.is_dir() && !linked(&m)) {
+                                    size.measure(&d)?;
+                                }
+                            }
+                        }
                     }
+                    size.graphic_bytes = size.bytes.saturating_sub(before);
                 }
             }
         }
-        out.insert(p.id,size);
+        out.insert(p.id, size);
     }
     Ok(out)
 }
 
 #[tauri::command]
-pub async fn measure_project_storage(state: State<'_, AppState>, projects: Vec<ProjectFiles>) -> Result<HashMap<String,Size>, String> {
-    let data = state.paths.data_dir.clone();
+pub async fn measure_project_storage(state: State<'_, AppState>, projects: Vec<ProjectFiles>) -> Result<HashMap<String, Size>, String> {
+    let data = state.paths.data_dir();
     let started = std::time::Instant::now();
     let measured = tauri::async_runtime::spawn_blocking(move || measure_projects(&data, projects))
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string());
@@ -143,6 +234,408 @@ pub async fn measure_project_storage(state: State<'_, AppState>, projects: Vec<P
         Err(e) => log::warn!("storage: measuring projects failed after {took}: {e}"),
     }
     measured
+}
+
+// ---------------------------------------------------------------------------
+// Custom library location (move / switch / reset)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryTargetInfo {
+    /// "empty" | "existing_library" | "same"
+    pub kind: String,
+    pub target_path: String,
+    pub library_bytes: u64,
+    pub target_free_bytes: u64,
+    pub enough_space: bool,
+}
+
+fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !linked(&m)) {
+            return Some(p.to_path_buf());
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+#[cfg(unix)]
+fn free_disk_bytes(path: &Path) -> io::Result<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let anchor = nearest_existing_dir(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Destination drive not found"))?;
+    let cpath = CString::new(anchor.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid path"))?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn free_disk_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let anchor = nearest_existing_dir(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Destination drive not found"))?;
+    let wide: Vec<u16> = anchor.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free_avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut total_free: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free_avail)
+}
+
+fn has_sqlite_header(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else { return false; };
+    if !meta.is_file() || linked(&meta) {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(path) else { return false; };
+    let mut header = [0u8; 16];
+    f.read_exact(&mut header).is_ok() && &header == SQLITE_HEADER
+}
+
+/// Mirrors `canTightenLibraryPermissions` in `apps/server/src/paths.ts`.
+fn is_scarlet_library(dir: &Path) -> bool {
+    if !plain_dir(dir).unwrap_or(false) {
+        return false;
+    }
+    let db = dir.join("scarlet.db");
+    if !has_sqlite_header(&db) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return false; };
+    let names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let only_db_files = names.iter().all(|n| matches!(n.as_str(), "scarlet.db" | "scarlet.db-wal" | "scarlet.db-shm"));
+    if only_db_files {
+        return true;
+    }
+    plain_dir(&dir.join("tmp")).unwrap_or(false) && plain_dir(&dir.join("skills")).unwrap_or(false)
+}
+
+fn is_empty_dir(dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_dir(dir)?.next().is_none())
+}
+
+fn canonical_best_effort(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        return canonical_best_effort(parent).join(name);
+    }
+    path.to_path_buf()
+}
+
+fn is_shared_root(dir: &Path, home: &Path) -> bool {
+    if dir.parent().is_none() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if dir == Path::new("/Volumes") {
+        return true;
+    }
+    let cand = canonical_best_effort(dir);
+    let shared = [home.to_path_buf(), std::env::temp_dir()];
+    shared.iter().any(|s| canonical_best_effort(s) == cand)
+}
+
+fn probe_writable(dir: &Path) -> Result<(), String> {
+    let anchor = nearest_existing_dir(dir).ok_or_else(|| "That drive or folder isn’t available.".to_string())?;
+    let probe = anchor.join(format!(".scarlet-probe-{}", uuid::Uuid::new_v4()));
+    let result = crate::config::private_directory(&probe);
+    let _ = fs::remove_dir_all(&probe);
+    result.map_err(|e| {
+        #[cfg(windows)]
+        {
+            let msg = format!("{e:#}");
+            if msg.contains("restrict workspace permissions") {
+                return "This drive doesn’t support private folder permissions. Choose an NTFS drive or folder on Windows.".into();
+            }
+        }
+        format!("Scarlet can’t write to that folder: {e}")
+    })
+}
+
+fn resolve_library_target(current: &Path, picked: &Path, home: &Path) -> Result<LibraryTargetInfo, String> {
+    if !picked.is_absolute() {
+        return Err("Choose a folder on a local or external drive.".into());
+    }
+    let meta = fs::symlink_metadata(picked).map_err(|_| "That folder doesn’t exist.".to_string())?;
+    if linked(&meta) || !meta.is_dir() {
+        return Err("Choose a real folder, not a file or shortcut.".into());
+    }
+
+    let cur_canon = canonical_best_effort(current);
+    let picked_canon = canonical_best_effort(picked);
+
+    if picked_canon == cur_canon {
+        let mut size = Size::default();
+        let _ = size.measure(current);
+        let free = free_disk_bytes(picked).unwrap_or(0);
+        return Ok(LibraryTargetInfo {
+            kind: "same".into(),
+            target_path: picked.to_string_lossy().into_owned(),
+            library_bytes: size.bytes,
+            target_free_bytes: free,
+            enough_space: true,
+        });
+    }
+
+    let (target, kind) = if !is_shared_root(picked, home) && is_scarlet_library(picked) {
+        (picked.to_path_buf(), "existing_library")
+    } else if !is_shared_root(picked, home) && is_empty_dir(picked).map_err(|e| format!("Couldn’t read that folder: {e}"))? {
+        (picked.to_path_buf(), "empty")
+    } else {
+        let sub = picked.join(LIBRARY_SUBDIR_NAME);
+        match fs::symlink_metadata(&sub) {
+            Ok(m) => {
+                if linked(&m) || !m.is_dir() {
+                    return Err(format!("“{LIBRARY_SUBDIR_NAME}” inside that folder isn’t a regular folder. Pick a different folder."));
+                }
+                let sub_canon = canonical_best_effort(&sub);
+                if sub_canon == cur_canon {
+                    let mut size = Size::default();
+                    let _ = size.measure(current);
+                    let free = free_disk_bytes(&sub).unwrap_or(0);
+                    return Ok(LibraryTargetInfo {
+                        kind: "same".into(),
+                        target_path: sub.to_string_lossy().into_owned(),
+                        library_bytes: size.bytes,
+                        target_free_bytes: free,
+                        enough_space: true,
+                    });
+                }
+                if is_scarlet_library(&sub) {
+                    (sub, "existing_library")
+                } else if is_empty_dir(&sub).map_err(|e| format!("Couldn’t read “{LIBRARY_SUBDIR_NAME}”: {e}"))? {
+                    (sub, "empty")
+                } else {
+                    return Err(format!("The folder “{LIBRARY_SUBDIR_NAME}” there already contains other files. Choose an empty folder or another drive."));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (sub, "empty"),
+            Err(e) => return Err(format!("Couldn’t inspect that folder: {e}")),
+        }
+    };
+
+    let target_canon = canonical_best_effort(&target);
+    if target_canon.starts_with(&cur_canon) || cur_canon.starts_with(&target_canon) {
+        return Err("Choose a folder outside your current Scarlet library.".into());
+    }
+
+    probe_writable(&target)?;
+
+    let mut size = Size::default();
+    let _ = size.measure(current);
+    let free = free_disk_bytes(&target).map_err(|e| format!("Couldn’t check free space on that drive: {e}"))?;
+    let needed = size.bytes.saturating_add(MOVE_HEADROOM_BYTES);
+    let enough_space = kind == "existing_library" || free >= needed;
+
+    Ok(LibraryTargetInfo {
+        kind: kind.into(),
+        target_path: target.to_string_lossy().into_owned(),
+        library_bytes: size.bytes,
+        target_free_bytes: free,
+        enough_space,
+    })
+}
+
+/// Copy a Scarlet library directory without following symlinks and skipping transient SQLite shared-memory files.
+fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    if !dst.exists() {
+        fs::create_dir_all(dst)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o700));
+    }
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "scarlet.db-shm" {
+            continue;
+        }
+        let from = entry.path();
+        let meta = fs::symlink_metadata(&from)?;
+        if linked(&meta) {
+            continue;
+        }
+        let to = dst.join(&name);
+        if meta.is_dir() {
+            copy_library_dir(&from, &to)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_copied_library(src: &Path, dst: &Path) -> io::Result<()> {
+    let src_db = src.join("scarlet.db");
+    if src_db.is_file() {
+        let dst_db = dst.join("scarlet.db");
+        let src_len = fs::metadata(&src_db)?.len();
+        let dst_len = fs::metadata(&dst_db)?.len();
+        if src_len != dst_len || !has_sqlite_header(&dst_db) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Database verification failed after copying library."));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn inspect_library_target(state: State<'_, AppState>, folder: String) -> Result<LibraryTargetInfo, String> {
+    let current = state.paths.data_dir();
+    let home = state.paths.home.clone();
+    let picked = PathBuf::from(folder);
+    tauri::async_runtime::spawn_blocking(move || resolve_library_target(&current, &picked, &home))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn change_library_location(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: String,
+    mode: String,
+) -> Result<String, String> {
+    if !matches!(mode.as_str(), "move" | "switch" | "reset") {
+        return Err("Invalid library change mode.".into());
+    }
+    if crate::is_demo(&app) {
+        return Err("Library location can’t be changed in demo mode.".into());
+    }
+    if state.host.has_running().await {
+        return Err("Scarlet is working on an edit right now. Wait for it to finish before changing the library folder.".into());
+    }
+    if mode != "reset" {
+        let engine = state.engine.status();
+        if let (Some(url), Some(token)) = (engine.url.as_deref(), engine.token.as_deref()) {
+            if let Some(work) = crate::quit::under_way(url, token).await {
+                if work.edits > 0 || work.queued > 0 || work.exports > 0 {
+                    return Err("Wait for active edits and exports to finish before changing the library folder.".into());
+                }
+            }
+        }
+    }
+
+    let current = state.paths.data_dir();
+    let default_dir = state.paths.default_data_dir.clone();
+    let target_path = if mode == "reset" { default_dir.clone() } else { PathBuf::from(&target) };
+    if !target_path.is_absolute() {
+        return Err("Choose a valid folder path.".into());
+    }
+
+    log::info!("storage: changing library location mode={mode} from={} to={}", current.display(), target_path.display());
+
+    state.host.stop().await;
+    state.engine.stop().await;
+
+    let copy_src = current.clone();
+    let copy_dst = target_path.clone();
+    let mode_clone = mode.clone();
+    let home = state.paths.home.clone();
+
+    let prepared: Result<bool, String> = tauri::async_runtime::spawn_blocking(move || {
+        let mut created_new_target = false;
+        if mode_clone == "reset" {
+            fs::create_dir_all(&copy_dst).map_err(|e| format!("Couldn’t open the default library folder: {e}"))?;
+            return Ok(false);
+        }
+        if mode_clone == "move" {
+            // Re-validate after stopping the engine so nothing raced.
+            let check_root = if copy_dst.exists() { copy_dst.clone() } else {
+                copy_dst.parent().map(Path::to_path_buf).ok_or_else(|| "Invalid destination folder.".to_string())?
+            };
+            let info = resolve_library_target(&copy_src, &check_root, &home)?;
+            if info.kind == "same" {
+                return Err("Scarlet is already using that folder.".into());
+            }
+            if info.kind != "empty" {
+                return Err("That folder already contains a Scarlet library. Switch to it instead of overwriting it.".into());
+            }
+            if !info.enough_space {
+                return Err("That drive doesn’t have enough free space to copy your library.".into());
+            }
+            created_new_target = !copy_dst.exists();
+            crate::config::private_directory(&copy_dst).map_err(|e| format!("Couldn’t prepare the new library folder: {e}"))?;
+            if let Err(err) = copy_library_dir(&copy_src, &copy_dst).and_then(|()| verify_copied_library(&copy_src, &copy_dst)) {
+                // Roll back cleanly: keep original library intact and wipe partial copy.
+                let _ = fs::remove_dir_all(&copy_dst);
+                return Err(format!("Couldn’t finish copying your library (your original files weren’t touched): {err}"));
+            }
+            Ok(created_new_target)
+        } else {
+            // "switch": validate target is an empty folder or an existing Scarlet library.
+            if copy_dst.exists() {
+                if !plain_dir(&copy_dst).unwrap_or(false) {
+                    return Err("Destination must be a folder.".into());
+                }
+                if !is_scarlet_library(&copy_dst) && !is_empty_dir(&copy_dst).unwrap_or(false) {
+                    return Err("Choose an empty folder or an existing Scarlet library.".into());
+                }
+            } else {
+                crate::config::private_directory(&copy_dst).map_err(|e| format!("Couldn’t create the new library folder: {e}"))?;
+                created_new_target = true;
+            }
+            probe_writable(&copy_dst)?;
+            Ok(created_new_target)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Err(err) = prepared {
+        log::warn!("storage: changing library location failed: {err}");
+        state.engine.restart_with_data_dir().await;
+        return Err(err);
+    }
+
+    let is_default = canonical_best_effort(&target_path) == canonical_best_effort(&default_dir);
+    let save_result = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.data_dir = if is_default { None } else { Some(target_path.to_string_lossy().into_owned()) };
+        cfg.save(&state.paths.config_file)
+    };
+    if let Err(e) = save_result {
+        log::error!("storage: failed to save desktop.json after moving library: {e:#}");
+        state.engine.restart_with_data_dir().await;
+        return Err(format!("Couldn’t save the new library setting: {e}"));
+    }
+
+    state.paths.set_data_dir(target_path.clone());
+
+    if mode == "move" && canonical_best_effort(&current) != canonical_best_effort(&target_path) {
+        let old = current.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = fs::remove_dir_all(&old) {
+                log::warn!("storage: moved library cleanly, but couldn’t remove old folder {}: {e}", old.display());
+            }
+        }).await;
+    }
+
+    state.engine.restart_with_data_dir().await;
+    let status = state.engine.wait_ready(Duration::from_secs(12)).await;
+    if status.state == "error" {
+        return Err(status.error.unwrap_or_else(|| "Scarlet couldn’t start with the new library folder.".into()));
+    }
+
+    let final_path = target_path.to_string_lossy().into_owned();
+    log::info!("storage: library location updated to {final_path}");
+    Ok(final_path)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,15 +688,22 @@ pub async fn developer_storage() -> Result<Vec<DeveloperStorage>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn write_synced(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = fs::File::create(path).unwrap();
+        f.write_all(bytes).unwrap();
+        f.sync_all().unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn counts_hardlinked_files_only_when_the_last_link_is_selected() {
         let tmp = tempfile::tempdir().unwrap();
         let a = tmp.path().join("a");
         let b = tmp.path().join("b");
-        fs::write(&a, vec![42; 32768]).unwrap();
-        // A file takes no space of its own until its data is written out, which the system otherwise does in its own time.
-        fs::File::open(&a).unwrap().sync_all().unwrap();
+        write_synced(&a, &vec![42; 32768]);
         fs::hard_link(&a, &b).unwrap();
         let mut size = Size::default();
         size.measure(&a).unwrap();
@@ -219,12 +719,57 @@ mod tests {
         fs::create_dir_all(project.join("segments")).unwrap();
         fs::write(project.join("source.mp4"), b"original").unwrap();
         fs::write(project.join("segments/file.mp4"), b"render").unwrap();
-        let scan = |id: &str, deleted_at| measure_projects(tmp.path(),vec![ProjectFiles {
-            id:id.into(), deleted_at, segments: vec!["file.mp4".into()],
+        let scan = |id: &str, deleted_at| measure_projects(tmp.path(), vec![ProjectFiles {
+            id: id.into(), deleted_at, segments: vec!["file.mp4".into()],
+            renders: vec![], proxies: vec![], unused_graphics: vec![],
         }]);
-        assert_eq!(scan("prj_test",None).unwrap()["prj_test"].files,1);
-        assert_eq!(scan("prj_test",Some("now".into())).unwrap()["prj_test"].files,2);
-        assert!(scan("../",None).is_err());
+        assert_eq!(scan("prj_test", None).unwrap()["prj_test"].files, 1);
+        assert_eq!(scan("prj_test", Some("now".into())).unwrap()["prj_test"].files, 2);
+        assert!(scan("../", None).is_err());
+    }
+
+    #[test]
+    fn measures_renders_proxies_and_unused_graphics_by_category() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("projects/prj_full");
+        write_synced(&project.join("segments/seg.mp4"), &vec![1; 16384]);
+        write_synced(&project.join("renders/rnd_1.mp4"), &vec![2; 32768]);
+        write_synced(&project.join("proxies/med_1.mp4"), &vec![3; 16384]);
+        write_synced(&project.join("proxies/source-abc/0.mp4"), &vec![4; 16384]);
+        write_synced(&project.join("media/med_gfx.mov"), &vec![5; 32768]);
+        write_synced(&project.join("graphics/gfx_1/index.html"), &vec![6; 8192]);
+        // Unlisted footage must never be counted.
+        write_synced(&project.join("media/raw.mp4"), &vec![9; 65536]);
+
+        let measured = measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_full".into(),
+            deleted_at: None,
+            segments: vec!["seg.mp4".into()],
+            renders: vec!["rnd_1.mp4".into()],
+            proxies: vec!["med_1.mp4".into(), "source-abc".into()],
+            unused_graphics: vec![UnusedGraphicFiles { media_file: "med_gfx.mov".into(), graphic_dir: Some("gfx_1".into()) }],
+        }]).unwrap();
+        let s = &measured["prj_full"];
+        assert_eq!(s.files, 6);
+        assert!(s.segment_bytes > 0);
+        assert!(s.render_bytes > 0);
+        assert!(s.proxy_bytes > 0);
+        assert!(s.graphic_bytes > 0);
+        assert_eq!(s.bytes, s.segment_bytes + s.render_bytes + s.proxy_bytes + s.graphic_bytes);
+
+        // Path traversal rejected across every category.
+        assert!(measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_full".into(), deleted_at: None, segments: vec![], renders: vec!["../media/raw.mp4".into()],
+            proxies: vec![], unused_graphics: vec![],
+        }]).is_err());
+        assert!(measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_full".into(), deleted_at: None, segments: vec![], renders: vec![],
+            proxies: vec!["../media".into()], unused_graphics: vec![],
+        }]).is_err());
+        assert!(measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_full".into(), deleted_at: None, segments: vec![], renders: vec![],
+            proxies: vec![], unused_graphics: vec![UnusedGraphicFiles { media_file: "../raw.mp4".into(), graphic_dir: None }],
+        }]).is_err());
     }
 
     #[cfg(unix)]
@@ -241,7 +786,11 @@ mod tests {
         std::os::unix::fs::symlink(&outside, project.join("linked-folder")).unwrap();
         std::os::unix::fs::symlink(outside.join("big.mov"), project.join("linked.mov")).unwrap();
         let scan = |id: &str, deleted_at: Option<&str>, segments: &[&str]| {
-            let files = ProjectFiles { id: id.into(), deleted_at: deleted_at.map(String::from), segments: segments.iter().map(|s| s.to_string()).collect() };
+            let files = ProjectFiles {
+                id: id.into(), deleted_at: deleted_at.map(String::from),
+                segments: segments.iter().map(|s| s.to_string()).collect(),
+                renders: vec![], proxies: vec![], unused_graphics: vec![],
+            };
             measure_projects(tmp.path(), vec![files])
         };
         assert_eq!(scan("prj_test", Some("now"), &[]).unwrap()["prj_test"].files, 1);
@@ -264,7 +813,10 @@ mod tests {
     #[test]
     fn a_project_with_no_folder_yet_measures_as_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let scan = |id: &str| measure_projects(tmp.path(), vec![ProjectFiles { id: id.into(), deleted_at: None, segments: vec!["file.mp4".into()] }]);
+        let scan = |id: &str| measure_projects(tmp.path(), vec![ProjectFiles {
+            id: id.into(), deleted_at: None, segments: vec!["file.mp4".into()],
+            renders: vec![], proxies: vec![], unused_graphics: vec![],
+        }]);
         // No library at all, then a library without this project, then a project without renders.
         assert_eq!(scan("prj_new").unwrap()["prj_new"].files, 0);
         fs::create_dir_all(tmp.path().join("projects")).unwrap();
@@ -278,27 +830,72 @@ mod tests {
     }
 
     #[test]
-    fn lists_registered_build_folders_largest_first_and_skips_bad_records() {
-        use std::io::Write;
+    fn resolves_library_targets_safely_and_copies_without_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let current = tmp.path().join("current");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(current.join("tmp")).unwrap();
+        fs::create_dir_all(current.join("skills")).unwrap();
+        let mut db_bytes = SQLITE_HEADER.to_vec();
+        db_bytes.extend_from_slice(b"test-database-content");
+        write_synced(&current.join("scarlet.db"), &db_bytes);
+        write_synced(&current.join("scarlet.db-shm"), b"transient");
+        write_synced(&current.join("projects/p1/media/clip.mp4"), b"footage");
 
+        // Same directory reports "same".
+        let same = resolve_library_target(&current, &current, &home).unwrap();
+        assert_eq!(same.kind, "same");
+
+        // Empty folder is used directly.
+        let empty = tmp.path().join("empty-target");
+        fs::create_dir_all(&empty).unwrap();
+        let info = resolve_library_target(&current, &empty, &home).unwrap();
+        assert_eq!(info.kind, "empty");
+        assert_eq!(PathBuf::from(&info.target_path), empty);
+        assert!(info.target_free_bytes > 0);
+
+        // Non-empty non-library folder auto-targets `<picked>/Scarlet Library`.
+        let drive = tmp.path().join("external-ssd");
+        fs::create_dir_all(&drive).unwrap();
+        fs::write(drive.join("other-docs.txt"), b"keep").unwrap();
+        let info2 = resolve_library_target(&current, &drive, &home).unwrap();
+        assert_eq!(info2.kind, "empty");
+        assert_eq!(PathBuf::from(&info2.target_path), drive.join(LIBRARY_SUBDIR_NAME));
+
+        // Copying library copies regular files, skips .db-shm, and passes verification.
+        let moved = drive.join(LIBRARY_SUBDIR_NAME);
+        copy_library_dir(&current, &moved).unwrap();
+        verify_copied_library(&current, &moved).unwrap();
+        assert!(moved.join("projects/p1/media/clip.mp4").is_file());
+        assert!(!moved.join("scarlet.db-shm").exists());
+
+        // Inspecting the moved folder (or its parent drive) recognizes it as an existing library!
+        let existing = resolve_library_target(&current, &moved, &home).unwrap();
+        assert_eq!(existing.kind, "existing_library");
+        let existing_via_parent = resolve_library_target(&current, &drive, &home).unwrap();
+        assert_eq!(existing_via_parent.kind, "existing_library");
+        assert_eq!(PathBuf::from(&existing_via_parent.target_path), moved);
+
+        // Rejects choosing a folder nested inside the current library.
+        let nested = current.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(resolve_library_target(&current, &nested, &home).is_err());
+    }
+
+    #[test]
+    fn lists_registered_build_folders_largest_first_and_skips_bad_records() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = tmp.path().join("registry");
         // No registry yet: nothing registered, not an error.
         assert!(registered_in(&registry).unwrap().is_empty());
         fs::create_dir_all(&registry).unwrap();
-        // Written out before it is measured: a file takes no space of its own until then.
-        let write = |file: PathBuf, bytes: usize| {
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let mut output = fs::File::create(file).unwrap();
-            output.write_all(&vec![7; bytes]).unwrap();
-            output.sync_all().unwrap();
-        };
         let cargo = tmp.path().join("target-debug");
         for (folder, bytes) in [("deps", 300), ("build", 200), ("bundle", 1_000_000)] {
-            write(cargo.join(folder).join("blob"), bytes);
+            write_synced(&cargo.join(folder).join("blob"), &vec![7; bytes]);
         }
         let scratch = tmp.path().join("scratch");
-        write(scratch.join("nested").join("clip.mp4"), 100_000);
+        write_synced(&scratch.join("nested").join("clip.mp4"), &vec![7; 100_000]);
         let record = |name: &str, text: String| fs::write(registry.join(name), text).unwrap();
         record("a.json", serde_json::json!({ "kind": "cargo", "path": cargo }).to_string());
         record("b.json", serde_json::json!({ "kind": "scratch", "path": scratch }).to_string());

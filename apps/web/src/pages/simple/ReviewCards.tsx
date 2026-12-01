@@ -333,7 +333,7 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
       <span className="edit-card-count">{callAt !== undefined ? `Cut ${callAt}` : "Cut"}</span>
       {callHistory.length > 0 && <EditVersion n={callHistory.length + 1}
         title={`v${callHistory.length}: ${callHistory.at(-1)!.reason ?? "Scarlet’s earlier version."}${callHistory.at(-1)!.note ? `\nYou: “${callHistory.at(-1)!.note}”` : ""}`} />}
-      {/* What Keep would take out, struck, over Scarlet's reason. A revision that leaves the footage in has no such line. */}
+      {/* What Keep would take out, over Scarlet's reason. A revision that leaves the footage in has no such line. */}
       {callWords && !conflict && approves(openCall) === "cut" ? <div className="edit-card-text">
         <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} verb="Cut" />
         <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} /></div>

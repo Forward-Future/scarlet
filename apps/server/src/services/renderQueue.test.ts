@@ -9,11 +9,21 @@ import { createProject, makeMediaClip, planTransitions, sha256, stableStringify,
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { computeRenderContentKey } from "./renderKeys.js";
+import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
   const timeline = await importOriginal<typeof import("@scarlet/timeline")>();
   return { ...timeline, planTransitions: vi.fn(timeline.planTransitions) };
+});
+
+vi.mock("./storage.js", async importOriginal => {
+  const storage = await importOriginal<typeof import("./storage.js")>();
+  return {
+    ...storage,
+    isLibraryDiskCritical: vi.fn(storage.isLibraryDiskCritical),
+    relieveDiskSpaceIfLow: vi.fn(storage.relieveDiskSpaceIfLow),
+  };
 });
 
 let directory: string;
@@ -705,4 +715,23 @@ it("records render.finished and export.finished telemetry for default video expo
   expect(events.filter(([e, p]) => e === "render.finished" && p.state === "done")).toHaveLength(2);
   expect(exports).toHaveLength(2);
   expect(renderSpy).toHaveBeenCalledTimes(3);
+});
+
+it("does not launch the encoder after low-disk cleanup if the render was cancelled while pruning", async () => {
+  const { ctx } = workspace;
+  let releasePrune: (() => void) | undefined;
+  onTestFinished(() => { releasePrune?.(); });
+  vi.mocked(isLibraryDiskCritical).mockReturnValueOnce(true);
+  vi.mocked(relieveDiskSpaceIfLow).mockImplementationOnce(() => new Promise(resolve => { releasePrune = () => resolve(undefined); }));
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => {
+    writeFileSync(out, "full");
+  });
+  const owner = "55555555-5555-4555-8555-555555555555";
+  const job = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "delivery", range: null }, owner);
+  expect(relieveDiskSpaceIfLow).toHaveBeenCalledTimes(1);
+  // Cancel while low-disk pruning is still in flight; the queue must free the slot immediately without launching the encoder.
+  ctx.renders.release(job.id, owner);
+  await settle();
+  expect(ctx.repos.renders.get(job.id)?.state).toBe("cancelled");
+  expect(encode).not.toHaveBeenCalled();
 });

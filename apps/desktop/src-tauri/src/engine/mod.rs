@@ -236,7 +236,7 @@ impl EngineManager {
     pub fn new(app: AppHandle, paths: Paths) -> Self {
         let status = EngineStatus {
             state: "stopped".into(),
-            data_dir: paths.data_dir.to_string_lossy().to_string(),
+            data_dir: paths.data_dir().to_string_lossy().to_string(),
             work_dir: paths.work_dir.to_string_lossy().to_string(),
             log_dir: paths.log_dir.to_string_lossy().to_string(),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -446,7 +446,7 @@ impl EngineManager {
             env.entry("SCARLET_SAMPLE_DIR".into()).or_insert_with(|| dir.to_string_lossy().into_owned());
         }
         set_chrome_env(&mut env, bundled_chrome(self.paths.resource_dir.as_deref(), tauri::is_dev()).as_deref());
-        env.insert("SCARLET_DATA".into(), self.paths.data_dir.to_string_lossy().to_string());
+        env.insert("SCARLET_DATA".into(), self.paths.data_dir().to_string_lossy().to_string());
         // Only the public packages are built for a release feed. The engine reports usage under the `release` channel
         // only with it, so source, local-main and review builds count as `dev` (docs/telemetry.md).
         apply_release_channel(&mut env, option_env!("SCARLET_RELEASE_CHANNEL"));
@@ -459,7 +459,8 @@ impl EngineManager {
         let mut cmd = tokio::process::Command::new(&launch.program);
         cmd.args(&launch.prefix_args);
         let port = self.port.load(Ordering::SeqCst).to_string();
-        cmd.args(["serve", "--solo", "--data", &self.paths.data_dir.to_string_lossy(), "--port", &port]);
+        let data_dir = self.paths.data_dir();
+        cmd.args(["serve", "--solo", "--data", &data_dir.to_string_lossy(), "--port", &port]);
         cmd.env_clear().envs(&env);
         // The engine protects its working directory from library permission changes.
         cmd.current_dir(&self.paths.work_dir);
@@ -472,7 +473,7 @@ impl EngineManager {
             return Ok(RunOutcome::Continue);
         }
         log::info!("[desktop] engine-spawn kind={} port={port}", launch.kind);
-        log::info!("engine: spawning {} serve --solo --data {} --port {port}", launch.describe(), self.paths.data_dir.display());
+        log::info!("engine: spawning {} serve --solo --data {} --port {port}", launch.describe(), data_dir.display());
         let spawned = Instant::now();
         let mut child = cmd.spawn().map_err(|e| anyhow!("spawn engine ({}): {e}", launch.program))?;
         let pid = child.id().ok_or_else(|| anyhow!("engine has no process id"))?;
@@ -604,6 +605,30 @@ impl EngineManager {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.shutdown_child().await;
         self.update(stopped);
+    }
+
+    /// Stop the running engine, update the reported data folder, and start a fresh solo engine on the new library.
+    pub async fn restart_with_data_dir(self: &Arc<Self>) {
+        self.stop().await;
+        self.port.store(0, Ordering::SeqCst);
+        let next = self.paths.data_dir().to_string_lossy().to_string();
+        self.update(|s| {
+            s.data_dir = next;
+            s.error = None;
+        });
+        self.start_solo();
+    }
+
+    /// Wait up to `timeout` for the engine to report `ready` or `error` after a restart.
+    pub async fn wait_ready(&self, timeout: Duration) -> EngineStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let current = self.status();
+            if current.state == "ready" || current.state == "error" || Instant::now() >= deadline {
+                return current;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// Synchronous best-effort stop for process exit paths.

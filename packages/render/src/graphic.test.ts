@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { execFile } from "node:child_process";
-import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture } from "./index.js";
+import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 
 let dir: string;
@@ -206,5 +206,53 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     setTimeout(() => controller.abort(), 300);
     await expect(rendering).rejects.toThrow();
     await expect(fs.stat(output)).rejects.toThrow();
+  });
+
+  it("autoFormat writes lossless PNG for stills, BT.709 crf-10 MP4 for full-screen opaque animations, and keeps ProRes 4444 for transparent animations", async () => {
+    // 1. Static graphic -> lossless PNG with alpha preserved.
+    const staticHtml = path.join(dir, "auto-still.html");
+    await fs.writeFile(staticHtml, `<!doctype html><html><body style="margin:0;background:transparent">
+      <div style="position:absolute;left:10%;top:20%;width:40%;height:60%;background:#ff0000"></div></body></html>`);
+    const stillRes = await renderGraphic({ htmlFile: staticHtml, width: 320, height: 180, fps: 30, duration: 5, output: path.join(dir, "auto-still.mov"), autoFormat: true });
+    expect(stillRes.format).toBe("png");
+    expect(stillRes.output).toMatch(/\.png$/);
+    const stillBuf = await fs.readFile(stillRes.output);
+    expect(pngIsFullyOpaque(stillBuf)).toBe(false);
+    expect(stillBuf.length).toBeLessThan(30_000);
+    const stillCov = await graphicCoverage(stillRes.output, [0, 2.5, 4.9], { width: 320, height: 180 });
+    expect(stillCov).toHaveLength(3);
+    expect(stillCov[0]!.box).toMatchObject({ left: expect.closeTo(0.1, 1), right: expect.closeTo(0.5, 1) });
+    expect(stillCov[2]!.box).toEqual(stillCov[0]!.box);
+    const overPng = path.join(dir, "auto-still-over.jpg");
+    await fs.writeFile(overPng, await graphicOver(stillRes.output, 2.5, null, { width: 320, height: 180 }));
+    const [sr, sg, sb] = await pixel(overPng, 96, 90);
+    expect(sr).toBeGreaterThan(230);
+    expect(Math.max(sg, sb)).toBeLessThan(30);
+
+    // 2. Full-screen opaque animated graphic (e.g. scrolling webpage) -> compact visually lossless BT.709 MP4.
+    const opaqueHtml = path.join(dir, "auto-opaque.html");
+    await fs.writeFile(opaqueHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#ffffff;overflow:hidden}
+      .bar{position:absolute;left:0;top:0;width:100%;height:50%;background:#ff0000;animation:scroll 1s linear both}
+      @keyframes scroll{from{transform:translateY(0)}to{transform:translateY(100%)}}
+    </style></head><body><div class="bar"></div></body></html>`);
+    const opaqueRes = await renderGraphic({ htmlFile: opaqueHtml, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "auto-opaque.mov"), autoFormat: true });
+    expect(opaqueRes.format).toBe("mp4");
+    expect(opaqueRes.output).toMatch(/\.mp4$/);
+    const opaqueProbe = await probeMedia(opaqueRes.output);
+    expect(opaqueProbe).toMatchObject({ hasAlpha: false, width: 320, height: 180, fps: 10 });
+    const opaqueCov = await graphicCoverage(opaqueRes.output, [0.5], { width: 320, height: 180 });
+    expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 });
+
+    // 3. Full-screen graphic that fades in through alpha -> MUST stay ProRes 4444 with alpha!
+    const fadeHtml = path.join(dir, "auto-fade.html");
+    await fs.writeFile(fadeHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#111;animation:fade 1s linear both}
+      @keyframes fade{from{opacity:0}to{opacity:1}}
+    </style></head><body></body></html>`);
+    const fadeRes = await renderGraphic({ htmlFile: fadeHtml, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "auto-fade.mov"), autoFormat: true });
+    expect(fadeRes.format).toBe("mov");
+    expect(fadeRes.output).toMatch(/\.mov$/);
+    expect((await probeMedia(fadeRes.output)).hasAlpha).toBe(true);
   });
 });

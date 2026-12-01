@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
-import { cutAdjustBounds, editAdjustBounds, timelineDuration, withHandles, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, cutAdjustBounds, editAdjustBounds, timelineDuration, withHandles, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
-import type { CutAdjustOptions, CutEdgeReadout } from "../../components/review/TimelineCutTrim";
+import type { CutAdjustOptions, CutEdgeReadout, CutStop } from "../../components/review/TimelineCutTrim";
 import { useTranscriptWindow } from "../../components/transcript/useTranscriptWindow";
 import { cutWords } from "../../lib/transcriptMap";
 import { editRowWord } from "../../lib/editKind";
@@ -91,6 +91,21 @@ export function meetingCuts(own: TimeRange, others: readonly TimeRange[], fps: n
   for (let edge = own.start, next; (next = others.find(r => Math.abs(r.end - edge) <= near && r.end - r.start > near)); edge = next.start) lead += next.end - next.start;
   for (let edge = own.end, next; (next = others.find(r => Math.abs(r.start - edge) <= near && r.end - r.start > near)); edge = next.end) trail += next.end - next.start;
   return { lead, trail };
+}
+
+/**
+ * What ends the footage either side of a join, where an edge that takes more of it stops when no cut is in the way: the
+ * start or end of the video, or another edit (a zoom, another shot, a cut it can't join).
+ */
+export function footageEnds(timeline: Timeline, at: number, fps: number) {
+  const near = 0.5 / fps;
+  const clips = timeline.tracks.filter(t => t.kind === "video").flatMap(t => t.clips);
+  const before = clips.find(c => Math.abs(clipEnd(c) - at) <= near);
+  const after = clips.find(c => Math.abs(c.timelineIn - at) <= near);
+  return {
+    start: before && before.timelineIn <= near ? "Up to the start of the video" : "Up to the edit before",
+    end: after && clipEnd(after) >= timelineDuration(timeline) - near ? "Up to the end of the video" : "Up to the edit after",
+  };
 }
 
 /**
@@ -209,13 +224,21 @@ export function useCutAdjust({
       ...(meetEnd !== undefined && nextStart >= meetEnd - 1.5 / fps && { end: { at: meetEnd, short: endShort, sliver: Math.min(endShort, meetEnd - 2 / fps) } }),
     };
     const reachStart = raw.connectStart?.short ?? raw.minStartDelta, reachEnd = raw.connectEnd?.short ?? raw.maxEndDelta;
+    // A cut beside it stops an edge first, the cut it meets or one with a call between them; else what ends its footage.
+    const byCutBefore = prevEnd > 0 && prevEnd + pad >= appliedCut.start + reachStart - 0.5 / fps;
+    const byCutAfter = nextStart < beforeDur && nextStart - pad <= appliedCut.end + reachEnd + 0.5 / fps;
     const minStart = Math.min(appliedCut.start, meets.start?.at ?? Math.max(prevEnd > 0 ? prevEnd + pad : 0, appliedCut.start + reachStart));
     const maxStart = Math.min(appliedCut.end, appliedCut.start + raw.maxStartDelta);
     const minEnd = Math.max(appliedCut.start, appliedCut.end + raw.minEndDelta);
     const maxEnd = Math.max(appliedCut.end, meets.end?.at ?? Math.min(nextStart < beforeDur ? nextStart - pad : beforeDur, appliedCut.end + reachEnd));
     if (minStart >= appliedCut.start - 0.5 / fps && maxStart <= appliedCut.start + 0.5 / fps &&
         minEnd >= appliedCut.end - 0.5 / fps && maxEnd <= appliedCut.end + 0.5 / fps) return;
-    return { bounds: { minStart, maxStart, minEnd, maxEnd }, meets };
+    const ends = footageEnds(timeline, reviewingEdit.at, fps);
+    const stops: { start: CutStop; end: CutStop } = {
+      start: { at: minStart, why: meets.start || byCutBefore ? "Up to the cut before" : ends.start },
+      end: { at: maxEnd, why: meets.end || byCutAfter ? "Up to the cut after" : ends.end },
+    };
+    return { bounds: { minStart, maxStart, minEnd, maxEnd }, meets, stops };
   }, [activeMode, timeline, reviewingEdit, appliedCut, beforeTimeline, otherCuts, stagedAround, fps, media]);
 
   const describeCutEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
@@ -291,12 +314,18 @@ export function useCutAdjust({
         if (gap.removed.start >= displayedBand.end - 0.5 / fps) maxEnd = Math.min(maxEnd, gap.removed.start - pad);
       }
     }
-    return {
+    const bounds = {
       minStart: Math.min(minStart, displayedBand.start),
       maxStart: displayedBand.end,
       minEnd: displayedBand.start,
       maxEnd: Math.max(maxEnd, displayedBand.end),
     };
+    // Only the pass's cuts and those already in the video stop a call's edges, short of the start or end of the video.
+    const stops: { start: CutStop; end: CutStop } = {
+      start: { at: bounds.minStart, why: minStart > 0.5 / fps ? "Up to the cut before" : "Up to the start of the video" },
+      end: { at: bounds.maxEnd, why: maxEnd < dur - 0.5 / fps ? "Up to the cut after" : "Up to the end of the video" },
+    };
+    return { bounds, stops };
   }, [activeMode, pass, openCall, heard, displayedTimeline, displayedBand, passRemovals, callView, fps]);
 
   const commitApplied = useCallback(async (next: TimeRange) => {
@@ -470,6 +499,7 @@ export function useCutAdjust({
       return {
         bounds: appliedBounds.bounds,
         meets: appliedBounds.meets,
+        stops: appliedBounds.stops,
         tone: "cut",
         bandPrefix: "Cut",
         removeLabel: "Put back",
@@ -491,7 +521,8 @@ export function useCutAdjust({
     }
     if (activeMode === "call" && callBounds) {
       return {
-        bounds: callBounds,
+        bounds: callBounds.bounds,
+        stops: callBounds.stops,
         tone: "call",
         bandPrefix: "Cut",
         removeLabel: "Put back",

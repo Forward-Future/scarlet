@@ -154,6 +154,8 @@ export const MediaAsset = z.object({
   graphic: z.object({
     /** The page, relative to the project's folder. Files it links to sit beside it. */
     source: z.string(),
+    /** Requested length in seconds when stored as a lossless still PNG (probe reports no duration for stills). */
+    duration: Seconds.optional(),
     /** True when the rendered graphic opaquely covers the full frame once settled (not a transparent overlay on A-cam). */
     fullFrame: z.boolean().optional(),
     /** True when a full-frame graphic starts transparent (e.g. CSS fade-in), revealing what sits beneath at source 0. */

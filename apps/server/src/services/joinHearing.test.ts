@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hearJoin, joinSides, silencesLeft, type Heard, type JoinSide } from "./dialogueRepeatAudit.js";
+import { hearJoin, joinSides, sentenceWords, silencesLeft, type Heard, type JoinSide } from "./dialogueRepeatAudit.js";
 
 const side = (over: Partial<JoinSide>): JoinSide => ({ mediaId: "mic", clipId: "a", trackId: "A1", timelineStart: 0, timelineEnd: 10,
   source: { start: 0, end: 10 }, heard: [], said: [], ...over });
@@ -46,6 +46,48 @@ describe("hearing a join", () => {
     const b = side({ clipId: "b", timelineStart: 5, timelineEnd: 8, source: { start: 7, end: 10 } });
     const split = side({ clipId: "c", timelineStart: 8, timelineEnd: 9, source: { start: 10, end: 11 } });
     expect(joinSides([split, b, a]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["a", "b"]]);
+  });
+
+  it("pairs a piece handed from one track to the next, even over music or a second mic, and skips concurrent cross-mic pairs", () => {
+    // The sponsor read sits on a second track, laid there for a crossfade, and the sign-off follows it on the first.
+    const before = side({ clipId: "before", timelineEnd: 5, source: { start: 0, end: 5 } });
+    const sponsor = side({ clipId: "sponsor", trackId: "A2", timelineStart: 4.97, timelineEnd: 12, source: { start: 300, end: 307 } });
+    const signOff = side({ clipId: "signOff", timelineStart: 11.97, timelineEnd: 20, source: { start: 200, end: 208 } });
+    expect(joinSides([signOff, sponsor, before]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["before", "sponsor"], ["sponsor", "signOff"]]);
+    // Background music or a second microphone playing underneath must NOT erase the presenter's own cross-track hand-offs.
+    const music = side({ clipId: "music", trackId: "M1", timelineStart: 0, timelineEnd: 20, mediaId: "bed", speech: false });
+    const guest = side({ clipId: "guest", trackId: "A3", timelineStart: 0, timelineEnd: 20, mediaId: "guestMic" });
+    expect(joinSides([before, sponsor, signOff, music]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["before", "sponsor"], ["sponsor", "signOff"]]);
+    expect(joinSides([before, sponsor, signOff, guest]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["before", "sponsor"], ["sponsor", "signOff"]]);
+    // A non-speech clip ending where a dialogue clip starts after a gap never forms a dialogue join.
+    const musicIntro = side({ clipId: "intro", trackId: "M1", timelineStart: 0, timelineEnd: 11.97, mediaId: "bed", speech: false });
+    expect(joinSides([musicIntro, signOff])).toEqual([]);
+    // Two different recordings don't hand off across a third live speech track playing continuously underneath.
+    const camB = side({ clipId: "camB", trackId: "A2", timelineStart: 4.97, timelineEnd: 12, mediaId: "mic2", source: { start: 0, end: 7 } });
+    expect(joinSides([before, camB, guest])).toEqual([]);
+    expect(joinSides([before, camB, music]).map(([x, y]) => [x.clipId, y.clipId])).toEqual([["before", "camB"]]);
+  });
+});
+
+describe("the words a join reads its sentences by", () => {
+  it("takes what the scan heard where it read the recording, keeping matching transcript indices and omitting shifted ones", () => {
+    // The aligner squeezed the burst of retakes late; the scan placed them where they were said.
+    const transcript = [
+      { text: "good.", start: 10, end: 10.4, index: 0, endsSentence: true },
+      { text: "systems.", start: 20.4, end: 20.88, index: 1, endsSentence: true },
+      { text: "lot", start: 20.88, end: 20.92, index: 2 },
+      { text: "rethought.", start: 26, end: 26.5, index: 3, endsSentence: true },
+    ];
+    const scan = { covered: [{ start: 15, end: 30 }], words: [
+      { text: "systems", start: 20.4, end: 20.86 }, { text: "that", start: 20.88, end: 21 }, { text: "rethought.", start: 23.58, end: 24.9 }] };
+    // "systems" matches transcript #1 at the same time; "that" (over shifted "lot") and "rethought." (2.4 s off) omit index rather than borrowing a wrong word's index.
+    expect(sentenceWords(transcript, scan)).toEqual([
+      { text: "good.", start: 10, end: 10.4, index: 0, endsSentence: true },
+      { text: "systems", start: 20.4, end: 20.86, index: 1, endsSentence: false },
+      { text: "that", start: 20.88, end: 21, endsSentence: false },
+      { text: "rethought.", start: 23.58, end: 24.9, endsSentence: true },
+    ]);
+    expect(sentenceWords(transcript)).toEqual(transcript);
   });
 });
 
