@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyOps, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { useHotkeys } from "../../lib/hotkeys";
+import { buildDisplayClock } from "../../lib/timelineDisplayClock";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { TimelineScrubber, type TimelineGap } from "./TimelineScrubber";
 import { useEditCardShortcuts } from "../../pages/simple/workspaceHooks";
@@ -852,4 +854,104 @@ it("keeps the zoomed view steady when closing or rejecting an edit (both in plac
   await zoomed();
   expect(Number(zoomSlider().value)).toBeGreaterThan(0);
   expect(zoomSlider().getAttribute("aria-valuetext")).not.toBe("Showing the whole video");
+});
+
+it("shows working-video times on the ruler, clock, playhead, and cut handles when a displayClock maps an earlier timeline", async () => {
+  // 20s cut earlier (20..40) and a 14s cut at working 1:53 (before 133..147) on a 300s recording -> working 266s (4:26).
+  const base = emptyTimeline("prj_1");
+  const before = {
+    ...base,
+    version: "v_before",
+    tracks: [
+      { ...base.tracks[0]!, clips: [makeMediaClip("med_1", 0, 300, 0, { id: "v1" })] },
+      { ...base.tracks[1]!, clips: [makeMediaClip("med_1", 0, 300, 0, { id: "a1" })] },
+    ],
+  };
+  const working = {
+    ...applyOps(before, [
+      { op: "rippleDelete", start: 133, end: 147 },
+      { op: "rippleDelete", start: 20, end: 40 },
+    ]),
+    version: "v_head",
+  };
+  const displayClock = buildDisplayClock(before, working, 30)!;
+
+  // View [122..154] (32s) shows kept footage [122..133] (working 1:42..1:53), the 14s cut [133..147] (working 1:53),
+  // and kept footage [147..154] (working 1:53..2:00). Playhead is at 132 (working 1:52).
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={300} playhead={132} fps={30} displayClock={displayClock}
+      frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "cut-153", view: { start: 122, end: 154 }, band: { start: 133, end: 147 }, bandLabel: "Cut · 14 s" }}
+      cutAdjust={{ bounds: { minStart: 128, maxStart: 147, minEnd: 133, maxEnd: 152 }, onCommit: () => {} }} />,
+  ));
+
+  const rulerLabels = () => [...container.querySelectorAll(".ruler-major > span")].map(el => el.textContent);
+  // Ruler shows working times around 1:53 (never 2:10 / 2:15 / 2:20 from the earlier before-cut timeline)
+  expect(rulerLabels()).toContain("1:45");
+  expect(rulerLabels()).toContain("1:50");
+  expect(rulerLabels()).toContain("1:55");
+  expect(rulerLabels().some(t => t === "2:10" || t === "2:15" || t === "2:20")).toBe(false);
+  // Transport clock and playhead stamp match working time (1:52 / 4:26, not 2:12 / 5:00)
+  expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:52 / 4:26");
+  expect(container.querySelector(".timeline-playhead-label")?.textContent).toBe("1:52.000");
+  // Cut handles announce the working join time (1:53.000), not 2:13.000 / 2:27.000
+  expect(container.querySelector('[data-cut-handle="start"]')?.getAttribute("aria-label")).toContain("1:53.000");
+  expect(container.querySelector('[data-cut-handle="end"]')?.getAttribute("aria-label")).toContain("1:53.000");
+
+  // Playhead moved 4.2s inside the 14s cut (view 137.2): anchored to 1:53 with a +0:04 offset
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={300} playhead={137.2} fps={30} displayClock={displayClock}
+      frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "cut-153", view: { start: 122, end: 154 }, band: { start: 133, end: 147 }, bandLabel: "Cut · 14 s" }} />,
+  ));
+  expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:53 +0:04 / 4:26");
+  expect(container.querySelector(".timeline-playhead-label")?.textContent).toBe("1:53 +0:04.200");
+});
+
+it("does not emit duplicate ruler labels when a tick lands directly on a cut join, and places 0:00 after an opening cut", async () => {
+  const base = emptyTimeline("prj_1");
+  const before = {
+    ...base,
+    version: "v_before",
+    tracks: [
+      { ...base.tracks[0]!, clips: [makeMediaClip("med_1", 0, 120, 0, { id: "v1" })] },
+      { ...base.tracks[1]!, clips: [makeMediaClip("med_1", 0, 120, 0, { id: "a1" })] },
+    ],
+  };
+  // Opening cut [0..10] (working 0:00 starts at view 10) and interior cut [25..40] (sits right on working 0:15!)
+  const working = {
+    ...applyOps(before, [
+      { op: "rippleDelete", start: 25, end: 40 },
+      { op: "rippleDelete", start: 0, end: 10 },
+    ]),
+    version: "v_head",
+  };
+  const displayClock = buildDisplayClock(before, working, 30)!;
+
+  // With 1000px width and 50s view, ruler step is 5s (50 / floor(1000/90) = 4.54 <= 5), so 0:15 lands directly on the join.
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={120} playhead={10} fps={30} displayClock={displayClock}
+      frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}
+      highlight={{ key: "cut-join", view: { start: 0, end: 50 }, band: { start: 25, end: 40 }, bandLabel: "Cut · 15 s" }} />,
+  ));
+
+  const ticks = [...container.querySelectorAll<HTMLElement>(".ruler-major")].map(el => ({
+    label: el.querySelector("span")?.textContent ?? "",
+    left: parseFloat(el.style.left),
+  }));
+  const labels = ticks.map(t => t.label);
+  // 0:00 sits at view 10 (10/50 = 20%), where the edited video starts
+  const zero = ticks.find(t => t.label === "0:00")!;
+  expect(zero).toBeDefined();
+  expect(zero.left).toBeCloseTo(10 / 50 * 100, 1);
+  // 0:15 lands exactly on the [25..40] cut join -> emitted once at the cut's start edge (25/50 = 50%), never twice
+  const fifteen = ticks.filter(t => t.label === "0:15");
+  expect(fifteen).toHaveLength(1);
+  expect(fifteen[0]!.left).toBeCloseTo(25 / 50 * 100, 1);
+  // 0:20 sits 5s after the cut ends (45/50 = 90%)
+  const twenty = ticks.find(t => t.label === "0:20")!;
+  expect(twenty).toBeDefined();
+  expect(twenty.left).toBeCloseTo(45 / 50 * 100, 1);
+  // No duplicate labels anywhere on the ruler
+  expect(new Set(labels).size).toBe(labels.length);
 });

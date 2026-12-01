@@ -21,8 +21,8 @@ import { afterPlayerMount, firstKey, type Side } from "./types";
 /** The side of an applied cut the editor chose, and where its listen starts (see `useAppliedCut`). */
 export interface AppliedCutSide { key: string; side: Side; take: number; at?: number; picked?: boolean; visit?: { at: string; start: number; end: number }; paused?: boolean }
 
-/** A cut of a call still waiting on the editor, where it sits on the video as it runs now. */
-export interface StagedCall { removed: TimeRange; open(): void }
+/** A cut of a call still waiting on the editor, where it sits on the video as it runs now (`at` keeps that join when mapped onto an earlier version). */
+export interface StagedCall { removed: TimeRange; at?: number; open(): void }
 
 /** The version an applied cut's After plays, and the removals saved with it. */
 interface AfterSource { version: string; removed?: TimeRange[] }
@@ -169,7 +169,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     const taken = [appliedCut, ...otherCuts];
     return stagedCalls.flatMap(c => {
       const removed = cutOnWorkingCut(c.removed, onto, fps);
-      return removed && !taken.some(r => r.start < removed.end && r.end > removed.start) ? [{ ...c, removed }] : [];
+      return removed && !taken.some(r => r.start < removed.end && r.end > removed.start) ? [{ ...c, at: c.at ?? c.removed.start, removed }] : [];
     });
   }, [appliedCut, beforeTimeline, workingAfter, stagedCalls, otherCuts, fps]);
   const othersKey = useMemo(() => JSON.stringify(otherCuts), [otherCuts]);
@@ -266,7 +266,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
   };
   return {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   };
 }

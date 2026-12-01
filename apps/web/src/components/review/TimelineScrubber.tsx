@@ -13,6 +13,7 @@ import { useTimelineZoom } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
 import { hasZoomableAudio, waveformLensLayout, WaveformZoomLens } from "./WaveformZoomLens";
 import { lengthLabel } from "../../lib/format";
+import type { TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { LOUPE_PX_PER_FRAME, lastFrameBefore, rangeEdges, useRangeSelect } from "./TimelineRange";
 import { useCutTrim, type CutAdjustOptions, type NudgedEdge } from "./TimelineCutTrim";
 import type { ProgressFocus } from "../player/SimpleProgress";
@@ -77,6 +78,8 @@ interface TimelineScrubberProps {
   subjectKey?: string;
   /** The video's frame rate: a marked range's ends sit on frames. */
   fps?: number;
+  /** Maps displayed-timeline positions to the working video's clock when showing an earlier version with cuts expanded. */
+  displayClock?: TimelineDisplayClock;
 }
 
 const noRange = () => {};
@@ -132,7 +135,7 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
 }
 
 function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, kept, nudged, foot,
-  pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30 }:
+  pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
   TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
   const litMark = useStore(useContext(EditHoverContext));
   // The message box's icon is open: the passage the message is about lights up.
@@ -462,9 +465,9 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   // The close-up's strip loads a run of frames per request from the same cache as the filmstrip.
   const sheet = useMemo(() => previewStrip ? { fps: previewStrip.fps, url: (frames: number[]) => stripUrl(previewStrip, frames) } : undefined, [previewStrip]);
   const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
-    onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom });
+    onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom, displayClock });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
-    waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom });
+    waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom, displayClock });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
   const liveBandLabel = cutTrim.liveBand && cutAdjust?.bandPrefix
     ? cutTrim.liveBand.end - cutTrim.liveBand.start <= 0.5 / fps ? (cutAdjust.removeLabel ?? "Put back") : `${cutAdjust.bandPrefix} · ${lengthLabel(cutTrim.liveBand.end - cutTrim.liveBand.start)}`
@@ -475,7 +478,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const zoomRange = total > 0 && minSpan < total ? Math.log(total / minSpan) : 0;
   const zoomValue = zoomRange && shownSpan > 0 ? Math.round(Math.max(0, Math.min(1, Math.log(total / shownSpan) / zoomRange)) * ZOOM_STEPS) : 0;
   const zoomFoot = <div className="timeline-foot">
-    <TimelineClock playhead={playhead} start={start} end={end} total={total} />
+    <TimelineClock playhead={playhead} start={start} end={end} total={total} displayClock={displayClock} />
     {foot}
     <div className="timeline-zoom-row" role="group" aria-label="Timeline zoom" title={timelineZoomWheelHint(wheelZoom)}>
       <button type="button" className="timeline-zoom-step" aria-label="Zoom out" aria-keyshortcuts={ariaKeyShortcut(zoomOutBinding)} title={zoomOutLabel ? `Zoom out (${zoomOutLabel})` : "Zoom out"}
@@ -503,10 +506,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const sliderClass = `timeline-slider${hotGap ? " is-gap-aimed" : ""}${waveZoomActive ? " is-wave-zoom" : ""}`;
 
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
-    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time}
+    <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
       dragHint={fps > 0 && Number.isFinite(fps) ? <><span aria-hidden="true">↑</span> Drag up for frame by frame</> : undefined}>
     <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}
-      width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} loupe={!!lens} fps={fps} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
+      width={width} zoomSpace={zoomSpace} drag={drag} skippedRanges={skippedRanges} loupe={!!lens} fps={fps} displayClock={displayClock} selectPosition={selectPosition} tabIndex={total ? 0 : -1} aria-disabled={!total}
       aria-label="Position in the video" aria-description="Drag up from the picture or waveform to scrub one frame at a time."
       onContextMenu={onRange ? marking.onContextMenu : undefined}
       onPointerDown={e => {
@@ -571,7 +574,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       }}
       onPointerLeave={() => setHotGap(undefined)}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
-      <TimelineRuler start={from} duration={span} width={width} endInset={zoomSpace} />
+      <TimelineRuler start={from} duration={span} width={width} endInset={zoomSpace} displayClock={displayClock} />
       {onRange && total > 0 && <div aria-hidden="true" className="timeline-range-zone"
         title={range ? "Drag to mark a new range · double-click to clear" : onAddTime ? "Drag to mark a range for your message (or Shift + drag anywhere)" : "Drag to mark a range for your message"}
         onDoubleClick={e => {
@@ -618,7 +621,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       {waveZoomActive && waveform && waveLens && <WaveformZoomLens waveform={waveform} time={waveLens.time} at={waveLens.at}
         span={span} start={start} end={end} width={width} fps={fps} />}
       {lens && <FloatingScrubLoupe lens={lens} first={firstFrame} last={lastFrame} fps={fps} edges={edges}
-        frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} containerWidth={width} />}
+        frameAt={frameAt} sheet={sheet} pictureAspect={pictureAspect} containerWidth={width} displayClock={displayClock} />}
     </TimelineSlider>
   </ScrubPreview>
   </div>

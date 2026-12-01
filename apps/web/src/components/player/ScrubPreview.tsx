@@ -1,6 +1,6 @@
 import { interactiveFrameUrl } from "../review/thumbs";
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
-import { playbackClock } from "../../lib/format";
+import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { errorName, logPath } from "../../lib/appLog";
 import { logId, playbackLog } from "../../lib/playbackLog";
 
@@ -107,7 +107,7 @@ function hoverMovie(video: HTMLVideoElement, file: string, lastFrame: number, pa
   };
 }
 
-export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, note, pin, dragHint, children }: {
+export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, note, pin, dragHint, displayClock, children }: {
   start?: number;
   duration: number;
   pictureAspect?: number;
@@ -120,6 +120,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
   pin?: number;
   /** A quiet line under the time, shown only while a drag is held (not on hover). */
   dragHint?: ReactNode;
+  displayClock?: TimelineDisplayClock;
   children: ReactNode;
 }) {
   const bar = useRef<HTMLDivElement>(null);
@@ -146,10 +147,11 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
   // Scarlet works. The bubble reads the latest one without being set up again: that would drop a drag in progress.
   const frameSource = useRef(frameAt);
   useLayoutEffect(() => { frameSource.current = frameAt; }, [frameAt]);
-  // The bubble shows a pinned time from the next paint, without being set up again.
+  // The bubble shows a pinned time or display clock from the next paint, without being set up again.
   const pinned = useRef(pin);
+  const clockRef = useRef(displayClock);
   const repaint = useRef<() => void>(undefined);
-  useLayoutEffect(() => { pinned.current = pin; repaint.current?.(); }, [pin]);
+  useLayoutEffect(() => { pinned.current = pin; clockRef.current = displayClock; repaint.current?.(); }, [pin, displayClock]);
   useLayoutEffect(() => {
     if (suspended || !(duration > 0 && Number.isFinite(duration))) return;
     const track = bar.current!, tip = bubble.current!, canvas = picture.current!, stamp = label.current!;
@@ -248,7 +250,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       if (!rect.width) return;
       const offset = Math.max(0, Math.min(rect.width, x - rect.left));
       time = dragId === undefined && pinned.current !== undefined ? pinned.current : start + duration * (offset / rect.width);
-      const text = playbackClock(time);
+      const text = formatDisplayTime(time, clockRef.current);
       if (stamp.textContent !== text) stamp.textContent = text;
       if (hint.current) hint.current.hidden = dragId === undefined;
       tip.hidden = false;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import type { TimeRange } from "@scarlet/timeline";
-import { playbackClock } from "../../lib/format";
+import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { appLog } from "../../lib/appLog";
 import type { ScrubRelease } from "../../lib/player";
 import { DimMs } from "../ui/primitives";
@@ -82,6 +82,7 @@ interface CutTrimInputs {
   onSeek(time: number): void;
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   beforeGesture(): void;
+  displayClock?: TimelineDisplayClock;
 }
 
 /** An open edit's edge that ← → moved, named by the edit's highlight, and the handle that had the keys for it. */
@@ -122,7 +123,7 @@ const clampTime = (time: number, lo: number, hi: number) => Math.max(lo, Math.mi
  */
 export function useCutTrim({
   slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, waveform, frameAt, sheet, pictureAspect = 16 / 9, containerWidth,
-  onSeek, onScrubStart, beforeGesture,
+  onSeek, onScrubStart, beforeGesture, displayClock,
 }: CutTrimInputs) {
   const [live, setLive] = useState<{
     edge: "start" | "end";
@@ -365,7 +366,7 @@ export function useCutTrim({
           type="button"
           className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
-          aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${playbackClock(time)}`}
+          aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${formatDisplayTime(time, displayClock)}`}
           title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · drag up for frame steps · ← → one frame`}
           data-cut-handle={edge}
           data-no-scrub-preview=""
@@ -419,7 +420,7 @@ export function useCutTrim({
             className={`timeline-cut-readout${toneClass}`}
             style={{ left: `${readoutAt}%`, transform: `translateX(${-readoutAt}%)` }}
           >
-            <b className="timeline-cut-readout-time"><DimMs text={playbackClock(live.at)} /></b>
+            <b className="timeline-cut-readout-time"><DimMs text={formatDisplayTime(live.at, displayClock)} /></b>
             {readout?.text && <span className={`timeline-cut-readout-text is-${readout.tone}`}>{readout.text}</span>}
             {readout?.delta && <span className="timeline-cut-readout-delta">{readout.delta}</span>}
           </span>
@@ -441,6 +442,7 @@ export function useCutTrim({
             sheet={sheet}
             pictureAspect={pictureAspect}
             containerWidth={containerWidth}
+            displayClock={displayClock}
             headExtra={(readout?.text || readout?.delta) && <>
               {readout.text && <span className={`timeline-cut-readout-text is-${readout.tone}`}>{readout.text}</span>}
               {readout.delta && <span className="timeline-cut-readout-delta">{readout.delta}</span>}

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, type ComponentProps, type Ref, type RefObject } from "react";
 import type { TimeRange } from "@scarlet/timeline";
-import { clock, playbackClock } from "../../lib/format";
 import { arrowSeekTime } from "../../lib/hotkeys";
+import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
 import { timelinePosition } from "./useTimelineZoom";
 import { GLIDE_FROM_SECONDS, GLIDE_FROM_SHARE, GLIDE_MS } from "./timelineMarkerLayout";
@@ -25,10 +25,10 @@ export function playheadTransforms(percent: number, width: number, zoomSpace: nu
  * moves two layers and writes the time without drawing this component again. It is drawn again only when the playhead
  * enters or leaves the stretch in view, or the timeline itself changes.
  */
-export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, children, ref, ...props }: ComponentProps<"div"> & {
+export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, displayClock, children, ref, ...props }: ComponentProps<"div"> & {
   playhead?: number; start: number; end: number; from: number; span: number; selectPosition(time: number): void;
   width: number; zoomSpace: number;
-  drag: RefObject<unknown>; skippedRanges?: TimeRange[]; loupe: boolean; fps?: number;
+  drag: RefObject<unknown>; skippedRanges?: TimeRange[]; loupe: boolean; fps?: number; displayClock?: TimelineDisplayClock;
 }) {
   const inView = usePlayerStore(s => {
     const position = timelinePosition(playhead ?? s.time, start, end);
@@ -41,8 +41,8 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
   const text = useRef<{ value: string; whole: Text; ms: Text }>(null);
   // Navigation can glide. At a cut, even a glide already in flight must land with the first frame after the join.
   const motion = useRef({ position: Number.NaN, glideUntil: 0, value: Number.NaN });
-  const current = useRef({ playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges });
-  current.current = { playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges };
+  const current = useRef({ playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges, displayClock });
+  current.current = { playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges, displayClock };
   const position = () => {
     const { playhead, start, end } = current.current;
     return timelinePosition(playhead ?? usePlayerStore.getState().time, start, end);
@@ -51,7 +51,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
   /** Puts the playhead, its time and the slider's value at `at`. While the video plays on, the value read out to
    *  assistive tech changes once a second, as the clock under the timeline does; `exact` writes it at once. */
   const paint = (at: number, exact: boolean) => {
-    const { from, span, width, zoomSpace, drag, skippedRanges } = current.current;
+    const { from, span, width, zoomSpace, drag, skippedRanges, displayClock } = current.current;
     const m = motion.current;
     const previous = Number.isNaN(m.position) ? at : m.position;
     const now = Date.now();
@@ -64,7 +64,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
     m.position = at;
     m.glideUntil = glideUntil;
     const gliding = glideUntil > now;
-    const stampText = playbackClock(at);
+    const stampText = formatDisplayTime(at, displayClock);
     const place = playheadTransforms(span ? (at - from) / span * 100 : 0, width, zoomSpace);
     if (head.current) {
       head.current.style.transform = place.playhead;
@@ -157,7 +157,16 @@ function assignRef<T>(ref: Ref<T> | undefined, node: T | null): (() => void) | u
 }
 
 /** Where the playhead is, out of the video's length, in whole seconds: it draws again only when that changes. */
-export function TimelineClock({ playhead, start, end, total }: { playhead?: number; start: number; end: number; total: number }) {
-  const seconds = usePlayerStore(s => Math.floor(timelinePosition(playhead ?? s.time, start, end) - start));
-  return <span className="timeline-clock" aria-label="Playhead time">{clock(seconds)} <span>/ {clock(Math.floor(total))}</span></span>;
+export function TimelineClock({ playhead, start, end, total, displayClock }: {
+  playhead?: number; start: number; end: number; total: number; displayClock?: TimelineDisplayClock;
+}) {
+  const shown = usePlayerStore(s => {
+    const raw = timelinePosition(playhead ?? s.time, start, end);
+    const parts = displayClockParts(raw, total, start, displayClock);
+    return `${parts.main}\n${parts.cutOffset ?? ""}\n${parts.total}`;
+  });
+  const [main, cutOffset, totalLabel] = shown.split("\n");
+  return <span className="timeline-clock" aria-label="Playhead time">
+    {main}{cutOffset && <span className="timeline-clock-cut"> {cutOffset}</span>} <span>/ {totalLabel}</span>
+  </span>;
 }

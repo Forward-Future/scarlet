@@ -41,7 +41,7 @@ const it = partedIt(vitestIt);
 
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the tray it is given. */
 type BoxProps = { onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
-  messageClock?: import("../lib/messageTimestamps").MessageClock; pausedAt?: import("../components/agent/Composer").PausedAt;
+  messageClock?: import("../lib/messageTimestamps").MessageClock; chipClock?: { duration: number; seek(time: number): void }; pausedAt?: import("../components/agent/Composer").PausedAt;
   rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }; welcome?: boolean;
   notes?: import("../components/agent/Composer").NotesTarget };
 const composer = vi.hoisted(() => ({ props: undefined as BoxProps | undefined }));
@@ -16906,5 +16906,133 @@ it("closes the card and keeps Safe edits folded after deciding the last waiting 
     expect(columnOpen()).toBeUndefined();
     expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
     expect(safeBody().hidden).toBe(true);
+  });
+});
+
+it("keeps the timeline ruler, clock, and typed times on the working video's clock when an applied cut opens on an earlier version", async () => {
+  await inNewLayout(async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("timeline-slider") ? 800 : 0; });
+    idle();
+    // 300s recording (5:00). Earlier cuts removed 20.8s ahead of a 14s pause cut at working 1:53 (before 2:13.8..2:27.8).
+    // Working duration is 300 - 34.8 = 265.2s (4:25).
+    const vid = data.media.find(m => m.kind === "video")!.id;
+    const before = { ...data.timeline!, version: "v_before", tracks: [
+      { ...makeTrack("video", "Video"), clips: [makeMediaClip(vid, 0, 300, 0, { id: "v_main" })] },
+    ] };
+    const cuts = [
+      { op: "rippleDelete" as const, start: 133.8, end: 147.8 }, // 14.0s -> working 113.0 (1:53)
+      { op: "rippleDelete" as const, start: 129.6, end: 130.4 }, // 0.8s  -> working 109.6 (1:49)
+      { op: "rippleDelete" as const, start: 126.1, end: 127.6 }, // 1.5s  -> working 107.6 (1:47)
+      { op: "rippleDelete" as const, start: 20, end: 38.5 },      // 18.5s -> working 0:20
+    ];
+    const working = { ...applyOps(before, cuts), version: data.project.head! };
+    data = { ...data, timeline: working, changes: data.changes.filter(c => c.id === "chg_approved_2").map(c => ({
+      ...c, ops: cuts, fromVersion: before.version, toVersion: working.version, appliedVersion: working.version,
+      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: undefined,
+    })), tasks: data.tasks.filter(t => t.changeIds.includes("chg_approved_2")), notes: [] };
+    useProjectStore.setState({ current: data });
+    vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : working }));
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
+      { changeId: "chg_approved_2", spot: 0, label: "Cut 14-second pause", range: { start: 111.5, end: 114.5 }, at: 113.0,
+        beforeCut: { version: before.version, removed: { start: 133.8, end: 147.8 } }, previous: [], kind: "cut",
+        check: "Check this pause." },
+      { changeId: "chg_approved_2", spot: 1, label: "Earlier short cut", range: { start: 106.1, end: 109.1 }, at: 107.6,
+        beforeCut: { version: before.version, removed: { start: 126.1, end: 127.6 } }, previous: [], kind: "cut" },
+    ] });
+
+    await show();
+    await act(async () => {});
+
+    const row = columnRows("Needs review")[0]!;
+    expect(row.querySelector(".simple-pass-time")?.textContent).toBe("1:53");
+    await click(row);
+    await act(async () => {});
+
+    // The red cut band is visible on the earlier version, and the ruler shows working times (around 1:53, never 2:15/2:20).
+    expect(container.querySelector(".simple-timeline-band")?.textContent).toBe("Cut · 14 s");
+    const rulerLabels = () => [...container.querySelectorAll(".ruler-major > span")].map(el => el.textContent);
+    expect(rulerLabels()).toContain("1:50");
+    expect(rulerLabels()).toContain("1:55");
+    expect(rulerLabels().some(t => t === "2:10" || t === "2:15" || t === "2:20")).toBe(false);
+
+    // Playhead at view 132.4 (1.4s before the cut) reads working 1:51 / 4:25, not before-timeline 2:12 / 5:00.
+    await act(async () => usePlayerStore.setState({ time: 132.4 }));
+    expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:51 / 4:25");
+
+    // Inside the 14s cut (view 138.0 = 4.2s into the cut) stays anchored to 1:53 with its +0:04 cut offset.
+    await act(async () => usePlayerStore.setState({ time: 138.0 }));
+    expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:53 +0:04 / 4:25");
+
+    // Typing "1:50" in the composer marks the timeline at view 130.8 (where 1:50 sits on the ruler), not raw 110.
+    await act(async () => useUiStore.getState().setAgentDraft("Look at 1:50"));
+    const typedMark = container.querySelector<HTMLElement>(".timeline-message-time");
+    expect(Number(typedMark?.dataset.time)).toBeCloseTo(130.8, 1);
+
+    // Clicking the 1:50 chip seeks to view 130.8 (where working 1:50 plays), not raw 110.
+    const seek = vi.spyOn(player, "seek");
+    await act(async () => composer.props!.chipClock!.seek(110));
+    expect(seek).toHaveBeenCalledWith(expect.closeTo(130.8, 1), true);
+  });
+});
+
+it("keeps the timeline ruler and clock on the working video's clock when a waiting call opens in callView on an earlier version", async () => {
+  await inNewLayout(async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("timeline-slider") ? 800 : 0; });
+    // 20s cut already applied at 20..40 + 1s cut at 129..130 (on ver_base -> working).
+    // Waiting call is at working 1:53 (113..120), sitting at 134..141 on ver_base right beside the applied cut at working 1:49 (109).
+    const vid = data.media.find(m => m.kind === "video")!.id;
+    const base = { ...data.timeline!, version: "ver_base", tracks: [
+      { ...makeTrack("video", "Video"), clips: [makeMediaClip(vid, 0, 300, 0, { id: "v_main" })] },
+    ] };
+    const appliedOps = [
+      { op: "rippleDelete" as const, start: 129, end: 130 },
+      { op: "rippleDelete" as const, start: 20, end: 40 },
+    ];
+    const working = { ...applyOps(base, appliedOps), version: data.project.head! }; // 279s (4:39)
+    data = { ...data, timeline: working };
+    useProjectStore.setState({ current: data });
+    runningPass();
+    idle();
+    const callCut = { start: 113, end: 120 }; // working 1:53..2:00 -> ver_base 134..141
+    const proposed = { ...applyOps(working, [{ op: "rippleDelete", ...callCut }]), version: "ver_prop" };
+    const ready = data.changes.find(c => c.id === "chg_ready")!;
+    const part = { ...ready, id: "chg_part", intent: "requested" as const, state: "approved" as const, cutAssessments: undefined, cutChoices: undefined,
+      fromVersion: "ver_base", toVersion: working.version, appliedVersion: working.version, ops: appliedOps,
+      cutReasons: [{ start: 129, end: 130, reason: "Earlier pause" }], createdAt: new Date(Date.parse(ready.createdAt!) - 60_000).toISOString() };
+    data = {
+      ...data,
+      changes: data.changes.flatMap(c => c.id === "chg_ready"
+        ? [part, { ...c, fromVersion: working.version, toVersion: proposed.version,
+          cutReasons: [{ ...callCut, summary: "Cut 7s pause", reason: "Long silence" }],
+          cutAssessments: [{ index: 0, ...callCut, verdict: "ask" as const, summary: "Cut 7s pause", reason: "Check pause", askedAt: new Date().toISOString() }] }]
+        : [c]),
+      tasks: data.tasks.map(t => t.id === "task_done" ? { ...t, changeIds: [part.id, ...t.changeIds] } : t),
+    };
+    useProjectStore.setState({ current: data });
+    vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "ver_base" ? base : version === proposed.version ? proposed : working }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: { original: working, proposed, firstCut: false,
+      cuts: [{ at: callCut.start, removed: callCut, beforeClip: 0 }] } });
+    const passThread = threadWith("chg_ready").id;
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: working.version,
+      edits: threadId === passThread ? [
+        { changeId: "chg_part", spot: 0, label: "Earlier pause", range: { start: 108, end: 110 }, at: 109,
+          beforeCut: { version: "ver_base", removed: { start: 129, end: 130 } }, previous: [], kind: "cut" },
+      ] : [] }));
+
+    await show();
+    await act(async () => {});
+
+    const callRow = columnRows("Needs review").find(r => r.textContent?.includes("Cut 7s pause"))!;
+    expect(callRow.querySelector(".simple-pass-time")?.textContent).toBe("1:53");
+    await click(callRow);
+    await act(async () => {});
+
+    // callView opened on ver_base (grey gap for the 1:49 cut is drawn), yet ruler and clock stay on working time!
+    expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+    const rulerLabels = () => [...container.querySelectorAll(".ruler-major > span")].map(el => el.textContent);
+    expect(rulerLabels()).toContain("1:50");
+    expect(rulerLabels().some(t => t === "2:10" || t === "2:15" || t === "2:20")).toBe(false);
+    await act(async () => usePlayerStore.setState({ time: 132 })); // 2s before callCut on ver_base = working 1:51
+    expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:51 / 4:39");
   });
 });

@@ -49,7 +49,7 @@ export function Composer(props: ComposerProps) {
 
 interface Rewording { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }
 
-export interface PausedAt { time: number; version?: string; mediaId?: string }
+export interface PausedAt { time: number; displayTime?: number; version?: string; mediaId?: string }
 
 /**
  * Notes mode: a raw file is on the player, and what is written or said is saved as a note on that file, at the time on
@@ -549,7 +549,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   };
   // Paused with a cut or an edit open, the header shows the one time the editor is looking at: where they stopped.
   // Its full name on hover still says which cut or edit the message goes to. With `tagIgnoresPause` it keeps its own time.
-  const stopped = replying && !targetIsPoint && !tagIgnoresPause && pausedAt ? clock(pausedAt.time) : undefined;
+  const stoppedTime = pausedAt?.displayTime ?? pausedAt?.time;
+  const stopped = replying && !targetIsPoint && !tagIgnoresPause && stoppedTime !== undefined ? clock(stoppedTime) : undefined;
   const exactTime = targetTime !== undefined ? targetTime
     : displayAnchor && placeTag && (placeTag.endsWith(` at ${clock(displayAnchor.time)}`) || placeTag === `At ${clock(displayAnchor.time)}`)
       ? displayAnchor.time : undefined;
@@ -564,7 +565,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     if (timed) {
       const noun = timed[1]!;
       const time = stopped ?? timed[2]!;
-      const exact = stopped && pausedAt ? playbackClock(pausedAt.time) : exactClock;
+      const exact = stopped && stoppedTime !== undefined ? playbackClock(stoppedTime) : exactClock;
       return <><span className="composer-aim-verb">{noun}</span> <AimTimecode key={`edit:${placeTag}:${exact ?? time}`} value={time} precise={exact} /></>;
     }
     return <span className="composer-aim-verb">{placeTag}</span>;
