@@ -613,5 +613,67 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       : [];
     return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform: { ...own, ...at(points[0]!.corner) }, keyframes } }];
   });
-  return { ops: [...splits, ...updates, ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
+  return { ops: [...splits, ...holdCropsAcrossCuts(inRange, updates, source, canvas), ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
+}
+
+/**
+ * The updates of a framing, with one crop for clips that meet on a cut holding the same frame.
+ *
+ * Each clip is cropped to the frames it plays (`clipMotion`), so a clip that glides into a frame and the clip after the
+ * cut, which only holds it, carried that one frame under two crops and zooms. The renderer crops to whole pixels and
+ * fits the cropped picture to even sizes, so it drew them a few pixels apart and the picture jumped on the cut where the
+ * model had asked for one frame held across it. A tweet in an export moved 2.5 px of 1080 at a jump cut that way, and
+ * the editor reviewing it read it as the post moving for no reason; that export had four such cuts, all beside a glide
+ * (2026-12-01). Clips in a run held across cuts get the crop that holds every frame of the run, with each pose worked
+ * out again on it, so every clip shows exactly what it did and a frame held across a cut is written the same either
+ * side. A still clip is still drawn on whole pixels and a moving one between them, about half a pixel of 1080 apart. A
+ * clip whose picture leaves the canvas uncovered at a pose, is masked or turned, or eases on a curve of its own keeps
+ * its crop: a larger crop would show more of the recording there.
+ */
+function holdCropsAcrossCuts(placed: ReadonlyArray<{ clip: MediaClip; track: number }>, updates: readonly TimelineOp[], source: Size, canvas: Size): TimelineOp[] {
+  type Update = Extract<TimelineOp, { op: "updateClip" }>;
+  const framed = placed.map(({ clip, track }, i) => {
+    const update = updates[i] as Update | undefined;
+    const patch = (update?.op === "updateClip" && update.clipId === clip.id ? update.patch : undefined) as Partial<MediaClip> | undefined;
+    if (!patch?.transform) return undefined;
+    const after = { ...clip, transform: patch.transform, keyframes: patch.keyframes ?? [], ...("mask" in patch && { mask: patch.mask ?? undefined }) } as MediaClip;
+    const base = Transform.parse(after.transform);
+    const end = clipEnd(clip) - clip.timelineIn;
+    const times = [0, ...(after.keyframes ?? []).map(k => k.time).filter(t => t > 0 && t < end), Math.max(0, end - 1e-3)];
+    const fills = !after.mask && !base.rotation && !(after.keyframes ?? []).some(k => Array.isArray(k.ease) || k.transform.rotation)
+      && times.every(t => frameShown(after, t, source, canvas));
+    return fills ? { index: i, track, clip: after, base, crop: [base.cropLeft, base.cropTop, 1 - base.cropRight, 1 - base.cropBottom] as Box } : undefined;
+  });
+  // Runs of clips that meet on a cut with the same frame either side.
+  const runs: Array<NonNullable<typeof framed[number]>[]> = [];
+  framed.forEach((f, i) => {
+    const prev = i ? framed[i - 1] : undefined;
+    const held = !!f && !!prev && prev.track === f.track && Math.abs(f.clip.timelineIn - clipEnd(prev.clip)) <= 1e-3 && (() => {
+      const a = frameShown(prev.clip, Math.max(0, clipEnd(prev.clip) - prev.clip.timelineIn - 1e-3), source, canvas), b = frameShown(f.clip, 0, source, canvas);
+      return !!a && !!b && a.every((n, k) => Math.abs(n - b[k]!) < 1e-3);
+    })();
+    if (held) runs.at(-1)!.push(f!);
+    else if (f) runs.push([f]);
+  });
+  const out = [...updates];
+  for (const run of runs) {
+    if (run.every(f => sameFrame(f.crop, run[0]!.crop))) continue;
+    const crop: Box = [Math.min(...run.map(f => f.crop[0])), Math.min(...run.map(f => f.crop[1])), Math.max(...run.map(f => f.crop[2])), Math.max(...run.map(f => f.crop[3]))];
+    for (const f of run) {
+      if (sameFrame(f.crop, crop)) continue;
+      // The pose that puts the same picture on the canvas from the larger crop.
+      const onto = (pose: { x: number; y: number; scale: number }) => {
+        const [l, t, r, b] = pictureBox({ transform: { ...f.base, ...pose } }, 0, source, canvas);
+        const across = (u: number) => l + (u - f.crop[0]) / w(f.crop) * (r - l), down = (v: number) => t + (v - f.crop[1]) / h(f.crop) * (b - t);
+        const wide = across(crop[2]) - across(crop[0]);
+        const fit = Math.min(canvas.width / (w(crop) * source.width), canvas.height / (h(crop) * source.height));
+        return { x: r4((across(crop[0]) + across(crop[2])) / 2 - 0.5), y: r4((down(crop[1]) + down(crop[3])) / 2 - 0.5), scale: r4(wide * canvas.width / (w(crop) * source.width * fit)) };
+      };
+      const cropped = { cropLeft: r4(crop[0]), cropTop: r4(crop[1]), cropRight: r4(Math.max(0, 1 - crop[2])), cropBottom: r4(Math.max(0, 1 - crop[3])) };
+      const keyframes = (f.clip.keyframes ?? []).map(k => ({ ...k, transform: { ...k.transform, ...onto({ x: k.transform.x ?? f.base.x, y: k.transform.y ?? f.base.y, scale: k.transform.scale ?? f.base.scale }) } }));
+      const update = out[f.index] as Update;
+      out[f.index] = { ...update, patch: { ...update.patch, transform: Transform.parse({ ...f.base, ...onto(f.base), ...cropped }), keyframes } };
+    }
+  }
+  return out;
 }

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- A screen recording framed to stay still across a cut no longer jumps a few pixels at the cut.
 - `/b-roll`, `/motion-graphics`, `/punch-in`, and `/matt-talking-head` now support creative multi-layout and whole-edit storytelling — including 2/3–1/3, 60/40, and 50/50 split-screens that keep the speaker framed beside posts, charts, and analogies (and expand to full-screen on payoffs), one-call camera side-shifts (`align` in `timeline_framing`) with floating cards, progressive headline stacks, and illustrated props over the studio background, live blurred/dimmed A-cam backdrops, spotlight dimming, freeze-frame breakdowns, speed-ramped scrolls, slow narrative push-ins, J/L-cut cutaway bridges, whole-video visual pacing, and restrained SFX pairing — plus four new built-in editorial sound effects (`marker-swipe`, `soft-click`, `soft-thud`, `paper-flip`) and canvas-region framing in `timeline_framing`.
 - `/matt-talking-head` now includes dialogue sound optimization — white noise and room-noise reduction, rumble/de-ess/de-click cleanup, light voice EQ when needed, gentle compression, and online-video loudness leveling.
 - A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
