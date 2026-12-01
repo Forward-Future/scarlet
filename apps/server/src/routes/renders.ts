@@ -315,7 +315,7 @@ export function renderRoutes(ctx: Ctx) {
     }
     return c.json({ render }, 201);
   });
-  r.get("/exports", c => c.json({ renders: ctx.renders.exports() }));
+  r.get("/exports", c => c.json({ renders: ctx.renders.exports().filter(render => !render.export?.deviceId) }));
   r.delete("/renders/:renderId/owners/:owner", c => {
     ctx.renders.release(c.req.param("renderId"), c.req.param("owner"));
     return c.body(null, 204);

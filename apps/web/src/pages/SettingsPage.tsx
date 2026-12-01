@@ -4,6 +4,7 @@ import { CheckInSettings } from "../components/shell/CheckInSettings";
 import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
+import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { WorkspaceLayoutSettings } from "../components/shell/WorkspaceLayoutSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
@@ -347,6 +348,7 @@ export function SettingsPage() {
         </PageHeading>
         {tab === "general" && (
           <>
+            <LinkedDevicesSettings />
             <DesktopAgents />
             <FfmpegSetupCard />
             <YouTubeSettings />

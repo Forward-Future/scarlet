@@ -1,3 +1,4 @@
+export type * from "./devices.js";
 export * from "./alpha.js";
 export * from "./api.js";
 export * from "./agents.js";

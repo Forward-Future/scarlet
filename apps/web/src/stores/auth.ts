@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { desktop } from "../lib/desktop";
 import type { User } from "@scarlet/shared";
-import { api, connectDesktopEngine, errorMessage, IS_MOCK, serverUrl } from "../lib/client";
+import { api, activeDevice, localApi, connectDesktopEngine, errorMessage, IS_MOCK, serverUrl } from "../lib/client";
 import { appLog } from "../lib/appLog";
 import { resumeAllImports } from "../components/media/importQueue";
 
@@ -47,7 +47,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
         connectDesktopEngine(engine.url, engine.token);
       }
-      const { user } = await api.me();
+      const { user } = await (activeDevice ? localApi() : api).me();
       if (current !== attempt) return;
       set({ status: "ready", user, error: null, failed: false });
       // Finish the exports that were in progress when Scarlet last quit.

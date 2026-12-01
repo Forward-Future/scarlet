@@ -1,7 +1,11 @@
+import { deviceCall } from "../../lib/linkedDevices";
+import { projectAddress } from "../../lib/deviceScope";
+import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
+import type { ImportSource } from "../../components/media/importQueue";
 import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
-import type { ProjectActivity, ProjectSummary } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import type { DeviceIdentity, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
+import { api, clientForDevice, errorMessage } from "../../lib/client";
 import { absTime, clock, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
 import { useProjectStore } from "../../stores/project";
@@ -22,26 +26,27 @@ function projectFacts(p: ProjectSummary): string[] {
 }
 
 /** First video in the project, for a poster frame. */
-function usePoster(projectId: string, mediaCount: number, poster: ProjectSummary["poster"]): string | undefined {
+function usePoster(projectId: string, mediaCount: number, poster: ProjectSummary["poster"], device?: string): string | undefined {
+  const client = device ? clientForDevice(device) : api;
   const [src, setSrc] = useState<string | undefined>();
   useEffect(() => {
     if (poster !== undefined) return;
     if (!mediaCount) { setSrc(undefined); return; }
     let live = true;
-    api
+    client
       .media(projectId)
       .then(({ media }) => {
         const v = media.find((m) => m.kind === "video");
-        if (live) setSrc(v ? interactiveFrameUrl(api.frameUrl(v.id, Math.min(2, (v.duration ?? 4) / 2), 480)) : undefined);
+        if (live) setSrc(v ? interactiveFrameUrl(client.frameUrl(v.id, Math.min(2, (v.duration ?? 4) / 2), 480)) : undefined);
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [projectId, mediaCount, poster]);
+  }, [projectId, mediaCount, poster, client]);
   // The library's pictures are the editor's own view. Behind a pass's frames they held the window's connections,
   // and the library's list waited 11 s for one (2026-11-12).
-  return poster === undefined ? src : poster ? interactiveFrameUrl(api.frameUrl(poster.mediaId, poster.time, 480)) : undefined;
+  return poster === undefined ? src : poster ? interactiveFrameUrl(client.frameUrl(poster.mediaId, poster.time, 480)) : undefined;
 }
 
 /**
@@ -68,7 +73,10 @@ function ProjectActivityLine({ p }: { p: ProjectSummary }) {
   </p>;
 }
 
-function ProjectActions({ project }: { project: ProjectSummary }) {
+interface DeviceActions {
+  homes?: DeviceIdentity[]; here?: DeviceIdentity; refresh?:()=>void; onMove?:()=>void;
+}
+function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions & { project: LibraryProject }) {
   const update = useProjectStore(s => s.updateProject);
   const remove = useProjectStore(s => s.deleteProject);
   const [dialog, setDialog] = useState<"rename" | "trash" | null>(null);
@@ -81,7 +89,8 @@ function ProjectActions({ project }: { project: ProjectSummary }) {
     setBusy(true);
     setError("");
     try {
-      await update(patch, project.id);
+      if (project.device) { await clientForDevice(project.device.id).updateProject(project.id,patch); refresh?.(); }
+      else await update(patch, project.id);
       setDialog(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -102,6 +111,10 @@ function ProjectActions({ project }: { project: ProjectSummary }) {
               {project.mediaPaused ? "Resume media processing" : "Pause media processing"}
             </MenuItem>
           )}
+          {homes?.filter(d=>d.id!==(project.device?.id??here?.id)).map(d=><MenuItem key={d.id} onClick={()=>{
+            close();setError("");void deviceCall("/moves","POST",{projectId:project.id,source:project.device?.id,destination:d.id})
+              .then(()=>onMove?.()).catch(e=>setError(errorMessage(e)));
+          }}>Move to {d.name}…</MenuItem>)}
           <MenuItem danger onClick={() => { close(); setError(""); setDialog("trash"); }}>Move to Trash</MenuItem>
         </>}
       </Dropdown>
@@ -123,22 +136,30 @@ function ProjectActions({ project }: { project: ProjectSummary }) {
     {dialog === "trash" && <ConfirmDialog open onClose={() => setDialog(null)} danger
       title={`Move “${project.name}” to Trash?`} confirmLabel="Move to Trash"
       body="You can restore it from Trash for 30 days."
-      onConfirm={() => remove(project.id)} />}
+      onConfirm={async () => { if(project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); } else await remove(project.id); }} />}
   </>;
 }
 
-export function ProjectCard({ p, notice, selected, selecting, onSelect }: {
-  p: ProjectSummary; notice: string; selected: boolean; selecting: boolean; onSelect: (range: boolean) => void;
+export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, here, refresh, move, onMove }: DeviceActions & {
+  move?: ProjectMove & {source:string};
+  p: LibraryProject; notice: string; selected: boolean; selecting: boolean; onSelect: (range: boolean) => void;
 }) {
   const { items, start, startPaths, dismiss } = useUploader(p.id, p);
   const pending = useImportCount(p.id);
-  const poster = usePoster(p.id, p.mediaCount, p.poster);
+  const poster = usePoster(p.id, p.offline ? 0 : p.mediaCount, p.offline ? null : p.poster,p.device?.id);
+  const [drop,setDrop]=useState("");
+  async function addRemote(sources:ImportSource[]) {
+    if (!p.device || p.offline) return;
+    try { setDrop("Adding files…"); await addDeviceFiles(p.device.id,p.id,sources); setDrop(""); refresh?.(); }
+    catch(e) { setDrop(errorMessage(e)); }
+  }
+  const moving=move?.state==="copying"||move?.state==="finishing";
   const [failedPoster, setFailedPoster] = useState<string>();
   const showsPoster = !!poster && poster !== failedPoster;
-  const { frame, ...flip } = useHoverFrames(p.id, p.poster, showsPoster);
+  const { frame, ...flip } = useHoverFrames(p.id, p.poster, showsPoster,p.device?.id);
   const portrait = p.settings.height > p.settings.width;
   const checkbox = useRef<HTMLInputElement>(null);
-  const checkboxId = `project-select-${p.id}`;
+  const checkboxId = `project-select-${p.device ? libraryKey(p) : p.id}`;
   function onRowClick(e: ReactMouseEvent) {
     if (selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
       e.preventDefault();
@@ -159,6 +180,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect }: {
     <div className="project-caption">
       <h2 title={p.name}>{p.name}</h2>
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
+      {here && <span className="device-pill">{p.device?.name ?? here.name}{p.offline && " · Offline"}</span>}
       <ProjectActivityLine p={p} />
     </div>
     {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor. */}
@@ -170,18 +192,22 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect }: {
     <time className="project-date" dateTime={p.updatedAt} title={absTime(p.updatedAt)}>{relTime(p.updatedAt)}</time>
   </>;
   return (
-    <Dropzone onFiles={start} onPaths={startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${selected ? " is-selected" : ""}`}>
+    <Dropzone onFiles={p.device ? fs=>void addRemote(Array.from(fs)) : start} onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : ""}${selected ? " is-selected" : ""}`}>
       <div className="project-entry" {...flip}>
         <label className="project-selector" title={`Select ${p.name} · Shift-click to select a range`}>
           <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected}
             onChange={e => onSelect((e.nativeEvent as MouseEvent).shiftKey)} />
         </label>
-        {selecting
+        {p.offline ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
-          : <Link to={`/p/${p.id}`} className="project-link" aria-label={`Open ${p.name}`}
+          : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`}
               aria-describedby={`project-meta-${p.id}${p.activity?.length ? ` project-activity-${p.id}` : ""} project-review-${p.id}`} onClick={onRowClick}>{contents}</Link>}
-        {!selecting && <ProjectActions project={p} />}
+        {!selecting && !p.offline && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
       </div>
+      {drop && <small role="status">{drop}</small>}
+      {moving && move && <div className="project-move" role="status">Moving to {homes?.find(d=>d.id===move.destination)?.name ?? "device"} · {move.state==="finishing"?"Finishing…":move.total?Math.floor(100*move.copied/move.total)+"%":"Preparing…"}
+        {move.state==="copying" && <button className="btn-quiet" onClick={()=>void deviceCall("/moves/"+move.source+"/"+move.id,"DELETE").then(()=>onMove?.()).catch(e=>setDrop(errorMessage(e)))}>Cancel</button>}</div>}
+      {move?.state==="failed" && <InlineError>{move.error}</InlineError>}
       {pending > 0 && <small role="status">Adding {plural(pending, "file")}…</small>}
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>

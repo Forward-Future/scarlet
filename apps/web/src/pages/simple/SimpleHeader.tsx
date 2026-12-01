@@ -1,3 +1,5 @@
+import { activeDevice } from "../../lib/client";
+import { deviceName } from "../../lib/deviceScope";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
@@ -39,6 +41,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <Link to="/" className="btn-icon simple-back" onClick={() => player.pause()} title="Projects" aria-label="Projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
     <ConnectionStatus />
+    {activeDevice && <span className="device-pill" title="Project home">{deviceName(activeDevice)}</span>}
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
       <AgentChip variant="header" direction="down" threadInput={props.threadInput} />

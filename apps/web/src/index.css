@@ -312,3 +312,16 @@ input[type="range"] {
   }
 }
 
+
+.device-filter, .linked-setting-row, .project-move { display: flex; align-items: center; gap: 10px; }
+.device-filter { margin: 4px 0 16px; }
+.device-pill { display: inline-block; max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font-size: 11px; line-height: 1.5; }
+.simple-header .device-pill { max-width: 88px; }
+.device-offline .project-link { opacity: .55; }
+.project-move { padding: 6px 12px; font-size: 12px; }
+.linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.linked-setting-row small, .linked-code span { display: block; color: var(--color-muted); font-size: 12px; }
+.linked-setting-row strong { font-weight: 500; }
+.linked-code, .linked-pair { margin-top: 12px; }
+.linked-code code { display: inline-block; margin-top: 6px; font-size: 16px; user-select: all; }
+.linked-pair { display: grid; gap: 8px; max-width: 420px; }

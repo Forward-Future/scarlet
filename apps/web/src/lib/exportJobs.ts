@@ -1,6 +1,8 @@
 import { fullRenderContext, ScarletApiError, type Render, type RenderRequest } from "@scarlet/shared";
 import { create } from "zustand";
-import { api, errorMessage } from "./client";
+import { deviceCall } from "./linkedDevices";
+import { deviceName } from "./deviceScope";
+import { api, activeDevice, errorMessage } from "./client";
 import { appLog, withoutAddresses } from "./appLog";
 import { desktop } from "./desktop";
 import { renderCompletion } from "./renderCompletion";
@@ -41,12 +43,12 @@ export function exportCounting(job: ExportJob): boolean {
  * it doesn't make the video exported; `video` is then the video's own last export, which still is. An export that
  * stopped keeps it the same way.
  */
-export type ExportResult = { phase: "done"; path: string; context: string; sidecar?: true; video?: { path: string; context: string } }
+export type ExportResult = { phase: "done"; path: string; context: string; device?: string; sidecar?: true; video?: { path: string; context: string; device?: string } }
   /**
    * `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it.
    * `reported`: the reason as a problem report carries it, without the file's name, its folder or the engine's address.
    */
-  | { phase: "failed"; error: string; reported?: string; file: ExportFile; context: string; seen?: boolean; video?: { path: string; context: string } };
+  | { phase: "failed"; error: string; reported?: string; file: ExportFile; context: string; seen?: boolean; video?: { path: string; context: string; device?: string } };
 export type ExportState = ExportJob | ExportResult;
 
 /**
@@ -54,10 +56,10 @@ export type ExportState = ExportJob | ExportResult;
  * its place: Export said "Exported · Interview.vtt" and stopped saying the video hadn't been exported (2026-11-26).
  * Nor does the folder for another app, or an export that stopped: the file saved before is still the video's.
  */
-export function videoExport(state: ExportState | undefined): { path: string; context: string } | undefined {
+export function videoExport(state: ExportState | undefined): { path: string; context: string; device?: string } | undefined {
   if (state?.phase === "failed") return state.video;
   if (state?.phase !== "done") return undefined;
-  return state.sidecar ? state.video : { path: state.path, context: state.context };
+  return state.sidecar ? state.video : { path: state.path, context: state.context, ...(state.device && {device:state.device}) };
 }
 
 // Keep a requested export alive if the editor opens a different project during the render.
@@ -79,6 +81,7 @@ export interface ExportFile {
   video: Pick<RenderRequest, "kind" | "quality" | "range" | "exportOptions">;
   /** Caption track to write. Omitted for video and timeline files. */
   trackId?: string;
+  onHost?: boolean;
 }
 
 /** What the app says of a save when the engine stopped answering or sending: not there, or cut off part-way. */
@@ -111,7 +114,7 @@ export async function resumeExports() {
     if (render.range) video.range = render.range;
     if (render.exportOptions) video.exportOptions = render.exportOptions;
     const context = fullRenderContext({ id: render.projectId, head: render.version, settings: render.projectSettings! });
-    void run(render.projectId, { name: kept.name, format: "mp4", video }, context, render.version, undefined, render);
+    void run(render.projectId, { name: kept.name, format: "mp4", video, ...(kept.onHost && {onHost:true}) }, context, render.version, undefined, render);
   }
 }
 
@@ -126,6 +129,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
   const exported = videoExport(prior);
   let result: ExportResult | undefined;
   let ticket: number | null = resumed?.export?.ticket ?? null;
+  let handoffStaging: string | undefined;
   const wait = new AbortController();
   let cancelled = false;
   let keepPending = false;
@@ -154,7 +158,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
   async function discard() {
     const chosen = ticket;
     ticket = null;
-    if (chosen !== null) await desktop.discardVideoExport(chosen).catch(() => undefined);
+    if (chosen !== null && !onHost) await desktop.discardVideoExport(chosen).catch(() => undefined);
   }
   function cancel() {
     said("cancelled");
@@ -165,11 +169,12 @@ async function run(projectId: string, file: ExportFile, context: string, version
     void discard();
   }
   update({});
+  const onHost = !!activeDevice && file.format === "mp4" && file.onHost;
   let path = resumed?.export?.path;
   try {
     if (!resumed) {
       // The native Save dialog asks for the file's name and its folder. The ticket is the app's permission to write it.
-      const choice = await desktop.chooseVideoExport(file.name);
+      const choice = onHost ? { ticket:0, path:file.name } : await desktop.chooseVideoExport(file.name);
       if (!choice) { said("dialog-cancelled"); return; }
       ticket = choice.ticket;
       path = choice.path;
@@ -187,7 +192,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
     if (file.format === "folder") {
       update({ phase: "saving", remainingSeconds: undefined });
       // The timeline files link the copies where the folder will be, so the engine is told where that is.
-      const { files } = await api.handoff(projectId, version, path!);
+      const { files, staging } = await api.handoff(projectId, version, path!);
+      handoffStaging = staging;
       if (cancelled) return;
       const saved = await desktop.finishFolderExport(ticket, files);
       ticket = null;
@@ -210,9 +216,9 @@ async function run(projectId: string, file: ExportFile, context: string, version
       let render = resumed;
       if (!render) {
         // The engine and the app both record the export, so it finishes after a restart.
-        await desktop.keepVideoExport(ticket);
+        if (!onHost) await desktop.keepVideoExport(ticket);
         if (cancelled) return;
-        render = (await api.requestRender(projectId, { ...file.video, version, owner, export: { name: file.name, ticket, path } })).render;
+        render = (await api.requestRender(projectId, { ...file.video, version, owner, export: { name: file.name, ticket, path, ...(onHost && {onHost:true}) } })).render;
       }
       const id = ownedId = render.id;
       if (cancelled) { await api.releaseRender(id, owner); return; }
@@ -247,7 +253,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
     let saved: string;
     for (let attempt = 1; ; attempt++) {
       try {
-        saved = await desktop.finishVideoExport(ticket, url());
+        saved = onHost ? (await deviceCall<{path:string}>("/exports/"+activeDevice,"POST",{renderId:ownedId,owner})).path
+          : await desktop.finishVideoExport(ticket, url());
         break;
       } catch (err) {
         // The engine restarting under a save is no failure: the render is still there once it is back, under the same
@@ -261,7 +268,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
     ticket = null;
     const sidecar = file.format === "srt" || file.format === "vtt" || file.format === "otio";
     result = sidecar ? { phase: "done", path: saved, context: job.context, sidecar: true, ...(exported && { video: exported }) }
-      : { phase: "done", path: saved, context: job.context };
+      : { phase: "done", path: saved, context: job.context, ...(onHost && {device:deviceName(activeDevice)}) };
   } catch (err) {
     const message = errorMessage(err);
     // Another window is saving the file: it resumed this export, whichever window started it, and it settles it.
@@ -286,10 +293,11 @@ async function run(projectId: string, file: ExportFile, context: string, version
       appLog("error", "export", { phase: job.phase, format: file.format, resumed: resumed ? true : undefined, error }, { level: "warn" });
     }
   } finally {
+    if (handoffStaging) await deviceCall("/handoffs/"+handoffStaging,"DELETE").catch(()=>{});
     if (result?.phase === "done") said("done");
     finish(result);
     if (result?.phase === "done") {
-      useUiStore.getState().showExportNotice({ path: result.path, format: file.format });
+      useUiStore.getState().showExportNotice({ path: result.path, format: file.format, ...(result.device && {device:result.device}) });
       if (file.format === "mp4") useUiStore.getState().offerExportStar();
     }
     // Tell the engine the export is settled. If it can't hear, leave the destination for the next launch to finish.

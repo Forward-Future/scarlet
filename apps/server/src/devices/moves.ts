@@ -1,0 +1,213 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ProjectMove } from "@scarlet/shared";
+import { z } from "zod/v3";
+import { engineIsAlive } from "../context.js";
+import { ensureColumn } from "../db.js";
+import { conflict, notFound } from "../errors.js";
+import { prepareSourceProxies } from "../services/sourcePreviews.js";
+import { checkedProjectDir } from "../services/storage.js";
+import { digest, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
+import { type DeviceLinks, jsonRequest } from "./links.js";
+import { checkFiles, importNames, installRows, Manifest, mappedTokens, projectRows, snapshot } from "./projectSnapshot.js";
+import { DeviceId, readReply } from "./transport.js";
+
+type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
+const transferId = z.string().uuid();
+const filesLimit = 500000;
+
+export class ProjectMoves {
+  private jobs = new Map<string, { state: ProjectMove; controller: AbortController }>();
+  private writing = new Set<string>();
+  private finishing = new Set<string>();
+  constructor(private links: DeviceLinks) {
+    const { db, shutdown } = links.ctx;
+    db.exec(`CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT NOT NULL, peer TEXT NOT NULL, state TEXT NOT NULL);
+      CREATE UNIQUE INDEX IF NOT EXISTS linked_one_move ON linked_outgoing(project);
+      CREATE TABLE IF NOT EXISTS linked_incoming (id TEXT PRIMARY KEY, peer TEXT NOT NULL, project TEXT NOT NULL, target TEXT NOT NULL,
+        state TEXT NOT NULL, names TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS linked_parts (transfer TEXT NOT NULL, part INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(transfer,part))`);
+    ensureColumn(db,"linked_outgoing","worker","ALTER TABLE linked_outgoing ADD COLUMN worker INTEGER");
+    const timer = setInterval(() => { void this.recover().catch(() => {}); }, 15_000);
+    timer.unref(); shutdown.addEventListener("abort", () => {
+      clearInterval(timer);
+      for (const job of this.jobs.values()) job.controller.abort();
+    });
+  }
+  private get ctx() { return this.links.ctx; }
+  private stage(id: string) { return join(this.ctx.paths.root, "device-transfers", transferId.parse(id)); }
+  list(): ProjectMove[] {
+    return [...this.jobs.values()].map(j => ({...j.state}));
+  }
+  start(projectId: string, destination: string) {
+    Id.parse(projectId); DeviceId.parse(destination);
+    if (!this.links.enabled() || !this.links.peers().some(p => p.id === destination)) throw notFound("Linked device");
+    if (this.ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=?").get(projectId)) throw conflict("move_busy","This project is already moving.");
+    if (!this.ctx.repos.projects.header(projectId)) throw notFound("Project");
+    const id = randomUUID();
+    const state: ProjectMove = { id, projectId, destination, state:"copying", copied:0, total:0 };
+    const controller = new AbortController();
+    this.ctx.db.prepare("INSERT INTO linked_outgoing(id,project,peer,state,worker) VALUES(?,?,?,'copying',?)").run(id,projectId,destination,process.pid);
+    for (const [key, old] of this.jobs) if (old.state.projectId === projectId) this.jobs.delete(key);
+    this.jobs.set(id,{state,controller});
+    void this.copy(state,controller.signal);
+    return state;
+  }
+  cancel(id: string) {
+    const job = this.jobs.get(id);
+    if (job?.state.state === "copying") job.controller.abort();
+    return {ok:true};
+  }
+  private async copy(job: ProjectMove, signal: AbortSignal) {
+    const { id, destination, projectId } = job;
+    const call = async <T>(action:string, init:RequestInit = {method:"POST"}) =>
+      readReply<T>(await this.links.request(destination, "/move/" + id + "/" + action, {...init,signal}));
+    try {
+      const {manifest, files, revision} = await snapshot(this.ctx, projectId);
+      job.total = files.reduce((sum,f) => sum + f.size, 0);
+      const serialized = JSON.stringify(manifest);
+      const accepted = await call<{hash:string}>("begin", {method:"POST",body:serialized});
+      if (accepted.hash !== digest(serialized)) throw new Error("The project records could not be verified.");
+      const sums: string[] = [];
+      for (const [index, f] of files.entries()) {
+        signal.throwIfAborted();
+        const {body,hash} = streamFile(f, n => { job.copied += n; });
+        try {
+          const stored = await call<{hash:string}>("file/" + index, {method:"PUT",body,headers:{"content-length":String(f.size)}});
+          const sum = hash.digest("hex");
+          if (stored.hash !== sum) throw new Error("A transferred file did not match its original.");
+          sums.push(sum);
+        } finally { if (!body.locked) await body.cancel().catch(() => {}); }
+      }
+      await call("seal",jsonRequest(sums));
+      await checkFiles(files);
+      signal.throwIfAborted();
+      this.ctx.db.transaction(() => {
+        if (digest(JSON.stringify(projectRows(this.ctx,projectId))) !== revision) throw new Error("The project changed during the move. Try again.");
+        this.ctx.repos.projects.softDelete(projectId);
+        this.ctx.db.prepare("UPDATE linked_outgoing SET state='finishing' WHERE id=?").run(id);
+      }, "immediate")();
+      job.state = "finishing";
+      this.ctx.stopMedia(projectId,true);
+      await this.finish(job);
+    } catch (error) {
+      if (job.state === "finishing") return; // Durable handoff. Reconnect completes it.
+      job.state = signal.aborted ? "cancelled" : "failed";
+      if (!signal.aborted) job.error = error instanceof Error ? error.message : "The project could not be moved.";
+      this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(id);
+      await this.discardRemote(id,destination);
+    }
+  }
+  private async discardRemote(id:string, peer:string) {
+    try {
+      const res = await this.links.request(peer,"/move/" + id + "/discard",{method:"POST",signal:AbortSignal.timeout(4000)});
+      if (res.ok || res.status === 404) this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='discard'").run(id);
+      await res.body?.cancel();
+    } catch { /* Retry after reconnection. */ }
+  }
+  private async finish(job: ProjectMove) {
+    if (this.finishing.has(job.id)) return;
+    this.finishing.add(job.id);
+    try {
+      await readReply(await this.links.request(job.destination, "/move/" + job.id + "/commit",{method:"POST",signal:AbortSignal.timeout(60000)}));
+      this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=?").run(job.id);
+      job.state = "done";
+    } finally { this.finishing.delete(job.id); }
+  }
+  private async recover() {
+    if (!this.links.enabled()) return;
+    const rows = this.ctx.db.prepare("SELECT * FROM linked_outgoing").all() as {id:string;peer:string;state:string;project:string;worker:number|null}[];
+    for (const r of rows) {
+      if (r.state === "finishing") {
+        const job = this.jobs.get(r.id)?.state ?? { id:r.id, projectId:r.project, destination:r.peer, state:"finishing",copied:0,total:0 };
+        if (!this.jobs.has(r.id)) this.jobs.set(r.id,{state:job,controller:new AbortController()});
+        await this.finish(job).catch(() => {});
+      } else if (r.state === "discard" || (!this.jobs.has(r.id) && (!r.worker || !engineIsAlive(this.ctx,r.worker)))) {
+        this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(r.id);
+        await this.discardRemote(r.id,r.peer);
+      }
+    }
+    for (const {id} of this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state='copying' AND updated<?").all(Date.now()-86400000) as {id:string}[])
+      if (!this.writing.has(id)) await this.drop(id);
+  }
+  private async drop(id:string) {
+    await rm(this.stage(id),{recursive:true,force:true});
+    this.ctx.db.prepare("DELETE FROM linked_parts WHERE transfer=?").run(id);
+    this.ctx.db.prepare("DELETE FROM linked_incoming WHERE id=?").run(id);
+  }
+  async receive(peer:string,path:string,req:Request): Promise<Response> {
+    const [, , raw, action, index] = path.split("/");
+    const id = transferId.parse(raw);
+    const db = this.ctx.db;
+    const record = db.prepare("SELECT * FROM linked_incoming WHERE id=? AND peer=?").get(id,peer) as Incoming | undefined;
+    if (this.writing.has(id)) throw conflict("move_busy","The transfer is still writing.");
+    this.writing.add(id);
+    try {
+      if (action === "begin" && req.method === "POST" && !record) {
+        const text = await req.text();
+        const m = Manifest.parse(JSON.parse(text));
+        if (m.files.length > filesLimit || new Set(m.files.map(f => relativeFile(f.name))).size !== m.files.length) throw new Error("Invalid list of project files.");
+        const space = statfsSync(this.ctx.paths.root);
+        if (m.files.reduce((sum,f)=>sum+f.size,Buffer.byteLength(text)*3) + 32*1024*1024 > space.bavail*space.bsize)
+          throw conflict("disk_space","There is not enough space on the destination device.");
+        const names = importNames(this.ctx,m);
+        const target = names[m.project] ?? m.project;
+        if (db.prepare("SELECT 1 FROM linked_incoming WHERE target=? AND state<>'done'").get(target) || existsSync(checkedProjectDir(this.ctx,target)))
+          throw conflict("move_exists","A copy or transfer of this project already exists.");
+        const dir = this.stage(id);
+        await mkdir(join(dir,"files"),{recursive:true,mode:0o700});
+        try {
+          await writeFile(join(dir,"manifest.json"),text,{flag:"wx",mode:0o600,flush:true});
+          db.prepare("INSERT INTO linked_incoming VALUES(?,?,?,?,'copying',?,?)").run(id,peer,m.project,target,JSON.stringify(names),Date.now());
+        } catch(e) { await rm(dir,{recursive:true,force:true}); throw e; }
+        return Response.json({hash:digest(text)});
+      }
+      if (!record) throw notFound("Transfer");
+      if (action === "commit" && req.method === "POST" && record.state === "done") return Response.json({projectId:record.target});
+      if (action === "discard" && req.method === "POST" && record.state !== "done") { await this.drop(id); return Response.json({ok:true}); }
+      const dir = this.stage(id);
+      const m = JSON.parse(readFileSync(join(dir,"manifest.json"),"utf8")) as Manifest;
+      const names = JSON.parse(record.names) as Record<string,string>;
+      if (action === "file" && req.method === "PUT" && record.state === "copying" && /^\d+$/.test(index ?? "")) {
+        const n = Number(index), f = m.files[n];
+        if (!f) throw notFound("File");
+        const hash = await receiveFile(join(dir,"files"),{...f,name:mappedTokens(f.name,names)},req.body,req.signal);
+        db.prepare("INSERT INTO linked_parts VALUES(?,?,?)").run(id,n,hash);
+        db.prepare("UPDATE linked_incoming SET updated=? WHERE id=?").run(Date.now(),id);
+        return Response.json({hash});
+      }
+      if (action === "seal" && req.method === "POST" && record.state === "copying") {
+        const hashes = z.array(z.string().regex(/^[a-f\d]{64}$/)).parse(await req.json());
+        const parts = db.prepare("SELECT hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as {hash:string}[];
+        if (hashes.length !== m.files.length || parts.length !== hashes.length || parts.some((p,i)=>p.hash !== hashes[i])) throw new Error("Some project files did not arrive.");
+        // Exercise the real schema and constraints before the source can go to Trash.
+        const validated = new Error("validated");
+        try { db.transaction(() => { installRows(this.ctx,m,names); throw validated; }, "immediate")(); } catch(e) { if (e !== validated) throw e; }
+        db.prepare("UPDATE linked_incoming SET state='sealed' WHERE id=?").run(id);
+        return Response.json({ok:true});
+      }
+      if (action === "commit" && req.method === "POST" && record.state === "sealed") {
+        const target = checkedProjectDir(this.ctx,record.target), staged = inside(dir,"files");
+        mkdirSync(join(this.ctx.paths.root,"projects"),{recursive:true,mode:0o700});
+        db.transaction(() => {
+          installRows(this.ctx,m,names);
+          // If the process stopped just after rename, the journal still names this very directory.
+          if (existsSync(staged)) {
+            if (existsSync(target)) throw new Error("The destination folder is already in use.");
+            renameSync(staged,target);
+          }
+          this.ctx.paths.ensureProject(record.target);
+          db.prepare("UPDATE linked_incoming SET state='done' WHERE id=?").run(id);
+          db.prepare("DELETE FROM linked_parts WHERE transfer=?").run(id);
+        },"immediate")();
+        await rm(dir,{recursive:true,force:true}).catch(()=>{});
+        prepareSourceProxies(this.ctx,this.ctx.repos.projects.listMedia(record.target).filter(m=>m.kind==="video").map(m=>m.id));
+        return Response.json({projectId:record.target});
+      }
+      throw conflict("move_state","This step of the move is already complete or unavailable.");
+    } finally { this.writing.delete(id); }
+  }
+}
+

@@ -1,7 +1,8 @@
 import { newRequestId, REQUEST_ID_HEADER } from "@scarlet/shared";
 import { isPlayableMedia, type MediaAsset } from "@scarlet/timeline";
-import { api, IS_MOCK, mockClient } from "./client";
+import { api, activeDevice, IS_MOCK, mockClient } from "./client";
 import { appLog, logPath } from "./appLog";
+import { deviceCall } from "./linkedDevices";
 import { isLink } from "./pendingImports";
 
 const importChecks = new Map<string, (fraction: number) => void>();
@@ -12,12 +13,16 @@ export function reportImportCheck(importId: string, fraction: number) {
 
 export async function importLocalFile(projectId: string, path: string, onCheck: (fraction: number) => void, importId: string = crypto.randomUUID(), deferFormat = false, signal?: AbortSignal) {
   importChecks.set(importId, onCheck);
+  const progress = activeDevice && !isLink(path) ? window.setInterval(() => {
+    void deviceCall<{fraction:number}>("/progress/"+importId).then(({fraction})=>{if(fraction>0) importChecks.get(importId)?.(fraction);}).catch(()=>{});
+  },500) : undefined;
   try {
     // A link downloads; a path is copied and reports its progress.
     const source = isLink(path) ? { url: path, importId } : { path, importId };
     const request = { ...source, ...(deferFormat && { deferFormat }) };
     return (await (signal ? api.importMedia(projectId, request, signal) : api.importMedia(projectId, request))).media;
   } finally {
+    window.clearInterval(progress);
     importChecks.delete(importId);
   }
 }

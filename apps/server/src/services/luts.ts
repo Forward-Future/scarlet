@@ -90,3 +90,8 @@ export async function deleteLut(ctx: Pick<Ctx, "paths" | "log">, lutId: string):
   await updateManifest(ctx, luts => luts.filter(l => l.id !== lutId));
   ctx.log(`[luts] deleted ${lutId}`);
 }
+
+/** Publish a verified file received from a linked device through the normal serialized manifest writer. */
+export function setLinkedLut(ctx: Pick<Ctx, "paths">, lut: SavedLut) {
+  return updateManifest(ctx, current => [lut, ...current.filter(item => item.id !== lut.id)]);
+}
