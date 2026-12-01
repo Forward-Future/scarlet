@@ -122,7 +122,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const ownInstruction = carriesOn?.projectId === task.projectId ? carriesOn.instruction : task.instruction;
   const rawInstruction = ownInstruction.trim()
     || (isStyleGuideEdit(task) && c.attachments?.length
-      ? `Use the attached ${c.attachments.length === 1 ? "file" : "files"} (${c.attachments.map(a => a.name).join(", ")}) to update this style guide and render its preview.`
+      ? `Use the attached ${c.attachments.length === 1 ? "file" : "files"} (${c.attachments.map(a => a.name).join(", ")}) to update this style and render its preview.`
       : ownInstruction);
   const asked = answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)

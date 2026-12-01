@@ -103,7 +103,7 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
     if (!resolveLutFile(lut.file, mediaRoot, lutRoots) && !inheritedBroken.has(lut.file)) {
       throw badRequest(
         "invalid_lut",
-        `LUT file "${lut.file}" was not found in the project's media, saved LUTs, or style guides. Import the .cube/.3dl file first or use a saved LUT path.`,
+        `LUT file "${lut.file}" was not found in the project's media, saved LUTs, or styles. Import the .cube/.3dl file first or use a saved LUT path.`,
         { file: lut.file },
       );
     }

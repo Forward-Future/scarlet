@@ -61,9 +61,9 @@ it("renders the style guides gallery with default badge, preview image, and empt
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides", element: <StyleGuidesPage /> },
-    { path: "/settings/style-guides/:styleGuideId", element: <p>Editor</p> },
-  ], { initialEntries: ["/settings/style-guides"] });
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Editor</p> },
+  ], { initialEntries: ["/settings/styles"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -74,11 +74,11 @@ it("renders the style guides gallery with default badge, preview image, and empt
     expect(el.textContent).toContain("@clean-white");
     expect(el.textContent).toContain("No preview yet");
 
-    // Empty state skips the redundant empty card and leaves a single New style guide action above Built-in styles.
+    // Empty state skips the redundant empty card and leaves a single New style action above Built-in styles.
     useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
     await act(async () => {});
-    expect(el.textContent).not.toContain("No style guides yet");
-    expect(el.querySelectorAll('a[href="/settings/style-guides/new"]')).toHaveLength(1);
+    expect(el.textContent).not.toContain("No styles yet");
+    expect(el.querySelectorAll('a[href="/settings/styles/new"]')).toHaveLength(1);
     expect(el.textContent).toContain("Import file");
     expect(el.textContent).toContain("Built-in styles");
   } finally {
@@ -135,9 +135,9 @@ it("edits name, default toggle, attached files in chat, and deletes a style guid
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
-    { path: "/settings/style-guides", element: <p>Gallery</p> },
-  ], { initialEntries: [`/settings/style-guides/${guide.id}`] });
+    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
+    { path: "/settings/styles", element: <p>Gallery</p> },
+  ], { initialEntries: [`/settings/styles/${guide.id}`] });
 
   const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
@@ -151,7 +151,7 @@ it("edits name, default toggle, attached files in chat, and deletes a style guid
     await act(async () => { nameInput.focus(); nameInput.blur(); });
     expect(update).toHaveBeenCalledWith(guide.id, { name: "show-brand" });
 
-    const defaultToggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use as default style guide"]')!;
+    const defaultToggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use as default style"]')!;
     await act(async () => defaultToggle.click());
     expect(update).toHaveBeenCalledWith(guide.id, { isDefault: true });
 
@@ -178,7 +178,7 @@ it("edits name, default toggle, attached files in chat, and deletes a style guid
     vi.mocked(api.styleGuide).mockResolvedValue({ styleGuide: guide, edits: [] });
     await act(async () => {
       // Simulate no active task by re-opening fresh
-      router.navigate(`/settings/style-guides/${guide.id}`);
+      router.navigate(`/settings/styles/${guide.id}`);
     });
     expect(remove).not.toHaveBeenCalled();
   } finally {
@@ -241,7 +241,7 @@ it("offers @style autocomplete in chat and highlights known @style mentions in s
       textarea.setSelectionRange(16, 16);
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(el.textContent).toContain("Style guides");
+    expect(el.textContent).toContain("Styles");
     expect(el.textContent).toContain("@tech-brief");
     const row = el.querySelector<HTMLButtonElement>('[role="option"]')!;
     await act(async () => row.click());
@@ -258,7 +258,7 @@ it("offers @style autocomplete in chat and highlights known @style mentions in s
   }
 });
 
-it("shows Style guides in Settings without a beta toggle", async () => {
+it("shows Styles in Settings without a beta toggle", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const db = buildDb();
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
@@ -269,13 +269,13 @@ it("shows Style guides in Settings without a beta toggle", async () => {
   const root = createRoot(el);
   const router = createMemoryRouter([
     { path: "/settings", element: <SettingsPage /> },
-    { path: "/settings/style-guides", element: <SettingsPage /> },
+    { path: "/settings/styles", element: <SettingsPage /> },
   ], { initialEntries: ["/settings"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     const nav = el.querySelector('nav[aria-label="Settings sections"]')?.textContent ?? "";
-    expect(nav).toContain("Style guides");
+    expect(nav).toContain("Styles");
     expect(el.querySelector('[role="switch"][aria-label="Style guides (Beta)"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -288,7 +288,7 @@ it("shows Style guides in Settings without a beta toggle", async () => {
   }
 });
 
-it("handles empty @ cleanly by highlighting Create a style guide, switches from / to @, and guards bare @ in Composer", async () => {
+it("handles empty @ cleanly by highlighting Create a style, switches from / to @, and guards bare @ in Composer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const db = buildDb();
   const project = db.projects.find(p => p.id === PRJ)!;
@@ -318,8 +318,8 @@ it("handles empty @ cleanly by highlighting Create a style guide, switches from 
   const root = createRoot(el);
   const router = createMemoryRouter([
     { path: "/", element: <Composer /> },
-    { path: "/settings/style-guides/new", element: <p>New Style Guide Page</p> },
-    { path: "/settings/style-guides/:styleGuideId", element: <p>Edit Style Guide Page</p> },
+    { path: "/settings/styles/new", element: <p>New Style Page</p> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Edit Style Page</p> },
   ], { initialEntries: ["/"] });
 
   const setBox = async (val: string) => {
@@ -339,26 +339,26 @@ it("handles empty @ cleanly by highlighting Create a style guide, switches from 
     // Composer stays clean with no extra style text below the input box.
     expect(el.querySelector(".composer-style-bar")).toBeNull();
 
-    // Typing "/" shows the @ Style guides switch button, which switches directly into the @ picker.
+    // Typing "/" shows the @ Styles switch button, which switches directly into the @ picker.
     await setBox("/");
     const switchBtn = el.querySelector<HTMLButtonElement>(".composer-skill-switch")!;
-    expect(switchBtn.textContent).toContain("@ Style guides");
+    expect(switchBtn.textContent).toContain("@ Styles");
     await act(async () => switchBtn.click());
     const textarea = el.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
     expect(textarea.value).toBe("@");
-    expect(el.textContent).toContain("captions, lower thirds, boxes, and graphics");
+    expect(el.textContent).toContain("captions, graphics, transitions, sounds, and color");
 
     // Send button is disabled for bare "@".
     expect(el.querySelector<HTMLButtonElement>(".composer-input button.btn-primary")?.disabled).toBe(true);
 
-    // "+ Create a style guide" is pre-highlighted when no guides exist, and Enter navigates to creator instead of submitting "@".
+    // "+ Create a style" is pre-highlighted when no styles exist, and Enter navigates to creator instead of submitting "@".
     const createBtn = el.querySelector<HTMLButtonElement>(".composer-skill-footer button")!;
     expect(createBtn.getAttribute("aria-selected")).toBe("true");
     await act(async () => {
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(createTask).not.toHaveBeenCalled();
-    expect(el.textContent).toContain("New Style Guide Page");
+    expect(el.textContent).toContain("New Style Page");
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -373,7 +373,7 @@ it("handles empty @ cleanly by highlighting Create a style guide, switches from 
   }
 });
 
-it("shows the compact Style guides header above Built-in styles when empty and lets editors add a built-in starter style", async () => {
+it("shows the compact Styles header above Built-in styles when empty and lets editors add a built-in starter style", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
   const createSpy = vi.spyOn(api, "createStyleGuide").mockImplementation(async body => ({
@@ -392,16 +392,16 @@ it("shows the compact Style guides header above Built-in styles when empty and l
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
-    { path: "/settings/style-guides", element: <StyleGuidesPage /> },
-    { path: "/settings/style-guides/:styleGuideId", element: <p>Opened Builtin Editor</p> },
-  ], { initialEntries: ["/settings/style-guides"] });
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Opened Builtin Editor</p> },
+  ], { initialEntries: ["/settings/styles"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     // Compact header and one-line explainer sit directly above Built-in styles, with no empty-state card or duplicate CTA.
     expect(el.querySelector(".empty-state")).toBeNull();
-    expect(el.textContent).not.toContain("No style guides yet");
-    expect(el.querySelectorAll('a[href="/settings/style-guides/new"]')).toHaveLength(1);
+    expect(el.textContent).not.toContain("No styles yet");
+    expect(el.querySelectorAll('a[href="/settings/styles/new"]')).toHaveLength(1);
     expect(el.textContent).toContain("Your default style applies automatically.");
     expect(el.textContent).toContain("Import file");
     // Built-in styles cover captions, lower thirds, callout boxes, and graphics, each with its own distinct specimen layout.
@@ -452,7 +452,7 @@ it("shows the compact Style guides header above Built-in styles when empty and l
   }
 });
 
-it("links to Style guides from the Project settings drawer", async () => {
+it("links to Styles from the Project settings drawer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const db = buildDb();
   const project = db.projects.find(p => p.id === PRJ)!;
@@ -478,18 +478,18 @@ it("links to Style guides from the Project settings drawer", async () => {
   const root = createRoot(el);
   const router = createMemoryRouter([
     { path: "/", element: <ProjectSettingsDrawer onDeleted={vi.fn()} /> },
-    { path: "/settings/style-guides", element: <p>Style Guides Gallery</p> },
+    { path: "/settings/styles", element: <p>Styles Gallery</p> },
   ], { initialEntries: ["/"] });
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    expect(el.textContent).toContain("Visual style");
+    expect(el.textContent).toContain("Style");
     expect(el.textContent).toContain("@channel-brand");
 
-    const manageBtn = [...el.querySelectorAll("button")].find(b => b.textContent === "Manage style guides")!;
+    const manageBtn = [...el.querySelectorAll("button")].find(b => b.textContent === "Manage styles")!;
     await act(async () => manageBtn.click());
     expect(useUiStore.getState().projectSettingsOpen).toBe(false);
-    expect(el.textContent).toContain("Style Guides Gallery");
+    expect(el.textContent).toContain("Styles Gallery");
   } finally {
     await act(async () => root.unmount());
     el.remove();

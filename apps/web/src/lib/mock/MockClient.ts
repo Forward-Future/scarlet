@@ -969,21 +969,21 @@ export class MockClient implements ScarletApi {
   async styleGuide(styleGuideId: string): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord; edits: Task[] }> {
     this.requireAuth();
     const styleGuide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style not found");
     const edits = this.store.db.tasks.filter(t => t.kind === "style_guide_edit" && t.context.styleGuideId === styleGuideId).map(t => ({ ...t })).reverse();
     return this.latency({ styleGuide, edits }, 100);
   }
   async exportStyleGuide(styleGuideId: string): Promise<{ definition: Record<string, unknown> }> {
     this.requireAuth();
     const styleGuide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style not found");
     const { serializeStyleGuideDefinition } = await import("@scarlet/shared");
     return this.latency({ definition: serializeStyleGuideDefinition(styleGuide) }, 80);
   }
   async createStyleGuide(body: import("@scarlet/shared").CreateStyleGuideRequest): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     if (this.store.db.styleGuides.some(g => g.name.toLowerCase() === body.name.toLowerCase())) {
-      throw new ScarletApiError(409, "style_guide_exists", `A style guide named "@${body.name}" already exists.`);
+      throw new ScarletApiError(409, "style_guide_exists", `A style named "@${body.name}" already exists.`);
     }
     const ts = new Date().toISOString();
     if (body.isDefault) for (const g of this.store.db.styleGuides) g.isDefault = false;
@@ -1052,9 +1052,9 @@ export class MockClient implements ScarletApi {
   async updateStyleGuide(styleGuideId: string, body: import("@scarlet/shared").UpdateStyleGuideRequest): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!guide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
     if (body.name && this.store.db.styleGuides.some(g => g.id !== styleGuideId && g.name.toLowerCase() === body.name!.toLowerCase())) {
-      throw new ScarletApiError(409, "style_guide_exists", `A style guide named "@${body.name}" already exists.`);
+      throw new ScarletApiError(409, "style_guide_exists", `A style named "@${body.name}" already exists.`);
     }
     if (body.isDefault) for (const g of this.store.db.styleGuides) if (g.id !== styleGuideId) g.isDefault = false;
     Object.assign(guide, {
@@ -1085,7 +1085,7 @@ export class MockClient implements ScarletApi {
   async editStyleGuide(styleGuideId: string, body: import("@scarlet/shared").EditStyleGuideRequest): Promise<{ task: Task }> {
     this.requireAuth();
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!guide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
     const home = this.store.db.projects[0];
     if (!home) throw new ScarletApiError(409, "no_project", "Create a project first. Scarlet runs its requests from one.");
     const task = this.store.makeTask(home.id, {
@@ -1109,7 +1109,7 @@ export class MockClient implements ScarletApi {
   async uploadStyleGuideAsset(styleGuideId: string, file: Blob | { path: string }, name?: string): Promise<{ asset: import("@scarlet/shared").StyleGuideAsset; styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!guide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
     const named = name ?? (file instanceof Blob ? (typeof File !== "undefined" && file instanceof File ? file.name : "asset") : file.path.split(/[\\/]/).pop() || "asset");
     const asset: import("@scarlet/shared").StyleGuideAsset = {
       id: newId("sga"), name: named, size: file instanceof Blob ? file.size : 0,
@@ -1123,7 +1123,7 @@ export class MockClient implements ScarletApi {
   async deleteStyleGuideAsset(styleGuideId: string, assetId: string): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
-    if (!guide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
     const removedSounds = new Set(guide.sounds.filter(s => s.source === "asset" && s.assetId === assetId).map(s => s.id));
     const removedGraphics = new Set(guide.graphics.filter(g => g.assetId === assetId && !g.html?.trim()).map(g => g.id));
     guide.assets = guide.assets.filter(a => a.id !== assetId);

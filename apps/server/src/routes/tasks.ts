@@ -248,7 +248,7 @@ export function taskRoutes(ctx: Ctx) {
       if (isStyleGuideEdit(answering) && answering.context.styleGuideId) {
         const found = await Promise.all(body.attachments.map(a => findStyleGuideAsset(ctx, answering.context.styleGuideId!, a.id)));
         const missing = body.attachments.filter((_, i) => !found[i]);
-        if (missing.length) throw badRequest("unknown_attachment", `${missing.map(a => quote(a.name)).join(", ")} isn't attached to this style guide.`);
+        if (missing.length) throw badRequest("unknown_attachment", `${missing.map(a => quote(a.name)).join(", ")} isn't attached to this style.`);
         attached = found.map((f, i) => ({ id: f!.asset.id, name: f!.asset.name, size: f!.asset.size, ...(body.attachments![i]!.mime || f!.asset.mime ? { mime: body.attachments![i]!.mime ?? f!.asset.mime } : {}) }));
       } else {
         attached = await checkAttachments(ctx, answering.projectId, body.attachments);

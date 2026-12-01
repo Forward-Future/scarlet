@@ -277,7 +277,7 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     expect(text).toContain("@editorial-look");
     // The prompt states the goal; how to draw the preview is the tool's description.
     expect(text).toContain("its Graphics preview shows the new look in action");
-    expect(text).toContain("Make the guide say what the editor asks");
+    expect(text).toContain("Make the style say what the editor asks");
 
     // Claim and mark task running so active attempt checks pass.
     const startedAt = "2026-11-24T12:00:00.000Z";

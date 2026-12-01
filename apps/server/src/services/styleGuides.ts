@@ -107,7 +107,7 @@ export function createStyleGuide(
   extra: { source?: string; assets?: StyleGuideAsset[] } = {},
 ): StyleGuideRecord {
   const dup = findDuplicateStyleGuide(ctx, body.name);
-  if (dup) throw conflict("style_guide_exists", `A style guide named "@${body.name}" already exists.`, { styleGuideId: dup.id });
+  if (dup) throw conflict("style_guide_exists", `A style named "@${body.name}" already exists.`, { styleGuideId: dup.id });
   const ts = now();
   const isDefault = Boolean(body.isDefault);
   if (isDefault) clearOtherDefaults(ctx);
@@ -135,7 +135,7 @@ export function createStyleGuide(
       projectId: null,
       actor: actorFor(user),
       type: "style_guide.created",
-      summary: `${user.name} created the style guide ${quote("@" + saved.name)}`,
+      summary: `${user.name} created the style ${quote("@" + saved.name)}`,
       data: { styleGuideId: saved.id },
     });
   }
@@ -151,7 +151,7 @@ export function updateStyleGuide(
 ): StyleGuideRecord {
   const nextName = body.name ?? existing.name;
   const dup = findDuplicateStyleGuide(ctx, nextName, existing.id);
-  if (dup) throw conflict("style_guide_exists", `A style guide named "@${nextName}" already exists.`, { styleGuideId: dup.id });
+  if (dup) throw conflict("style_guide_exists", `A style named "@${nextName}" already exists.`, { styleGuideId: dup.id });
   const nextDefault = body.isDefault ?? existing.isDefault;
   if (nextDefault && !existing.isDefault) clearOtherDefaults(ctx, existing.id);
   const nextColorLook = body.colorLook === null
@@ -191,8 +191,8 @@ export function updateStyleGuide(
       actor: extra.author ?? actorFor(user),
       type: "style_guide.updated",
       summary: extra.author
-        ? `${authorName(extra.author)} updated the style guide ${quote("@" + saved.name)} as ${user.name} asked`
-        : `${user.name} updated the style guide ${quote("@" + saved.name)}`,
+        ? `${authorName(extra.author)} updated the style ${quote("@" + saved.name)} as ${user.name} asked`
+        : `${user.name} updated the style ${quote("@" + saved.name)}`,
       data: { styleGuideId: saved.id },
     });
   }
@@ -205,7 +205,7 @@ export function deleteStyleGuide(ctx: Ctx, guide: StyleGuideRecord, user?: User 
       projectId: null,
       actor: actorFor(user),
       type: "style_guide.deleted",
-      summary: `${user.name} deleted the style guide ${quote("@" + guide.name)}`,
+      summary: `${user.name} deleted the style ${quote("@" + guide.name)}`,
       data: { styleGuideId: guide.id },
     });
   }
@@ -1000,7 +1000,7 @@ export async function createStyleGuideFromGraphic(
     throw notFound("graphic page");
   });
   const dup = findDuplicateStyleGuide(ctx, body.name);
-  if (dup) throw conflict("style_guide_exists", `A style guide named "@${body.name}" already exists.`, { styleGuideId: dup.id });
+  if (dup) throw conflict("style_guide_exists", `A style named "@${body.name}" already exists.`, { styleGuideId: dup.id });
 
   const cleanTitle = media.name.replace(/\.mov$/i, "");
   const description = body.description?.trim() || `Saved from ${cleanTitle}`;

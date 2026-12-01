@@ -69,12 +69,12 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 - **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
 - **Listening model (`Settings → Models`):** When editing with a model that can't hear audio, let a hearing model (such as Gemini) automatically listen to cuts to catch stumbles and clipped words that transcripts miss.
 
-### Style guides, captions, motion graphics & formats
+### Styles, captions, motion graphics & formats
 
-- **Reusable Style Guides (`Settings → Style guides`):** Define your visual and audio look once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default guide, or type `@name` in chat or skills.
+- **Reusable Styles (`Settings → Styles`):** Define your visual and audio style once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default style, or type `@name` in chat or skills.
 - **Automatic camera Log color & reusable LUTs:** Footage shot in camera Log profiles (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, and DJI D-Log) displays and exports in normal color automatically. Ask Scarlet in plain words for a color look (like *"warmer and softer"* or *"faded film"*) to generate and preview a `.cube` LUT on your footage, or drop any `.cube` or `.3dl` file into chat to save it across every project and apply it from `/`.
 - **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
-- **Mixes:** Spin off separate edits inside one project—such as a 9:16 Short or standalone social clips from a widescreen main video—each with its own shape, resolution, timeline, and chat, while footage, transcripts, and style guides stay shared and Scarlet can check your other mixes on demand.
+- **Mixes:** Spin off separate edits inside one project—such as a 9:16 Short or standalone social clips from a widescreen main video—each with its own shape, resolution, timeline, and chat, while footage, transcripts, and styles stay shared and Scarlet can check your other mixes on demand.
 - **Alpha features (`Settings → Advanced`):** Opt into **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
 
 ### Local media perception & cut safety
@@ -123,10 +123,10 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | --- | --- |
 | `/frame-screen` | Zooms screen recordings onto the active window or text being read, keeping camera insets clear. |
 | `/punch-in` | Cuts between wide and tight framing on jump cuts and key lines using local face tracking. |
-| `/add-captions` | Builds clean, readable captions timed to retained speech using your active style guide. |
+| `/add-captions` | Builds clean, readable captions timed to retained speech using your active style. |
 | `/motion-graphics` | Generates lower thirds, titles, and callouts from HTML/CSS/JS rendered locally to transparent ProRes 4444. |
 | `/b-roll` | Plans B-roll and graphic spots as to-dos first, then sources or creates only the ones you ask for. |
-| `/color-match` | Evens out exposure, white balance, and contrast across cameras, or applies your style guide's color look. |
+| `/color-match` | Evens out exposure, white balance, and contrast across cameras, or applies your style's color look. |
 | `/transitions` | Adds dissolves, dips, and pushes only where time, place, or chapter changes, in one consistent style. |
 
 **Learnings & communication style:** When you mention a recurring preference (*“Keep the laughs, only cut the dead air after them”*), Scarlet suggests saving it as a rule on your skill—edit the wording, approve it, or dismiss it. You can also tell Scarlet how to write chat notes and cards in your own words under **Settings → General → Talking to you**.

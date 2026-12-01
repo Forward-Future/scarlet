@@ -177,12 +177,12 @@ function styleGuideSection(guide: NonNullable<PromptContext["styleGuide"]>): str
   return lines.join("\n\n");
 }
 
-/** Library-wide style guides active for this request (explicit @name mention or library Default). */
+/** Library-wide styles active for this request (explicit @name mention or library Default). */
 function libraryStyleGuidesSection(guides: NonNullable<PromptContext["libraryStyleGuides"]>): string {
   const blocks = guides.map(g => {
     const why = g.reason === "mentioned"
       ? `Explicitly chosen for this request (@${g.name}).`
-      : `The editor's default style guide (@${g.name}), which applies automatically unless another @style is named.`;
+      : `The editor's default style (@${g.name}), which applies automatically unless another @style is named.`;
     const lines = [`## @${g.name}`, `${why} Its styleGuideId is "${g.id}".`];
     if (g.description.trim()) lines.push(`Summary: ${g.description.trim()}`);
     if (g.instructions.trim()) lines.push("", g.instructions.trim());
@@ -275,16 +275,16 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
     if (g.assets.length) {
       lines.push(
         "",
-        "### Style guide files",
+        "### Style files",
         ...g.assets.map(a => `- "${a.name}" (${fileKind(a.mime, a.name)}, ${fileSize(a.size)}), styleGuideId="${g.id}", assetId="${a.id}", at ${a.path}`),
       );
     }
     return lines.join("\n");
   });
-  return `# Style guides\n\nThe editor's style guides for this request, as they saved them.\n\n${blocks.join("\n\n---\n\n")}`;
+  return `# Styles\n\nThe editor's styles for this request, as they saved them.\n\n${blocks.join("\n\n---\n\n")}`;
 }
 
-/** Prompt for designing or updating a library style guide in chat (with attached files and live Tabbed Stage). */
+/** Prompt for designing or updating a library style in chat (with attached files and live stage). */
 function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptContext["editStyleGuide"]>): string {
   const { guide, assets, attachedIds, hasPreview, earlier } = edit;
   const attachedSet = new Set(attachedIds ?? []);
@@ -339,9 +339,9 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
     : "(none yet)";
 
   const sections: string[] = [
-    `# You are designing a reusable style guide in Scarlet
+    `# You are designing a reusable style in Scarlet
 
-The editor is building a unified look-and-feel style guide named \`@${guide.name}\` shown beside this chat as the Graphics preview over one list of what the style holds:
+The editor is building a unified style named \`@${guide.name}\` shown beside this chat as the Graphics preview over one list of what the style holds:
 1. **Graphics & rules** — visual rules for captions, lower thirds, callout boxes, and motion graphics shown in the live 16:9 preview sheet, plus reusable graphics listed under **Graphics** (stings, overlays/corner bugs, intros, outros, and HTML motion graphics whose words can change per video).
 2. **Transitions** — the editor's preferred transitions: built-in kinds or a sting from Graphics, how long, which way, when each is used, and any sound paired with it.
 3. **Sounds** — built-in starter sound effects or the editor's own audio files, each with its level and when it is used.
@@ -349,14 +349,14 @@ The editor is building a unified look-and-feel style guide named \`@${guide.name
 
 ## What to do
 
-Make the guide say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts), which are reusable graphics, stings, overlays, intros, outros or sounds to save in the list, and which are references or settings to apply. A document that defines several parts of a guide gives every part it defines. Whenever the guide's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This guide has a Graphics preview already, which the editor may like as it is." : "This guide has no Graphics preview yet."}
+Make the style say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts), which are reusable graphics, stings, overlays, intros, outros or sounds to save in the list, and which are references or settings to apply. A document that defines several parts of a style gives every part it defines. Whenever the style's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This style has a Graphics preview already, which the editor may like as it is." : "This style has no Graphics preview yet."}
 
-Built-in starter sound effects a guide can use or pair with a transition:
+Built-in starter sound effects a style can use or pair with a transition:
 ${starterSfxList}
 
 End with one or two short, plain sentences telling the editor what you created or updated — no jargon, no tool names, no raw dumps unless they asked.`,
     [
-      `# Style guide: @${guide.name}`,
+      `# Style: @${guide.name}`,
       `Description: ${guide.description.trim() || "(none yet)"}`,
       `Current graphics rules:\n${guide.instructions.trim() || "(none yet)"}`,
       ...(guide.captionStyle && Object.keys(guide.captionStyle).length ? [`Current caption style:\n${JSON.stringify(guide.captionStyle, null, 2)}`] : []),
@@ -365,13 +365,13 @@ End with one or two short, plain sentences telling the editor what you created o
       `Current sounds:\n${currentSounds}`,
       `Current color look:\n${currentColorLook}`,
       ...(newFiles.length ? ["Files attached to this message:\n" + newFiles.map(formatAsset).join("\n")] : []),
-      ...(existingFiles.length ? ["Earlier files on this style guide:\n" + existingFiles.map(formatAsset).join("\n")] : []),
+      ...(existingFiles.length ? ["Earlier files on this style:\n" + existingFiles.map(formatAsset).join("\n")] : []),
     ].join("\n\n"),
   ];
 
   if (earlier?.length) {
     const turns = earlier.map((e, i) => `${i + 1}. Editor: "${e.asked}"${e.replied ? `\n   You replied: ${e.replied}` : ""}`);
-    sections.push(`# Earlier in this style guide chat\n\n${turns.join("\n")}`);
+    sections.push(`# Earlier in this style chat\n\n${turns.join("\n")}`);
   }
   sections.push(...earlierAnswers(ctx.qa));
   return sections.join("\n\n");

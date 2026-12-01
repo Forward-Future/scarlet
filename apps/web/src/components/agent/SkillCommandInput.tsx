@@ -112,7 +112,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   function createAction() {
     list.close();
     if (mode === "style") {
-      navigate("/settings/style-guides/new");
+      navigate("/settings/styles/new");
       return;
     }
     setSearch(previous => {
@@ -139,7 +139,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
     <div className="composer-message">
       <span aria-hidden="true">{value || placeholder}{"​"}</span>
       <textarea id={id} ref={inputRef} rows={1} className="placeholder:text-dim" disabled={disabled} aria-label={ariaLabel}
-        placeholder={placeholder} aria-description={plain ? undefined : "Type / to choose an editing skill, or @ to choose a style guide."}
+        placeholder={placeholder} aria-description={plain ? undefined : "Type / to choose an editing skill, or @ to choose a style."}
         aria-autocomplete="list" aria-haspopup="listbox" aria-controls={open ? listId : undefined}
         aria-activedescendant={activeId} value={value}
         onScroll={e => { if (overlay.current) overlay.current.scrollTop = e.currentTarget.scrollTop; }}
@@ -187,10 +187,10 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
       <div className="composer-skill-head">
         <div className="eyebrow">Skills</div>
         <button type="button" className="composer-skill-switch" tabIndex={-1}
-          title="Switch to @ style guides for captions, lower thirds, boxes, and graphics"
+          title="Switch to @ styles for captions, graphics, transitions, sounds, and color"
           onMouseDown={e => e.preventDefault()}
           onClick={() => list.replaceToken(token, "@", false)}>
-          <span className="font-mono">@</span> Style guides
+          <span className="font-mono">@</span> Styles
         </button>
       </div>
       <div className="composer-skill-list">
@@ -246,12 +246,12 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         </button>
       </div>
     </div>}
-    {open && mode === "style" && <div className="composer-skills" role="listbox" id={listId} aria-label="Style guides" data-shortcut-overlay>
+    {open && mode === "style" && <div className="composer-skills" role="listbox" id={listId} aria-label="Styles" data-shortcut-overlay>
       <div className="composer-skill-head">
-        <div className="eyebrow">Style guides</div>
+        <div className="eyebrow">Styles</div>
         {styleGuides.length > 0 && <button type="button" className="composer-skill-switch" tabIndex={-1}
           onMouseDown={e => e.preventDefault()}
-          onClick={() => { list.close(); navigate("/settings/style-guides"); }}>
+          onClick={() => { list.close(); navigate("/settings/styles"); }}>
           Manage
         </button>}
       </div>
@@ -267,13 +267,13 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         </button>)}
       </div>
       {!styleMatches.length && <div role="status" className="px-2 py-1 text-muted text-[12px]">
-        {styleStatus === "error" ? <>Couldn’t load style guides. <button type="button" className="underline" onMouseDown={e => e.preventDefault()} onClick={() => void loadStyleGuides()} title="Press Enter to retry">Retry</button></>
-          : styleStatus !== "ready" ? "Loading style guides…" : query ? "No matching style guides." : "No style guides yet. Set the look for captions, lower thirds, boxes, and graphics."}
+        {styleStatus === "error" ? <>Couldn’t load styles. <button type="button" className="underline" onMouseDown={e => e.preventDefault()} onClick={() => void loadStyleGuides()} title="Press Enter to retry">Retry</button></>
+          : styleStatus !== "ready" ? "Loading styles…" : query ? "No matching styles." : "No styles yet. Set up captions, graphics, transitions, sounds, and color."}
       </div>}
       <div className="composer-skill-footer">
         <button type="button" role="option" tabIndex={-1} id={`${listId}-create-action`} aria-selected={createSelected}
           onMouseDown={e => e.preventDefault()} onClick={createAction}>
-          <Icon name="plus" size={14} /> Create a style guide
+          <Icon name="plus" size={14} /> Create a style
         </button>
       </div>
     </div>}
