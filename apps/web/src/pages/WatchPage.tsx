@@ -11,6 +11,7 @@ import { useImportCount } from "../components/media/UploadDropzone";
 import { pauseForScrub, player, type ScrubRelease } from "../lib/player";
 import { playbackLog } from "../lib/playbackLog";
 import type { JoinClock } from "../lib/joinClock";
+import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
 import { api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
@@ -150,7 +151,9 @@ interface PreviewProps {
      */
     versions?: boolean;
     /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
-    notice?: ReactNode };
+    notice?: ReactNode;
+    /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
+    displayClock?: TimelineDisplayClock };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
    * Its joins are inside the rendered media, so a cut sounds exactly as it will. `file` is its saved preview, when
@@ -782,7 +785,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} loading={loading} coarse onAfter={after} />
             : (source || cut || change || draftVersion) && <MonitorPlayback playing={playing} playable={playable} loading={!cutLoadError && (loading || (!!openingJoin && !draftFailed))}
             onToggle={() => player.toggle()}>
-            <PlayerTime end={duration} coarse />
+            <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
           {(source || cut || change || draftVersion) && <div className="monitor-controls">
             <PlaybackSpeed playable={playable} />
@@ -805,7 +808,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.shiftTimes && simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
             range={simple.onRange ? shownRange : undefined} onRange={simple.onRange ? markRange : undefined} fps={fps}
-            typedTimes={simple.typedTimes} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust}
+            typedTimes={simple.typedTimes} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust} displayClock={simple.displayClock}
             highlight={simple.focus ?? (selectedEdit
               ? editFocus(selectedEdit, duration) ?? (duration > 0 ? { key: `whole:${selectedKey}`, view: { start: 0, end: duration } } : undefined)
               : undefined)} />

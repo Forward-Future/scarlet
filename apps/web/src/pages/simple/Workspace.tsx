@@ -34,6 +34,7 @@ import { Loading } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { appLog } from "../../lib/appLog";
 import { clock as clockLabel, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
+import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
 import { editPlaybackRange } from "../../lib/editPlaybackRange";
 import { listMoments, momentRange } from "../../lib/editMoments";
 import { inListOrder, reviewStops, rowAfter, rowBeside, rowNext, rowPlace, rowsOfTab, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
@@ -57,7 +58,7 @@ import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader } 
 import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
-import { insertInDraft, markedRangeOf, playheadPoints, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
+import { editTargetAt, insertInDraft, markedRangeOf, playheadPoints, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
 import { AimHostContext } from "../../components/review/AimRow";
 import { CutPreview } from "../WatchPage";
 import { EditHoverContext, type TimelineDot, type TimelineGap } from "../../components/review/TimelineScrubber";
@@ -1413,7 +1414,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }), [stagedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   } = useAppliedCut({ current, reviewingEdit, focusThread, threadTimeline, threadEdits, head, timeline, fps, cutSide, setCutSide,
     preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls });
@@ -1436,9 +1437,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     open: edit && focusThread ? () => actions.openEdit(focusThread, edit, undefined, true) : undefined }));
   // A waiting call's cut round the open edit, played as staged: grey as a cut, edged in amber, named by its time.
   // A press opens the call, on either side.
-  const stagedGap = (c: StagedCall, skipped: boolean): TimelineGap => ({ start: c.removed.start, end: c.removed.end,
-    title: `Cut at ${clockLabel(c.removed.start)} · ${lengthLabel(c.removed.end - c.removed.start)}`, summary: "Waits for your call",
-    label: `Cut at ${clockLabel(c.removed.start)}`, shortLabel: clockLabel(c.removed.start), skipped, call: true, open: c.open });
+  const stagedGap = (c: StagedCall, skipped: boolean): TimelineGap => {
+    const labelAt = clockLabel(c.at ?? c.removed.start);
+    return { start: c.removed.start, end: c.removed.end,
+      title: `Cut at ${labelAt} · ${lengthLabel(c.removed.end - c.removed.start)}`, summary: "Waits for your call",
+      label: `Cut at ${labelAt}`, shortLabel: labelAt, skipped, call: true, open: c.open };
+  };
   const stagedGaps = cutKey ? stagedAround.map(c => stagedGap(c, appliedSide === "after"))
     : !callView ? stagedCalls.map(c => stagedGap(c, true)) : [];
   // A call shown where the cuts around it still have their footage marks them the same way, by their time on the
@@ -3447,6 +3451,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     showingWorkingCut(onWorkingClock);
     return () => showingWorkingCut(false);
   }, [onWorkingClock]);
+  // An applied cut or callView draws an earlier timeline so removed cut footage stays visible as bands and gaps.
+  // Map displayed times back to the current working video's clock so the ruler, clock, and list rows always agree.
+  const displayViewTimeline = !source ? (appliedCut ? beforeTimeline : callView?.timeline) : undefined;
+  const displayWorkingTimeline = !source ? (appliedCut ? (workingAfter ?? timeline) : callView ? timeline : undefined) : undefined;
+  const displayClock = useMemo(
+    () => buildDisplayClock(displayViewTimeline, displayWorkingTimeline, fps),
+    [displayViewTimeline, displayWorkingTimeline, fps],
+  );
   const playerVersion = previewVersion ?? timeline?.version ?? head ?? undefined;
   const seekFromMessage = useRef<((time: number) => void) | null>(null);
   // Clicking a timestamp in a new message while an applied cut or earlier-version call is open closes that pre-cut
@@ -3468,21 +3480,25 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       setListening(undefined);
       return;
     }
-    seekFromMessage.current?.(time);
-  }, [replyTo, source, cutKey, callView, pinnedCallVersion, threadTimeline]);
+    // Replying to the open cut keeps it open: the time is on the working video, drawn on the earlier version.
+    seekFromMessage.current?.(displayClock ? (displayClock.toView(time, usePlayerStore.getState().time) ?? time) : time);
+  }, [replyTo, source, cutKey, callView, pinnedCallVersion, threadTimeline, displayClock]);
   const previewTimeline = appliedCut ? beforeTimeline : callView ? callView.timeline : pinnedCallVersion ? callTimeline : draft;
   const workingTimeline = timeline?.version === head ? timeline : undefined;
   const useWorkingMessageClock = !replyTo && !source && (!!cutKey || !!callView || !!pinnedCallVersion);
-  const messageTimeline = useWorkingMessageClock ? workingTimeline : previewVersion ? previewTimeline : workingTimeline;
+  const messageTimeline = displayClock ? displayWorkingTimeline : useWorkingMessageClock ? workingTimeline : previewVersion ? previewTimeline : workingTimeline;
+  const messageVersion = displayClock ? (displayWorkingTimeline?.version ?? head ?? playerVersion)
+    : useWorkingMessageClock ? (workingTimeline?.version ?? head ?? undefined) : playerVersion;
   const messageDuration = useMemo(() => source ? source.duration ?? 0 : messageTimeline ? timelineDuration(messageTimeline) : 0, [source, messageTimeline]);
   const messageClock: MessageClock | undefined = messageDuration > 0 && !replyTo && !rewordingItem
-    ? { duration: messageDuration, timeline: messageTimeline, version: useWorkingMessageClock ? (workingTimeline?.version ?? head ?? undefined) : playerVersion, mediaId: source?.id, seek: seekMessageTime }
+    ? { duration: messageDuration, timeline: messageTimeline, version: messageVersion, mediaId: source?.id, seek: seekMessageTime }
     : undefined;
   const typedTimes = useUiStore(useShallow(s => {
     const point = messageClock && pointOf(s.agentContext);
     // In the new layout the times in a message to the cut or edit that's open are marked too, on the video as it shows.
-    return (beta && replyTo && !rewordingItem && messageDuration > 0) || (point?.fromMessage && point.version === playerVersion && point.mediaId === source?.id)
-      ? [...new Set(messageTimestamps(s.agentDraft, messageDuration).map(stamp => stamp.time))] : [];
+    if (!((beta && replyTo && !rewordingItem && messageDuration > 0) || (point?.fromMessage && point.version === messageVersion && point.mediaId === source?.id))) return [];
+    const parsed = [...new Set(messageTimestamps(s.agentDraft, messageDuration).map(stamp => stamp.time))];
+    return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
   const chipClock = useMemo(() => messageDuration > 0 ? { duration: messageDuration, seek: seekMessageTime } : undefined, [messageDuration, seekMessageTime]);
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
@@ -3505,8 +3521,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // In the new layout the stretch is in the words themselves, where the cursor is; an end that moves changes them in
     // place, and a stretch taken off leaves them as the editor wrote them.
     if (beta && marked) {
-      const words = preciseRange(marked.start, marked.end);
-      const wasWords = was?.markedRange ? preciseRange(was.markedRange.start, was.markedRange.end) : undefined;
+      const clockFor = (r: MarkedRange) => displayClock && !r.mediaId && r.version === displayViewTimeline?.version ? displayClock : undefined;
+      const words = formatDisplayRange(marked.start, marked.end, clockFor(marked));
+      const wasWords = was?.markedRange ? formatDisplayRange(was.markedRange.start, was.markedRange.end, clockFor(was.markedRange)) : undefined;
       if (words !== wasWords) insertInDraft(words, wasWords, byKey);
     }
     // A handle stepped a frame by ← or → keeps the keys, so the next press steps it again.
@@ -3612,15 +3629,22 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // where the cursor is, and Shift + drag a stretch (`markRange`). The first time of a new edit is also where it is
   // aimed, to the frame; a message to a cut or an edit stays theirs, and Scarlet is told the first frame picked besides.
   const pickPoint = (picked: AgentContext, how: "seek" | "n" | "pause" | "add") => {
+    const displaySample = displayClock && !picked.mediaId ? displayClock.sample(picked.time) : undefined;
+    const shownTime = displaySample ? displaySample.time : picked.time;
+    const workingPoint = () => displaySample && displaySample.cutOffset === undefined && displayWorkingTimeline
+      ? editTargetAt(displaySample.time, displayWorkingTimeline.version, displayWorkingTimeline) : picked;
     if (beta) {
       if (how !== "n" && how !== "add") return;
       const box = useUiStore.getState();
       if (rewordingItem || box.speaking) return;
       const target = box.agentContext;
       if (replyTo) {
-        if (aimedAtChange(target) && !pausedAtRef.current) setPausedAt({ time: picked.time, version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId } });
-      } else if (!target && !messageTimestamps(box.agentDraft, messageDuration).length) box.setAgentContext({ ...picked, fromMessage: true });
-      insertInDraft(clockLabel(picked.time));
+        if (aimedAtChange(target) && !pausedAtRef.current) setPausedAt({
+          time: picked.time, ...(displaySample && { displayTime: displaySample.time }),
+          version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId },
+        });
+      } else if (!target && !messageTimestamps(box.agentDraft, messageDuration).length) box.setAgentContext({ ...workingPoint(), fromMessage: true });
+      insertInDraft(clockLabel(shownTime));
       return;
     }
     const box = useUiStore.getState();
@@ -3630,15 +3654,19 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (replyTo) {
       // N takes the frame as a pause does.
       if (!aimedAtChange(target) || written || (how === "seek" && !pausedAtRef.current)) return;
-      setPausedAt({ time: picked.time, version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId } });
+      setPausedAt({
+        time: picked.time, ...(displaySample && { displayTime: displaySample.time }),
+        version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId },
+      });
       return;
     }
     if (target && target !== "whole" && (target.changeId || written)) return;
     // A message being written about the whole video, aimed or not yet, stays so through a seek: the line above the
     // box offers to bring it along.
     if (how !== "n" && (!target || target === "whole" ? written : !pointOf(target))) return;
-    playheadPoints.add(picked);
-    box.setAgentContext(picked);
+    const point = workingPoint();
+    playheadPoints.add(point);
+    box.setAgentContext(point);
   };
   // It left the queue meanwhile, taken out or begun: the box goes back to the message being written. Not while the
   // project's requests are still loading: the queue then reads empty, and the words restored from before would be lost.
@@ -3948,7 +3976,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ seekFromMessage, typedTimes, hasTopHeader: notesMode,
+          <CutPreview simple={{ seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} /> : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),

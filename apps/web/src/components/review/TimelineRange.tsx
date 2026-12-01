@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { TimeRange } from "@scarlet/timeline";
-import { lengthLabel, playbackClock, preciseRange } from "../../lib/format";
+import { clock, lengthLabel, playbackClock } from "../../lib/format";
+import { formatDisplayRange, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { appLog } from "../../lib/appLog";
 import { matchesClearRangeKey } from "../../lib/hotkeys";
 import type { ScrubRelease } from "../../lib/player";
@@ -144,6 +145,7 @@ interface RangeSelect {
   /** The same press with Shift held: its time goes into the message being written. */
   onShiftPress?(time: number): void;
   beforeGesture(): void;
+  displayClock?: TimelineDisplayClock;
 }
 
 /** A run of the video's frames in one picture, at `fps`: the close-up loads its strip a sheet at a time. */
@@ -174,7 +176,7 @@ export function LoupePicture({ frame, last, fps, frameAt, sheet, foreground }: {
  * still on the ruler opens the same close-up, to draw a range by frames from there, and so does a drag that stops and
  * holds still: the end it was moving carries on by frames. A click on the ruler moves the playhead and keeps the range.
  */
-export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onShiftPress, beforeGesture }: RangeSelect) {
+export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onShiftPress, beforeGesture, displayClock }: RangeSelect) {
   const [live, setLive] = useState<{ range: TimeRange; moving: "start" | "end"; at: number; snapped: boolean; precise?: number }>();
   const [menu, setMenu] = useState<{ x: number; y: number }>();
   const gesture = useRef<Gesture>(undefined);
@@ -368,7 +370,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       const held = live?.moving === edge;
       return <button key={edge} type="button" className={`timeline-range-handle is-${edge}${held ? " is-held" : ""}${held && live.snapped ? " is-snapped" : ""}`}
         style={{ left: `${percent(time)}%` }}
-        aria-label={`${edge === "start" ? "Start" : "End"} of the marked range, ${playbackClock(time)}`}
+        aria-label={`${edge === "start" ? "Start" : "End"} of the marked range, ${formatDisplayTime(time, displayClock)}`}
         title="Drag to adjust · hold for frame steps · ← → one frame · Esc to clear"
         onPointerDown={e => { if (begin(e, edge)) { e.stopPropagation(); e.currentTarget.focus({ preventScroll: true }); } }}
         data-range-handle="" onKeyDown={e => nudge(edge, e)} />;
@@ -378,13 +380,13 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
     layer = <>
       <span aria-hidden="true" className={`timeline-range${live ? " is-live" : ""}${lit ? " is-lit" : ""}`} style={{ left: `${left}%`, width: `${Math.max(0, right - left)}%` }} />
       {live && live.precise === undefined && <span aria-hidden="true" className="timeline-range-time" style={{ left: `${(left + right) / 2}%` }}>
-        <DimMs text={preciseRange(live.range.start, live.range.end)} /> · {lengthLabel(live.range.end - live.range.start)}</span>}
-      {!live && <RangePill mid={(left + right) / 2} range={shown} lit={lit} onClear={() => onRange(undefined)} onContextMenu={onContextMenu} />}
+        <DimMs text={formatDisplayRange(live.range.start, live.range.end, displayClock)} /> · {lengthLabel(live.range.end - live.range.start)}</span>}
+      {!live && <RangePill mid={(left + right) / 2} range={shown} lit={lit} displayClock={displayClock} onClear={() => onRange(undefined)} onContextMenu={onContextMenu} />}
       {handle("start")}{handle("end")}
       {live?.precise !== undefined && edgeTime !== undefined && <RangeLoupe time={edgeTime} at={live.precise} fps={fps}
         first={Math.min(lastFrameBefore(end, fps), Math.max(0, Math.ceil(start * fps - 1e-6)))} last={lastFrameBefore(end, fps)}
         inside={live.moving === "end" ? "before" : "after"} snapped={live.snapped} edges={edges} frameAt={frameAt} sheet={sheet}
-        pictureAspect={pictureAspect} containerWidth={containerWidth} />}
+        pictureAspect={pictureAspect} containerWidth={containerWidth} displayClock={displayClock} />}
       {menu && !live && range && <RangeMenu at={menu} onClear={() => { setMenu(undefined); onRange(undefined); }} onClose={() => setMenu(undefined)} />}
     </>;
   }
@@ -395,11 +397,11 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
 }
 
 /** Floating range readout and clear button anchored directly above the marked stretch on the timeline. */
-function RangePill({ mid, range, lit, onClear, onContextMenu }: {
-  mid: number; range: TimeRange; lit: boolean; onClear(): void; onContextMenu(e: MouseEvent<HTMLElement>): void;
+function RangePill({ mid, range, lit, displayClock, onClear, onContextMenu }: {
+  mid: number; range: TimeRange; lit: boolean; displayClock?: TimelineDisplayClock; onClear(): void; onContextMenu(e: MouseEvent<HTMLElement>): void;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const label = preciseRange(range.start, range.end);
+  const label = formatDisplayRange(range.start, range.end, displayClock);
   const [half, setHalf] = useState(52);
   useLayoutEffect(() => {
     const width = ref.current?.offsetWidth;
@@ -497,7 +499,7 @@ function RangeMenu({ at, onClear, onClose }: { at: { x: number; y: number }; onC
 export function RangeLoupe({
   time, at, fps, frame = Math.round(time * fps), first = 0, last, inside, snapped = false, edges = [],
   frameAt, sheet, pictureAspect, containerWidth, hint = "Drag to move a frame at a time · let go to set",
-  className, role = "status", ariaHidden, compact = false, tone, headExtra, below,
+  className, role = "status", ariaHidden, compact = false, tone, headExtra, below, displayClock,
 }: {
   time: number; frame?: number; at: number; fps: number; first?: number; last: number;
   inside?: "before" | "after"; snapped?: boolean; edges?: readonly number[];
@@ -505,6 +507,7 @@ export function RangeLoupe({
   sheet?: LoupeSheet; pictureAspect: number; containerWidth?: number;
   hint?: string; className?: string; role?: string; ariaHidden?: boolean;
   compact?: boolean; tone?: "cut" | "call" | "edit"; headExtra?: ReactNode; below?: ReactNode;
+  displayClock?: TimelineDisplayClock;
 }) {
   const scales = compact ? COMPACT_LOUPE_SCALES : LOUPE_SCALES;
   const visible = compact ? COMPACT_LOUPE_PICTURES : LOUPE_PICTURES;
@@ -520,23 +523,40 @@ export function RangeLoupe({
   };
   const heldWidth = loupeWidth(0, picturePx, scales);
   const heldHeight = heldWidth / pictureAspect;
+  const secondLabel = (f: number): string | undefined => {
+    if (!displayClock) return f % Math.round(fps) === 0 ? playbackClock(f / fps).replace(/\.\d+$/, "") : undefined;
+    const s = displayClock.sample(f / fps);
+    const prev = f > first ? displayClock.sample((f - 1) / fps) : undefined;
+    if (s.cutOffset === undefined) {
+      if (s.time <= 0.5 / fps && (!prev || prev.cutOffset !== undefined)) return clock(0);
+      if (prev && prev.cutOffset === undefined && Math.floor(s.time + 1e-6) > Math.floor(prev.time + 1e-6)) {
+        return clock(Math.floor(s.time + 1e-6));
+      }
+      return undefined;
+    }
+    const prevOff = prev?.cutOffset ?? 0;
+    if (Math.floor(s.cutOffset + 1e-6) > Math.floor(prevOff + 1e-6)) {
+      return `+${clock(Math.floor(s.cutOffset + 1e-6))}`;
+    }
+    return undefined;
+  };
   const pictures = [];
   for (let f = Math.max(first, frame - reach); f <= Math.min(last, frame + reach); f++) {
     const edge = snapTime(f / fps, edges, .5 / fps) !== undefined;
-    const second = f % Math.round(fps) === 0;
+    const sec = secondLabel(f);
     const width = loupeWidth(f - frame, picturePx, scales), height = width / pictureAspect;
     pictures.push(<span key={f} className={`timeline-range-loupe-picture${f === frame ? " is-now" : ""}`} data-frame={f}
       style={{ left: offset(f - frame), width, height, top: heldHeight - height }}>
       <span className="timeline-range-loupe-still"><LoupePicture foreground={f === frame} frame={f} last={last} fps={fps} frameAt={frameAt} sheet={sheet} /></span>
-      <i className={`timeline-range-loupe-tick${second ? " is-second" : ""}${edge ? " is-edge" : ""}`} />
-      {second && <small>{playbackClock(f / fps).replace(/\.\d+$/, "")}</small>}
+      <i className={`timeline-range-loupe-tick${sec ? " is-second" : ""}${edge ? " is-edge" : ""}`} />
+      {sec && <small>{sec}</small>}
     </span>);
   }
   const classes = `timeline-range-loupe${compact ? " is-compact" : ""}${className ? ` ${className}` : ""}`;
   return <span className={classes} data-frame={frame}
     role={role} aria-hidden={ariaHidden || undefined} data-inside={inside} data-tone={tone}
     style={{ "--loupe-picture": `${picturePx}px`, left: `clamp(var(--loupe-half), ${at}%, calc(100% - var(--loupe-half)))` } as CSSProperties}>
-    <span className="timeline-range-loupe-head"><b><DimMs text={playbackClock(time)} /></b>{headExtra}{snapped && <small>On an edit’s edge</small>}</span>
+    <span className="timeline-range-loupe-head"><b><DimMs text={formatDisplayTime(time, displayClock)} /></b>{headExtra}{snapped && <small>On an edit’s edge</small>}</span>
     <span className="timeline-range-loupe-row" style={{ "--picture-height": `${heldHeight}px`, "--held-picture": `${heldWidth}px` } as CSSProperties}>
       <span className="timeline-range-loupe-film">{pictures}</span>
       <i className="timeline-range-loupe-now" />

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { clock, playbackClock } from "../../lib/format";
+import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
 import { DimMs, Icon, Spinner } from "../ui/primitives";
 
@@ -8,13 +9,21 @@ export function PlaybackTime({ time, end }: { time: number; end: number }) {
 }
 
 /** `coarse` shows whole seconds (1:05 / 3:20); the timeline still gives the exact time where the pointer is. */
-export function PlayerTime({ end, coarse = false }: { end: number; coarse?: boolean }) {
-  const time = usePlayerStore(s => {
+export function PlayerTime({ end, coarse = false, displayClock }: { end: number; coarse?: boolean; displayClock?: TimelineDisplayClock }) {
+  const shown = usePlayerStore(s => {
     const at = end > 0 ? Math.min(s.time, end) : s.time;
-    return coarse ? Math.floor(at + 1e-6) : at;
+    if (displayClock) {
+      if (coarse) {
+        const parts = displayClockParts(at, end, 0, displayClock);
+        return `${parts.main}\n${parts.cutOffset ?? ""}\n${parts.total}`;
+      }
+      return `${formatDisplayTime(at, displayClock)}\n\n${playbackClock(displayClock.duration)}`;
+    }
+    return coarse ? `${clock(Math.floor(at + 1e-6))}\n\n${clock(end)}` : `${playbackClock(at)}\n\n${playbackClock(end)}`;
   });
-  if (coarse) return <><strong>{clock(time)}</strong> / {clock(end)}</>;
-  return <PlaybackTime time={time} end={end} />;
+  const [main, cutOffset, total] = shown.split("\n");
+  if (coarse) return <><strong>{main}</strong>{cutOffset && <span> {cutOffset}</span>} / {total}</>;
+  return <><strong><DimMs text={main!} /></strong> / <DimMs text={total!} /></>;
 }
 
 /**
