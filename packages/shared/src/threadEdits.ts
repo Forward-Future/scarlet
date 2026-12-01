@@ -732,8 +732,9 @@ export function filterSupersededEdits(
   const replacedByOutside = new Map<string, Change[]>();
   const markerTouches: Array<{ change: Change; ids: string[] }> = [];
   const mutationsByChange = new Map<string, ClipMutations>();
-  const hasMarkers = edits.some(e => e.markerIds?.length);
-  const tracksClipIds = edits.some(e => !e.rejected && e.placedClips?.length);
+  const markerOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.marker && e.markerIds?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
+  const clipOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.placedClips?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
+  const afterAny = (other: Change, origins: Change[]) => origins.some(origin => other.id !== origin.id && isAfter(other, origin));
   let hasFullTimelineSaves = false;
   for (const other of activeChanges) {
     if (!ownChangeIds.has(other.id)) {
@@ -747,7 +748,7 @@ export function filterSupersededEdits(
       }
     }
     const ids = touchedMarkerIds(other);
-    if (hasMarkers && read && !other.ops?.length) {
+    if (read && !other.ops?.length && afterAny(other, markerOrigins)) {
       // A snapshot can finish a to-do without a removeMarker or updateMarker operation.
       // Rippled marker times alone don't finish it.
       const before = read(other.appliedOnto ?? other.fromVersion), after = read(other.appliedVersion ?? other.toVersion);
@@ -760,14 +761,16 @@ export function filterSupersededEdits(
       }
     }
     if (ids.length) markerTouches.push({ change: other, ids });
-    if (other.ops?.length) {
-      const mut = clipMutations(other, tracksClipIds ? read : undefined);
-      if (mut) mutationsByChange.set(other.id, mut);
-    } else if (read) {
-      hasFullTimelineSaves = true;
+    if (afterAny(other, clipOrigins)) {
+      if (other.ops?.length) {
+        const mut = clipMutations(other, read);
+        if (mut) mutationsByChange.set(other.id, mut);
+      } else if (read) {
+        hasFullTimelineSaves = true;
+      }
     }
   }
-  const hasClipChecks = tracksClipIds && (mutationsByChange.size > 0 || hasFullTimelineSaves);
+  const hasClipChecks = clipOrigins.length > 0 && (mutationsByChange.size > 0 || hasFullTimelineSaves);
   if (!replacedByOutside.size && !markerTouches.length && !hasClipChecks) return edits;
   const orderedActive = hasClipChecks
     ? [...activeChanges].sort((a, b) => isAfter(a, b) ? 1 : isAfter(b, a) ? -1 : 0)
@@ -838,7 +841,11 @@ export function filterSupersededEdits(
           for (const [id, st] of [...states]) {
             if (st === "gone") continue;
             const prev = clipIn(before, id);
-            if (!prev) continue;
+            if (!prev) {
+              // A newly split child wasn't in `before`; honor a disable written on it in the same snapshot.
+              if (clipIn(after, id)?.enabled === false) states.set(id, "disabled");
+              continue;
+            }
             if (placed.mediaId !== undefined && (prev.kind !== "media" || prev.mediaId !== placed.mediaId)) continue;
             const next = clipIn(after, id);
             if (!next || (placed.mediaId !== undefined && (next.kind !== "media" || next.mediaId !== placed.mediaId))) {

@@ -74,14 +74,16 @@ export function sourceSplits(before: Timeline, after: Timeline, splits: Map<stri
     const was = before.tracks.find(t => t.id === track.id);
     if (!was) continue;
     const ids = new Set(was.clips.map(c => c.id));
-    const kept = track.clips.filter((c): c is MediaClip => c.kind === "media" && ids.has(c.id));
+    const kept = new Map<string, MediaClip>();
+    for (const c of track.clips) if (c.kind === "media" && ids.has(c.id)) kept.set(c.id, c);
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.freezeFrame || ids.has(clip.id) || added?.has(clip.id)) continue;
       const parents = was.clips.filter(c => c.kind === "media" && !c.freezeFrame && c.mediaId === clip.mediaId
         && clip.sourceIn >= c.sourceIn - slack && clip.sourceOut <= c.sourceOut + slack);
       if (parents.length !== 1) continue;
       const id = parents[0]!.id;
-      if (kept.some(c => c.mediaId === clip.mediaId && c.sourceIn < clip.sourceOut - slack && c.sourceOut > clip.sourceIn + slack)) continue;
+      const own = kept.get(id);
+      if (own && own.mediaId === clip.mediaId && own.sourceIn < clip.sourceOut - slack && own.sourceOut > clip.sourceIn + slack) continue;
       const children = splits.get(id) ?? [];
       if (!children.includes(clip.id)) children.push(clip.id);
       splits.set(id, children);
@@ -912,10 +914,14 @@ export function clipMutations(change: Change, read?: (version: string) => Timeli
     }
   }
   const timed = (op: Op) => op.op === "rippleDelete" || op.op === "rippleInsertGap" || op.op === "splitClip";
+  // Marker, track, and timeline-level operations do not move clips on existing tracks, so positional
+  // backtracking stays exact even when they share a save with a ripple or split.
+  const positionPreserving = (op: Op) => timed(op) || op.op === "addMarker" || op.op === "removeMarker" || op.op === "updateMarker"
+    || op.op === "addTrack" || op.op === "removeTrack" || op.op === "updateTrack" || op.op === "setTimeline";
   if (read && ops.some(op => timed(op) && !op.newClipId)) {
     const before = read(change.appliedOnto ?? change.fromVersion), after = read(change.appliedVersion ?? change.toVersion);
     if (before && after) {
-      if (ops.every(timed)) generatedSplits(ops, before, after, splits);
+      if (ops.every(positionPreserving)) generatedSplits(ops, before, after, splits);
       else {
         const added = new Set(ops.flatMap(op => op.op === "addClip" && typeof (op.clip as Clip | undefined)?.id === "string" ? [(op.clip as Clip).id] : []));
         sourceSplits(before, after, splits, added);

@@ -98,6 +98,7 @@ it("returns the current range of a rejected dialogue cut in both edit-list route
 
   const path = "/projects/" + project.id;
   const single = await api("GET", path + "/threads/dialogue/edits");
+  const versionReads = vi.spyOn(ctx.repos.versions, "get");
   const batch = await api("POST", path + "/thread-edits", { threads: ["intro", "dialogue"] });
   expect([single.status, batch.status]).toEqual([200, 200]);
   const one = await single.json(), many = await batch.json();
@@ -107,6 +108,9 @@ it("returns the current range of a rejected dialogue cut in both edit-list route
   expect(many.version).toBe(head.version);
   expect(many.keptCalls).toEqual({ dialogue: keptCalls });
   expect(many.lists.dialogue).toEqual(one.edits);
+  // Shared versions across a batched edit-list request are decoded at most once.
+  const readVersions = versionReads.mock.calls.map(([, version]) => version);
+  expect(readVersions.length).toBe(new Set(readVersions).size);
 });
 
 it("fails only the thread whose edit list cannot be projected", async () => {

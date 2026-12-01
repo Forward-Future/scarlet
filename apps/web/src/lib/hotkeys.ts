@@ -96,7 +96,7 @@ export function arrowSeekTime(time: number, key: SeekArrow, shift: boolean, fps 
 
 /** Step in the time of the video being watched, then place the playhead on the ruler that includes cut footage. */
 export function playbackArrowTime(time: number, key: SeekArrow, shift: boolean, fps: number) {
-  return player.viewTime(arrowSeekTime(player.mediaTime(time), key, shift, fps));
+  return player.viewTime(Math.max(0, arrowSeekTime(player.mediaTime(time), key, shift, fps)));
 }
 
 export type KeyHandler = (e: KeyboardEvent) => void;

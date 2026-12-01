@@ -11,7 +11,7 @@ import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions }
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
-import { createProject, hasInitialTimeline } from "@scarlet/timeline";
+import { createProject, hasInitialTimeline, type Timeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline } from "../services/timeline.js";
@@ -153,7 +153,12 @@ export function projectRoutes(ctx: Ctx) {
       return { project, threads, projectChanges, head, links: head ? ctx.repos.versions.links(projectId) : [], media: head ? ctx.repos.projects.listMedia(projectId) : [] };
     })();
     // Saved versions are never rewritten or removed, so reading them after the snapshot sees the same history.
-    const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
+    // Share parsed timelines across every thread in this batch so common ancestors are only decoded once.
+    const versions = new Map<string, Timeline | undefined>();
+    const read = (version: string) => {
+      if (!versions.has(version)) versions.set(version, version === head?.version ? head : ctx.repos.versions.get(projectId, version)?.timeline);
+      return versions.get(version);
+    };
     const lists: [string, ThreadEdit[]][] = [];
     const keptCalls: [string, KeptCallRanges][] = [];
     const failed: [string, Error][] = [];

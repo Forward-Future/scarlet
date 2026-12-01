@@ -70,4 +70,40 @@ it("places a rejected dialogue proposal on the surviving words after another req
   expect(project([before, first, second], [pass]).keptCalls).toEqual({ "cut/1": { start: 5, end: 6 } });
   const partial = { ...applyOps(second, [{ op: "rippleDelete", start: 4.5, end: 5.5 }]), version: "partial" };
   expect(project([before, first, second, partial], [pass]).keptCalls).toEqual({ "cut/1": { start: 4.5, end: 5 } });
+  // Adding music over the partially trimmed passage triggers a staged-cut conflict that still knows the bounds.
+  const music = makeTrack("audio", "Music", "music");
+  music.clips.push(makeMediaClip("song", 0, 10, 0, { id: "bed" }));
+  const scored = { ...partial, version: "scored", tracks: [...partial.tracks, music] };
+  expect(project([before, first, second, partial, scored], [pass]).keptCalls).toEqual({ "cut/1": { start: 4.5, end: 5 } });
+  // If the saved version cannot be read, omit the entry so the client falls back instead of hiding the Done row.
+  const missing: KeptCallRanges = {};
+  const thread = buildThreads({ notes: [], tasks: [task], changes: [pass] }).find(t => t.id === "request")!;
+  threadTimeline(thread, first, [{ version: "base", parent: null }, { version: "v1", parent: "base" }], () => undefined, 30, [], [pass], missing);
+  expect(missing).toEqual({});
+  // An undone dialogue pass hides its kept calls cleanly.
+  const reverted: KeptCallRanges = {};
+  threadTimeline(thread, before, [{ version: "base", parent: null }, { version: "v1", parent: "base" }],
+    id => [before, first].find(v => v.version === id), 30, [], [pass], reverted);
+  expect(reverted).toEqual({ "cut/1": null });
+});
+
+it("keeps a cut's full removed range when an unrelated join overlaps by less than half a frame", () => {
+  const before = footage();
+  before.tracks.push({ ...makeTrack("audio", "Mic", "mic"), clips: [makeMediaClip("mic", 0, 60, 0, { id: "micTake" })] });
+  const op = { op: "rippleDelete", start: 10, end: 12 } as const;
+  const v1 = { ...applyOps(before, [op]), version: "v1" };
+  // At 10s on head, the picture switches cameras while the mic track skips 11.999–14s: a 1 ms overlap (< 0.5 frame)
+  // with what `cut` removed (10–12s) must not crush the cut's removed range down to 1 ms.
+  const head = { ...emptyTimeline("project"), version: "v2" };
+  head.tracks[0]!.clips = [
+    makeMediaClip("interview", 0, 10, 0, { id: "a" }),
+    makeMediaClip("otherCam", 0, 48, 10, { id: "b" }),
+  ];
+  head.tracks.push({ ...makeTrack("audio", "Mic", "mic"), clips: [
+    makeMediaClip("mic", 1.999, 11.999, 0, { id: "m1" }),
+    makeMediaClip("mic", 14, 60, 10, { id: "m2" }),
+  ] });
+  const cut = change({ ops: [op], timelineEdits: [{ label: "Tighten", range: { start: 10, end: 10 } }] });
+  const { edits } = project([before, v1, head], [cut]);
+  expect(edits).toMatchObject([{ at: 10, beforeCut: { removed: { start: 10, end: 12 } } }]);
 });

@@ -123,6 +123,73 @@ describe("which edits still play on the working cut", () => {
     expect(f.rows()).toEqual([]);
   });
 
+  it("keeps a zoom piece when an unrelated replay already sits on the same track", () => {
+    const initial = { ...timelineFromKeepRanges("project", "camera", [at(0, 30)]), version: "base" };
+    const id = initial.tracks[0]!.clips[0]!.id;
+    initial.tracks[0]!.clips.push(makeMediaClip("camera", 15, 20, 40, { id: "replay" }));
+    const f = fixture(initial);
+    const zoom = (clipId: string, scale: number): TimelineOp => ({ op: "updateClip", clipId, patch: { transform: { scale } } });
+    const zoomed = f.save("Punch in", at(0, 30), [zoom(id, 1.5)]);
+    const split = applyOps(zoomed, [{ op: "rippleDelete", start: 10, end: 12 }]);
+    f.save("Snapshot cut", at(10), split, "later");
+    f.save("Reset left", at(0, 10), [zoom(id, 1)], "later");
+    expect(f.rows().map(e => e.range)).toEqual([at(10, 28)]);
+  });
+
+  it("uses positional backtracking when markers share a save with a cut across duplicate takes", () => {
+    const initial = { ...timelineFromKeepRanges("project", "camera", [at(0, 30)]), version: "base" };
+    const id = initial.tracks[0]!.clips[0]!.id;
+    initial.tracks[0]!.clips.push(makeMediaClip("camera", 0, 30, 40, { id: "copy" }));
+    const f = fixture(initial);
+    const zoom = (clipId: string, scale: number): TimelineOp => ({ op: "updateClip", clipId, patch: { transform: { scale } } });
+    f.save("Punch in", at(0, 30), [zoom(id, 1.5)]);
+    f.save("Cut and note", at(10), [
+      { op: "rippleDelete", start: 10, end: 12 },
+      { op: "addMarker", marker: { id: "note", text: "Check", time: 3, kind: "note" } } as TimelineOp,
+    ], "later");
+    f.save("Reset left", at(0, 10), [zoom(id, 1)], "later");
+    expect(f.rows().map(e => e.range)).toEqual([at(10, 28)]);
+  });
+
+  it("retires a split child that a snapshot disabled in the same save", () => {
+    const initial = { ...timelineFromKeepRanges("project", "camera", [at(0, 30)]), version: "base" };
+    const track = makeTrack("video", "B-roll", "broll");
+    initial.tracks.push(track);
+    const f = fixture(initial);
+    const placed = f.save("Add B-roll", at(0, 30), [{ op: "addClip", trackId: "broll", clip: makeMediaClip("insert", 0, 30, 0, { id: "insert" }) }]);
+    const split = applyOps(placed, [{ op: "rippleDelete", start: 10, end: 12 }]);
+    const disabled = { ...split, tracks: split.tracks.map(t => t.id !== "broll" ? t : {
+      ...t, clips: t.clips.map(c => ({ ...c, enabled: false })),
+    }) };
+    f.save("Cut and disable B-roll", at(10), disabled, "later");
+    expect(f.rows()).toEqual([]);
+  });
+
+  it("does not read versions of earlier cuts that predate a tracked zoom", () => {
+    const changes: Change[] = [];
+    const versions: Timeline[] = [base];
+    const save = (label: string, range: ReturnType<typeof at>, ops: TimelineOp[], threadId: string) => {
+      const from = versions.at(-1)!;
+      const next = { ...applyOps(from, ops), version: "v" + versions.length };
+      changes.push(Change.parse({ id: "c" + versions.length, threadId, taskId: threadId + "-task", projectId: "project", fromVersion: from.version, toVersion: next.version,
+        author: { type: "agent", name: "Scarlet" }, state: "approved", description: label, createdAt: new Date(versions.length * 1000).toISOString(),
+        timelineEdits: [{ label, range }], ops }));
+      versions.push(next);
+      return next;
+    };
+    save("Early cut 1", at(2), [{ op: "rippleDelete", start: 2, end: 3 }], "earlier");
+    const v2 = save("Early cut 2", at(5), [{ op: "rippleDelete", start: 5, end: 6 }], "earlier");
+    const clipId = v2.tracks[0]!.clips[0]!.id;
+    save("Punch in", at(0, 2), [{ op: "updateClip", clipId, patch: { transform: { scale: 1.5 } } }], "request");
+    const links = versions.map((v, i) => ({ version: v.version, parent: versions[i - 1]?.version ?? null }));
+    const thread = buildThreads({ changes, notes: [], tasks: [] }).find(t => t.id === "request")!;
+    const reads: string[] = [];
+    const rows = threadTimeline(thread, versions.at(-1)!, links, v => { reads.push(v); return versions.find(t => t.version === v); }, 30, [], changes);
+    expect(rows).toMatchObject([{ kind: "zoom" }]);
+    expect(reads).not.toContain("base");
+    expect(reads).not.toContain("v1");
+  });
+
   it("retires a fully overwritten punch-in and keeps surviving framing on a split", () => {
     const f = fixture();
     const id = base.tracks[0]!.clips[0]!.id;

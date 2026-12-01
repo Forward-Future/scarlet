@@ -110,11 +110,15 @@ export function useSuggestionPreview(projectId: string, change: Change | undefin
     });
   }, [side, base.timeline, working, head, fps, before]);
   const shownPlace = place < before.length ? place : 0;
+  // Wait until the base version resolves before falling back to the saved Before, so the player
+  // and label do not flash "As reviewed" while a moved passage is still being located on the cut.
+  const resolvingBefore = side === "before" && !!baseVersion && !base.error
+    && (!base.timeline || (!!head && (!working || working.version !== head)));
   // If that passage is gone or ambiguous, only the saved Before can play it faithfully.
-  const savedBefore = side === "before" && !!baseVersion && !mapped?.[shownPlace];
+  const savedBefore = side === "before" && !!baseVersion && !resolvingBefore && !mapped?.[shownPlace];
   const version = side === "after" ? proposedVersion : savedBefore ? baseVersion : undefined;
   const saved = savedBefore ? base : proposed;
-  const places = side === "after" ? change?.ranges ?? [] : savedBefore ? before : mapped ?? before;
+  const places = side === "after" ? change?.ranges ?? [] : resolvingBefore ? [] : savedBefore ? before : mapped ?? before;
   return { places, shownPlace, savedBefore, draftVersion: version, draft: version ? saved.timeline : undefined,
     draftFailed: !!version && !!saved.error, retryDraft: saved.retry };
 }

@@ -67,7 +67,8 @@ function playsAll(before: Timeline, span: TimeRange, head: Timeline, between: Ti
     const have = head.tracks.filter(other => other.kind === track.kind && !(other.kind === "audio" ? other.muted : other.hidden)).flatMap(other => other.clips)
       .flatMap(other => {
         if (other.kind !== "media" || other.enabled === false || other.mediaId !== clip.mediaId) return [];
-        const placed = clipRange(other);
+        let placed: TimeRange;
+        try { placed = clipRange(other); } catch { return []; }
         const start = Math.max(placed.start, between.start), end = Math.min(placed.end, between.end);
         if (end <= start) return [];
         const speed = other.speed ?? 1;
@@ -153,8 +154,10 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     for (const choice of change.cutChoices ?? []) {
       if (change.state !== "approved" || choice.choice !== "keep") continue;
       const key = `${change.id}/${choice.index}`;
-      keptCalls[key] = null;
-      if (!visible(change.appliedVersion ?? change.toVersion)) continue;
+      if (!visible(change.appliedVersion ?? change.toVersion)) {
+        keptCalls[key] = null;
+        continue;
+      }
       // Assessments and choices use the staged review's clock, even when the pass was carried onto
       // another version at approval. A first assembly can have a separate original review timeline.
       const revised = change.cutEdits?.find(edit => edit.index === choice.index);
@@ -176,7 +179,11 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
         }
         const located = locate(span);
         if (located.kind === "gone") keptCalls[key] = { start: located.at, end: located.at };
-        else if (located.kind !== "conflict") keptCalls[key] = located.range;
+        else if (located.range) keptCalls[key] = located.range;
+        else if ((start === null) !== (end === null)) {
+          const at = start ?? end!;
+          keptCalls[key] = { start: at, end: at };
+        } else keptCalls[key] = null;
       }
     }
   }
@@ -210,19 +217,22 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       for (const placed of placedClips) {
         const before = source && (findClip(source, placed.id) ?? (placed.originalId && findClip(source, placed.originalId)));
         const current = headClips.get(placed.id);
-        if (!before || !current || before.kind !== current.kind || flagged.start < before.timelineIn || flagged.end > clipEnd(before)) continue;
+        const beforeEnd = before ? clipEnd(before) : -Infinity;
+        if (!before || !current || before.kind !== current.kind || flagged.start < before.timelineIn - 1e-5 || flagged.end > beforeEnd + 1e-5) continue;
         anchored = true;
+        const flaggedStart = Math.max(before.timelineIn, Math.min(beforeEnd, flagged.start));
+        const flaggedEnd = Math.max(flaggedStart, Math.min(beforeEnd, flagged.end));
         if (before.kind === "media" && current.kind === "media" && !before.freezeFrame && !current.freezeFrame) {
           if (before.mediaId !== current.mediaId) continue;
-          const a = sourceAt(before, flagged.start), b = sourceAt(before, flagged.end);
+          const a = sourceAt(before, flaggedStart), b = sourceAt(before, flaggedEnd);
           const lo = Math.max(current.sourceIn, Math.min(a, b)), hi = Math.min(current.sourceOut, Math.max(a, b));
-          if (hi < lo || (hi === lo && flagged.end > flagged.start)) continue;
+          if (hi < lo || (hi === lo && flaggedEnd > flaggedStart)) continue;
           const first = sourceToTimeline(current, lo), last = sourceToTimeline(current, hi);
           start = Math.min(start, first, last);
           end = Math.max(end, first, last);
         } else {
-          const from = current.timelineIn + flagged.start - before.timelineIn;
-          const to = Math.min(clipEnd(current), current.timelineIn + flagged.end - before.timelineIn);
+          const from = current.timelineIn + flaggedStart - before.timelineIn;
+          const to = Math.min(clipEnd(current), current.timelineIn + flaggedEnd - before.timelineIn);
           if (from <= to) { start = Math.min(start, from); end = Math.max(end, to); }
         }
       }
@@ -701,7 +711,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     for (const cut of cuts.sort((x, y) => Number(reshaped.has(x)) - Number(reshaped.has(y)) || (reshaped.has(x) ? Number(!!x.check) - Number(!!y.check) : 0) || order(x) - order(y))) {
       const { removed } = cut.beforeCut!, out = outAt(cut, spot);
       // A cut whose version doesn't show the join's footage is left as it is, with what it says it took.
-      if (!out) { last = cut; continue; }
+      if (!out || out.seconds <= 0.5 / fps) { last = cut; continue; }
       // The join's remaining capacity is in source seconds. The label, transcript and preview use
       // the clock of the cut's before version, which can run at a different speed.
       const available = out.sourceSeconds <= left ? out : outAt(cut, spot, left);

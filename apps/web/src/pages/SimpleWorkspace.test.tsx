@@ -3234,6 +3234,43 @@ it.each([
   expect(seek).toHaveBeenCalledWith(expectedStart, true);
 });
 
+it("does not flash As reviewed or load the saved Before while mapping a moved suggestion passage", async () => {
+  idle();
+  const ready = data.changes.find(c => c.id === "chg_ready")!;
+  const range = { start: 10, end: 11 };
+  const base = { ...timelineFromKeepRanges(PRJ, "camera", [{ start: 0, end: 30 }]), version: "suggestion_base_slow" };
+  const working = { ...applyOps(base, [{ op: "rippleDelete", start: 0, end: 5 }]), version: data.project.head! };
+  const proposed = { ...base, version: "suggestion_after_slow" };
+  data = { ...data, timeline: working, changes: data.changes.map(c => c.id !== ready.id ? c : {
+    ...c, state: "ready", intent: "suggestion", fromVersion: base.version, toVersion: proposed.version,
+    ranges: [range], renders: [{ range, beforeRange: range, before: null, after: null }],
+  }) };
+  useProjectStore.setState({ current: data });
+  let resolveBase!: (value: { timeline: typeof base }) => void;
+  const pendingBase = new Promise<{ timeline: typeof base }>(resolve => { resolveBase = resolve; });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => version === base.version ? pendingBase
+    : { timeline: version === proposed.version ? proposed : working });
+  const full = data.renders.find(r => r.kind === "full")!;
+  const rendersSpy = vi.spyOn(api, "renders").mockImplementation(async (_, query) => ({
+    renders: query?.version ? [{ ...full, id: query.version, version: query.version, key: "preview", state: "done" }] : [],
+    fullRenderKeys: { context: "c", preview: "preview", delivery: "d" },
+  }));
+  const seek = vi.spyOn(player, "seek");
+  await show();
+  await click(suggestion(ready.id));
+  seek.mockClear();
+  rendersSpy.mockClear();
+  await click(compareButton(container.querySelector('[aria-label="Suggestion"]')!));
+  // While the base timeline is still loading, the overlay stays on Before (not As reviewed) and skips the old cache.
+  expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing the suggestion · Before");
+  expect(rendersSpy).not.toHaveBeenCalledWith(PRJ, expect.objectContaining({ version: base.version }));
+  expect(seek).not.toHaveBeenCalled();
+  await act(async () => { resolveBase({ timeline: base }); });
+  await vi.waitFor(() => expect(seek).toHaveBeenCalledWith(4, true));
+  expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing the suggestion · Before");
+  expect(rendersSpy).not.toHaveBeenCalledWith(PRJ, expect.objectContaining({ version: base.version }));
+});
+
 it("carries a playing suggestion over a switch of sides, and stays paused once the editor paused it", async () => {
   // The window's media timing: a play or a pause shows on the video at once, and its event arrives afterwards.
   const paused = new WeakMap<HTMLMediaElement, boolean>(), opened = new WeakSet<HTMLMediaElement>();

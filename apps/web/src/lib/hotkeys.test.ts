@@ -2,7 +2,9 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut, isAltClearRangeKey, isComposing, isEditableTarget, mediaPlaying, useComparisonShortcut, useHotkeys } from "./hotkeys";
+import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut, isAltClearRangeKey, isComposing, isEditableTarget, mediaPlaying, playbackArrowTime, useComparisonShortcut, useHotkeys } from "./hotkeys";
+import { joinClock } from "./joinClock";
+import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
 
 afterEach(() => {
@@ -114,6 +116,18 @@ it("skips one second with an arrow and one frame with Shift, without drifting", 
   // The caller clamps: a skip back from the start is before it.
   expect(arrowSeekTime(0.5, "ArrowLeft", false)).toBe(-0.5);
   expect(arrowSeekTime(0, "ArrowLeft", true, 30)).toBe(-1 / 30);
+});
+
+it("clamps a step back before media start onto the opening join instead of inside a cut opening", () => {
+  const clock = joinClock([{ start: 0, end: 5 }], 30);
+  vi.spyOn(player, "mediaTime").mockImplementation(t => clock.toMedia(t));
+  vi.spyOn(player, "viewTime").mockImplementation(t => clock.toView(t));
+  try {
+    expect(playbackArrowTime(5.5, "ArrowLeft", false, 30)).toBe(5);
+    expect(playbackArrowTime(5.5, "ArrowRight", false, 30)).toBe(6.5);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 it("steps between cuts once for each plain ↑ or ↓ press, and leaves every other key alone", () => {
