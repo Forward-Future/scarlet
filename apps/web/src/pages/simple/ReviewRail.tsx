@@ -355,10 +355,12 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
-            {!statusWord && value && <span className={row.busy ? "simple-edit-value simple-pass-value working-text" : "simple-edit-value simple-pass-value"} title={row.spent}>{value}</span>}
-            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}`} title={row.spent}>
+              {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
+            </span>}
+            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <span className="review-work-spin" aria-hidden="true" />}
-              {statusWord}
+              {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
           </button>
           {canStopRow && <span className="simple-row-stop"
