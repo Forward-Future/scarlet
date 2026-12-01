@@ -10,7 +10,7 @@
 import { hasApiKey } from "../detect.js";
 import { privateDirectory } from "../private-files.js";
 import { briefInput, DEFAULT_STALL_MS, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
-import { acpConfigHasValue, DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError, type AcpConfigOption } from "./acp.js";
+import { acpConfigHasValue, DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, type AcpConfigOption } from "./acp.js";
 import {
   acpMcpServer,
   buildGeminiCommand,
@@ -26,6 +26,19 @@ import {
   takesSystemPrompt,
   workspacePermission,
 } from "./geminiAcp.js";
+import {
+  agyLogShowsNetworkError,
+  captureLogSnapshot,
+  defaultStartupRetryPolicy,
+  GEMINI_NOT_SIGNED_IN_ERROR,
+  GEMINI_OFFLINE_ERROR,
+  isNetworkError,
+  isSessionAuthError,
+  probeConnectivity,
+  waitForConnectivity,
+  type LogSnapshot,
+  type StartupRetryPolicy,
+} from "./geminiOffline.js";
 import { TranscriptUsageTailer, type StepsReport } from "./geminiTranscript.js";
 import { asRecord, asString, earlyResult, errMsg, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
 import { clip } from "../logText.js";
@@ -68,24 +81,33 @@ export function reportSteps(report: StepsReport | undefined, onEvent: (ev: Runne
     `${report.misses.length} cache miss${report.misses.length === 1 ? "" : "es"}${report.misses.length ? ` (${report.missedTokens} tokens sent again uncached)` : ""}`);
 }
 
-export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> {
-  // Scarlet's own variables stay out of agy, so its terminal never holds the token.
-  const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
-  const bin = await resolveCli("agy", opts.bin, env);
-  const ownDir = geminiDir(opts.cwd);
-  const runLog = runnerLog(opts, "agy");
-  const madeOwnDir = await privateDirectory(ownDir).then(() => true, (err: unknown) => {
-    runLog(`runs with the user's own settings: its own folder couldn't be made (${clip(errMsg(err))})`);
-    opts.onEvent({ type: "log", text: `Gemini runs with the user's own settings: its own folder couldn't be made (${err instanceof Error ? err.message : String(err)}).` });
-    return false;
-  });
-  const cmd = buildGeminiCommand(bin, madeOwnDir ? ownDir : undefined);
+interface StartupFailure {
+  step: "initialize" | "authenticate" | "session_open" | "set_model";
+  code: number | undefined;
+  detail: string;
+}
+
+interface AttemptOutcome {
+  result: RunAgentResult;
+  startupFailure?: StartupFailure;
+  logsBefore: LogSnapshot;
+}
+
+async function runGeminiAttempt(
+  opts: RunAgentOptions,
+  env: NodeJS.ProcessEnv,
+  bin: string,
+  ownDir: string | undefined,
+  runLog: (line: string) => void,
+): Promise<AttemptOutcome> {
+  const logsBefore = await captureLogSnapshot(ownDir);
+  const cmd = buildGeminiCommand(bin, ownDir);
 
   const st = newGeminiState();
   let requestId = 1;
   let step: PendingStep = "initialize";
   let triedApiKeyAuth = false;
-  let resumeFailed = false;
+  let startupFailure: StartupFailure | undefined;
   let cancelSent = false;
   let configOptions: AcpConfigOption[] = [];
   // A cache miss goes in the host's log as its step is read, with the context Gemini then billed again uncached.
@@ -248,21 +270,15 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
     }
   };
 
-  /** An error answering the step under way: sign in with the API key, fall back from a resume, or fail. */
+  /** An error answering the step under way: sign in with the API key, defer startup errors, or fail. */
   const onStepError = (err: Record<string, unknown>) => {
     const detail = asString(err.message) ?? briefInput(err, 400) ?? "unknown error";
     const code = typeof err.code === "number" ? err.code : undefined;
-    if (step === "session_open" && !triedApiKeyAuth && hasGeminiKey && isAcpAuthError(code, detail)) {
+    if (step === "session_open" && !triedApiKeyAuth && hasGeminiKey && isSessionAuthError(code, detail)) {
       triedApiKeyAuth = true;
       runLog(`needs a sign-in to open the session; trying the Gemini API key`);
       step = "authenticate";
       sendRequest("authenticate", { methodId: "gemini-api-key" });
-      return;
-    }
-    if (step === "session_open" && resuming) {
-      resumeFailed = true;
-      st.failed = `Gemini could not resume session: ${detail}`;
-      stopSession();
       return;
     }
     // Nobody asked for an effort: the run goes on with agy's own rather than failing over Scarlet's default.
@@ -270,6 +286,13 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
       runLog(`could not apply the default effort; carrying on with agy's own (${clip(detail)})`);
       opts.onEvent({ type: "log", text: `Gemini could not apply default effort (${detail}); continuing with agy's default.` });
       sendPrompt();
+      return;
+    }
+    // Defer startup errors until agy exits and flushes its log so we can distinguish an offline drop
+    // (which agy reports as "Authentication required") from a genuine sign-in failure or missing session.
+    if (step === "initialize" || step === "authenticate" || step === "session_open" || step === "set_model") {
+      startupFailure = { step, code, detail };
+      stopSession();
       return;
     }
     failSession(`Gemini ${step} failed: ${detail}`);
@@ -281,7 +304,7 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
       failSession("Gemini session returned no sessionId");
       return;
     }
-    transcript.open(env, madeOwnDir ? ownDir : undefined, st.sessionId, resuming);
+    transcript.open(env, ownDir, st.sessionId, resuming);
     configOptions = parseConfigOptions(result);
     const legacyModels = asRecord(result.models);
     const modelOpt = findAcpModelOption(configOptions);
@@ -451,18 +474,120 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
   reportSteps(transcript.report(), opts.onEvent, runLog);
 
   const usage = usageWithModel(st.usage, opts.model);
-  if (resumeFailed) {
-    return { ok: false, summary: "", error: st.failed, resumeFailed: true, exitCode: outcome.code, usage };
-  }
   const early = earlyResult(st, outcome, { sessionId: st.sessionId, usage });
-  if (early) return early;
+  if (early) return { result: early, logsBefore };
+  if (startupFailure) {
+    return {
+      result: { ok: false, summary: "", exitCode: outcome.code, sessionId: st.sessionId, usage },
+      startupFailure,
+      logsBefore,
+    };
+  }
   const ok = !st.failed && st.completed;
   return {
-    ok,
-    summary: st.lastMessage ?? tailSummary(st.texts),
-    error: ok ? undefined : st.failed ?? exitError("agy", outcome),
-    exitCode: outcome.code,
-    sessionId: st.sessionId,
-    usage,
+    result: {
+      ok,
+      summary: st.lastMessage ?? tailSummary(st.texts),
+      error: ok ? undefined : st.failed ?? exitError("agy", outcome),
+      exitCode: outcome.code,
+      sessionId: st.sessionId,
+      usage,
+    },
+    logsBefore,
   };
+}
+
+export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> {
+  return runGeminiWithRetry(opts, defaultStartupRetryPolicy());
+}
+
+export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupRetryPolicy): Promise<RunAgentResult> {
+  // Scarlet's own variables stay out of agy, so its terminal never holds the token.
+  const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
+  const bin = await resolveCli("agy", opts.bin, env);
+  const ownDir = geminiDir(opts.cwd);
+  const runLog = runnerLog(opts, "agy");
+  const madeOwnDir = await privateDirectory(ownDir).then(() => true, (err: unknown) => {
+    runLog(`runs with the user's own settings: its own folder couldn't be made (${clip(errMsg(err))})`);
+    opts.onEvent({ type: "log", text: `Gemini runs with the user's own settings: its own folder couldn't be made (${err instanceof Error ? err.message : String(err)}).` });
+    return false;
+  });
+  const activeGeminiDir = madeOwnDir ? ownDir : undefined;
+
+  const budgetMs = opts.timeoutMs !== undefined ? Math.min(policy.budgetMs, opts.timeoutMs) : policy.budgetMs;
+  let deadlineMs: number | undefined;
+  let notifiedWaiting = false;
+
+  for (let attempt = 0; attempt <= policy.maxRetries; attempt++) {
+    const attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog);
+    const failure = attemptOut.startupFailure;
+    if (!failure) return attemptOut.result;
+
+    const isAuthErr = (failure.step === "session_open" || failure.step === "authenticate")
+      && isSessionAuthError(failure.code, failure.detail);
+
+    let isOffline = false;
+    let alreadyProbedOffline = false;
+    if (isNetworkError(failure.detail)) {
+      isOffline = true;
+    } else if (isAuthErr) {
+      if (await agyLogShowsNetworkError(activeGeminiDir, attemptOut.logsBefore)) {
+        isOffline = true;
+      } else {
+        const probed = await probeConnectivity(policy, opts.signal);
+        if (probed === "cancelled") {
+          return { ...attemptOut.result, ok: false, aborted: true, error: "cancelled" };
+        }
+        if (probed === "offline") {
+          isOffline = true;
+          alreadyProbedOffline = true;
+        }
+      }
+    }
+
+    if (isOffline) {
+      deadlineMs ??= Date.now() + budgetMs;
+      if (attempt < policy.maxRetries && Date.now() < deadlineMs && !opts.signal?.aborted) {
+        if (!notifiedWaiting) {
+          notifiedWaiting = true;
+          opts.onEvent({
+            type: "log",
+            text: "Waiting for internet connection to reach Gemini…",
+            data: { kind: "connection" },
+          });
+        }
+        runLog(`startup failed while offline (attempt ${attempt + 1}); waiting for internet connection`);
+        const waited = await waitForConnectivity(policy, deadlineMs, opts.signal, alreadyProbedOffline);
+        if (waited === "online") {
+          runLog(`internet connection restored; retrying Gemini (attempt ${attempt + 2})`);
+          continue;
+        }
+        if (waited === "cancelled") {
+          return { ...attemptOut.result, ok: false, aborted: true, error: "cancelled" };
+        }
+      }
+      opts.onEvent({ type: "error", text: GEMINI_OFFLINE_ERROR });
+      return { ...attemptOut.result, ok: false, error: GEMINI_OFFLINE_ERROR };
+    }
+
+    if (failure.step === "session_open" && opts.resumeSession && !isAuthErr) {
+      return {
+        ...attemptOut.result,
+        ok: false,
+        summary: "",
+        error: `Gemini could not resume session: ${failure.detail}`,
+        resumeFailed: true,
+      };
+    }
+
+    const msg = isAuthErr
+      ? GEMINI_NOT_SIGNED_IN_ERROR
+      : failure.step === "session_open"
+        ? `Gemini couldn’t start a session: ${failure.detail}`
+        : `Gemini ${failure.step} failed: ${failure.detail}`;
+    opts.onEvent({ type: "error", text: msg });
+    return { ...attemptOut.result, ok: false, error: msg };
+  }
+
+  return { ok: false, summary: "", error: GEMINI_OFFLINE_ERROR };
 }

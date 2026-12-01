@@ -65,7 +65,7 @@ const LAST: readonly Rule[] = [
   ["network", new RegExp([
     /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed/,
     /network|connection (?:refused|reset|closed|error|lost|timed out)|could(?:n['’]t| not) (?:connect|reach)|failed to connect/,
-    /stream disconnected|error sending request|\bdns\b|tls handshake|certificate/,
+    /stream disconnected|error sending request|\bdns\b|tls handshake|certificate|\boffline\b|internet connection/,
   ].map(re => re.source).join("|"), "i")],
   ["provider_error", /overloaded|internal server error|service unavailable|bad gateway|gateway time-?out|\bapi error\b|\b(?:500|502|503|504|529)\b/i],
   ["crashed", new RegExp([
