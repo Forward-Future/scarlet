@@ -158,12 +158,15 @@ export function taskRoutes(ctx: Ctx) {
     return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(taskModels.length && { taskModels }) });
   });
 
-  // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's limit in minutes.
+  // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's
+  // limit in minutes; shell=0 is for a run its host relaunched without its harness's shell (Codex where Windows has no
+  // MXC sandbox), whose prompt mustn't say it has one.
   r.on("GET", ["/tasks/:taskId/prompt", "/projects/:projectId/tasks/:taskId/prompt"], (c) => {
-    const { workDir, fresh, timeLimit } = z.object({ workDir: z.string().max(4096).regex(/^[^\r\n]*$/).optional(), fresh: z.enum(["1", "true"]).optional(),
-      timeLimit: z.coerce.number().int().positive().max(24 * 60).optional() })
-      .parse({ workDir: c.req.query("workDir") || undefined, fresh: c.req.query("fresh") || undefined, timeLimit: c.req.query("timeLimit") || undefined });
-    return c.json(taskPrompt(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId")), { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit }));
+    const { workDir, fresh, timeLimit, shell } = z.object({ workDir: z.string().max(4096).regex(/^[^\r\n]*$/).optional(), fresh: z.enum(["1", "true"]).optional(),
+      timeLimit: z.coerce.number().int().positive().max(24 * 60).optional(), shell: z.enum(["0", "false"]).optional() })
+      .parse({ workDir: c.req.query("workDir") || undefined, fresh: c.req.query("fresh") || undefined, timeLimit: c.req.query("timeLimit") || undefined,
+        shell: c.req.query("shell") || undefined });
+    return c.json(taskPrompt(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId")), { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
   });
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends

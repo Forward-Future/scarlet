@@ -55,7 +55,11 @@ export function pairQuestionsAndAnswers(events: Pick<TaskEvent, "type" | "text">
  * After an answer, a host that still has the CLI session that asked continues
  * it with just the answer; otherwise the answers go in the system prompt.
  */
-export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number } = {}): TaskPrompt {
+/**
+ * `shell: false`: the host relaunched the run without its harness's shell (Codex where Windows has no MXC sandbox), so
+ * the prompt says what the run has, not that it has a shell.
+ */
+export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}): TaskPrompt {
   const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
   const c = task.context;
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
@@ -161,7 +165,8 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,
     // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
-    capabilities: { ...(aside && !listens ? agentCapabilities(task.agent) : workspaceCapabilities(agentCapabilities(task.agent, undefined, task.model))), plan: plans },
+    capabilities: { ...(aside && !listens ? agentCapabilities(task.agent) : workspaceCapabilities(agentCapabilities(task.agent, undefined, task.model))), plan: plans,
+      ...(opts.shell === false && { shell: false }) },
     ...graphicsContext(ctx, project, task, activeSkills),
     ...(!aside && ctx.settings().alphaFeatures.transitions && (() => {
       const packs = listTransitionPacks(ctx);

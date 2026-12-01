@@ -655,9 +655,11 @@ export class ScarletClient extends ClientTransport {
    * The prompt a host gives its CLI. `fresh` skips resuming the CLI session that asked a question.
    * `timeLimitMinutes` is the cap the host puts on this run, so the prompt can say so. The engine takes a whole number from 1 to 1440.
    */
-  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number } = {}) {
+  /** `shell: false`: the prompt for a run its host relaunched without its harness's shell. */
+  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}) {
     return this.withResource("tasks", taskId, path => this.get<TaskPrompt>(withQuery(`${path}/prompt`, {
       workDir: opts.workDir || undefined, fresh: opts.fresh ? "1" : undefined, timeLimit: opts.timeLimitMinutes || undefined,
+      shell: opts.shell === false ? "0" : undefined,
     })));
   }
   completeTask(taskId: string, body: CompleteTaskRequest) {

@@ -501,8 +501,11 @@ case "$args" in
   *'windows.sandbox="unelevated"'*)
     case "$args" in *'--disable shell_tool'*) ;; *) exit 5 ;; esac
     case "$args" in *'":root"="deny"'*) exit 6 ;; esac
+    # Relaunched without its shell, it is told so: its AGENTS.md and first message are the prompt for a run without one.
+    grep -q 'SYS without a shell' AGENTS.md || exit 7
     printf '%s\n' '{"id":2,"result":{"thread":{"id":"t_fb","ephemeral":false},"model":"m","approvalPolicy":"never","activePermissionProfile":{"id":"scarlet"}}}'
     read -r request
+    case "$request" in *'Cut without a shell'*) ;; *) exit 8 ;; esac
     cat <<'EVENTS'
 {"id":3,"result":{"turn":{"id":"turn1"}}}
 {"method":"item/completed","params":{"threadId":"t_fb","turnId":"turn1","item":{"type":"agentMessage","phase":"final_answer","text":"Recovered without MXC."}}}
@@ -521,9 +524,16 @@ esac
         opts.env.insert("CODEX_HOME".into(), auth_home.path().to_string_lossy().into_owned());
         opts.workspace = Some(Workspace { bin_dir: None, read_dirs: vec!["/opt/ff/bin".into()] });
         opts.timeout = Some(std::time::Duration::from_secs(10));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        opts.prompt_without_shell = Some(Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Some(("SYS without a shell".to_string(), "Cut without a shell".to_string())) })
+        }));
         let result = run_codex(opts).await;
         assert!(result.ok, "{result:?}");
         assert_eq!(result.summary, "Recovered without MXC.");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         std::fs::remove_dir_all(codex_home_dir(dir.path())).unwrap();
     }
 }

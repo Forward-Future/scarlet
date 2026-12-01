@@ -66,6 +66,11 @@ export interface RunAgentOptions {
    * edit, whose runs have Scarlet's tools only.
    */
   workspace?: Workspace;
+  /**
+   * The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex where
+   * Windows has no MXC sandbox): the prompt it was given says the run has one.
+   */
+  promptWithoutShell?: () => Promise<{ systemPrompt: string; instruction: string }>;
   mcp: McpSpec;
   onEvent: (ev: RunnerEvent) => void;
   onCodexFallback?: (reason: CodexFallbackReason) => void;

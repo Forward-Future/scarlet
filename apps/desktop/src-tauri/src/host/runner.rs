@@ -17,6 +17,9 @@ pub type EventSink = Arc<dyn Fn(RunnerEvent) + Send + Sync>;
 pub type UsageSink = Arc<dyn Fn(super::usage::AgentUsage) + Send + Sync>;
 /// Receives live subscription quota snapshots emitted by the CLI during a run.
 pub type QuotaSink = Arc<dyn Fn(super::types::SubscriptionQuota) + Send + Sync>;
+/// Fetches the engine's system prompt and first message for this run without its harness's shell, or None when the
+/// engine can't say.
+pub type PromptWithoutShell = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>> + Send + Sync>;
 
 pub struct RunOptions {
     pub agent: String,
@@ -37,6 +40,9 @@ pub struct RunOptions {
     /// The harness's own shell, file and web tools, beside Scarlet's, for a request. None for a side check or a skill's
     /// edit, whose runs have Scarlet's tools only.
     pub workspace: Option<super::types::Workspace>,
+    /// The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex
+    /// where Windows has no MXC sandbox): the prompt it was given says the run has one.
+    pub prompt_without_shell: Option<PromptWithoutShell>,
     pub mcp: McpSpec,
     pub on_event: EventSink,
     pub on_usage: Option<UsageSink>,
@@ -280,6 +286,7 @@ pub(crate) mod testing {
             // The engine always gives these words; a host writes none of its own.
             refused_tool: Some("Scarlet refused {tool}. Carry on.".into()),
             workspace: None,
+            prompt_without_shell: None,
         };
         (opts, events)
     }

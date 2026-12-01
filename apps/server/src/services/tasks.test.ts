@@ -944,3 +944,15 @@ it("names the staged cut a request is about from the pass that waits when it run
     context: { changeId: "chg_seen", cutIndex: 0, time: 10, end: 12, message: "Leave more air before it" }, createdBy: editor });
   expect(taskPrompt(app.ctx, frozen).instruction.match(/This feedback is about/g)).toHaveLength(1);
 });
+
+it("tells a run its host relaunched without its harness's shell that it has none", async () => {
+  const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Make a lower third", createdBy: { type: "human", name: "Editor" } });
+  const shell = "Beside Scarlet's tools you have your harness's own: a shell";
+  expect(taskPrompt(app.ctx, task, { workDir: "/run/artifacts" }).systemPrompt).toContain(shell);
+  const without = taskPrompt(app.ctx, task, { workDir: "/run/artifacts", shell: false });
+  expect(without.systemPrompt).not.toContain(shell);
+  expect(without.systemPrompt).toContain("Your task artifact directory is: /run/artifacts");
+  // Hosts ask for it by the prompt's address.
+  const asked = await app.app.request(`/api/tasks/${task.id}/prompt?workDir=%2Frun%2Fartifacts&shell=0`, { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
+  expect(((await asked.json()) as TaskPrompt).systemPrompt).not.toContain(shell);
+});

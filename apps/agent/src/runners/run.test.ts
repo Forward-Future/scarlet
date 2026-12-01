@@ -609,6 +609,17 @@ describe("runCodex", { timeout: 20_000 }, () => {
   const message = (text: string) => JSON.stringify({ type: "item.completed", item: { id: "i1", type: "agent_message", text } });
   const completed = '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":5}}';
 
+  it("relaunched without its shell where MXC is missing, runs on the engine's prompt for a run without one", async () => {
+    const promptWithoutShell = vi.fn(async () => ({ systemPrompt: "SYS without a shell", instruction: "Make the first cut, no shell" }));
+    const { cwd, args, stdin } = await run(runCodex, { code: 1, stderr: "Error: native MXC is unavailable on this machine" },
+      { workspace: { binDir: join(root, "bin"), readDirs: [] }, promptWithoutShell });
+    expect(promptWithoutShell).toHaveBeenCalledTimes(1);
+    // The relaunch has no shell, and is told so: its AGENTS.md and first message are the prompt for a run without one.
+    expect(await args()).toEqual(expect.arrayContaining(["--disable", "shell_tool"]));
+    expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toBe("SYS without a shell");
+    expect(await stdin()).toBe("Make the first cut, no shell");
+  });
+
   it("puts the system prompt in AGENTS.md, passes the MCP variables by environment and prefers the last-message file", async () => {
     const { result, cwd, args, stdin, server, read } = await run(runCodex, { lines: ['{"type":"thread.started","thread_id":"t1"}', message("Proposed chg_2."), completed], last: "Proposed chg_2, with notes.\n" }, { model: "gpt-5" });
     expect(result).toEqual({

@@ -523,7 +523,11 @@ export const ServerSettings = z.object({
   }),
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),
-  /** How many of a pass's cuts, the ones Scarlet thinks most likely to be wrong, the editor is asked to check. */
+  /**
+   * Which kinds of a pass's cuts the editor is asked to check, never a number of them (`CHECK_IN_REASONS` in
+   * checkIn.ts; the model says which cuts are of those kinds), and what share of the repeats it would keep it stages
+   * for them (`CHECK_IN_SHARE`).
+   */
   checkIn: CheckIn.default("balanced"),
   /**
    * Whether a dialogue pass shows its cuts as it goes: on, it saves them in small sections while it reads on, so the
