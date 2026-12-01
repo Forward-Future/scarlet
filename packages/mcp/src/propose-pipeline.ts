@@ -26,7 +26,7 @@ import {
 } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import {
-  BRIEF_PICTURES_NEXT,
+  briefPicturesNext,
   edgesOntoRecordingCuts,
   flashesOntoCuts,
   MET_CUT_NEXT,
@@ -421,7 +421,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
       ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
-      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: BRIEF_PICTURES_NEXT }),
+      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
