@@ -151,7 +151,8 @@ it("keeps an idle worker warm while an agent is working, then stops it after 5 m
     vi.advanceTimersByTime(1_000);
     vi.useRealTimers();
     expect(await exited(pid)).toBe(true);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("stopped after 5 minutes idle"));
+    // The line is written when the worker's pipes close, which on Windows can come a moment after the process is gone.
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("stopped after 5 minutes idle")));
   } finally {
     audioWorker.wanted = previousWanted;
   }
