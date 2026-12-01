@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
-import { boxInCorner, frameShown, framingOps, pictureBox, placeFrame, type Box } from "./framing.js";
+import { boxInCorner, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
 
 const canvas = { width: 1920, height: 1080 };
@@ -91,6 +91,28 @@ describe("placeFrame", () => {
     const { frame } = placeFrame([0.4, 0.2, 0.6, 0.8], undefined, [], shape);
     expect((frame[2] - frame[0]) * shape).toBeCloseTo(frame[3] - frame[1], 3);
     expect(contains([0, 0, 1, 1], frame)).toBe(true);
+  });
+
+  it("slides a subject to the left or right half edge-to-edge while preserving headroom when align is set", () => {
+    // Centered talking head (headroom at 4%, shoulders 35..65%, desk at 90%).
+    const speaker: Box = [0.35, 0.04, 0.65, 0.90];
+    const left = placeFrame(speaker, undefined, [], 1, "left");
+    const right = placeFrame(speaker, undefined, [], 1, "right");
+    // Both stay strictly inside [0, 1] with zero black edges and preserve headroom at top.
+    expect(contains([0, 0, 1, 1], left.frame)).toBe(true);
+    expect(contains([0, 0, 1, 1], right.frame)).toBe(true);
+    expect(left.frame[1]).toBeLessThanOrEqual(speaker[1] + 1e-4);
+    expect(right.frame[1]).toBeLessThanOrEqual(speaker[1] + 1e-4);
+    // Align left puts the speaker's center near the left third (~34%), leaving the right half open.
+    const leftCenterOnCanvas = (0.5 - left.frame[0]) / (left.frame[2] - left.frame[0]);
+    const leftRightEdgeOnCanvas = (speaker[2] - left.frame[0]) / (left.frame[2] - left.frame[0]);
+    expect(leftCenterOnCanvas).toBeLessThan(0.38);
+    expect(leftRightEdgeOnCanvas).toBeLessThanOrEqual(0.55);
+    // Align right puts the speaker's center near the right third (~66%), leaving the left half open.
+    const rightCenterOnCanvas = (0.5 - right.frame[0]) / (right.frame[2] - right.frame[0]);
+    const rightLeftEdgeOnCanvas = (speaker[0] - right.frame[0]) / (right.frame[2] - right.frame[0]);
+    expect(rightCenterOnCanvas).toBeGreaterThan(0.62);
+    expect(rightLeftEdgeOnCanvas).toBeGreaterThanOrEqual(0.45);
   });
 });
 
@@ -448,6 +470,107 @@ describe("framingOps", () => {
     // The hold keyframe lands at or before 45.87916183 (never rounded UP to 45.8792) so frame 0 of the inset already shows the new framing.
     expect(kfs[1]!.time).toBeLessThanOrEqual(45.87916183);
     expect(close(shownAt(made, 45.87916183)!, frames[1]!.frame, 4e-3)).toBe(true);
+  });
+
+  it("frames a speaker into a right 1/3 split-screen column and B-roll into the left 2/3 across cuts with pixel-aligned seam", () => {
+    const tl = emptyTimeline(createProject("Split").id);
+    const brollTrack = makeTrack("video", "B-roll", "v2");
+    // Camera cut into two clips (0..10, 10..20); B-roll runs 5..15 on V2.
+    tl.tracks[0]!.clips.push(
+      makeMediaClip("camera", 0, 10, 0, { id: "cam_0" }),
+      makeMediaClip("camera", 12, 22, 10, { id: "cam_1" }),
+    );
+    brollTrack.clips.push(makeMediaClip("screen", 0, 10, 5, { id: "broll_0", volume: 0 }));
+    tl.tracks.splice(1, 0, brollTrack);
+
+    // 1. Place B-roll in the left 2/3 ([0, 0, 0.667, 1]) scrolling down from top to bottom inside that panel.
+    const leftRegion: Box = [0, 0, 0.667, 1];
+    const left = framingOps(tl, media, canvas, [
+      { at: 5, show: [0.1, 0.05, 0.7, 0.5], region: leftRegion, over: 0 },
+      { at: 10, show: [0.1, 0.45, 0.7, 0.9], region: leftRegion, over: 2 },
+    ], { mediaId: "screen", to: 15 });
+    const withLeft = applyOps(tl, left.ops);
+    const brollClip = clip(withLeft, "broll_0");
+    expect(brollClip.mask).toMatchObject({ shape: "rect", feather: 0, invert: false });
+    expect(left.frames[0]!.region).toEqual([0, 0, 0.667, 1]);
+    expect(brollClip.keyframes).toHaveLength(2);
+    // Static mask stays locked to left 2/3 while transform scrolls vertically inside it.
+    expect(brollClip.keyframes!.every(k => k.mask === undefined)).toBe(true);
+    const leftShownStart = frameInRegionShown(brollClip, 0, source, canvas)!;
+    const leftShownEnd = frameInRegionShown(brollClip, 8, source, canvas)!;
+    expect(contains(leftShownStart.frame, [0.1, 0.05, 0.7, 0.5], 4e-3)).toBe(true);
+    expect(contains(leftShownEnd.frame, [0.1, 0.45, 0.7, 0.9], 4e-3)).toBe(true);
+
+    // 2. Place Matt's camera in the right 1/3 ([0.667, 0, 1, 1]) across the cut at 10s; B-roll on left 2/3 does NOT cover it.
+    const rightRegion: Box = [0.667, 0, 1, 1];
+    const speakerBox: Box = [0.38, 0.05, 0.62, 0.9];
+    const right = framingOps(withLeft, media, canvas, [
+      { at: 5, show: speakerBox, region: rightRegion, over: 0 },
+    ], { mediaId: "camera", to: 15 });
+    expect(right.frames[0]!.notOnPicture).toBeUndefined();
+    expect(right.frames[0]!.covers).toEqual([]);
+    expect(right.frames[0]!.region).toEqual([0.667, 0, 1, 1]);
+    // 4K source cropped to ~1/3 width in a 1080p 1/3 column is ~2x source pixels per display pixel (never falsely <1).
+    expect(right.frames[0]!.sourcePixels).toBeGreaterThan(1.5);
+    const made = applyOps(withLeft, right.ops);
+    // Clips before 5s and after 15s remain full-frame unmasked; clips inside 5..15s are masked to the right 1/3.
+    const camClips = made.tracks[0]!.clips as MediaClip[];
+    expect(camClips).toHaveLength(4);
+    expect(camClips[0]!.mask).toBeUndefined();
+    expect(camClips[3]!.mask).toBeUndefined();
+    for (const c of [camClips[1]!, camClips[2]!]) {
+      expect(c.mask).toMatchObject({ shape: "rect", feather: 0, invert: false });
+      const shown = frameInRegionShown(c, 0.5, source, canvas)!;
+      expect(contains(shown.frame, speakerBox, 4e-3)).toBe(true);
+      // Left panel right edge and right panel left edge snap to the exact same canvas pixel (zero seam gap).
+      const leftRect = maskRectAt(clip(made, "broll_0"), 0)!;
+      const rightRect = maskRectAt(c, 0)!;
+      expect(Math.round(leftRect[2] * canvas.width)).toBe(Math.round(rightRect[0] * canvas.width));
+      expect(Math.abs(leftRect[2] - rightRect[0])).toBeLessThan(1e-5);
+    }
+  });
+
+  it("animates smoothly between split-screen and full-screen, and clears mask when returning full-screen", () => {
+    const tl = emptyTimeline(createProject("Expand").id);
+    tl.tracks[0]!.clips.push(makeMediaClip("screen", 0, 20, 0, { id: "chart_0" }));
+
+    // Start in 60% left split-screen, then smoothly expand to 100% full-screen at t=10 over 0.4s.
+    const { ops, frames } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0.05, 0.05, 0.95, 0.95], region: [0, 0, 0.6, 1], over: 0 },
+      { at: 10, show: [0.05, 0.05, 0.95, 0.95], region: [0, 0, 1, 1], over: 0.4, ease: "cubicOut" },
+    ], { mediaId: "screen" });
+    expect(frames[0]!.region).toEqual([0, 0, 0.6, 1]);
+    expect(frames[1]!.region).toBeUndefined();
+    expect(frames[1]!.arrives).toBe("move");
+
+    const made = applyOps(tl, ops);
+    const chart = clip(made, "chart_0");
+    expect(chart.mask).toMatchObject({ shape: "rect" });
+    expect(chart.keyframes).toHaveLength(2);
+    expect(chart.keyframes![0]!.mask).toMatchObject({ width: 0.6 });
+    expect(chart.keyframes![1]!.mask).toMatchObject({ x: 0.5, width: 1 });
+    // Mid-expansion (t=10.2) the rect mask width is strictly between 0.6 and 1.0.
+    const midMask = maskRectAt(chart, 10.2)!;
+    expect(midMask[2]).toBeGreaterThan(0.6);
+    expect(midMask[2]).toBeLessThan(1.0);
+    // Settled at t=11 it fills the whole canvas.
+    expect(close(maskRectAt(chart, 11)!, [0, 0, 1, 1], 1e-4)).toBe(true);
+
+    // Reframing a later full-screen stretch clears the mask cleanly.
+    const back = framingOps(made, media, canvas, [
+      { at: 14, show: [0, 0, 1, 1], over: 0 },
+    ], { mediaId: "screen", to: 20 });
+    const after = applyOps(made, back.ops);
+    const tail = after.tracks[0]!.clips.at(-1) as MediaClip;
+    expect(tail.mask).toBeUndefined();
+  });
+
+  it("rejects invalid region bounds", () => {
+    const tl = demo([], 20);
+    expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0.7, 0, 0.5, 1], over: 0 }], { mediaId: "screen" }))
+      .toThrow(/framings\[0\]\.region needs right greater than left/);
+    expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0, 0, 1.2, 1], over: 0 }], { mediaId: "screen" }))
+      .toThrow(/framings\[0\]\.region must stay within/);
   });
 });
 

@@ -256,13 +256,14 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
   );
 
+  const builtInSlugs = BUILT_IN_STYLE_SOUNDS.map(s => s.id).join(", ");
   tool(
     "style_guide_sound_import",
-    "Import a sound effect from a style guide (either a saved sound entry or attached audio asset) or a built-in starter sound (soft-whoosh, subtle-pop, airy-slide, subtle-riser, clean-chime, crisp-tick) into this project's media library so it can be placed on an audio track with timeline_propose (addClip). Deduplicates automatically if the same sound is already in the project. Returns mediaId, duration, volumeDb, linear volume (ready for addClip.volume), and usageRule.",
+    `Import a sound effect from a style guide (either a saved sound entry or attached audio asset) or a built-in starter sound (${builtInSlugs}) into this project's media library so it can be placed on an audio track with timeline_propose (addClip). Deduplicates automatically if the same sound is already in the project. Returns mediaId, duration, volumeDb, linear volume (ready for addClip.volume), and usageRule.`,
     {
       styleGuideId: z.string().optional().describe("Style guide id owning the sound or audio asset"),
       soundId: z.string().optional().describe("Sound entry id from the style guide's sounds list (or builtin:<slug>)"),
-      builtInId: z.string().optional().describe("Built-in starter sound slug (soft-whoosh, subtle-pop, airy-slide, subtle-riser, clean-chime, crisp-tick)"),
+      builtInId: z.string().optional().describe(`Built-in starter sound slug (${builtInSlugs})`),
       assetId: z.string().optional().describe("Custom audio asset id attached to styleGuideId"),
     },
     async (args) => {

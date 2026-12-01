@@ -1,6 +1,6 @@
 ---
 name: motion-graphics
-description: Make motion graphics — full-screen explainers and titles, or overlays on A-cam — that read well on this footage, cohesive with the project's style.
+description: Make motion graphics — full-screen explainers, split-screen visuals beside the speaker, camera side-shift floating props and stacks, or overlays on A-cam — that move in sync with speech and read well on this footage, cohesive with the project's style.
 category: Picture and graphics
 ---
 
@@ -14,12 +14,29 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
   - For **title cards, chapter titles, lower thirds, callout boxes, and end cards**, follow it closely: its fonts, colors, sizes, placement, motion, and attached brand assets. Where it is silent, keep to the spirit of what it says.
   - For **custom or illustrative motion graphics** (diagrams, visual explainers, animated concepts), treat it loosely as inspiration rather than a strict spec: echo its overall mood, typography feel, or accent touches so the graphic feels at home in the video, while letting the concept drive the composition, colors, illustration, and motion instead of forcing rigid templates, fixed margins, or color ratios.
 - With no guide, take the look from what the editor has already approved in this project, so every graphic in a video reads as one family. A first graphic with nothing to go on stays plain: one clean sans-serif, white or near-black, one accent at most.
+- **Visual-world cohesion across a video:** keep conceptual explainers (charts, analogies, diagrams) in one shared palette and typography mood throughout the edit — for example, a warm editorial paper surface (`#F7F6F0`) with dark ink and one crisp accent — so explainers feel like one cohesive visual world clearly distinct from dark-mode social posts and screen demos.
 
-## Full-screen vs. overlay on A-cam
+## Layouts: full-screen, split-screen, and overlays on A-cam
 
-- Choose deliberately between a **transparent overlay on the A-camera** and a **full-screen graphic** — don't default to opaque full-screen slides for everything, and don't cram a complex visual into a tiny corner.
-- **Use an overlay on A-cam (`background: transparent`)** when seeing the speaker carries the moment or the graphic is a focused companion to what they are saying: lower thirds, names and roles, a key stat or big number, short callouts, simple 2–3 point lists, compact comparisons, or quick visual accents. Place it in open space clear of the speaker's face, eyes, mouth, and silhouette; on a centered talking-head shot that needs room beside the speaker, smoothly slide/reframe the A-camera to make space rather than covering them or turning the graphic opaque.
-- **Go full-screen (opaque canvas)** for chapter titles, full-frame title cards, end cards, and visual explainers, diagrams, or focused UI/code demos that genuinely need the full 16:9 frame to stay clean, large, and uncluttered. Avoid cutting away from the speaker on the line where their expression carries the point. If two full-screen graphics sit close together, never fade out of the first, flash A-roll for a brief moment, and fade straight into the second: either build them as one continuous evolving graphic, cut or crossfade directly from one to the next (with a direct transition and no fade-out/fade-in revealing A-roll), or stay on camera long enough to feel intentional.
+- Choose deliberately across **split-screen beside the speaker**, **floating overlays beside a shifted or centered camera**, and **full-screen graphics** — don't default to opaque full-screen slides for everything, and don't cram a complex visual into a tiny corner.
+- **Split-screen beside the speaker (`background: transparent` with an opaque side panel):** Ideal for animated charts, live-scrolling and live-highlighted social posts or articles, and clean square analogies (like a puzzle grid or process) where seeing the speaker's expressions and gestures beside the graphic makes the explanation land harder. Fill one side cleanly — typically **60–67% left** for charts, posts, and web pages, or **~50% left** for square visuals, with a crisp edge or subtle drop shadow along the seam — while framing the speaker's camera cleanly into the remaining column (`faces` + `timeline_framing` with `region`, e.g. `[66.7, 0, 100, 100]`, `[60, 0, 100, 100]`, or `[50, 0, 100, 100]`). When a graphic builds to a dramatic payoff (like a chart spiking vertical), start in split-screen during the buildup and **expand smoothly or cut to 100% full-screen** right on the payoff beat.
+- **Floating visuals & props beside a shifted camera (`background: transparent`):** When illustrating a concept or listing real items without losing the studio frame, smoothly shift the speaker's camera to one side (`timeline_framing` with `align: "left"` or `"right"`, keeping the real background full edge-to-edge with headroom intact) and animate clean visuals directly over the open studio space beside them:
+  - **Progressive card or headline stacks** entering vertically one by one on each named item.
+  - **Illustrated visual metaphors and UI props** with soft shadows that enter, reposition to make room, and interact in sync with speech (for example, a browser security popup drifting upward while a padlock appears below and a key slides in and unlocks it).
+  - **Floating rounded portrait, quote, or reference cards** with subtle drop shadows and gentle motion.
+- **Live blurred/dimmed A-cam backdrop (`background: transparent`):** For big pull-quotes, hero stats, or chapter cards, softly blur and slightly dim the live camera underneath (`blur` + slight negative `exposure` or `vignette`) so the studio stays alive behind glass rather than cutting to a dead opaque slide.
+- **Overlays on centered A-cam (`background: transparent`):** Use when seeing the speaker centered carries the moment:
+  - **Flanking micro-graphics & two-card comparisons** (crisp vector icons + 1–2 word labels animating cleanly in open space beside the speaker's left and right shoulders, or two clean cards comparing A vs. B).
+  - **Rhythmic card bursts** (2–3 slightly tilted quote or post cards popping in one-by-one on speech beats around the speaker during hooks or reactions, clear of the face).
+  - **Freeze-frame annotations** (an animated SVG hand-drawn circle, arrow, or 2-word label over a 2–3s frozen clip beat calling out what to notice).
+  - **Quiet translucent "Editor's Note" lower-thirds** or clean lower thirds, names and roles, big stats, and short callouts placed inside safe margins clear of faces, eyes, mouths, and chins.
+- **Go full-screen (opaque canvas)** for chapter titles, full-frame title cards, end cards, dramatic chart/data payoff beats, and visual explainers or dense UI/code demos that genuinely need the full 16:9 frame to stay clean, large, and uncluttered. Avoid cutting away from the speaker on the line where their expression carries the point. If two full-screen graphics sit close together, never fade out of the first, flash A-roll for a brief moment, and fade straight into the second: either build them as one continuous evolving graphic, cut or crossfade directly from one to the next (with a direct transition and no fade-out/fade-in revealing A-roll), or stay on camera long enough to feel intentional.
+
+## Visual craft & tactile detail
+
+- Use the full browser rendering stack cleanly where it elevates clarity without clutter:
+  - **Web/post captures with depth:** place a `web_capture` inside an HTML stage with subtle 3D CSS perspective (`perspective` + gentle `rotateY`/`rotateX`), smooth scroll, **spotlight dimming** over surrounding text, and an animated highlighter sweep or hand-drawn SVG underline/circle (`stroke-dashoffset`) synced to the spoken phrase.
+  - **Restrained tactile SFX:** pair key graphic moments sparingly with quiet audio cues via `style_guide_sound_import` (preferring the project's style guide sounds or built-ins like `subtle-pop` on card entrances, `airy-slide`/`soft-whoosh` on panel slides, `paper-flip` on stacked cards, `marker-swipe` on text highlights, `soft-click`/`crisp-tick` on UI steps, and `subtle-riser` / `soft-thud` / `clean-chime` on big stats or chart payoffs), kept cleanly under the voice.
 
 ## Legibility on the actual picture
 
@@ -46,4 +63,4 @@ One graphic at a time, and only where it helps the viewer: who is speaking, wher
 
 Once a graphic is in the edit, look at it across multiple beats (`timeline_frame` near the opening, right on beat transitions, and closing hold) and watch the full stretch play with the words: verify at normal viewing size (including a small player window or phone) that every frame reads in under a second with minimal text, minimal elements, and generous breathing room — if there are extra cards, badges, tabs, sentences, or competing details, strip them out and scale the main visual up before keeping it — that beat transitions switch cleanly with zero overlapping/ghosted text or sudden flashes, that something stays smoothly in motion throughout with zero static screens or frozen holds, progresses in sync with the speech without cutting off mid-explanation, and works cleanly with the cuts, captions and other pictures round it.
 
-`graphic_render`, `graphic_get`, `timeline_propose` and `timeline_frame` cover what this needs.
+`graphic_render`, `graphic_get`, `faces`, `timeline_framing`, `style_guide_get`, `style_guide_sound_import`, `timeline_propose` and `timeline_frame` cover what this needs.

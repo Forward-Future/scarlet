@@ -14,7 +14,11 @@ import {
 
 describe("built-in style guide sound effects", () => {
   it("synthesizes deterministic valid 48 kHz 16-bit PCM WAV buffers for every starter sound", () => {
-    expect(BUILT_IN_STYLE_SOUNDS.length).toBeGreaterThanOrEqual(4);
+    expect(BUILT_IN_STYLE_SOUNDS.map(s => s.id)).toEqual(expect.arrayContaining([
+      "soft-whoosh", "subtle-pop", "airy-slide", "subtle-riser", "clean-chime", "crisp-tick",
+      "marker-swipe", "soft-click", "soft-thud", "paper-flip",
+    ]));
+    const signatures = new Set<string>();
     for (const sound of BUILT_IN_STYLE_SOUNDS) {
       expect(findBuiltInStyleSound(sound.id)).toBe(sound);
       expect(findBuiltInStyleSound(`builtin:${sound.id}`)).toBe(sound);
@@ -22,6 +26,7 @@ describe("built-in style guide sound effects", () => {
       const wav2 = synthesizeBuiltInSfxWav(`builtin:${sound.id}`)!;
       expect(wav1).toBeInstanceOf(Uint8Array);
       expect(Buffer.from(wav1).equals(Buffer.from(wav2))).toBe(true);
+      signatures.add(Buffer.from(wav1.subarray(44, Math.min(wav1.byteLength, 44 + 256))).toString("hex"));
       // RIFF / WAVE header checks
       expect(Buffer.from(wav1.subarray(0, 4)).toString("ascii")).toBe("RIFF");
       expect(Buffer.from(wav1.subarray(8, 12)).toString("ascii")).toBe("WAVE");
@@ -38,6 +43,7 @@ describe("built-in style guide sound effects", () => {
       }
       expect(peak).toBeGreaterThan(20_000);
     }
+    expect(signatures.size).toBe(BUILT_IN_STYLE_SOUNDS.length);
     expect(synthesizeBuiltInSfxWav("does-not-exist")).toBeUndefined();
   });
 

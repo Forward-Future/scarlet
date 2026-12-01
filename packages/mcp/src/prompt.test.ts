@@ -425,7 +425,7 @@ describe("saying each thing once", () => {
     expect(SCARLET_INTRO).toContain("Always save why you made each edit");
     const motion = readFileSync(new URL("../../../skills/motion-graphics/SKILL.md", import.meta.url), "utf8");
     expect(motion).toContain("treat it loosely as inspiration");
-    expect(motion).toContain("Choose deliberately between a **transparent overlay on the A-camera** and a **full-screen graphic**");
+    expect(motion).toContain("Choose deliberately across **split-screen beside the speaker**, **floating overlays beside a shifted or centered camera**, and **full-screen graphics**");
   });
 
   it("gives a hand-off the reasons the editor reads, not how to write its closing words to the editor", () => {
