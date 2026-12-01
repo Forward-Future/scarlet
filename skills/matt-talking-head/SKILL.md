@@ -1,6 +1,6 @@
 ---
 name: matt-talking-head
-description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with dialogue sound optimization, camera punch-ins and any synchronized screen demo framed around what is shown."
+description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with dialogue sound optimization, camera punch-ins, any synchronized screen demo framed around what is shown, and a stepped wipe and swoosh when returning from a sponsor integration."
 category: Examples
 ---
 
@@ -62,6 +62,16 @@ Watch the framed demo back as it plays before you finish, so a frame that jumps 
 ## Camera punch-ins
 
 /punch-in at every jump cut between sentences on full-screen camera footage. Keep the camera framing steady through mid-sentence cuts. My full-screen camera shouldn't sit on one framing for long either: where no cut falls for a while, change the framing on a beat between sentences about every ten to fifteen seconds as a guide, so the picture keeps moving. Punch in or out mid-sentence only when my body position or placement in the frame changes enough to make the framing change necessary. That should be rare. Apply this rule once the dialogue cuts are in and again on any cut I approve later. Then look at a few of them in the edit (`timeline_frame`) to check each punch-in keeps my face whole and steady.
+
+## Sponsor integrations
+
+Whenever returning from a sponsor integration back to the main video, always bridge the cut with a stepped wipe transition and a paired wipe swoosh sound:
+
+- **Stepped wipe visual.** If the active style guide already includes a saved sting or stepped-wipe transition graphic, import it with `style_guide_media_import` and place it on a video track above all footage, centered on the cut. Otherwise, render a 0.48 s full-frame transparent-background graphic (`graphic_render`) and place it on a video track above all footage, centered on the cut (0.24 s before to 0.24 s after the join, so it covers multi-track returns such as a sponsor clip on `v1` cutting back to the camera on `v2`). Sweep four equal horizontal rows left-to-right across the frame, staggered 18 ms top-to-bottom (with a 2 px row overlap to avoid seams), using 0.145 s ease-out cubic entry and 0.145 s ease-in cubic exit:
+  - Outer band in the active style guide’s primary accent color (or a bold brand accent if none is set), entering at `t = d` and exiting at `t = 0.280 + d` (`d = row * 0.018`), covering 100% of the frame across the cut (~0.20–0.28 s) so the join stays completely hidden.
+  - Inner band in the active style guide’s dark surface color (e.g. `#101010`), trailing 24 ms behind on entry (`t = d + 0.024`) and exiting 24 ms ahead (`t = 0.256 + d`).
+  - Crisp 10 px light accent rail (the active style guide’s light color, e.g. `#FAF8F7`) along the active moving leading and trailing edges of the inner band.
+- **Swoosh sound.** If the active style guide has a wipe/transition swoosh sound, import it with `style_guide_sound_import` (or `style_guide_media_import`) at its saved level; otherwise import the built-in `soft-whoosh` sound tucked quietly under the voice (about -15 dB). Place it on an audio track with its peak lined up on the cut and the middle of the wipe (unless the imported sting graphic already includes its paired audio).
 
 ## When requested
 

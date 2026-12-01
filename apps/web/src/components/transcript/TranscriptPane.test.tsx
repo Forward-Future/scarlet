@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { timelineFromKeepRanges } from "@scarlet/timeline";
@@ -57,9 +57,25 @@ it("reads a finished transcript once, however often the column is mounted again 
   expect(read).toBeGreaterThan(0);
   expect(container.querySelector("[data-w]")!.textContent).toBe("word0");
   // A new working cut gives the column a new key: it is mounted again, and shows the words it had with nothing to wait for.
-  await act(async () => root.render(<MemoryRouter><TranscriptPane key="next" source={source} onAsk={() => {}} /></MemoryRouter>));
+  const commits = vi.fn();
+  await act(async () => root.render(<MemoryRouter><Profiler id="warm transcript" onRender={commits}>
+    <TranscriptPane key="next" source={source} onAsk={() => {}} />
+  </Profiler></MemoryRouter>));
+  expect(commits).toHaveBeenCalledTimes(1);
   expect(container.querySelector("[data-w]")!.textContent).toBe("word0");
   expect(api.transcript).toHaveBeenCalledTimes(read);
+});
+
+it("retries a missing page when the rest of the transcript is already visible", async () => {
+  await mount(); // Cache the first minute.
+  vi.mocked(api.transcript).mockRejectedValueOnce(new Error("Read failed"));
+  await act(async () => root.render(<MemoryRouter><TranscriptPane key="long" source={{ ...source, duration: 120 }} onAsk={() => {}} /></MemoryRouter>));
+  expect(container.querySelectorAll("[data-w]")).toHaveLength(60);
+  expect(button("Retry transcript")).toBeDefined();
+  await act(async () => button("Retry transcript")!.click());
+  expect(container.querySelectorAll("[data-w]")).toHaveLength(120);
+  expect(button("Retry transcript")).toBeUndefined();
+  expect(vi.mocked(api.transcript).mock.calls.map(([, q]) => q?.from)).toEqual([0, 60, 60]);
 });
 
 it("reads words that are still being aligned again, since they move under the same transcript", async () => {
@@ -154,6 +170,20 @@ it("underlines only the searched words when the search holds a mark that is no w
   // Two words are each underlined, the match being the pair.
   await search("word4 word5");
   expect([at(4), at(5), at(6)].map(w => w.hasAttribute("data-match"))).toEqual([true, true, false]);
+});
+
+it("retains the later match's highlight on words shared by overlapping hits", async () => {
+  const words = ["yes", "yes", "yes", "now"].map((text, i) => ({ text, start: i, end: i + 1 }));
+  vi.mocked(api.transcript).mockResolvedValue({ id: "test-transcript", mediaId: source.id,
+    segments: [{ id: "s", start: 0, end: 4, text: "yes yes yes now", words }] });
+  await mount();
+  const highlights = () => [0, 1, 2, 3].map(i => at(i).getAttribute("data-match"));
+  await search("yes yes");
+  expect(highlights()).toEqual(["current", "", "", null]);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!.click());
+  expect(highlights()).toEqual(["", "current", "current", null]);
+  await search("now");
+  expect(highlights()).toEqual([null, null, null, "current"]);
 });
 
 it("gives a selection inside one second its tenths, so its two ends don't read as the same time", async () => {

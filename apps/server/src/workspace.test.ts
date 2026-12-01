@@ -680,6 +680,42 @@ function twoTurnTranscription(onTurn: (turn: number) => void | Promise<void> = (
     restore: () => { worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore(); } };
 }
 
+it.each([1, "all"] as const)("shares Whisper's selected track (%s) across postprocessing while the speakers read their own mix", async audioTrack => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const t = twoTurnTranscription();
+  try {
+    const media = t.ctx.repos.projects.putMedia(project.id, { ...t.media, audioTrack, audioStreams: [0, 1, 2].map(index => ({ index })),
+      voiceRoles: { me: 1, other: 2 } }, "ready");
+    const transcript = await transcribeMedia(t.ctx, project.id, media);
+    while (t.ctx.pending.size) await Promise.all([...t.ctx.pending]);
+    const calls = vi.mocked(ffmpeg.extractWav).mock.calls;
+    expect(transcript?.segments.map(s => [s.words[0]?.text, s.words[0]?.start, s.words[0]?.end]))
+      .toEqual([["hello", 10.1, 10.5], ["again", 400.1, 400.5]]);
+    expect(calls.map(([, , opts]) => heardAudioKey(opts?.audio))).toEqual([audioTrack, 2]);
+    for (const [, wav] of calls) expect(existsSync(wav)).toBe(false);
+  } finally { t.restore(); }
+});
+
+it.each(["failed", "cancelled"] as const)("cleans the selected-track WAV when recognition is %s", async state => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const t = twoTurnTranscription();
+  try {
+    const media = t.ctx.repos.projects.putMedia(project.id, { ...t.media, audioTrack: 1, voiceRoles: { me: 1, other: 2 } }, "ready");
+    t.reader.mockImplementationOnce(async (_wav, _tmp, signal) => {
+      if (state === "cancelled") {
+        await api("POST", "/tasks/" + t.task().id + "/cancel", {});
+        signal?.throwIfAborted();
+      }
+      throw new Error("Recognition failed.");
+    });
+    await expect(transcribeMedia(t.ctx, project.id, media)).rejects.toThrow();
+    expect(t.task().state).toBe(state);
+    const calls = vi.mocked(ffmpeg.extractWav).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(existsSync(calls[0]![1])).toBe(false);
+  } finally { t.restore(); }
+});
+
 it.each(["custom", "whispercpp", "crisperwhisper"] as const)("saves the transcript with its actual model (%s) and places its words on the audio turn by turn", async localModel => {
   const { ctx } = workspace;
   ctx.whisperCli = process.execPath;

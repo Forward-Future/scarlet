@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.
 - Style guides now hold reusable graphics, overlays, stings, intros/outros, and video sting transitions alongside looks, transitions, and sounds — drop files into a style guide (or have Scarlet save an HTML graphic), preview them on the live stage with alpha and audio, and Scarlet automatically reuses them across projects.
 - After plays the current shot when you revisit a cut whose surrounding footage has changed.
 - Undoing a zoom clears it from Needs review. A zoom on part of a split clip follows the piece that still uses it.
@@ -37,6 +38,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Dialogue cuts no longer clip the end of a word the recognizer split into letters, such as the “T” of “MIT”, and no longer leave a stray hum or breath just before the line that follows a cut.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
 - Freeing disk space now keeps the video Scarlet is uploading to YouTube.
+- Motion graphics no longer shake, and come out sharp at your video's full resolution, such as 4K, whatever size Scarlet laid them out at.
 - Cancelling a motion graphic as it starts now lets the next graphic take its turn.
 - Automatic cleanup keeps your previews while the original footage is offline and can carry on if a cache file becomes unreadable.
 - Moving your library now checks how much space the copy needs and protects files added or changed in either folder during the move.

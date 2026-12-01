@@ -155,22 +155,23 @@ export function replacedStretches(before: Timeline, after: Timeline, fps = 30): 
   const main = mainFootage(after), was = mainFootage(before);
   if (!main || !was) return [];
   const halfFrame = 0.5 / fps;
-  const played = new Map<string, TimeRange[]>();
-  for (const clip of was.clips) {
-    if (clip.kind !== "media" || clip.enabled === false) continue;
-    played.set(clip.mediaId, [...played.get(clip.mediaId) ?? [], { start: clip.sourceIn - halfFrame, end: clip.sourceOut + halfFrame }]);
-  }
+  const played = indexBySource(was.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false), c => c, halfFrame);
   const fresh: TimeRange[] = [];
   for (const clip of main.clips) {
     if (clip.kind !== "media" || clip.enabled === false || clip.freezeFrame) continue;
     let pieces: TimeRange[] = [{ start: clip.sourceIn, end: clip.sourceOut }];
-    for (const r of played.get(clip.mediaId) ?? []) pieces = pieces.flatMap(p => r.end <= p.start || r.start >= p.end ? [p]
-      : [{ start: p.start, end: r.start }, { start: r.end, end: p.end }].filter(q => q.end - q.start > halfFrame));
+    for (const prior of played.get(clip.mediaId)?.(clip.sourceIn, clip.sourceOut) ?? []) {
+      const start = prior.sourceIn - halfFrame, end = prior.sourceOut + halfFrame;
+      pieces = pieces.flatMap(p => end <= p.start || start >= p.end ? [p]
+        : [{ start: p.start, end: start }, { start: end, end: p.end }].filter(q => q.end - q.start > halfFrame));
+      if (!pieces.length) break;
+    }
     for (const p of pieces) {
       const a = sourceToTimeline(clip, p.start), b = sourceToTimeline(clip, p.end);
       fresh.push({ start: Math.min(a, b), end: Math.max(a, b) });
     }
   }
+  if (!fresh.length) return [];
   const back = sourceTimeMap(after, before, fps);
   const total = timelineDuration(after), beforeTotal = timelineDuration(before);
   return mergeRanges(fresh, halfFrame).flatMap(range => {

@@ -6,6 +6,7 @@ import { createProject, makeMediaClip, type Project, type Timeline } from "@scar
 import { execFile } from "node:child_process";
 import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
+import { frameRuns } from "./graphic.js";
 
 let dir: string;
 
@@ -33,6 +34,14 @@ describe("finding Chrome", () => {
     expect(chromeCandidates("darwin", { HOME: "/Users/editor" })[0]).toBe("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
     expect(chromeCandidates("win32", { PROGRAMFILES: "C:\\Program Files" })).toContain("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
     expect(chromeCandidates("linux", { PATH: "/usr/bin" })).toContain("/usr/bin/chrome-headless-shell");
+  });
+});
+
+describe("splitting a graphic's frames between tabs", () => {
+  it("gives each tab one unbroken run, in order, covering every frame once", () => {
+    expect(frameRuns(10, 4)).toEqual([{ start: 0, end: 2 }, { start: 2, end: 5 }, { start: 5, end: 7 }, { start: 7, end: 10 }]);
+    expect(frameRuns(3, 4)).toEqual([{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 }]);
+    expect(frameRuns(90, 1)).toEqual([{ start: 0, end: 90 }]);
   });
 });
 
@@ -159,6 +168,52 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(png.readUInt32BE(20)).toBe(90);
     const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", "crop=1:1:150:10", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
     expect(stdout[3]).toBe(0);
+  });
+
+  it("draws the same frames on several tabs as on one, so slow motion doesn't shake", async () => {
+    // A card that drifts and grows a little, as a lower third does: Chrome keeps such a layer's picture from frame to
+    // frame, so tabs taking turns drew neighbouring frames from different histories and the card shook (2026-12-01).
+    const html = path.join(dir, "drift.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;background:transparent">
+      <div id="card" style="position:absolute;left:20px;top:20px;width:200px;padding:12px;background:rgba(16,16,16,.9);color:#fff;
+        font:700 28px Helvetica, Arial, sans-serif;will-change:transform,opacity">SHA-256 backbone</div>
+      <script>window.scarletSeek = t => { const card = document.getElementById("card");
+        card.style.opacity = Math.min(1, t / 0.3).toFixed(4);
+        card.style.transform = "translate3d(0," + (Math.sin(t * 1.4) * 5).toFixed(1) + "px,0) scale(" + (1 + t * 0.01).toFixed(4) + ")"; };
+      window.scarletSeek(0);</script></body></html>`);
+    /** Where the card's white text sits on each frame, to a fraction of a pixel. */
+    const textPlaces = async (pages: number) => {
+      const out = await renderGraphic({ htmlFile: html, width: 320, height: 180, fps: 30, duration: 1, output: path.join(dir, `drift-${pages}.mov`), pages });
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out.output, "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+      const size = 320 * 180;
+      return Array.from({ length: stdout.length / size }, (_, f) => {
+        let sum = 0, x = 0, y = 0;
+        for (let i = 0; i < size; i++) { const v = stdout[f * size + i]! - 200; if (v > 0) { sum += v; x += v * (i % 320); y += v * Math.floor(i / 320); } }
+        return { x: x / sum, y: y / sum };
+      });
+    };
+    // Each tab draws one unbroken run, so within a run the text moves as evenly as it does drawn on one tab.
+    const one = await textPlaces(1), four = await textPlaces(4);
+    expect(four.length).toBe(30);
+    const starts = new Set(frameRuns(30, 4).map(r => r.start));
+    const within = Array.from({ length: 30 - 12 }, (_, n) => n + 12).filter(i => !starts.has(i) && !starts.has(i - 1));
+    const shake = (places: Array<{ x: number; y: number }>) => Math.sqrt(within.flatMap(i => (["x", "y"] as const)
+      .map(k => (places[i]![k] - 2 * places[i - 1]![k] + places[i - 2]![k]) ** 2)).reduce((a, b) => a + b, 0) / (within.length * 2));
+    expect(shake(four)).toBeLessThan(shake(one) * 1.2 + 0.02);
+  });
+
+  it("draws the page at the scale asked, laid out at its own size", async () => {
+    const html = path.join(dir, "sharp.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;background:transparent">
+      <div style="position:absolute;left:0;top:0;width:50%;height:100%;background:#0f0;animation:a 1s linear both"></div>
+      <style>@keyframes a{from{opacity:.5}to{opacity:1}}</style></body></html>`);
+    const result = await renderGraphic({ htmlFile: html, width: 200, height: 100, scale: 2, fps: 10, duration: 0.5, output: path.join(dir, "sharp.mov"), pages: 2 });
+    const probed = await probeMedia(result.output);
+    expect([probed.width, probed.height]).toEqual([400, 200]);
+    expect(result.frames).toBe(5);
+    // The left half is the page's 50%, so the box was laid out at 200 pixels and drawn at 400.
+    expect((await pixel(result.output, 190, 100))[1]).toBeGreaterThan(200);
+    expect((await pixel(result.output, 210, 100))[1]).toBeLessThan(40);
   });
 
   it("calls the page's own seek, and reports a script error and a file the page couldn't load", async () => {

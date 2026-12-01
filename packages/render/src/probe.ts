@@ -2,7 +2,7 @@
  * Media inspection: ffprobe wrapper, content hashing and media-kind detection.
  */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, type BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
@@ -115,7 +115,7 @@ interface FfprobeStream {
   extradata?: string;
   tags?: { rotate?: string; alpha_mode?: string; ALPHA_MODE?: string } & Record<string, string | undefined>;
 }
-interface FfprobeOutput {
+export interface FfprobeOutput {
   streams?: FfprobeStream[];
   format?: { start_time?: string; duration?: string; bit_rate?: string; format_name?: string; tags?: Record<string, string | undefined> };
 }
@@ -248,30 +248,46 @@ async function cachedCameraColor(file: string, stamp: string | undefined, signal
   return found;
 }
 
+function probeCacheKey(bin: string, file: string): string {
+  return JSON.stringify([bin, path.resolve(file)]);
+}
+
+function probeFileStamp(info: BigIntStats | undefined): string | undefined {
+  return info?.isFile() ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":") : undefined;
+}
+
+function cachedHeaders(key: string, stamp: string | undefined): FfprobeOutput | undefined {
+  const cached = probeCache.get(key);
+  if (!cached || cached.stamp !== stamp) return;
+  // Keep a file in use ahead of the oldest entry when the bounded cache fills.
+  probeCache.delete(key);
+  probeCache.set(key, cached);
+  return JSON.parse(cached.json);
+}
+
+/** An export already checked this file on disk. Use the same headers import read if its bytes and ffprobe still match. */
+export function cachedMediaHeaders(file: string, info: BigIntStats): FfprobeOutput | undefined {
+  return cachedHeaders(probeCacheKey(resolveFfprobe(), file), probeFileStamp(info));
+}
+
 export async function probeMedia(
   file: string,
   opts: { ffprobePath?: string; signal?: AbortSignal } = {},
 ): Promise<ProbeResult> {
   const bin = resolveFfprobe(opts.ffprobePath);
-  const key = JSON.stringify([bin, path.resolve(file)]);
+  const key = probeCacheKey(bin, file);
   const info = await stat(file, { bigint: true }).catch(() => undefined);
   opts.signal?.throwIfAborted();
-  const stamp = info?.isFile() ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":") : undefined;
-  const cached = probeCache.get(key);
-  let json: FfprobeOutput;
-  if (cached && cached.stamp === stamp) {
-    json = JSON.parse(cached.json);
-    // The oldest entry is dropped first, so a file in use moves back to the newest place.
-    probeCache.delete(key);
-    probeCache.set(key, cached);
-  } else {
+  const stamp = probeFileStamp(info);
+  let json = cachedHeaders(key, stamp);
+  if (!json) {
     const { stdout } = await runCapture(
       bin,
       ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_data", ...LOCAL_MEDIA_INPUT, file],
       { signal: opts.signal },
     );
     const source = stdout.toString("utf8");
-    json = JSON.parse(source);
+    json = JSON.parse(source) as FfprobeOutput;
     if (stamp && stdout.length <= 128 * 1024) {
       // A file that changed takes the newest place too: setting a key that is there keeps its old place.
       probeCache.delete(key);

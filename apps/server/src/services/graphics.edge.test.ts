@@ -355,6 +355,42 @@ describe("drawing a graphic", () => {
     expect(statSync(join(old, "index.html")).isFile()).toBe(true);
   });
 
+  it("draws a page laid out smaller than the video at the video's resolution, and keeps its layout size for revisions", async () => {
+    const { ctx } = workspace;
+    const fourK = { settings: { ...ctx.repos.projects.get(project.id)!.settings, width: 3840, height: 2160 } };
+    const origHash = ctx.render.hashFile, origProbe = ctx.render.probeMedia;
+    ctx.render.hashFile = async () => `hash_${Math.random()}`;
+    ctx.render.probeMedia = async () => ({ kind: "video", duration: 3, fps: 30, width: 3840, height: 2160, hasAudio: false, hasAlpha: true } as never);
+    drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {
+      writeFileSync(opts.output, "fake-mov");
+      return { output: opts.output, frames: 90, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    });
+    drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => ({ time, box: { left: 0.05, top: 0.1, right: 0.4, bottom: 0.3 }, opaqueShare: 0.1 })));
+    try {
+      const card = await draw({ options: { duration: 3, width: 1920, height: 1080, name: "Card" } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[0]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2 });
+      const media = card.media as { id: string; graphic?: { page?: unknown } };
+      expect(media.graphic?.page).toEqual({ width: 1920, height: 1080 });
+      expect(await graphicSource(ctx, project.id, media.id)).toMatchObject({ width: 1920, height: 1080 });
+
+      // Revised without a size, it is laid out as before, and drawn at 4K again.
+      await draw({ options: { basedOn: media.id } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[1]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2, duration: 3 });
+
+      // A page laid out at the video's size, or a graphic drawn before pages kept their size, is drawn as it is laid out.
+      await draw({ options: { duration: 3 } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[2]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
+      ctx.repos.projects.putMedia(project.id, { id: "old", name: "Old.mov", path: "old.mov", kind: "graphic", duration: 2, width: 1280, height: 720,
+        graphic: { source: "graphics/gfx_old/index.html" } }, "ready");
+      mkdirSync(join(ctx.paths.graphics(project.id), "gfx_old"), { recursive: true });
+      await draw({ options: { basedOn: "old" } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[3]![0]).toMatchObject({ width: 1280, height: 720, scale: 3 });
+    } finally {
+      ctx.render.hashFile = origHash;
+      ctx.render.probeMedia = origProbe;
+    }
+  });
+
   it("records fullFrame, fadesIn, and fadesOut on rendered full-screen graphics and omits them on overlays", async () => {
     const mockMovie = async (opts: { output: string }) => {
       writeFileSync(opts.output, "fake-mov");

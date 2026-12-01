@@ -154,6 +154,8 @@ export const MediaAsset = z.object({
   graphic: z.object({
     /** The page, relative to the project's folder. Files it links to sit beside it. */
     source: z.string(),
+    /** The size the page is laid out at, in its own pixels, when Scarlet drew it larger to match the video's resolution. */
+    page: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
     /** Requested length in seconds when stored as a lossless still PNG (probe reports no duration for stills). */
     duration: Seconds.optional(),
     /** True when the rendered graphic opaquely covers the full frame once settled (not a transparent overlay on A-cam). */
