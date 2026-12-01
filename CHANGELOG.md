@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 1, 2026
+
+- Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
+
 ## November 30, 2026
 
 - Two cuts that land a frame or three apart no longer leave a flash of footage between them.

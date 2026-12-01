@@ -255,4 +255,143 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(fadeRes.output).toMatch(/\.mov$/);
     expect((await probeMedia(fadeRes.output)).hasAlpha).toBe(true);
   });
+
+  it("isolates autoFormat probing from worker tabs and suppresses CSS transitions under window.scarletSeek", async () => {
+    const readFramePixels = async (file: string, count: number, x: number, y: number, w = 64, h = 64) => {
+      const { stdout } = await runCapture(resolveFfmpeg(), [
+        "-v", "error", "-i", file,
+        "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+        "-f", "rawvideo", "pipe:1",
+      ]);
+      const stride = w * h * 3;
+      const offset = (y * w + x) * 3;
+      return Array.from({ length: count }, (_, i) => [
+        stdout[i * stride + offset]!,
+        stdout[i * stride + offset + 1]!,
+        stdout[i * stride + offset + 2]!,
+      ] as [number, number, number]);
+    };
+
+    // 1. CSS transitions on beat panels toggled by scarletSeek must never bleed end-of-graphic state into
+    // frame 0 or early frames drawn by worker 0 after the OPAQUE_ROOT probe.
+    const transHtml = path.join(dir, "seek-transition.html");
+    await fs.writeFile(transHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
+      .p{position:absolute;inset:0;opacity:0;transition:opacity 0.4s ease}
+      .p.active{opacity:1}
+      #p1{background:#00ff00}
+      #p2{background:#ff0000}
+    </style></head><body><div id="p1" class="p"></div><div id="p2" class="p"></div><script>
+      window.scarletSeek = (t) => {
+        document.getElementById("p1").classList.toggle("active", t < 0.5);
+        document.getElementById("p2").classList.toggle("active", t >= 0.5);
+      };
+    </script></body></html>`);
+    const transRes = await renderGraphic({ htmlFile: transHtml, width: 64, height: 64, fps: 10, duration: 1, output: path.join(dir, "seek-transition.mov"), autoFormat: true, pages: 4 });
+    expect(transRes.format).toBe("mp4");
+    expect(transRes.frames).toBe(10);
+    const transFrames = await readFramePixels(transRes.output, 10, 32, 32);
+    for (let i = 0; i < 5; i++) {
+      const [r, g, b] = transFrames[i]!;
+      expect(g, `frame ${i} green`).toBeGreaterThan(230);
+      expect(Math.max(r, b), `frame ${i} red/blue bleed`).toBeLessThan(25);
+    }
+    for (let i = 5; i < 10; i++) {
+      const [r, g, b] = transFrames[i]!;
+      expect(r, `frame ${i} red`).toBeGreaterThan(230);
+      expect(Math.max(g, b), `frame ${i} green/blue bleed`).toBeLessThan(25);
+    }
+
+    // 2. A probe tab that visited the end of the timeline must be replaced before rendering worker frames
+    // so sticky JS state never leaks into frame 0 or worker 0's early frames (frames 0, 4).
+    const probeLeakHtml = path.join(dir, "probe-leak.html");
+    await fs.writeFile(probeLeakHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#0000ff}
+    </style></head><body><script>
+      let visitedLate = false;
+      window.scarletSeek = (t) => {
+        if (t >= 0.7) visitedLate = true;
+        document.body.style.background = (t < 0.5 && visitedLate) ? "#ff0000" : "#0000ff";
+      };
+    </script></body></html>`);
+    const leakRes = await renderGraphic({ htmlFile: probeLeakHtml, width: 64, height: 64, fps: 10, duration: 1, output: path.join(dir, "probe-leak.mov"), autoFormat: true, pages: 4 });
+    expect(leakRes.format).toBe("mp4");
+    const leakFrames = await readFramePixels(leakRes.output, 10, 32, 32);
+    for (let i = 0; i < 5; i++) {
+      const [r, g, b] = leakFrames[i]!;
+      expect(b, `frame ${i} blue`).toBeGreaterThan(230);
+      expect(Math.max(r, g), `frame ${i} probe-state leak`).toBeLessThan(25);
+    }
+
+    // 3. A 2-frame graphic where frame 0 and the last frame are already prefetched by autoFormat must finish cleanly
+    // even when pages > total frames.
+    const twoFrameRes = await renderGraphic({ htmlFile: transHtml, width: 64, height: 64, fps: 10, duration: 0.2, output: path.join(dir, "two-frame.mov"), autoFormat: true, pages: 4 });
+    expect(twoFrameRes.format).toBe("mp4");
+    expect(twoFrameRes.frames).toBe(2);
+    const twoFrames = await readFramePixels(twoFrameRes.output, 2, 32, 32);
+    expect(twoFrames[0]![1]).toBeGreaterThan(230);
+    expect(twoFrames[1]![1]).toBeGreaterThan(230);
+  });
+
+  it("freezes autonomous rAF/setInterval loops while keeping async scarletSeek rAF and CSS @keyframes working", async () => {
+    const rafHtml = path.join(dir, "seek-raf.html");
+    await fs.writeFile(rafHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#0000ff;overflow:hidden}
+      .bar{position:absolute;left:0;top:0;width:50%;height:20%;background:#ffff00;animation:slide 1s linear both}
+      @keyframes slide{from{transform:translateX(0)}to{transform:translateX(100%)}}
+    </style></head><body><div class="bar"></div><script>
+      window.scarletSeek = async (t) => {
+        document.body.style.background = t < 0.5 ? "#0000ff" : "#00ff00";
+        await new Promise(r => requestAnimationFrame(r));
+      };
+      // Autonomous live-preview loops that would overwrite the sought frame with red if not frozen.
+      const tick = () => { document.body.style.background = "#ff0000"; requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+      setInterval(() => { document.body.style.background = "#ff0000"; }, 5);
+    </script></body></html>`);
+
+    // Still capture must reflect scarletSeek(0.2) (blue), not red from rAF/setInterval.
+    const still = await renderGraphicStill({ htmlFile: rafHtml, width: 64, height: 64, time: 0.2 });
+    const stillFile = path.join(dir, "seek-raf-still.png");
+    await fs.writeFile(stillFile, still.png);
+    const [sr, sg, sb] = await pixel(stillFile, 32, 48);
+    expect(sb).toBeGreaterThan(230);
+    expect(Math.max(sr, sg)).toBeLessThan(25);
+
+    // Full render must keep every frame matching scarletSeek AND still step the CSS @keyframes bar.
+    const out = path.join(dir, "seek-raf.mov");
+    const res = await renderGraphic({ htmlFile: rafHtml, width: 64, height: 64, fps: 10, duration: 0.6, output: out, autoFormat: true, pages: 2 });
+    expect(res.format).toBe("mp4");
+    const { stdout } = await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-i", res.output,
+      "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+      "-f", "rawvideo", "pipe:1",
+    ]);
+    const px = (frame: number, x: number, y: number): [number, number, number] => {
+      const i = (frame * 64 * 64 + y * 64 + x) * 3;
+      return [stdout[i]!, stdout[i + 1]!, stdout[i + 2]!];
+    };
+    // Background at y=48: frames 0..4 blue, frame 5 green (never red from rAF/setInterval).
+    for (let f = 0; f < 5; f++) {
+      const [r, g, b] = px(f, 32, 48);
+      expect(b, `frame ${f} bg blue`).toBeGreaterThan(230);
+      expect(Math.max(r, g), `frame ${f} rAF red bleed`).toBeLessThan(25);
+    }
+    const [r5, g5, b5] = px(5, 32, 48);
+    expect(g5).toBeGreaterThan(230);
+    expect(Math.max(r5, b5)).toBeLessThan(25);
+    // Yellow CSS @keyframes bar at y=4: at frame 0 it sits on the left (x=8 yellow, x=56 blue);
+    // at frame 5 (0.5s, translateX(50%) of its 32px width -> x=16..48) x=8 is uncovered (green) and x=40 is yellow.
+    const [b0r, b0g, b0b] = px(0, 8, 4);
+    expect(b0r).toBeGreaterThan(220);
+    expect(b0g).toBeGreaterThan(220);
+    expect(b0b).toBeLessThan(35);
+    const [b5r, b5g, b5b] = px(5, 8, 4);
+    expect(b5g).toBeGreaterThan(220);
+    expect(Math.max(b5r, b5b)).toBeLessThan(35);
+    const [m5r, m5g, m5b] = px(5, 40, 4);
+    expect(m5r).toBeGreaterThan(220);
+    expect(m5g).toBeGreaterThan(220);
+    expect(m5b).toBeLessThan(35);
+  });
 });
