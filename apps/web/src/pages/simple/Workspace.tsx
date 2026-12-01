@@ -12,7 +12,8 @@ import { recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
-import type { PausedAt } from "../../components/agent/Composer";
+import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
+import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
 import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { MediaDrawer } from "../../components/media/MediaDrawer";
@@ -33,7 +34,7 @@ import { useThreadTimeline } from "../../components/review/useThreadTimeline";
 import { Loading } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { appLog } from "../../lib/appLog";
-import { clock as clockLabel, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
+import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
 import { editPlaybackRange } from "../../lib/editPlaybackRange";
 import { listMoments, momentRange } from "../../lib/editMoments";
@@ -317,6 +318,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     spotlightThreadRef.current = undefined;
     setSpotlightThreadId(undefined);
   };
+  // Timeline section the editor jumped to from Scarlet's question (zoomed & highlighted in amber while inspecting).
+  const [questionSpot, setQuestionSpot] = useState<{ taskId: string; threadId: string; range: TimeRange; take: number }>();
+  const pinnedQuestionTask = questionSpot
+    ? questions.find(t => t.id === questionSpot.taskId)
+    : undefined;
+  const pinnedQuestionThread = pinnedQuestionTask
+    ? threads.find(t => t.id === questionSpot!.threadId) ?? threads.find(t => t.tasks.some(x => x.id === pinnedQuestionTask.id))
+    : undefined;
+  useEffect(() => {
+    if (questionSpot && !pinnedQuestionTask) setQuestionSpot(undefined);
+  }, [questionSpot, pinnedQuestionTask]);
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
   const [autoClearWorking, setAutoClearWorking] = useState<{ key: string; seq: number }>();
   // Newly submitted localized spot/range request highlighted in Working and on the timeline without shifting the view.
@@ -473,7 +485,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The editor's presses on a suggestion's line in the chat, counted: each plays it. A card that comes back by itself,
   // after an apply the engine refused, comes back paused.
   const [reviewPlays, setReviewPlays] = useState(0);
-  const closeReview = () => { clearSpotlight(); player.pause(); setReviewId(undefined); setListening(undefined); };
+  const closeReview = () => { clearSpotlight(); setQuestionSpot(undefined); player.pause(); setReviewId(undefined); setListening(undefined); };
   // What the editor is on now: the change whose call or suggestion is open, or something that is no change waiting on
   // them (`other`): an applied edit's card, a clip from Media.
   const onScreen = useRef<{ other: boolean; change?: string }>({ other: false });
@@ -622,6 +634,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const cutPlace = useRef<number>(undefined);
   function previewSource(id: string, play: boolean) {
     clearSpotlight();
+    setQuestionSpot(undefined);
     player.pause();
     // With an applied cut open the player is on the version before it, and its time isn't one on the working cut.
     // The place to come back to is that cut's join, where closing it goes.
@@ -973,6 +986,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   function listenCall(change: Change, a: CutAssessment) {
     const paused = openingPaused.current;
     clearSpotlightIfOutside(passThread?.id, beta && passThread ? rail.view().findForCall(passThread.id, a.index) : undefined);
+    setQuestionSpot(undefined);
     setAutoClearWorking(undefined);
     if (!beta && passThread) unfold(passThread);
     // The same call opened again while it's open keeps its words where they are.
@@ -993,6 +1007,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   /** Opening an edit takes whatever else had the player: a call, a suggestion, a clip from Media, the last visit's side and words. */
   function leaveForEdit() {
+    setQuestionSpot(undefined);
     startVisit();
     player.pause();
     setSourceChoice({ id: "", play: false });
@@ -1087,6 +1102,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   };
   function stopShowing() {
     clearSpotlight();
+    setQuestionSpot(undefined);
     setOpenedFrom(undefined);
     player.pause();
     threadTimeline.clear();
@@ -1098,6 +1114,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   function reviewSuggestion(change: Change) {
     clearSpotlight();
+    setQuestionSpot(undefined);
     player.pause();
     setSourceChoice({ id: "", play: false });
     threadTimeline.clear();
@@ -1105,6 +1122,21 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setSelectedPendingSpot(undefined);
     setReviewId(change.id);
     setReviewPlays(n => n + 1);
+  }
+  /** Zoom, highlight in amber, and play a section mentioned in Scarlet's question on the working cut. */
+  function showQuestionRange(thread: Thread, taskId: string, range: TimeRange) {
+    if (!cutDuration) return;
+    const start = Math.max(0, Math.min(cutDuration, range.start));
+    const end = Math.max(start, Math.min(cutDuration, range.end));
+    clearSpotlight();
+    setOpenedFrom(undefined);
+    setSourceChoice({ id: "", play: false });
+    setReviewId(undefined);
+    setListening(undefined);
+    setSelectedPendingSpot(undefined);
+    threadTimeline.clear();
+    if (beta) setFocus(undefined);
+    setQuestionSpot(prev => ({ taskId, threadId: thread.id, range: { start, end }, take: (prev?.take ?? 0) + 1 }));
   }
   const openContinuousBrollRef = useRef<{
     key: string;
@@ -1573,6 +1605,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const versionCutPlaceRef = useRef<() => number | undefined>(placeOnCut);
   versionCutPlaceRef.current = () => callView ? callView.toWorking.toMedia(usePlayerStore.getState().time) : placeOnCut();
   useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current()), []);
+  // Active timeline highlight from Scarlet's question: holds while the player is on the working cut and this question is still open.
+  const activeQuestionSpot = questionSpot && pinnedQuestionTask && !source && !notesMode && !listening && !reviewingEdit && !suggestion
+    && (!beta || replyThread?.id === questionSpot.threadId)
+    ? questionSpot : undefined;
   const onVideo = openCall && conflict ? (heard && callTimeline ? `Current passage at ${clockLabel(heard.start)}` : undefined)
     : openCall && visit?.side === "before" ? `Showing cut at ${visit.label} · Before`
     : openCall ? (cutPosition ? `Showing ${cutPosition} · ${listening!.side === "after" ? "After" : "Before"}${pinnedCallVersion ? " · As reviewed" : ""}` : undefined)
@@ -1580,6 +1616,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : shownEdit && visiting ? `Showing cut at ${visiting.at} · Before`
     : shownEdit && appliedCut ? `Showing “${shownEdit.label}” · ${appliedSide === "after" ? "After" : "Before"}`
     : shownEdit ? `Showing “${openContinuousBroll?.label ?? shownEdit.label}” at ${clockLabel(reviewRange?.start ?? openContinuousBroll?.range.start ?? shownEdit.at ?? shownEdit.range.start)}`
+    : activeQuestionSpot ? `Showing question section at ${compactClockRange(activeQuestionSpot.range.start, activeQuestionSpot.range.end)}`
     : chosenSource && source === chosenSource ? `Showing ${chosenSource.name}` : undefined;
   // A call's passage is shaded where its footage is on the working cut. One that can't be placed there shades nothing.
   // Anything still waiting on the editor's decision (an undecided call, suggestion, or flagged edit) gets a dashed edge;
@@ -1610,6 +1647,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         return { ...base, keepView: activePendingSpot.keepView };
       })()
     : undefined;
+  const questionFocus = activeQuestionSpot && cutDuration
+    ? focusAround(activeQuestionSpot.range, cutDuration, "Question", {
+        tone: "check",
+        undecided: true,
+        key: `question:${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`,
+      })
+    : undefined;
   const lineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
     : places.length ? suggestionLine
     : appliedCut ? focusAround(appliedCut, beforeDuration, `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, playbackEnd: afterListen?.end, key: cutKey })
@@ -1623,7 +1667,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : reviewRange ? focusAround(reviewRange, cutDuration ?? 0, "Check", { tone: "check" })
     // A moment is drawn across all of its edits, as it plays.
     : editLine ? editUndecided ? { ...editLine, undecided: true } : editLine
-    : pendingSpotFocus;
+    : questionFocus ?? pendingSpotFocus;
   const playerView = suggestion || appliedCut ? undefined : !listening && focusThread && !source ? threadTimeline : undefined;
   // Each applied edit's dot names it, says where it sits and how long it runs, and quotes the change it came from.
   const editDot = (thread: Thread, e: ThreadEdit, title: string, at: number): TimelineDot => {
@@ -2567,11 +2611,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Esc closes the Transcript beside the player. A cut, an edit, a highlighted pending edit or a suggestion that's open takes Esc first.
   const escClosesTranscript = workspaceActive && transcript && !reviewingEdit && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesTranscript, () => setTranscript(false));
+  // Esc with no card or transcript open clears a question timeline highlight and zooms back out to the full video.
+  const escClearsQuestionSpot = workspaceActive && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !listening && !suggestion;
+  useEscapeCloses(escClearsQuestionSpot, () => { player.pause(); setQuestionSpot(undefined); });
   // With nothing else for Esc to close, it lets go of the picked request, as a second press on its band does.
-  const escLetsGo = !beta && workspaceActive && !!focusThread && !transcript && !reviewingEdit && !listening && !suggestion && !showing;
+  const escLetsGo = !beta && workspaceActive && !!focusThread && !activeQuestionSpot && !transcript && !reviewingEdit && !listening && !suggestion && !showing;
   useEscapeCloses(escLetsGo, () => { if (focusThread) letGo(focusThread.id); });
   // In the three-column layout, Esc with no card open clears a multi-edit chat reply spotlight.
-  const escClearsSpotlight = beta && workspaceActive && !!spotlightThreadId && !transcript && !reviewingEdit && !listening && !suggestion;
+  const escClearsSpotlight = beta && workspaceActive && !!spotlightThreadId && !activeQuestionSpot && !transcript && !reviewingEdit && !listening && !suggestion;
   useEscapeCloses(escClearsSpotlight, clearSpotlight);
   // In Notes mode, Esc goes back to the video, as the heading's button does. The Transcript beside it takes Esc first.
   useEscapeCloses(workspaceActive && notesMode && !transcript, backToVideo);
@@ -2829,11 +2876,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
 
   // The chat is one conversation and stays where it is. A cut or an edit that's open has its words and its controls on
   // its card; the message box is aimed at it.
+  const pinnedOtherQuestion = pinnedQuestionTask && pinnedQuestionTask.id !== asking?.id ? pinnedQuestionTask : undefined;
   const itemThread = callCard ? passThread : editOpen ? focusThread : undefined;
   const openCardKey = callCard ? `call:${listening!.key}`
     : editOpen ? `edit:${editKey(reviewingEdit!.previous[0] ?? reviewingEdit!)}`
     : undefined;
-  const selected = answeringCut && callCard ? `ask:${rechecking!.id}` : answeringEdit ? `ask:${editRevisionTask!.id}` : callCard ? `call:${listening!.key}/${versionBefore ?? ""}` : editOpen ? `edit:${editKey(reviewingEdit!)}` : asking ? `ask:${asking.id}` : "new";
+  const selected = answeringCut && callCard ? `ask:${rechecking!.id}` : answeringEdit ? `ask:${editRevisionTask!.id}` : callCard ? `call:${listening!.key}/${versionBefore ?? ""}` : editOpen ? `edit:${editKey(reviewingEdit!)}` : pinnedOtherQuestion ? `ask:${pinnedOtherQuestion.id}` : asking ? `ask:${asking.id}` : "new";
   // Stable identity of what the box would aim at on its own, without `versionBefore` or a revision's newer changeId,
   // so background edits completing don't look like picking another revision.
   const openAimKey = answeringCut && callCard ? `ask:${rechecking!.id}`
@@ -2841,6 +2889,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : callCard ? `call:${listening!.key}`
     : editOpen ? `edit:${editKey(reviewingEdit!.previous[0] ?? reviewingEdit!)}`
     : notesMode ? undefined
+    : pinnedOtherQuestion ? `ask:${pinnedOtherQuestion.id}`
     : asking ? `ask:${asking.id}`
     : undefined;
   const aimedNow = agentContext && agentContext !== "whole" ? agentContext : undefined;
@@ -2925,7 +2974,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       ? { thread: passThread, ...cutTarget(pass!, listening!.index, listening!.cut) }
       : editOpen && focusThread && shownChange ? { thread: focusThread, ...editAim(reviewingEdit!, shownChange) }
       // In Notes mode the box takes notes: a waiting question is answered from its Answer in the chat.
-      : notesMode ? {} : { thread: askThread, questionId: asking?.id };
+      : notesMode ? {} : pinnedOtherQuestion ? { thread: pinnedQuestionThread, questionId: pinnedOtherQuestion.id } : { thread: askThread, questionId: asking?.id };
     // The box is already on this request/question (or on New edit). An aim the editor made there by hand stays as it is; one
     // left from a cut or an edit that has since closed doesn't.
     if (why === "moved" && !aim.target && replyTo === aim.thread?.id && replyQuestionId === aim.questionId && !aimForItem.current) return;
@@ -3106,6 +3155,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       ? liveAnsweredQuestion
       : answeringCut && passThread?.id === replyThread.id && rechecking?.state === "waiting_for_user" && rechecking.question ? rechecking
       : answeringEdit && focusThread?.id === replyThread.id && editRevisionTask ? editRevisionTask
+      : pinnedQuestionTask && replyThread.id === questionSpot?.threadId ? pinnedQuestionTask
       : questions.find(q => replyThread.tasks.some(x => x.id === q.id)) ?? replyThread.question)
     : undefined;
   // An answer says so too, so a message meant as a new edit isn't sent to Scarlet's question by mistake.
@@ -3115,27 +3165,44 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const askedInfo = useMemo(() => {
     if (!beta || !activeAskedTask || !replyThread) return undefined;
     const { changeId, cutIndex, editIndex } = activeAskedTask.context;
-    if (pass && cutIndex !== undefined) {
-      const idx = callNow(pass, { changeId, cutIndex }, passThread?.changes ?? [], changes, tasks, footage);
+    if (pass && (cutIndex !== undefined || activeAskedTask.cutConflict?.range)) {
+      const idx = passIndex(activeAskedTask);
       const call = idx !== undefined ? allCalls.find(a => a.index === idx) : undefined;
       // Its row goes by the order the call reached the editor in (`callRowKey`), not by its place in the pass.
-      if (call) return { rowKey: `call/${callNo.get(call.index)}`, subject: { time: clockLabel(listedAt.get(call.index) ?? call.start), label: call.summary || call.reason } };
+      if (call) {
+        const at = listedAt.get(call.index) ?? call.start;
+        return {
+          rowKey: `call/${callNo.get(call.index)}`,
+          subject: { time: clockLabel(at), label: call.summary || call.reason },
+          hoverTime: at,
+          kind: "call" as const,
+          call,
+        };
+      }
     }
     if (changeId && editIndex !== undefined) {
       const ownPool = focusThread?.id === replyThread.id && threadEdits.length ? threadEdits
         : rail.info(replyThread.id)?.edits?.length ? rail.info(replyThread.id)!.edits!
         : threadEditList(replyThread, media, changes);
       let edit = ownPool.find(e => matchesEdit(e, { changeId, spot: editIndex }));
+      let owner: Thread = replyThread;
       if (!edit) {
         for (const t of threads) {
           const found = rail.info(t.id)?.edits?.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-          if (found) { edit = found; break; }
+          if (found) { edit = found; owner = t; break; }
         }
       }
       if (edit) {
         const key = editKey(edit);
         const at = (edit as ThreadEdit).at ?? edit.range.start;
-        return { rowKey: key, subject: { time: clockLabel(at), label: (edit.reason && edit.summary) || edit.label } };
+        return {
+          rowKey: key,
+          subject: { time: clockLabel(at), label: (edit.reason && edit.summary) || edit.label },
+          hoverTime: at,
+          kind: "edit" as const,
+          edit,
+          owner,
+        };
       }
     }
     return undefined;
@@ -3144,10 +3211,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : editOpen ? answeringEdit ? !aimed && activeAskedTask?.id === editRevisionTask?.id : !!aimed && aimed.cutIndex === undefined && (aimed.changeId === reviewingEdit!.changeId || aimed.changeId === shownChange!.id)
       && (aimed.editIndex === undefined || aimed.editIndex === reviewingEdit!.spot)
     : false;
+  const waitingAskTask = pinnedOtherQuestion ?? asking;
+  const waitingAskThread = (pinnedOtherQuestion ? pinnedQuestionThread : undefined) ?? askThread;
   const aimMatches = itemThread ? replyThread?.id === itemThread.id && aimOnOpen
     // A suggestion that's open is what the box is on once Revise (R) aims it there.
     : openSuggestion && aimed?.changeId === openSuggestion ? replyThread?.id === suggestionThread!.id
-    : askThread ? replyThread?.id === askThread.id && !aimedAtItem && activeAskedTask?.id === asking?.id : !replyThread;
+    : waitingAskThread ? replyThread?.id === waitingAskThread.id && !aimedAtItem && activeAskedTask?.id === waitingAskTask?.id : !replyThread;
   // Only an aim made for a cut or an edit follows what's open. One the editor made on a whole request stays theirs.
   emptied.current = () => { if (aimForItem.current && !aimMatches) settleAim.current("moved"); };
   // A message sent while the box is aimed at the cut or edit that's open is a revision of it.
@@ -3487,6 +3556,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       && questions.length === 1 ? activeAskedTask.id : undefined;
   const firstQuestionId = (thread: Thread) => questions.find(q => thread.tasks.some(x => x.id === q.id))?.id ?? thread.question?.id;
   const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, ...(nextQueuedId && { nextQueuedId }),
+    questionDuration: cutDuration ?? 0,
+    activeQuestionSpot: activeQuestionSpot ? { taskId: activeQuestionSpot.taskId, range: activeQuestionSpot.range } : undefined,
+    showQuestionRange,
     ...(beta && { spotlightThreadId, openThreadEdits }) };
   // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
   // (for a request in line) and `cutName` (for a request about one cut or edit) answer for the requests there are.
@@ -3641,6 +3713,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     rail.resetLinger();
     setRailOpen({ working: false, done: false, low: false });
     clearSpotlight();
+    setQuestionSpot(undefined);
     leftCut.current = undefined;
     leftCallView.current = undefined;
     cutPlace.current = undefined;
@@ -3764,11 +3837,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // it, the tag isn't ⌘Z's to put back: the words keep their own ⌘Z, also once the editor has deleted them.
   const clearTarget = () => {
     const ui = useUiStore.getState();
-    const was = { replyTo, replyQuestionId, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext, dismissed: dismissedAim.current };
+    const was = { replyTo, replyQuestionId, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext, dismissed: dismissedAim.current, questionSpot };
     const before = aims.current;
     settleAim.current("new");
     if (aims.current === before) { tagTakenOff.current = undefined; return; }
-    dismissedAim.current = openAimKey;
+    setQuestionSpot(undefined);
+    dismissedAim.current = pinnedOtherQuestion ? (asking ? `ask:${asking.id}` : undefined) : openAimKey;
     tagTakenOff.current = ui.agentDraft.trim() ? undefined : { aim: aims.current, restore: () => {
       const box = useUiStore.getState();
       // The new edit's own box keeps no "whole video" aim left from the tag taken off.
@@ -3780,6 +3854,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       setReplyTo(was.replyTo);
       setReplyQuestionId(was.replyQuestionId);
       setTargetLabel(was.label);
+      setQuestionSpot(was.questionSpot);
       useUiStore.getState().setAgentContext(was.context);
       useUiStore.getState().focusComposer();
     } };
@@ -3881,6 +3956,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // spot/range or a whole-video request) closes any previously open edit without shifting the timeline, leaves the
     // message box clean, and highlights localized spot edits in Working and on the timeline.
     onCreated: (task?: Task) => {
+      setQuestionSpot(undefined);
       follow.current = true;
       closedForPendingSpot.current = true;
       leftCut.current = undefined;
@@ -3897,7 +3973,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       workingFoldedByUser.current = false;
       setSelectedPendingSpot(cur => ({ taskId: task.id, range: spot, keepView: true, openCount: (cur?.openCount ?? 0) + 1 }));
       if (beta) setRailOpen(was => was.working ? was : { ...was, working: true });
-    }, onSent: () => { setNoteAsEdit(false); sentOnAim(); },
+    }, onSent: () => { setQuestionSpot(undefined); setNoteAsEdit(false); sentOnAim(); },
     notes: takingNotes && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
       onEditInstead: () => setNoteAsEdit(true), onSaved: (note: Note, text: string) => setNoteSaved({ note, text }) } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
@@ -3916,11 +3992,89 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // A raw file's notes are dots on its timeline, at their times in the file: a press goes there.
   const noteDots: TimelineDot[] = notesMode ? (fileNotes.get(chosenSource!.id) ?? []).map(n => ({ time: n.time, group: "note",
     title: `Note at ${clockLabel(n.time)}`, summary: n.text, open: () => player.seek(n.time, true) })) : [];
+  const openAskedSubject = askedInfo
+    ? () => {
+        if (askedInfo.kind === "call") {
+          if (pass) listenCall(pass, askedInfo.call);
+        } else if (replyThread && askedInfo.owner.id === replyThread.id) {
+          openEdit(askedInfo.owner, askedInfo.edit);
+        } else if (replyThread && activeAskedTask) {
+          showQuestionRange(replyThread, activeAskedTask.id, askedInfo.edit.range);
+        }
+      }
+    : undefined;
+  const askedSubjectActive = askedInfo
+    ? askedInfo.kind === "call"
+      ? !!listening && listening.index === askedInfo.call.index && !activeQuestionSpot
+      : replyThread && askedInfo.owner.id === replyThread.id
+        ? !!reviewingEdit && matchesEdit(reviewingEdit, askedInfo.edit) && !activeQuestionSpot
+        : !!activeQuestionSpot && sameQuestionRange(activeQuestionSpot.range, askedInfo.edit.range)
+    : false;
+  const askedSubject: AskedSubject | undefined = !takingNotes && askedInfo ? {
+    ...askedInfo.subject,
+    active: askedSubjectActive,
+    onOpen: openAskedSubject,
+    onHover: askedInfo.hoverTime !== undefined ? on => lightMark(on ? askedInfo.hoverTime : undefined) : undefined,
+  } : undefined;
+  const askedFallback = ((): QuestionTimeline["fallback"] => {
+    if (takingNotes || !activeAskedTask || !replyThread) return undefined;
+    const duration = cutDuration ?? 0;
+    const rangeFallback = (range: TimeRange) => {
+      if (!(duration > 0) || range.start > duration) return undefined;
+      const start = Math.max(0, Math.min(duration, range.start));
+      const end = Math.max(start, Math.min(duration, range.end));
+      const clamped = { start, end };
+      return {
+        label: compactClockRange(start, end),
+        active: sameQuestionRange(activeQuestionSpot?.range, clamped),
+        onOpen: () => showQuestionRange(replyThread, activeAskedTask.id, clamped),
+      };
+    };
+    const conflictRange = activeAskedTask.cutConflict?.range;
+    if (conflictRange) {
+      if (pass && openAskedSubject) {
+        return {
+          label: compactClockRange(conflictRange.start, conflictRange.end),
+          active: askedSubjectActive,
+          onOpen: openAskedSubject,
+          onHover: askedSubject?.onHover,
+        };
+      }
+      const fb = rangeFallback(conflictRange);
+      if (fb) return fb;
+    }
+    const marked = activeAskedTask.context.markedRange;
+    if (marked && !marked.mediaId) {
+      const fb = rangeFallback({ start: marked.start, end: marked.end });
+      if (fb) return fb;
+    }
+    const dialogueRange = activeAskedTask.context.dialogueRange;
+    if (dialogueRange) {
+      const fb = rangeFallback({ start: dialogueRange.start, end: dialogueRange.end });
+      if (fb) return fb;
+    }
+    const { time, end, mediaId, messageTime } = activeAskedTask.context;
+    if (time !== undefined && !mediaId) {
+      const fb = rangeFallback({ start: time, end: end ?? time });
+      if (fb) return fb;
+    }
+    if (messageTime && !messageTime.mediaId) {
+      const fb = rangeFallback({ start: messageTime.time, end: messageTime.time });
+      if (fb) return fb;
+    }
+    return undefined;
+  })();
+  const askedTimeline: QuestionTimeline | undefined = !takingNotes && activeAskedTask && replyThread && (cutDuration || askedFallback) ? {
+    duration: cutDuration ?? 0,
+    activeRange: activeQuestionSpot?.taskId === activeAskedTask.id ? activeQuestionSpot.range : undefined,
+    fallback: askedFallback,
+    onJump: range => showQuestionRange(replyThread, activeAskedTask.id, range),
+  } : undefined;
   const composer = beta ? <WorkspaceComposerBeta key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
-    askedSubject={takingNotes ? undefined : askedInfo?.subject}
+    askedSubject={askedSubject} askedTimeline={askedTimeline} askedTask={takingNotes ? undefined : activeAskedTask}
     // A question about a cut opens that cut from the question over the box, as long as it isn't open already.
     onOpenAsked={activeAskedTask?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread!, activeAskedTask) : undefined} />
     : <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}
@@ -4076,7 +4230,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                 ? { key: callPlaybackKey(listening.index, callTimeline.version), start: audition.start, side: listening.side,
                   beforeWindow: preparedCall?.before.window, afterWindow: preparedCall?.after.window,
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
-            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange, ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
+            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, ...beta && { shiftTimes: true }, onRange: markRange, holdPassage: cutWaits, reviewRange,
+            questionPassage: activeQuestionSpot ? { key: `${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`, range: activeQuestionSpot.range } : undefined,
+            ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}
             draftFailed={openingJoin ? !!single.error || (!!single.preview && !listenJoined) : pinnedCallVersion ? !!savedBefore.error : !appliedCut && draftFailed}
