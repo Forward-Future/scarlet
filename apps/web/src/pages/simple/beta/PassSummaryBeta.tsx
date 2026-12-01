@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
-import { brollSectionForEdit, continuousBrollSections, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
 import { ThreadAction } from "../../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../../components/review/threadEditState";
 import { editTransitionWord } from "../../../lib/editDetail";
@@ -444,8 +444,8 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const label = (shown.reason && shown.summary) || shown.label;
       const checkTitle = revised || shown.reason ? undefined : shown.check;
       const version = continuousBroll
-        ? Math.max(0, ...rowEdits.map(e => e.previous.length ? e.previous.length + 1 : 0))
-        : (rowEdits.length === 1 && shown.previous.length ? shown.previous.length + 1 : 0);
+        ? Math.max(0, ...rowEdits.map(editVersion))
+        : (rowEdits.length === 1 ? editVersion(shown) : 0);
       const spentText = rowEdits.map(e => spent.get(editKey(e))).find(Boolean);
       const isAskingCurrent = !!askingRowKey && rowEdits.some(e => editKey(e) === askingRowKey);
       const combinable = !shown.beforeCut && (shown as ThreadEdit).at === undefined && shown.kind !== "cut" && !shown.marker;

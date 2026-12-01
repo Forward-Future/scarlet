@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fullRenderContext, Task } from "@scarlet/shared";
+import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, Task } from "@scarlet/shared";
 import { makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
@@ -1702,6 +1702,159 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".composer-aim-badge")?.textContent).toContain("Revising");
     expect(container.querySelector(".composer-aim-words")?.textContent).toBe("From separate tools to a long chain");
     expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
+  });
+
+  it("shows no v2 badge after approving a B-roll to-do and labels its first revision as v2 in rail, aim bar, chat, and queue", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const ownerChange = db.changes.find(c => c.id === "chg_approved_2")!;
+    const ownerThread = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes }).find(t => t.changes.some(c => c.id === ownerChange.id))!;
+    const ownerThreadId = ownerThread.id;
+    const baseMs = Date.now();
+    const ago = (min: number) => new Date(baseMs - min * 60_000).toISOString();
+
+    const addBrollTask = Task.parse({
+      id: "task_add_broll",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "The editor asked you to add what this to-do asks for: “Online payment checkout”.",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll_v1"],
+      context: { changeId: ownerChange.id, editIndex: 0, threadId: ownerThreadId, message: ADD_MESSAGE },
+      createdAt: ago(10),
+      startedAt: ago(9.9),
+      finishedAt: ago(9),
+    });
+    const addBrollChange = {
+      ...ownerChange,
+      id: "chg_broll_v1",
+      taskId: "task_add_broll",
+      threadId: ownerThreadId,
+      description: "Added checkout B-roll",
+      createdAt: ago(9),
+      timelineEdits: [{ label: "Online payment checkout", range: { start: 78, end: 84 }, replaces: { changeId: ownerChange.id, spot: 0 } }],
+    };
+    const addSecondBrollTask = Task.parse({
+      id: "task_add_broll_2",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "The editor asked you to add what this to-do asks for: “Researcher testing a sample”.",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll2_v1"],
+      context: { changeId: ownerChange.id, editIndex: 1, threadId: ownerThreadId, message: ADD_MESSAGE },
+      createdAt: ago(8),
+      startedAt: ago(7.9),
+      finishedAt: ago(7),
+    });
+    const addSecondBrollChange = {
+      ...ownerChange,
+      id: "chg_broll2_v1",
+      taskId: "task_add_broll_2",
+      threadId: ownerThreadId,
+      description: "Added researcher B-roll",
+      createdAt: ago(7),
+      timelineEdits: [{ label: "Added a researcher testing a sample", range: { start: 120, end: 125 }, replaces: { changeId: ownerChange.id, spot: 1 } }],
+    };
+    const doneRevBroll2Task = Task.parse({
+      id: "task_rev_broll_2_done",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Use a tighter crop on the researcher clip",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: ["chg_broll2_v2"],
+      context: { changeId: "chg_broll2_v1", editIndex: 0, threadId: ownerThreadId, message: "Use a tighter crop on the researcher clip" },
+      createdAt: ago(5),
+      startedAt: ago(4.9),
+      finishedAt: ago(4),
+    });
+    const doneRevBroll2Change = {
+      ...ownerChange,
+      id: "chg_broll2_v2",
+      taskId: "task_rev_broll_2_done",
+      threadId: ownerThreadId,
+      description: "Tighter crop on researcher clip",
+      createdAt: ago(4),
+      timelineEdits: [{ label: "Added a researcher testing a sample", range: { start: 120, end: 125 }, replaces: { changeId: "chg_broll2_v1", spot: 0 } }],
+    };
+    const queuedRevBroll1Task = Task.parse({
+      id: "task_rev_broll_1_queued",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Trim half a second off the checkout clip",
+      state: "queued",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: { changeId: "chg_broll_v1", editIndex: 0, threadId: ownerThreadId, message: "Trim half a second off the checkout clip" },
+      createdAt: ago(1),
+    });
+
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: [...db.changes, addBrollChange, addSecondBrollChange, doneRevBroll2Change],
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), addBrollTask, addSecondBrollTask, doneRevBroll2Task, queuedRevBroll1Task],
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: "chg_broll_v1", spot: 0, label: "Online payment checkout", kind: "broll" as const, range: { start: 78, end: 84 },
+          previous: [{ changeId: ownerChange.id, spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+        { changeId: "chg_broll2_v2", spot: 0, label: "Added a researcher testing a sample", kind: "broll" as const, range: { start: 120, end: 125 },
+          previous: [{ changeId: ownerChange.id, spot: 1 }, { changeId: "chg_broll2_v1", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    // First-version B-roll fulfilled from a to-do has NO v2 badge; the revised one shows v2 (not v3).
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".review-rail button.simple-edit")];
+    const checkoutRow = rows.find(r => r.textContent?.includes("Online payment checkout"))!;
+    const researcherRow = rows.find(r => r.textContent?.includes("Added a researcher testing a sample"))!;
+    expect(checkoutRow).toBeTruthy();
+    expect(checkoutRow.querySelector(".edit-version")).toBeNull();
+    expect(researcherRow.querySelector(".edit-version")?.textContent).toBe("v2");
+
+    // Clicking the first-version B-roll shows no v2 pill in the composer aim bar.
+    await act(async () => checkoutRow.click());
+    await act(async () => {});
+    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("Online payment checkout");
+    expect(container.querySelector(".composer-aim-rowcopy .edit-version")).toBeNull();
+
+    // First revision of the second B-roll shows (v2) and "Updated to v2" (not v3) in the chat.
+    const revDoneUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_broll_2_done"]')!;
+    expect(revDoneUnit.querySelector(".unit-msg > .rev-target")?.getAttribute("title")).toContain("(v2)");
+    expect(revDoneUnit.textContent).toContain("Updated to v2");
+
+    // Queued revision of the first-version B-roll shows (v2) (not v3).
+    const queuedTarget = container.querySelector<HTMLElement>(".queue-row > .rev-target")!;
+    expect(queuedTarget.getAttribute("title")).toContain("(v2)");
   });
 
   it("puts a whole-video request's Stop on its working line in the beta chat, as a revision bubble's is", async () => {

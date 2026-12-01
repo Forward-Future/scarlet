@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement, type
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
@@ -142,6 +142,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
   const media = useProjectStore(s => s.current?.media ?? []);
+  const projectChanges = useProjectStore(s => s.current?.changes);
   // Only this thread's runs: every streamed event replaces the project's map, and this thread rebuilds only for its own.
   const events = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
     const own = s.current?.taskEvents[t.id];
@@ -314,7 +315,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // the request that asked for it, still checking its joins, stays under that row rather than in a block of its own.
   const everyEdit = useMemo(() => rejected.length ? [...listed, ...rejected] : listed, [listed, rejected]);
   // Fallback saved edit list so revision bubbles still name their target edit before threadEdits resolves or after removal.
-  const savedEdits = useMemo(() => beta ? threadEditList(thread, media) : [], [beta, thread, media]);
+  const savedEdits = useMemo(() => beta ? threadEditList(thread, media, projectChanges) : [], [beta, thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
   // In the beta layout, human single-edit revisions stay visible in the chat (in chronological order) with a clear
@@ -559,22 +560,39 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       if (!isRevision || isAddRequest(aimTask) || isRejectRequest(aimTask)) return undefined;
       if (anyCall) return anyCall.state === "revising" ? anyCall.version + 1 : anyCall.version > 1 ? anyCall.version : 2;
       const edit = aimed ?? savedEdit;
-      if (edit && final) {
-        const chain = [...edit.previous, edit];
+      const chain = edit ? [...edit.previous, edit] : undefined;
+      const priorMarkers = edit?.priorMarkers ?? 0;
+      if (chain && final) {
         const idx = chain.findIndex(item => item.changeId === final.id);
-        if (idx >= 1) return idx + 1;
+        if (idx >= 0) {
+          // A change that fulfills a to-do marker sits at `priorMarkers` and is v1 of the actual edit (no v2 badge).
+          // Earlier revisions of the to-do itself (`idx < priorMarkers`) keep their own to-do version numbers (v2, v3…),
+          // while later revisions of the actual edit (`idx > priorMarkers`) count from v1 at `priorMarkers`.
+          const phaseIdx = idx < priorMarkers ? idx : idx - priorMarkers;
+          return phaseIdx >= 1 ? phaseIdx + 1 : undefined;
+        }
       }
       const sub = subject(run);
       const aimKey = requestTargetKey(aimTask, threadChanges);
-      const siblings = runs.filter(other => isUserRevision(other) && !isAddRequest(aimOf(other)) && !isRejectRequest(aimOf(other))
+      const fulfillChangeId = priorMarkers > 0 ? chain?.[priorMarkers]?.changeId : undefined;
+      const isFulfill = (other: Run) => isAddRequest(aimOf(other)) || (!!fulfillChangeId && finalOf(other)?.id === fulfillChangeId);
+      const allTargeting = runs.filter(other => isUserRevision(other)
         && ((!!sub && subject(other) === sub) || (!!aimKey && requestTargetKey(aimOf(other), threadChanges) === aimKey)));
+      const myPos = allTargeting.indexOf(run);
+      let lastFulfillBefore = -1;
+      for (let i = myPos - 1; i >= 0; i--) {
+        if (isFulfill(allTargeting[i]!)) { lastFulfillBefore = i; break; }
+      }
+      const nextFulfillAfter = myPos >= 0 ? allTargeting.findIndex((other, i) => i > myPos && isFulfill(other)) : -1;
+      const siblings = allTargeting.slice(lastFulfillBefore + 1, nextFulfillAfter >= 0 ? nextFulfillAfter : allTargeting.length)
+        .filter(other => !isAddRequest(aimOf(other)) && !isRejectRequest(aimOf(other)));
       const rank = siblings.indexOf(run);
       if (edit && runIsActive(task)) {
         const activeAhead = siblings.slice(0, Math.max(0, rank)).filter(other => runIsActive(other.task)).length;
-        return Math.max(rank >= 0 ? rank + 2 : 2, edit.previous.length + 2 + activeAhead);
+        return Math.max(rank >= 0 ? rank + 2 : 2, editRevisionCount(edit) + 2 + activeAhead);
       }
       if (rank >= 0) return rank + 2;
-      return edit && edit.previous.length ? edit.previous.length + 1 : 2;
+      return edit && editRevisionCount(edit) ? editVersion(edit) : 2;
     })();
     const revTarget: RevisionTargetInfo | undefined = isRevision && !inside ? (() => {
       const edit = aimed ?? savedEdit;

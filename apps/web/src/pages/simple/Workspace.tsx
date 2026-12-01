@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, requestText, steerTargets, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, matchesEdit, queueOrder, queueWaits, requestText, steerTargets, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueTray, useRewordingHold } from "../../components/chat/QueueTray";
 import { QueueInChat, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -3067,7 +3067,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       if (changeId && editIndex !== undefined) {
         const ownPool = tThread && focusThread?.id === tThread.id && threadEdits.length ? threadEdits
           : tThread && rail.info(tThread.id)?.edits?.length ? rail.info(tThread.id)!.edits!
-          : tThread ? threadEditList(tThread, media) : [];
+          : tThread ? threadEditList(tThread, media, changes) : [];
         let edit = ownPool.find(e => matchesEdit(e, { changeId, spot: editIndex }));
         let ownerThread = tThread;
         if (!edit) {
@@ -3083,7 +3083,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             action: revisionActionLabel(t, edit, false),
             time: clockLabel(at),
             title: (edit.reason && edit.summary) || edit.label,
-            version: !isAddRequest(t) && !isRejectRequest(t) ? edit.previous.length + 2 : undefined,
+            version: !isAddRequest(t) && !isRejectRequest(t) ? editRevisionCount(edit) + 2 : undefined,
             needsReview: !!edit.check,
             active,
             onOpen: () => openEdit(ownerThread!, edit!),

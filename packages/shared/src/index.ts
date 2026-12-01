@@ -67,6 +67,8 @@ export * from "./cutScope.js";
 export {
   changeEdits,
   changeRemovals,
+  editRevisionCount,
+  editVersion,
   isRejectRequest,
   LEFT_OUT,
   matchesEdit,
