@@ -219,11 +219,11 @@ export class MockClient implements ScarletApi {
     this.store.log(id, "project.deleted", `${this.store.currentUser().name} moved the project to the trash`);
     return this.latency({});
   }
-  async storage(): Promise<{ projects: StorageProject[] }> {
+  async storage(): Promise<{ projects: StorageProject[]; disk?: import("@scarlet/shared").StorageDisk }> {
     this.requireAuth();
     return { projects: [
-      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [] })),
-      ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [] })),
+      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
+      ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
     ] };
   }
   async cleanStorage(selection: StorageCleanup) {

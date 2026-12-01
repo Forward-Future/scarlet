@@ -48,7 +48,28 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
       } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
     }
   };
+  const sweepDirs = (dir: string, leftover: (name: string) => boolean) => {
+    let names: string[];
+    try {
+      if (!lstatSync(dir).isDirectory()) return;
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!leftover(name)) continue;
+      const entry = join(dir, name);
+      try {
+        const info = lstatSync(entry);
+        if (!info.isDirectory() || info.isSymbolicLink() || now - info.mtimeMs < DAY) continue;
+        rmSync(entry, { recursive: true, force: true });
+        removed++;
+      } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
+    }
+  };
   sweep(ctx.paths.tmp, temporaryMedia);
+  // A graphic draw cut off by a crash leaves its working directory (and unfinished ProRes/MP4 movie) behind.
+  sweepDirs(ctx.paths.tmp, name => /^graphic-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
   // A model whose download was cut off starts again under a new name. The old part is hundreds of megabytes.
   sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
   const projects = join(ctx.paths.root, "projects");

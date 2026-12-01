@@ -89,7 +89,7 @@ describe("probeSubscriptionQuota for Claude", () => {
     const [call] = calls;
     expect(call!.requests.map(r => r.request.subtype)).toEqual(["initialize", "get_usage"]);
     expect(call!.args).toContain("--no-session-persistence");
-    expect(call!.opts).toMatchObject({ interactive: true, env: { HOME: "/home/me" } });
+    expect(call!.opts).toMatchObject({ interactive: true, env: { HOME: "/home/me" }, timeoutMs: 12_000, killAfterMs: 1_000, drainAfterMs: 1_000 });
     expect(call!.killed).toBe(true);
   });
 

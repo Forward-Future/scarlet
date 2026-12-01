@@ -351,4 +351,25 @@ it("puts a moved mark back on ⌘Z after leaving marking mode, keeps ⌘Z while 
   }
 });
 
+it("switches frame-marking tools using customized Draw, Box, and Point shortcuts", async () => {
+  const { resetShortcutsStore, useShortcutsStore } = await import("../../stores/shortcuts");
+  try {
+    useShortcutsStore.getState().setBinding("markBox", "Q");
+    useShortcutsStore.getState().setBinding("markPoint", "W");
+    await show();
+    await act(async () => toggleMarking("prj", { time: 7, version: "v1" }));
+    expect(usePictureMarksStore.getState().tool).toBe("draw");
+
+    // Old default B no longer selects Box; custom Q does.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("draw");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("box");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true })); });
+    expect(usePictureMarksStore.getState().tool).toBe("point");
+  } finally {
+    resetShortcutsStore();
+  }
+});
+
 

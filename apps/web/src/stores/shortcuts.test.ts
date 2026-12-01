@@ -2,13 +2,18 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   bindingTokens,
+  DEFAULT_WHEEL_PAN,
+  DEFAULT_WHEEL_ZOOM,
   eventToBinding,
   formatBinding,
   matchesBinding,
   matchesShortcut,
   matchesShortcutRelease,
+  matchesZoomShortcut,
   resetShortcutsStore,
   SHORTCUT_PRESETS,
+  timelineScrollSummary,
+  timelineZoomWheelHint,
   useShortcutsStore,
   validateBinding,
 } from "./shortcuts";
@@ -239,4 +244,83 @@ it("sends an action displaced by a single-row reset back to its own default when
   store.setBinding("reject", "R");
   store.resetOne("keep");
   expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "A", revise: null, reject: "R" });
+});
+
+it("manages timeline scroll & wheel zoom mappings with conflict-free switching and persistence", () => {
+  const store = useShortcutsStore.getState();
+  expect(store.wheelZoom).toBe(DEFAULT_WHEEL_ZOOM);
+  expect(store.wheelPan).toBe(DEFAULT_WHEEL_PAN);
+
+  // Switching zoom to Alt/Option + scroll from default hands plain scroll straight to timeline scrolling (#942).
+  store.setWheelZoom("alt");
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
+  expect(timelineScrollSummary("alt", "scroll", true)).toContain("Normal scroll moves along the timeline");
+  expect(timelineScrollSummary("alt", "scroll", false)).toContain("Alt + scroll zooms");
+  expect(timelineZoomWheelHint("alt", false)).toBe("Alt + scroll or pinch over the timeline to zoom");
+
+  // Reloading from localStorage preserves custom timeline scroll settings.
+  const persisted = JSON.parse(localStorage.getItem("scarlet.shortcuts.v1")!);
+  expect(persisted).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
+
+  // Switching keyboard presets keeps custom scroll settings intact.
+  store.setPreset("jkl");
+  expect(useShortcutsStore.getState()).toMatchObject({ preset: "jkl", wheelZoom: "alt", wheelPan: "scroll" });
+
+  // Reset scroll restores just wheel defaults while keeping preset.
+  store.resetTimelineScroll();
+  expect(useShortcutsStore.getState()).toMatchObject({ preset: "jkl", wheelZoom: "scroll", wheelPan: "shift" });
+
+  // Switching Scroll along timeline straight to Normal scroll moves Zoom off Scroll to Alt/Option + scroll.
+  store.setWheelPan("scroll");
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
+
+  // Setting Zoom to Shift + scroll when Pan is Shift + scroll swaps them cleanly.
+  store.setWheelPan("shift");
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "shift" });
+  store.setWheelZoom("shift");
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "shift", wheelPan: "alt" });
+
+  // Reset all clears both keyboard overrides and custom timeline scroll.
+  store.setBinding("zoomFit", "F");
+  store.resetAll();
+  expect(useShortcutsStore.getState()).toMatchObject({
+    wheelZoom: "scroll",
+    wheelPan: "shift",
+    overrides: {},
+  });
+  expect(useShortcutsStore.getState().bindings.zoomFit).toBe("0");
+});
+
+it("unlocks timeline zoom, suggestion/to-do, and frame-marking keys with accurate scope conflict rules", () => {
+  const { bindings } = useShortcutsStore.getState();
+
+  // Default zoom keys accept both +/= and -/_ unless another workspace shortcut claimed the twin.
+  const key = (k: string, shift = false) => ({ key: k, code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: shift });
+  expect(matchesZoomShortcut(key("+", true), "zoomIn")).toBe(true);
+  expect(matchesZoomShortcut(key("="), "zoomIn")).toBe(true);
+  expect(matchesZoomShortcut(key("-"), "zoomOut")).toBe(true);
+  expect(matchesZoomShortcut(key("_", true), "zoomOut")).toBe(true);
+  expect(matchesZoomShortcut(key("0"), "zoomFit")).toBe(true);
+  expect(bindingTokens("-", true)).toEqual(["−"]);
+
+  // If another workspace action claims "=", "=" stops acting as zoomIn's twin while "+" still zooms in.
+  useShortcutsStore.getState().setBinding("keep", "=");
+  expect(matchesZoomShortcut(key("="), "zoomIn")).toBe(false);
+  expect(matchesZoomShortcut(key("+", true), "zoomIn")).toBe(true);
+
+  // Rebinding zoomIn to Z disables + and = for zoomIn.
+  useShortcutsStore.getState().setBinding("zoomIn", "Z");
+  expect(matchesZoomShortcut(key("+", true), "zoomIn")).toBe(false);
+  expect(matchesZoomShortcut(key("z"), "zoomIn")).toBe(true);
+
+  // Keep never appears on the same card as Apply/Add or Mark done, so J/K/L's Keep=A doesn't conflict with Apply=A.
+  expect(validateBinding(bindings, "keep", "A", true).ok).toBe(true);
+  expect(validateBinding(bindings, "applySuggestion", "K", true).ok).toBe(true);
+  // Apply/Add and Reject DO appear together on to-do cards, so they still conflict.
+  expect(validateBinding(bindings, "applySuggestion", "X", true).conflictId).toBe("reject");
+  expect(validateBinding(bindings, "markDone", "A", true).conflictId).toBe("applySuggestion");
+
+  // Frame marking tools live in their own scope: D on Draw doesn't conflict with D on Mark done, but does conflict with Box.
+  expect(validateBinding(bindings, "markDraw", "B", true).conflictId).toBe("markBox");
+  expect(validateBinding(bindings, "markDraw", "K", true).ok).toBe(true);
 });

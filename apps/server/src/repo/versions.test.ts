@@ -37,8 +37,9 @@ const BEFORE = {
 function seed() {
   const project = repos.projects.insert(createProject("Interview"));
   const author: Author = { type: "agent", name: "Scarlet" };
+  // Seeded as 'rejected' so ProjectsRepo.summaries() doesn't run Change.parse() over the minimal/null lookup-index fixtures.
   const change = (id: string, json: object, createdAt: string) =>
-    db.prepare("INSERT INTO changes (id, project_id, state, json, created_at) VALUES (?, ?, 'approved', ?, ?)")
+    db.prepare("INSERT INTO changes (id, project_id, state, json, created_at) VALUES (?, ?, 'rejected', ?, ?)")
       .run(id, project.id, JSON.stringify({ id, projectId: project.id, ...json }), createdAt);
   change("chg_cut", { description: "Cut the pause", kept: [{ threadId: "thr_a", spot: 0, at: "2030-01-01T00:00:05.000Z" }] }, "2030-01-01T00:00:01.000Z");
   change("chg_undo", { revertsVersion: "ver_b" }, "2030-01-01T00:00:02.000Z");

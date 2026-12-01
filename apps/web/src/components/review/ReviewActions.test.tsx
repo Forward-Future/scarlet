@@ -152,3 +152,27 @@ it("keeps only one primary pill when a leading action is present", async () => {
   expect(named("Done").classList.contains("btn-ghost")).toBe(true);
   expect(named("Revise").classList.contains("btn-ghost")).toBe(true);
 });
+
+it("follows customized Apply and Done shortcuts live", async () => {
+  const { resetShortcutsStore, useShortcutsStore } = await import("../../stores/shortcuts");
+  try {
+    useShortcutsStore.getState().setBinding("applySuggestion", "G");
+    useShortcutsStore.getState().setBinding("markDone", "H");
+
+    await show({ approveLabel: "Apply", approveKey: "A" });
+    expect(named("Apply").getAttribute("data-key")).toBe("G");
+    await press("a");
+    expect(approve).toHaveBeenCalledTimes(0);
+    await press("g");
+    expect(approve).toHaveBeenCalledTimes(1);
+
+    await show({ approveLabel: "Done", approveKey: "D" });
+    expect(named("Done").getAttribute("data-key")).toBe("H");
+    await press("d");
+    expect(approve).toHaveBeenCalledTimes(1);
+    await press("h");
+    expect(approve).toHaveBeenCalledTimes(2);
+  } finally {
+    resetShortcutsStore();
+  }
+});

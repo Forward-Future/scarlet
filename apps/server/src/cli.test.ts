@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SCARLET_VERSION } from "./telemetry/config.js";
 
 // The engine's sub-commands hand over to workers that take over the process. Each is replaced by one that only records
 // the call. The two the serving engine also uses are replaced only in the tests that start them.
@@ -74,7 +75,7 @@ async function ready() {
   // A start that failed says why on stderr: show that instead of waiting out the clock.
   await vi.waitFor(() => expect([...err, ...out].find(line => !line.startsWith("["))).toMatch(/^SCARLET_READY /), { timeout: 20_000 });
   return JSON.parse(out.find(line => line.startsWith("SCARLET_READY "))!.slice("SCARLET_READY ".length)) as
-    { port: number; url: string; token: string; userId: string; dataDir: string };
+    { port: number; url: string; token: string; userId: string; dataDir: string; version: string };
 }
 
 it("prints its usage for help, and refuses a command it doesn't have", async () => {
@@ -106,7 +107,7 @@ it("serves for the desktop app: hands over its address and token, and stops when
   await engine("--solo", "--port=0", `--data=${data}`);
   const info = await ready();
   expect(info).toEqual({ port: expect.any(Number), url: `http://127.0.0.1:${info.port}`, token: expect.stringMatching(/^sct_[a-f0-9]{64}$/),
-    userId: expect.stringMatching(/^usr_/), dataDir: resolve(data) });
+    userId: expect.stringMatching(/^usr_/), dataDir: resolve(data), version: SCARLET_VERSION });
   expect(out.filter(line => !line.startsWith("[") && !line.startsWith("SCARLET_READY"))).toEqual([]);
   // One line in the log says what started: never the token.
   await vi.waitFor(() => expect(out.filter(line => line.startsWith("[lifecycle] ready "))).toEqual([
@@ -218,6 +219,10 @@ it("runs speaker analysis on the GPU unless told to stay on the CPU, and writes 
   await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "cpu");
   await vi.waitFor(() => expect(written).toHaveLength(2));
   expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), true);
+  vi.resetModules();
+  await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "--min-duration-on=0.5");
+  await vi.waitFor(() => expect(written).toHaveLength(3));
+  expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), false, 0.5);
   expect(exits).toEqual([]);
 
   vi.resetModules();

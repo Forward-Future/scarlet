@@ -1003,13 +1003,13 @@ function drawPlayerFormat(source?: ProjectData["media"][number]) {
     onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
 }
 
-it("fills the landscape monitor and fits portrait and square monitors to their pictures", async () => {
+it("fits the monitor to the video window and places play, speed, and full screen just below it", async () => {
   const style = document.createElement("style");
   style.textContent = (await import("../workspace.css?inline")).default;
   document.head.append(style);
   onTestFinished(() => style.remove());
 
-  const examples = [];
+  const examples: { aspect: number; markup: string; fillsMonitor: boolean; expanded?: boolean }[] = [];
   for (const [aspect, width, height] of [["16:9", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080]] as const) {
     const settings = { ...data.project.settings, width, height, aspect };
     await act(() => useProjectStore.setState({ current: { ...data, project: { ...data.project, settings } } }));
@@ -1017,13 +1017,19 @@ it("fills the landscape monitor and fits portrait and square monitors to their p
     const size = getComputedStyle(container.querySelector(".watch-monitor")!);
     examples.push({ aspect: width / height, markup: container.innerHTML,
       fillsMonitor: size.width === "100%" && size.height === "100%" });
+    if (aspect === "16:9") {
+      await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Full screen"]')!.click(); });
+      examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
+      await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Exit full screen"]')!.click(); });
+    }
   }
   if (process.platform === "darwin") {
     const { checkPlayerLayout } = await import("../../test/playerLayout");
     checkPlayerLayout(examples);
   }
   for (const example of examples) {
-    expect(example.fillsMonitor, `Full monitor at aspect ${example.aspect}`).toBe(example.aspect > 1);
+    if (example.expanded) continue;
+    expect(example.fillsMonitor, `Monitor fits picture at aspect ${example.aspect}`).toBe(false);
   }
 }, 120_000);
 

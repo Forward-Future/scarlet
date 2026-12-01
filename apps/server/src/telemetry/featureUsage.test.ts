@@ -104,7 +104,7 @@ it("names each feature once, as area.action", () => {
 const NOT_FEATURES = new Set([
   "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
-  "POST /projects/:x/edit-reviews", "POST /projects/:x/thread-edits", "POST /projects/:x/batch-summaries",
+  "POST /projects/:x/edit-reviews", "POST /projects/:x/thread-edits",
   "POST /media/expand-paths", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
   "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-guide-edit",
@@ -112,6 +112,7 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/tasks/:x/steers",
   "POST /projects/:x/contact-sheet", "POST /projects/:x/timeline-pictures", "POST /projects/:x/picture-activity",
   "POST /projects/:x/review-cut", "POST /projects/:x/sound-picture", "POST /projects/:x/source-audio",
+  "POST /projects/:x/edit-audio", "POST /projects/:x/watch-clip", "POST /projects/:x/watch",
   "POST /projects/:x/listen", "POST /projects/:x/documents/read", "POST /projects/:x/edit-flags",
   "POST /projects/:x/dialogue-acoustic-words", "POST /projects/:x/dialogue-checkpoints",
   "POST /projects/:x/dialogue-detections", "POST /projects/:x/dialogue-scan", "POST /projects/:x/dialogue-verbatim",

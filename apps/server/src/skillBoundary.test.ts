@@ -38,6 +38,8 @@ const OTHER_MEANINGS: Record<string, string> = {
   "b-roll": "the label of an edit kind (editKind.ts)",
   "motion-graphics": "the id of a kind of work in Settings → Models (taskModels.ts)",
   transitions: "the style-guide transitions field and transition-pack routes (styleGuides.ts, routes/transitions.ts)",
+  short: "Intl date month formatting ({ month: 'short' }) and short-clip refusal/trim bounds (joinCrossfade.ts, format.ts)",
+  clips: "the timeline track clips field (Timeline['tracks'][number]['clips']) and evals clips directory",
 };
 const COMMANDS_FILE = "packages/shared/src/skillCommands.ts";
 

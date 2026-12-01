@@ -227,7 +227,7 @@ fn report_folder(data_dir: &Path) -> PathBuf {
 pub async fn save_problem_report(state: State<'_, AppState>, report: ReportWords) -> Result<String, String> {
     let (system, token) = system_report(&state, &crate::util::now_iso()).await;
     let log_dir = state.paths.log_dir.clone();
-    let folder = report_folder(&state.paths.data_dir);
+    let folder = report_folder(&state.paths.data_dir());
     // Never the words: they are the editor's own, and they are in the .zip.
     log::info!("saving a problem report ({} characters written)", report.description.trim().chars().count());
     let saved = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {

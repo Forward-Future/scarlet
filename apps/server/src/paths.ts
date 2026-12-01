@@ -1,6 +1,6 @@
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, parse, resolve } from "node:path";
+import { basename, join, parse, relative, resolve } from "node:path";
 import { restrictWindowsAccess } from "./privateStorage.js";
 
 const chooseLibrary = "Choose an empty directory or an existing Scarlet library for --data so its files can be made private.";
@@ -26,9 +26,14 @@ function canTightenLibraryPermissions(path: string) {
   return false;
 }
 
-function ensureDirectory(path: string) {
+function ensureDirectory(path: string, root?: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (!lstatSync(path).isDirectory()) throw new Error("Expected a directory inside the Scarlet library.");
+  const info = lstatSync(path);
+  if (!info.isDirectory()) {
+    const where = root ? relative(root, path) : basename(path);
+    const kind = info.isSymbolicLink() ? "symbolic link" : info.isFile() ? "file" : "non-directory";
+    throw new Error(`Expected a directory inside the Scarlet library (${where || "."} is a ${kind}).`);
+  }
 }
 
 /** Project storage layout under the --data directory. */
@@ -149,7 +154,7 @@ export class Paths {
       this.segments(projectId),
       this.notes(projectId),
     ]) {
-      ensureDirectory(d);
+      ensureDirectory(d, this.root);
     }
   }
   ensureRoot() {
@@ -167,10 +172,10 @@ export class Paths {
         }
       } finally { closeSync(fd); }
     }
-    ensureDirectory(this.tmp);
-    ensureDirectory(this.skills);
-    ensureDirectory(this.transitions);
-    ensureDirectory(this.luts);
-    ensureDirectory(this.styleGuidesLibrary);
+    ensureDirectory(this.tmp, this.root);
+    ensureDirectory(this.skills, this.root);
+    ensureDirectory(this.transitions, this.root);
+    ensureDirectory(this.luts, this.root);
+    ensureDirectory(this.styleGuidesLibrary, this.root);
   }
 }

@@ -191,6 +191,12 @@ impl HostManager {
         rt.is_some_and(|rt| rt.running.lock().unwrap().values().any(|run| runs_on(&run.agent, agent)))
     }
 
+    /// Whether any agent task is running right now.
+    pub async fn has_running(&self) -> bool {
+        let rt = self.runtime.lock().await.clone();
+        rt.is_some_and(|rt| !rt.running.lock().unwrap().is_empty())
+    }
+
     /// Look again for newer CLIs now, as after an update.
     pub async fn check_updates(&self) -> HostStatus {
         let rt = self.runtime.lock().await.clone();

@@ -18,9 +18,11 @@ import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { errorMessage } from "../util.js";
+import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
 import { previewPictures } from "./previewPictures.js";
+import { relieveDiskSpaceIfLow } from "./storage.js";
 import { resolveTimeline } from "./timeline.js";
 
 /** An attachment is a file dropped or pasted into chat: an image, sound, clip, font, or document. */
@@ -280,6 +282,59 @@ export interface GraphicInput {
   assets: Map<string, Buffer>;
 }
 
+/** Minimum free space required on the library drive before launching Chrome + ProRes graphic encoding. */
+const GRAPHIC_MIN_FREE_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Serialize heavy motion-graphic renders per engine: each render spins up headless Chrome tabs and a ProRes 4444
+ * ffmpeg encode, so running several at once saturates CPU, blocks the event loop, and multiplies peak temp disk usage.
+ */
+class GraphicLane {
+  private active = false;
+  private readonly waiting: Array<{ start(): void }> = [];
+
+  async run<T>(signal: AbortSignal, job: () => Promise<T>): Promise<T> {
+    if (this.active) {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const entry = {
+          start: () => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+          },
+        };
+        const cancel = () => {
+          const idx = this.waiting.indexOf(entry);
+          if (idx >= 0) this.waiting.splice(idx, 1);
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        this.waiting.push(entry);
+      });
+      signal.throwIfAborted();
+    } else {
+      this.active = true;
+    }
+    try {
+      return await job();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next.start();
+      else this.active = false;
+    }
+  }
+}
+
+const graphicLanes = new WeakMap<Ctx, GraphicLane>();
+function graphicLane(ctx: Ctx): GraphicLane {
+  let lane = graphicLanes.get(ctx);
+  if (!lane) {
+    lane = new GraphicLane();
+    graphicLanes.set(ctx, lane);
+  }
+  return lane;
+}
+
 /**
  * Draw a graphic and add it to the project's media as a graphic with alpha. A graphic whose page asks for a font that
  * isn't there is drawn for the checks and not added: the editor decides between adding the font and a fallback.
@@ -291,93 +346,132 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
 
   const fps = o.fps ?? project.settings.fps;
   const width = o.width ?? project.settings.width, height = o.height ?? project.settings.height;
-  const duration = o.duration ?? based?.media.duration;
+  const duration = o.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
 
-  ctx.paths.ensureProject(project.id);
-  const sourceId = newId("gfx");
-  const folder = join(ctx.paths.graphics(project.id), sourceId);
-  const work = join(ctx.paths.tmp, `graphic-${randomUUID()}`);
-  await mkdir(folder, { recursive: true, mode: 0o700 });
-  await mkdir(work, { recursive: true, mode: 0o700 });
-  let kept = false;
-  try {
-    if (based) await copyFiles(dirname(based.page), folder);
-    await writeAssets(folder, input.assets);
-    const html = await adoptLinkedFiles(input.html, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary]);
-    const page = join(folder, "index.html");
-    await writeFile(page, html);
+  return graphicLane(ctx).run(signal, async () => {
+    ctx.paths.ensureProject(project.id);
+    await mkdir(ctx.paths.tmp, { recursive: true, mode: 0o700 });
+    await relieveDiskSpaceIfLow(ctx, project.id).catch(() => undefined);
+    await assertDiskSpace(ctx.paths.tmp, GRAPHIC_MIN_FREE_BYTES, "render this graphic", ctx.options.env);
+    const sourceId = newId("gfx");
+    const folder = join(ctx.paths.graphics(project.id), sourceId);
+    const work = join(ctx.paths.tmp, `graphic-${randomUUID()}`);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    await mkdir(work, { recursive: true, mode: 0o700 });
+    let kept = false;
+    try {
+      if (based) await copyFiles(dirname(based.page), folder);
+      await writeAssets(folder, input.assets);
+      const html = await adoptLinkedFiles(input.html!, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary]);
+      const page = join(folder, "index.html");
+      await writeFile(page, html);
 
-    const movie = join(work, "graphic.mov");
-    const drawn = await renderGraphic({ htmlFile: page, width, height, fps, duration, output: movie, chromePath: chrome(ctx), signal });
-    const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(duration, fps)).map(t => Math.min(t, Math.max(0, duration - 1 / fps)));
-    const coverage = await graphicCoverage(movie, checkTimes, { width, height }, { signal });
-    let checkAt: number | undefined;
-    let pictures: Array<Buffer | undefined> = [];
-    if (o.pictures) {
-      const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
-      checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
-      const size = { width: 960, height: Math.round(960 * height / width) };
-      // The check goes on without the picture; the log says why it came back without one.
-      const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
-        ctx.log(`[graphics] check-picture-failed stage=${stage} task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
-      pictures = await Promise.all(checkTimes.map(async t => {
-        let background: Buffer | null = null;
-        if (timeline && checkAt !== undefined) {
-          const at = checkAt + t;
-          const range = { start: at, end: at + 1 / project.settings.fps };
-          const root = ctx.paths.media(project.id);
-          const lutRoots = ctx.paths.lutRoots;
-          const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-          background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
-            .catch((error: unknown) => {
-              if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
-              return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
-            }).catch((error: unknown) => {
-              if (!signal.aborted) checkPictureFailed("background", t, error);
-              return null;
-            });
+      const drawn = await renderGraphic({ htmlFile: page, width, height, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal });
+      const artifact = drawn.output;
+      const format = drawn.format ?? "mov";
+      const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(duration, fps)).map(t => Math.min(t, Math.max(0, duration - 1 / fps)));
+      const coverage = await graphicCoverage(artifact, checkTimes, { width, height }, { signal });
+      let checkAt: number | undefined;
+      let pictures: Array<Buffer | undefined> = [];
+      if (o.pictures) {
+        const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
+        checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
+        const size = { width: 960, height: Math.round(960 * height / width) };
+        // The check goes on without the picture; the log says why it came back without one.
+        const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
+          ctx.log(`[graphics] check-picture-failed stage=${stage} task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
+        pictures = await Promise.all(checkTimes.map(async t => {
+          let background: Buffer | null = null;
+          if (timeline && checkAt !== undefined) {
+            const at = checkAt + t;
+            const range = { start: at, end: at + 1 / project.settings.fps };
+            const root = ctx.paths.media(project.id);
+            const lutRoots = ctx.paths.lutRoots;
+            const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
+            background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
+              .catch((error: unknown) => {
+                if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
+                return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
+              }).catch((error: unknown) => {
+                if (!signal.aborted) checkPictureFailed("background", t, error);
+                return null;
+              });
+          }
+          return graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
+            if (!signal.aborted) checkPictureFailed("overlay", t, error);
+            return undefined;
+          });
+        }));
+      }
+      const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
+        width, height, fps, duration, renderMs: drawn.elapsedMs };
+      const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
+      if (drawn.missingFonts.length) {
+        ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
+        return base;
+      }
+
+      // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade through alpha.
+      const lastFrame = Math.max(0, duration - 1 / fps);
+      let fullFrame = format === "mp4" || coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
+      const sampled = [...coverage];
+      if (!fullFrame && format === "mov" && o.checkTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
+        const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], { width, height }, { signal }).catch(() => []);
+        sampled.push(...mid);
+        fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
+      }
+      let fadesIn = false, fadesOut = false;
+      if (fullFrame && format === "mov") {
+        const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
+        const missingEnds = [0, lastFrame].filter((t, i, arr) => !findSample(t) && (i === 0 || Math.abs(t - arr[0]!) > 1e-3));
+        if (missingEnds.length) {
+          const ends = await graphicCoverage(artifact, missingEnds, { width, height }, { signal }).catch(() => []);
+          sampled.push(...ends);
         }
-        return graphicOver(movie, t, background, size, { signal }).catch((error: unknown) => {
-          if (!signal.aborted) checkPictureFailed("overlay", t, error);
-          return undefined;
-        });
-      }));
-    }
-    const checks = coverage.map((c, i) => ({ ...c, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
-    const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
-      width, height, fps, duration, renderMs: drawn.elapsedMs };
-    const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}@${fps} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
-    if (drawn.missingFonts.length) {
-      ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
-      return base;
-    }
+        const atStart = findSample(0), atEnd = findSample(lastFrame);
+        fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
+        fadesOut = atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5;
+      }
 
-    const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
-    const name = o.name ?? "Graphic";
-    const hash = await ctx.render.hashFile(movie, undefined, signal);
-    const media = await ingestMedia(ctx, project, { type: "upload", path: movie, hash }, {
-      name: `${name}.mov`.replace(/\.mov\.mov$/, ".mov"), kind: "graphic", checkAttempt,
-      transcription: { provider: undefined, revision: 0, signal },
-      by: { by: "agent", name: o.provenance?.name ?? user?.name, model: o.provenance?.model, prompt: o.provenance?.prompt, taskId: input.taskId, createdAt: now() },
-      uploadedBy: user?.id,
-    });
-    const graphic = { source };
-    const saved = ctx.db.transaction(() => {
-      const current = ctx.repos.projects.getMedia(media.id);
-      if (!current) throw conflict("graphic_removed", "The graphic was removed while it was being added.");
-      const { projectId: _p, status, error, ...asset } = current;
-      const stored = ctx.repos.projects.putMedia(project.id, { ...asset, graphic }, status, error);
-      ctx.bus.publish({ type: "media.updated", projectId: project.id, media: stored });
-      return stored;
-    }, "immediate")();
-    kept = true;
-    ctx.log(`[graphics] graphic-added ${drawnLine} media=${logId(saved.id)}${based ? ` based-on=${logId(based.media.id)}` : ""}`);
-    return { ...base, media: await ready(ctx, saved.id) ?? saved, source: page };
-  } finally {
-    if (!kept) await rm(folder, { recursive: true, force: true });
-    await rm(work, { recursive: true, force: true });
-  }
+      const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
+      const name = o.name ?? "Graphic";
+      const ext = `.${format}`;
+      const mediaName = name.replace(/\.(?:mov|mp4|png)$/i, "") + ext;
+      const hash = await ctx.render.hashFile(artifact, undefined, signal);
+      const media = await ingestMedia(ctx, project, { type: "upload", path: artifact, hash }, {
+        name: mediaName, kind: "graphic", checkAttempt,
+        transcription: { provider: undefined, revision: 0, signal },
+        by: { by: "agent", name: o.provenance?.name ?? user?.name, model: o.provenance?.model, prompt: o.provenance?.prompt, taskId: input.taskId, createdAt: now() },
+        uploadedBy: user?.id,
+      });
+      const graphic = {
+        source,
+        ...(format === "png" && { duration }),
+        ...(fullFrame && { fullFrame: true }),
+        ...(fullFrame && fadesIn && { fadesIn: true }),
+        ...(fullFrame && fadesOut && { fadesOut: true }),
+      };
+      const saved = ctx.db.transaction(() => {
+        const current = ctx.repos.projects.getMedia(media.id);
+        if (!current) throw conflict("graphic_removed", "The graphic was removed while it was being added.");
+        const { projectId: _p, status, error, ...asset } = current;
+        const stored = ctx.repos.projects.putMedia(project.id, { ...asset, graphic }, status, error);
+        ctx.bus.publish({ type: "media.updated", projectId: project.id, media: stored });
+        return stored;
+      }, "immediate")();
+      kept = true;
+      ctx.log(`[graphics] graphic-added ${drawnLine} media=${logId(saved.id)}${based ? ` based-on=${logId(based.media.id)}` : ""}`);
+      return { ...base, media: await ready(ctx, saved.id) ?? saved, source: page };
+    } catch (error) {
+      if (isOutOfDiskError(error)) throw outOfDiskError("render this graphic");
+      throw error;
+    } finally {
+      if (!kept) await rm(folder, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
+    }
+  });
 }
 
 /** The media once its import has finished, which for a graphic takes a moment. */
@@ -396,7 +490,7 @@ export async function graphicSource(ctx: Ctx, projectId: string, mediaId: string
   const html = await readFile(page, "utf8").catch(() => { throw notFound("graphic page"); });
   const files = (await listFiles(dirname(page))).filter(f => f !== "index.html");
   return {
-    mediaId, name: media.name, html, source: page, files, duration: media.duration, width: media.width, height: media.height, fps: media.fps,
+    mediaId, name: media.name, html, source: page, files, duration: media.duration ?? media.graphic?.duration, width: media.width, height: media.height, fps: media.fps,
   };
 }
 

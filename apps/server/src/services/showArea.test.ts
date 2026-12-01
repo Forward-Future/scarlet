@@ -93,7 +93,7 @@ it("goes on to the other stretches of a recording whose first look found a windo
   } finally { await answers.stop(); }
 }, 60_000);
 
-it("starts no look when the asking model can't see images, and still asks for one that can", async () => {
+it("starts no look when the asking model can't see images, says so, and still asks for one that can", async () => {
   const { ctx } = workspace, screen = recordings.screen!;
   const queued = () => ctx.repos.tasks.select("project_id = ? AND kind = 'area_check' AND state = 'queued'", [projectId])
     .filter(t => t.context.areaCheck?.mediaId === screen.id);
@@ -101,7 +101,7 @@ it("starts no look when the asking model can't see images, and still asks for on
   try {
     for (const { agent, model } of [{ agent: "ollama", model: "qwen3:30b" }, { agent: "openrouter", model: "x-ai/grok-4" }] as const) {
       const task = createTask(ctx, { projectId, kind: "edit", agent, model, instruction: "Frame the demo", createdBy: { type: "human", name: "Editor" } });
-      expect(await askAreas(ctx, screen, { seconds: [200], taskId: task.id, waitMs: 500, again: true })).toEqual({ asked: 0, answered: 0, waiting: 0 });
+      expect(await askAreas(ctx, screen, { seconds: [200], taskId: task.id, waitMs: 500, again: true })).toEqual({ asked: 0, answered: 0, waiting: 0, cannotLook: true });
       expect(queued()).toEqual([]);
     }
     const vision = createTask(ctx, { projectId, kind: "edit", agent: "openrouter", model: "anthropic/claude-sonnet-4", instruction: "Frame the demo", createdBy: { type: "human", name: "Editor" } });

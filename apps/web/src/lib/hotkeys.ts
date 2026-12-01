@@ -100,7 +100,7 @@ export type KeyHandler = (e: KeyboardEvent) => void;
  * Handlers always see the latest closure (ref-backed) so callers can pass
  * inline functions without re-subscribing.
  */
-function isModifiedWorkspaceShortcut(e: KeyboardEvent, owner?: Element | null): boolean {
+export function isModifiedWorkspaceShortcut(e: KeyboardEvent, owner?: Element | null): boolean {
   if (e.defaultPrevented || isEditableTarget(e.target) || !(e.metaKey || e.ctrlKey || e.altKey)) return false;
   const dialog = owner?.closest("dialog[open]");
   if (dialog && e.target instanceof Element && e.target.closest("dialog[open]") === dialog) {

@@ -2,9 +2,15 @@ import { create } from "zustand";
 
 export type ShortcutPresetId = "default" | "jkl";
 
-export type ShortcutGroup = "playback" | "chat" | "review" | "project";
+export type ShortcutGroup = "playback" | "chat" | "review" | "project" | "marks";
 
-export type ShortcutScope = "workspace" | "chat";
+export type ShortcutScope = "workspace" | "chat" | "marks";
+
+export type WheelZoomBinding = "scroll" | "alt" | "mod" | "shift" | "off";
+export type WheelPanBinding = "shift" | "scroll" | "alt" | "mod" | "sideways";
+
+export const DEFAULT_WHEEL_ZOOM: WheelZoomBinding = "scroll";
+export const DEFAULT_WHEEL_PAN: WheelPanBinding = "shift";
 
 export type ShortcutActionId =
   | "playPause"
@@ -21,13 +27,21 @@ export type ShortcutActionId =
   | "keep"
   | "revise"
   | "reject"
+  | "applySuggestion"
+  | "markDone"
   | "compare"
   | "prevEdit"
   | "nextEdit"
+  | "zoomOut"
+  | "zoomIn"
+  | "zoomFit"
   | "aimChat"
   | "voiceHold"
   | "markFrame"
-  | "clearRange";
+  | "clearRange"
+  | "markDraw"
+  | "markBox"
+  | "markPoint";
 
 export interface ShortcutAction {
   id: ShortcutActionId;
@@ -53,8 +67,9 @@ export interface FixedShortcut {
 export const SHORTCUT_GROUPS: { id: ShortcutGroup; label: string; detail?: string }[] = [
   { id: "playback", label: "Playback", detail: "Preview & shuttle" },
   { id: "chat", label: "While typing in chat", detail: "Moves the playhead without leaving the message box" },
-  { id: "review", label: "Reviewing edits", detail: "Edit & call cards" },
+  { id: "review", label: "Reviewing edits", detail: "Edit, call & to-do cards" },
   { id: "project", label: "Project & timeline" },
+  { id: "marks", label: "Frame marking", detail: "Tools while marking a frame" },
 ];
 
 export const SHORTCUT_ACTIONS: ShortcutAction[] = [
@@ -77,15 +92,25 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "keep", group: "review", what: "Keep the edit or call on screen", where: "Edit or call card", scope: "workspace" },
   { id: "revise", group: "review", what: "Revise what is on screen", where: "Edit, call or suggestion", scope: "workspace" },
   { id: "reject", group: "review", what: "Reject the edit or call on screen", where: "Edit or call card", scope: "workspace" },
+  { id: "applySuggestion", group: "review", what: "Apply the suggestion on screen", detail: "Or Add on a to-do", where: "Suggestion or to-do", scope: "workspace" },
+  { id: "markDone", group: "review", what: "Mark to-do done", where: "To-do card", scope: "workspace" },
   { id: "compare", group: "review", what: "Switch between Before and After", where: "Edit comparison", scope: "workspace" },
   { id: "prevEdit", group: "review", what: "Previous edit or call", where: "Edit or call card", scope: "workspace" },
   { id: "nextEdit", group: "review", what: "Next edit or call", where: "Edit or call card", scope: "workspace" },
 
   // Project & timeline
+  { id: "zoomOut", group: "project", what: "Zoom timeline out", where: "Timeline", scope: "workspace" },
+  { id: "zoomIn", group: "project", what: "Zoom timeline in", where: "Timeline", scope: "workspace" },
+  { id: "zoomFit", group: "project", what: "Fit whole timeline", where: "Timeline", scope: "workspace" },
   { id: "aimChat", group: "project", what: "Type a message at the playhead", where: "In a project", scope: "workspace" },
   { id: "voiceHold", group: "project", what: "Hold to talk", where: "In a project", scope: "workspace" },
   { id: "markFrame", group: "project", what: "Mark the current frame", where: "Preview", scope: "workspace" },
   { id: "clearRange", group: "project", what: "Clear the marked range (also Esc or Delete)", where: "Timeline", scope: "workspace" },
+
+  // Frame marking tools
+  { id: "markDraw", group: "marks", what: "Draw freehand", where: "Frame marking", scope: "marks" },
+  { id: "markBox", group: "marks", what: "Draw a box", where: "Frame marking", scope: "marks" },
+  { id: "markPoint", group: "marks", what: "Drop a point", where: "Frame marking", scope: "marks" },
 ];
 
 export const ACTION_BY_ID: Record<ShortcutActionId, ShortcutAction> = Object.fromEntries(
@@ -98,8 +123,6 @@ export const FIXED_SHORTCUTS: FixedShortcut[] = [
   { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
   { id: "clearSelection", keys: ["Esc"], what: "Clear the selection", where: "Projects", inModal: true },
   { id: "skillsMenu", keys: ["/"], what: "Choose an editing skill", where: "Start of an edit message", inModal: true },
-  { id: "applySuggestion", keys: ["A"], what: "Apply the suggestion on screen", where: "Suggestion", inModal: true },
-  { id: "timelineZoom", keys: ["−", "+"], what: "Zoom the timeline out / in (0 to fit)", where: "Timeline", inModal: true },
   { id: "closeCard", keys: ["Esc"], what: "Close what is on screen", where: "Edit, call or suggestion", inModal: true },
   { id: "closeOverlay", keys: ["Esc"], what: "Close a popover or leave Settings", where: "Everywhere", inModal: true },
   { id: "openHelp", keys: ["?"], what: "This list", where: "Everywhere", inModal: true },
@@ -148,13 +171,21 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       keep: "K",
       revise: "R",
       reject: "X",
+      applySuggestion: "A",
+      markDone: "D",
       compare: "\\",
       prevEdit: "ArrowUp",
       nextEdit: "ArrowDown",
+      zoomOut: "-",
+      zoomIn: "+",
+      zoomFit: "0",
       aimChat: "N",
       voiceHold: "V",
       markFrame: "M",
       clearRange: "Alt+X",
+      markDraw: "D",
+      markBox: "B",
+      markPoint: "P",
     },
   },
   jkl: {
@@ -176,28 +207,46 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       keep: "A",
       revise: "R",
       reject: "X",
+      applySuggestion: "A",
+      markDone: "D",
       compare: "\\",
       prevEdit: "ArrowUp",
       nextEdit: "ArrowDown",
+      zoomOut: "-",
+      zoomIn: "+",
+      zoomFit: "0",
       aimChat: "N",
       voiceHold: "V",
       markFrame: "M",
       clearRange: "Alt+X",
+      markDraw: "D",
+      markBox: "B",
+      markPoint: "P",
     },
   },
 };
 
 const STORAGE_KEY = "scarlet.shortcuts.v1";
+const VALID_WHEEL_ZOOM = new Set<WheelZoomBinding>(["scroll", "alt", "mod", "shift", "off"]);
+const VALID_WHEEL_PAN = new Set<WheelPanBinding>(["shift", "scroll", "alt", "mod", "sideways"]);
 
 interface SavedShortcuts {
   preset: ShortcutPresetId;
   overrides: Partial<BindingMap>;
+  wheelZoom?: WheelZoomBinding;
+  wheelPan?: WheelPanBinding;
 }
 
-function loadSaved(): SavedShortcuts {
+function loadSaved(): Required<SavedShortcuts> {
+  const fallback: Required<SavedShortcuts> = {
+    preset: "default",
+    overrides: {},
+    wheelZoom: DEFAULT_WHEEL_ZOOM,
+    wheelPan: DEFAULT_WHEEL_PAN,
+  };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { preset: "default", overrides: {} };
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SavedShortcuts>;
     const preset: ShortcutPresetId = parsed.preset === "jkl" ? "jkl" : "default";
     const overrides: Partial<BindingMap> = {};
@@ -209,18 +258,29 @@ function loadSaved(): SavedShortcuts {
         }
       }
     }
-    return { preset, overrides };
+    const wheelZoom = parsed.wheelZoom && VALID_WHEEL_ZOOM.has(parsed.wheelZoom) ? parsed.wheelZoom : DEFAULT_WHEEL_ZOOM;
+    const wheelPan = parsed.wheelPan && VALID_WHEEL_PAN.has(parsed.wheelPan) ? parsed.wheelPan : DEFAULT_WHEEL_PAN;
+    return { preset, overrides, wheelZoom, wheelPan };
   } catch {
-    return { preset: "default", overrides: {} };
+    return fallback;
   }
 }
 
-function saveShortcuts(preset: ShortcutPresetId, overrides: Partial<BindingMap>) {
+function saveShortcuts(
+  preset: ShortcutPresetId,
+  overrides: Partial<BindingMap>,
+  wheelZoom: WheelZoomBinding,
+  wheelPan: WheelPanBinding,
+) {
   try {
-    if (preset === "default" && Object.keys(overrides).length === 0) {
+    const wheelDefault = wheelZoom === DEFAULT_WHEEL_ZOOM && wheelPan === DEFAULT_WHEEL_PAN;
+    if (preset === "default" && Object.keys(overrides).length === 0 && wheelDefault) {
       localStorage.removeItem(STORAGE_KEY);
     } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ preset, overrides }));
+      const payload: SavedShortcuts = { preset, overrides };
+      if (wheelZoom !== DEFAULT_WHEEL_ZOOM) payload.wheelZoom = wheelZoom;
+      if (wheelPan !== DEFAULT_WHEEL_PAN) payload.wheelPan = wheelPan;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     }
   } catch { /* Keep the choice for this session. */ }
 }
@@ -259,8 +319,68 @@ export function bindingTokens(binding: string | null | undefined, mac = isMacPla
     if (part === "ArrowUp") return "↑";
     if (part === "ArrowDown") return "↓";
     if (part === "Escape") return "Esc";
+    if (part === "-") return "−";
     return part;
   });
+}
+
+/** Keycap tokens for a timeline scroll-wheel action (for the ? reference sheet). */
+export function wheelZoomTokens(binding: WheelZoomBinding, mac = isMacPlatform()): string[] {
+  if (binding === "off") return ["Pinch"];
+  if (binding === "scroll") return ["Scroll"];
+  if (binding === "alt") return [mac ? "⌥" : "Alt", "Scroll"];
+  if (binding === "mod") return [mac ? "⌘" : "Ctrl", "Scroll"];
+  return [mac ? "⇧" : "Shift", "Scroll"];
+}
+
+/** Keycap tokens for scrolling along the timeline (for the ? reference sheet). */
+export function wheelPanTokens(binding: WheelPanBinding, mac = isMacPlatform()): string[] {
+  if (binding === "sideways") return ["Sideways scroll"];
+  if (binding === "scroll") return ["Scroll"];
+  if (binding === "alt") return [mac ? "⌥" : "Alt", "Scroll"];
+  if (binding === "mod") return [mac ? "⌘" : "Ctrl", "Scroll"];
+  return [mac ? "⇧" : "Shift", "Scroll"];
+}
+
+/** Human-readable label for a timeline wheel zoom binding. */
+export function formatWheelZoom(binding: WheelZoomBinding, mac = isMacPlatform()): string {
+  if (binding === "off") return "Pinch only";
+  if (binding === "scroll") return "Scroll";
+  if (binding === "alt") return mac ? "Option + scroll" : "Alt + scroll";
+  if (binding === "mod") return mac ? "⌘ + scroll" : "Ctrl + scroll";
+  return "Shift + scroll";
+}
+
+/** Human-readable label for a timeline wheel pan binding. */
+export function formatWheelPan(binding: WheelPanBinding, mac = isMacPlatform()): string {
+  if (binding === "sideways") return "Sideways scroll only";
+  if (binding === "scroll") return "Normal scroll";
+  if (binding === "alt") return mac ? "Sideways or Option + scroll" : "Sideways or Alt + scroll";
+  if (binding === "mod") return mac ? "Sideways or ⌘ + scroll" : "Sideways or Ctrl + scroll";
+  return "Sideways or Shift + scroll";
+}
+
+/** Tooltip on the timeline's zoom controls matching the current wheel zoom setting. */
+export function timelineZoomWheelHint(binding: WheelZoomBinding, mac = isMacPlatform()): string {
+  if (binding === "off") return "Pinch over the timeline to zoom";
+  if (binding === "scroll") return "Scroll or pinch over the timeline to zoom";
+  return `${formatWheelZoom(binding, mac)} or pinch over the timeline to zoom`;
+}
+
+/** Plain-English summary shown under the Timeline scrolling controls in Settings. */
+export function timelineScrollSummary(wheelZoom: WheelZoomBinding, wheelPan: WheelPanBinding, mac = isMacPlatform()): string {
+  const panPhrase = wheelPan === "scroll"
+    ? "Normal scroll moves along the timeline"
+    : wheelPan === "sideways"
+      ? "Sideways scroll moves along the timeline"
+      : `${formatWheelPan(wheelPan, mac)} moves along the timeline`;
+  const zoomPhrase = wheelZoom === "scroll"
+    ? "normal scroll zooms"
+    : wheelZoom === "off"
+      ? "trackpad pinch zooms"
+      : `${formatWheelZoom(wheelZoom, mac)} zooms`;
+  const pinchSuffix = wheelZoom === "off" ? "" : " Trackpad pinch always zooms.";
+  return `${panPhrase}, and ${zoomPhrase}.${pinchSuffix}`;
 }
 
 /** Human-readable label for tooltips and badges (e.g. "K", "Shift L", "⌘ J", "Ctrl+J"). */
@@ -394,6 +514,37 @@ function sameKeys(id: ShortcutActionId, binding: string, otherId: ShortcutAction
   return other === binding || (isStep(otherId) && withShift(other) === binding) || (isStep(id) && other === withShift(binding));
 }
 
+/** True when a workspace shortcut is currently assigned to `binding`. */
+function workspaceUsesBinding(bindings: BindingMap, binding: string, ignore?: ShortcutActionId): boolean {
+  return SHORTCUT_ACTIONS.some(a => a.scope === "workspace" && a.id !== ignore && bindings[a.id] === binding);
+}
+
+/**
+ * Match a timeline zoom key (`zoomIn`, `zoomOut`, `zoomFit`). When bound to `+` / `=` or `-` / `_`,
+ * its unshifted/shifted twin on the same key also works unless another workspace shortcut claimed it.
+ */
+export function matchesZoomShortcut(e: KeyEventLike, id: "zoomIn" | "zoomOut" | "zoomFit"): boolean {
+  const { bindings } = useShortcutsStore.getState();
+  const binding = bindings[id];
+  if (!binding) return false;
+  if (matchesBinding(e, binding)) return true;
+  const twin =
+    id === "zoomIn" ? (binding === "+" ? "=" : binding === "=" ? "+" : null)
+    : id === "zoomOut" ? (binding === "-" ? "_" : binding === "_" ? "-" : null)
+    : null;
+  return !!twin && !workspaceUsesBinding(bindings, twin, id) && matchesBinding(e, twin);
+}
+
+/** True when `a` and `b` can be active at the same time and therefore cannot share a key. */
+function actionsConflict(a: ShortcutAction, b: ShortcutAction): boolean {
+  if (a.id === b.id || a.scope !== b.scope) return false;
+  // Keep only appears on edit/call cards; Apply/Add and Mark done only appear on suggestion/to-do cards.
+  const isKeepVsTodo =
+    (a.id === "keep" && (b.id === "applySuggestion" || b.id === "markDone"))
+    || (b.id === "keep" && (a.id === "applySuggestion" || a.id === "markDone"));
+  return !isKeepVsTodo;
+}
+
 export interface BindingValidation {
   ok: boolean;
   conflictId?: ShortcutActionId;
@@ -419,8 +570,7 @@ export function validateBinding(
     };
   }
   const conflict = SHORTCUT_ACTIONS.find(other =>
-    other.id !== actionId &&
-    other.scope === action.scope &&
+    actionsConflict(action, other) &&
     sameKeys(actionId, binding, other.id, bindings[other.id]),
   );
   if (conflict) {
@@ -445,50 +595,90 @@ interface ShortcutsState {
   preset: ShortcutPresetId;
   overrides: Partial<BindingMap>;
   bindings: BindingMap;
+  wheelZoom: WheelZoomBinding;
+  wheelPan: WheelPanBinding;
   setPreset(preset: ShortcutPresetId): void;
   setBinding(id: ShortcutActionId, binding: string | null): void;
   swapBindings(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
   replaceBinding(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
+  setWheelZoom(next: WheelZoomBinding): void;
+  setWheelPan(next: WheelPanBinding): void;
+  resetTimelineScroll(): void;
   resetOne(id: ShortcutActionId): void;
   resetAll(): void;
 }
 
-function buildInitial(): Pick<ShortcutsState, "preset" | "overrides" | "bindings"> {
-  const { preset, overrides } = loadSaved();
-  return { preset, overrides, bindings: resolveBindings(preset, overrides) };
+function buildInitial(): Pick<ShortcutsState, "preset" | "overrides" | "bindings" | "wheelZoom" | "wheelPan"> {
+  const { preset, overrides, wheelZoom, wheelPan } = loadSaved();
+  return { preset, overrides, bindings: resolveBindings(preset, overrides), wheelZoom, wheelPan };
 }
 
-function updateOverrides(preset: ShortcutPresetId, nextOverrides: Partial<BindingMap>) {
+function updateOverrides(
+  preset: ShortcutPresetId,
+  nextOverrides: Partial<BindingMap>,
+  wheelZoom: WheelZoomBinding,
+  wheelPan: WheelPanBinding,
+) {
   const base = SHORTCUT_PRESETS[preset].bindings;
   const cleaned: Partial<BindingMap> = {};
   for (const id of Object.keys(nextOverrides) as ShortcutActionId[]) {
     if (nextOverrides[id] !== base[id]) cleaned[id] = nextOverrides[id];
   }
-  saveShortcuts(preset, cleaned);
-  return { preset, overrides: cleaned, bindings: resolveBindings(preset, cleaned) };
+  saveShortcuts(preset, cleaned, wheelZoom, wheelPan);
+  return { preset, overrides: cleaned, bindings: resolveBindings(preset, cleaned), wheelZoom, wheelPan };
 }
 
 export const useShortcutsStore = create<ShortcutsState>((set, get) => ({
   ...buildInitial(),
   setPreset: (preset) => {
-    saveShortcuts(preset, {});
+    const { wheelZoom, wheelPan } = get();
+    saveShortcuts(preset, {}, wheelZoom, wheelPan);
     set({ preset, overrides: {}, bindings: resolveBindings(preset, {}) });
   },
   setBinding: (id, binding) => {
-    const { preset, overrides } = get();
-    set(updateOverrides(preset, { ...overrides, [id]: binding }));
+    const { preset, overrides, wheelZoom, wheelPan } = get();
+    set(updateOverrides(preset, { ...overrides, [id]: binding }, wheelZoom, wheelPan));
   },
   swapBindings: (id, otherId, newBinding) => {
-    const { preset, overrides, bindings } = get();
+    const { preset, overrides, bindings, wheelZoom, wheelPan } = get();
     const prev = bindings[id];
-    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: prev }));
+    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: prev }, wheelZoom, wheelPan));
   },
   replaceBinding: (id, otherId, newBinding) => {
+    const { preset, overrides, wheelZoom, wheelPan } = get();
+    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: null }, wheelZoom, wheelPan));
+  },
+  setWheelZoom: (next) => {
+    const { preset, overrides, wheelZoom, wheelPan } = get();
+    if (next === wheelZoom) return;
+    let nextPan: WheelPanBinding = wheelPan;
+    if (next !== "off" && next === wheelPan) {
+      nextPan = wheelZoom === "off" ? "sideways" : wheelZoom;
+    } else if (wheelZoom === "scroll" && next !== "scroll" && wheelPan === "shift") {
+      nextPan = "scroll";
+    }
+    saveShortcuts(preset, overrides, next, nextPan);
+    set({ wheelZoom: next, wheelPan: nextPan });
+  },
+  setWheelPan: (next) => {
+    const { preset, overrides, wheelZoom, wheelPan } = get();
+    if (next === wheelPan) return;
+    let nextZoom: WheelZoomBinding = wheelZoom;
+    if (next !== "sideways" && next === wheelZoom) {
+      nextZoom = next === "scroll" && wheelPan === "shift"
+        ? "alt"
+        : wheelPan === "sideways" ? "off" : wheelPan;
+    }
+    saveShortcuts(preset, overrides, nextZoom, next);
+    set({ wheelZoom: nextZoom, wheelPan: next });
+  },
+  resetTimelineScroll: () => {
     const { preset, overrides } = get();
-    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: null }));
+    saveShortcuts(preset, overrides, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
+    set({ wheelZoom: DEFAULT_WHEEL_ZOOM, wheelPan: DEFAULT_WHEEL_PAN });
   },
   resetOne: (id) => {
-    const { preset, overrides, bindings } = get();
+    const { preset, overrides, bindings, wheelZoom, wheelPan } = get();
     const base = SHORTCUT_PRESETS[preset].bindings;
     const restored = base[id];
     const next = { ...overrides };
@@ -496,28 +686,39 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => ({
     if (restored) {
       const action = ACTION_BY_ID[id];
       const conflict = SHORTCUT_ACTIONS.find(other =>
-        other.id !== id && other.scope === action.scope && sameKeys(id, restored, other.id, bindings[other.id]),
+        actionsConflict(action, other) && sameKeys(id, restored, other.id, bindings[other.id]),
       );
       if (conflict) {
         // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
         // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
         const own = base[conflict.id];
         const ownFree = !!own && !sameKeys(conflict.id, own, id, restored) && !SHORTCUT_ACTIONS.some(other =>
-          other.id !== id && other.id !== conflict.id && other.scope === action.scope && sameKeys(conflict.id, own, other.id, bindings[other.id]));
+          other.id !== id && actionsConflict(conflict, other) && sameKeys(conflict.id, own, other.id, bindings[other.id]));
         next[conflict.id] = bindings[id] === own || ownFree ? own : null;
       }
     }
-    set(updateOverrides(preset, next));
+    set(updateOverrides(preset, next, wheelZoom, wheelPan));
   },
   resetAll: () => {
     const { preset } = get();
-    saveShortcuts(preset, {});
-    set({ overrides: {}, bindings: resolveBindings(preset, {}) });
+    saveShortcuts(preset, {}, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
+    set({
+      overrides: {},
+      bindings: resolveBindings(preset, {}),
+      wheelZoom: DEFAULT_WHEEL_ZOOM,
+      wheelPan: DEFAULT_WHEEL_PAN,
+    });
   },
 }));
 
 /** Reset the store cleanly in tests (also clears persisted localStorage). */
 export function resetShortcutsStore() {
-  saveShortcuts("default", {});
-  useShortcutsStore.setState({ preset: "default", overrides: {}, bindings: resolveBindings("default", {}) });
+  saveShortcuts("default", {}, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
+  useShortcutsStore.setState({
+    preset: "default",
+    overrides: {},
+    bindings: resolveBindings("default", {}),
+    wheelZoom: DEFAULT_WHEEL_ZOOM,
+    wheelPan: DEFAULT_WHEEL_PAN,
+  });
 }

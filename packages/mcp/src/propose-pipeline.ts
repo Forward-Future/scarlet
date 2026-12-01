@@ -26,7 +26,7 @@ import {
 } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import {
-  BRIEF_PICTURES_NEXT,
+  briefPicturesNext,
   edgesOntoRecordingCuts,
   flashesOntoCuts,
   MET_CUT_NEXT,
@@ -53,7 +53,7 @@ import { BESIDE_MAX, FRAMING_REPORT_NEXT, besideReach as besideReachOf, framingR
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
-import { showAreaFindings, showAreaRefusal, type RecordingAreas } from "./show-area.js";
+import { NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 
@@ -163,15 +163,17 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
 
   /**
    * Every save an agent makes goes through here: one that frames footage past the area viewers may see, or on part of a
-   * picture no area was given for, is refused with each place named. A pass framed 399 screen clips in one save and
+   * picture no area was given for, is refused with each place named. Where no frame can be looked at, because the
+   * request's model doesn't see pictures, the stretches with no area are saved as asked and returned to be reported. A pass framed 399 screen clips in one save and
    * showed another app beside the demo for a third of their time (2026-11-16); asked for the window on a frame, the
    * same model boxed it to a fifth of a percent.
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject) {
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<NoAreaSet[]> {
     const { project } = await readProject();
     const ids = new Set<string>();
     showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
-    if (!ids.size) return;
+    if (!ids.size) return [];
+    const cannotLook = new Set<string>();
     const known = new Map<string, RecordingAreas>();
     await Promise.all([...ids].map(async id => { const areas = await recordingAreas(id).catch(withoutOnce(`failed to read the areas viewers may see in ${id}`, undefined)); if (areas) known.set(id, areas); }));
     let found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
@@ -191,16 +193,19 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       if (!bySource.size) break;
       const wait = Math.round((deadline - Date.now()) / 1000);
       const answers = await Promise.all([...bySource].map(async ([id, seconds]) => {
-        const state = await client.post<RecordingAreas & { asked: number; answered: number }>(
+        const state = await client.post<RecordingAreas & { asked: number; answered: number; cannotLook?: true }>(
           `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}/show-area/ask?wait=${wait}`, { seconds, taskId }).catch(withoutOnce(`failed to ask where the areas of ${id} hold`, undefined));
         if (state) known.set(id, state);
+        if (state?.cannotLook) cannotLook.add(id);
         return state?.answered ?? 0;
       }));
       if (!answers.some(Boolean)) break;
       found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
     }
-    const refusal = showAreaRefusal(found);
+    const unchecked = found.noArea.filter(n => cannotLook.has(n.mediaId));
+    const refusal = showAreaRefusal({ ...found, noArea: found.noArea.filter(n => !cannotLook.has(n.mediaId)) });
     if (refusal) throw new Error(refusal);
+    return unchecked;
   }
 
   /**
@@ -339,7 +344,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
     const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    if (author.type === "agent" && made) await insideShowAreas(before, made, readProject);
+    const noAreaUnchecked = author.type === "agent" && made ? await insideShowAreas(before, made, readProject) : [];
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
@@ -416,12 +421,13 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       duration: duration ?? (timeline ? timelineDuration(timeline) : undefined),
       diff: lines,
       ...(onWholeFrames.length && { onWholeFrames }),
+      ...(noAreaUnchecked.length && { noAreaUnchecked: noAreaUnchecked.slice(0, 20), noAreaUncheckedNext: NO_AREA_UNCHECKED_NEXT }),
       ...(notApplied && { notApplied: { ...notApplied, next: notApplied.editorAsked?.length ? `${NOT_APPLIED_NEXT} ${EDITOR_ASKED_NEXT}` : NOT_APPLIED_NEXT } }),
       ...(unframed.length && { unframedBeside: unframed, next: UNFRAMED_NEXT }),
       ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
       ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
-      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: BRIEF_PICTURES_NEXT }),
+      ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),

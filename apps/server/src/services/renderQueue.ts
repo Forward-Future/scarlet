@@ -35,6 +35,7 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
+import { relieveDiskSpaceIfLow } from "./storage.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
 enum Priority { Playback, Requested, Preparation, FullCache }
@@ -631,6 +632,7 @@ export class RenderQueue {
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
       if (render.kind === "full" || render.kind === "export") {
+        await relieveDiskSpaceIfLow(this.ctx, project.id).catch(() => undefined);
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,

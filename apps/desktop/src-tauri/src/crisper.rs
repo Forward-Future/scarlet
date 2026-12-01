@@ -61,11 +61,12 @@ fn setup_command(paths: &Paths, directory: &Path) -> Result<Command, String> {
     if cfg!(windows) {
         cmd.arg("-3.12");
     }
+    let data_dir = paths.data_dir();
     cmd.current_dir(script_dir).args(["-I", "-B"]).arg(&script)
-        .arg("--model").arg(directory).arg("--data-dir").arg(&paths.data_dir);
+        .arg("--model").arg(directory).arg("--data-dir").arg(&data_dir);
     // Keep proxies and certificate configuration for the public dependency indexes.
     // Claude/engine/API credentials and user Python startup settings stay in Scarlet.
-    let cache = paths.data_dir.join("models/crisperwhisper/cache");
+    let cache = data_dir.join("models/crisperwhisper/cache");
     cmd.env_clear().envs(inherited.into_iter().filter(|(k, _)| matches!(k.to_ascii_uppercase().as_str(),
         "HOME" | "USERPROFILE" | "SYSTEMROOT" | "WINDIR" | "COMSPEC" | "PATHEXT"
         | "TEMP" | "TMP" | "TMPDIR" | "APPDATA" | "LOCALAPPDATA" | "HTTP_PROXY" | "HTTPS_PROXY"
@@ -183,14 +184,15 @@ mod tests {
     use super::*;
 
     fn fixture(root: &Path) -> Paths {
-        Paths {
-            data_dir: root.join("Scarlet data"),
-            log_dir: root.join("logs"),
-            work_dir: root.join("work"),
-            config_file: root.join("settings.json"),
-            resource_dir: Some(root.join("Resources")),
-            home: root.join("home"),
-        }
+        Paths::new(
+            root.join("settings.json"),
+            root.join("Scarlet data"),
+            root.join("Scarlet data"),
+            root.join("work"),
+            root.join("logs"),
+            Some(root.join("Resources")),
+            root.join("home"),
+        )
     }
 
     #[test]
@@ -299,9 +301,10 @@ mod tests {
         let args: Vec<_> = cmd.as_std().get_args().collect();
         let script = setup_file(paths.resource_dir.as_deref(), "install.py", tauri::is_dev()).unwrap();
         assert_ne!(script, snapshot.join("install.py"));
+        let data_dir = paths.data_dir();
         assert!(args.ends_with(&[
             "-I".as_ref(), "-B".as_ref(), script.as_os_str(), "--model".as_ref(),
-            snapshot.as_os_str(), "--data-dir".as_ref(), paths.data_dir.as_os_str(),
+            snapshot.as_os_str(), "--data-dir".as_ref(), data_dir.as_os_str(),
         ]));
     }
 }

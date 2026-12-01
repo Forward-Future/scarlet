@@ -75,6 +75,6 @@ Add no intro title card, logo, progress bar or decorative effect unless asked.
 
 Watch the first three seconds as a stranger would: if they don't say why to stay, change the opening. Then check every join with `timeline_join_audit`, and the layout, framing, B-roll and captions on the picture with `frame_contact_sheet`, at the hook, at each change of shot or layout and at the end. Look for any stretch of more than about three seconds where nothing changes, and any line where the energy drops, and fix it.
 
-In your reply, say what the short is about in a sentence, its length, its opening line, and any B-roll To dos left for the editor. Name the next one or two moments that would also make a good short, by their time and a few words, so the editor can ask for them.
+Your reply says in a sentence what the short is about. When one or two other moments would also make a good short, name them by their time and a few words in the reason of the edit that builds this one, so the editor can ask for them.
 
 `timeline_transcript`, `transcript_search`, `timeline_first_cut`, `timeline_framing`, `web_capture`, `web_video`, `graphic_render`, `asset_add`, `captions_generate`, `timeline_propose`, `timeline_join_audit`, `frame_contact_sheet`, `timeline_frame` and `watch_video` (or `watch`) cover what this needs.
