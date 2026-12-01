@@ -716,7 +716,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   const base = scope.version && scope.version !== tl.version && scope.time !== undefined && scope.end !== undefined
     ? ctx.repos.versions.get(project.id, scope.version)?.timeline : undefined;
   const parts = inScope(current, base ? placements(project, base) : current, scope, cutAnchorOn(scope, tl, base));
-  const tracks = new Map<string, Heard[]>(), spokenTracks = new Map<string, Heard[]>();
+  const tracks = new Map<string, Heard[]>(), spokenTracks = new Map<string, Heard[]>(), transcribedTracks = new Map<string, Heard[]>();
   const acousticWords: Heard[] = [];
   const unavailable: Array<{ mediaId: string; reason: string }> = [];
   const sides: JoinSide[] = [];
@@ -726,7 +726,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     const media = project.media.find(m => m.id === mediaId)!;
     const selected = parts.filter(p => p.clip.mediaId === mediaId);
     let store: EmissionFile | null = null, recording: RecordingAudio | undefined;
-    const heard: Heard[] = [], spoken: Heard[] = [];
+    const heard: Heard[] = [], spoken: Heard[] = [], transcribed: Heard[] = [];
     try {
       const file = resolveMediaFile(ctx.paths.media(project.id), media);
       if (!file) throw new Error("The source recording is unavailable.");
@@ -809,6 +809,11 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
             const middle = (word.start + word.end) / 2;
             if (middle >= part.source.start && middle < part.source.end && !names(word.text)) add(part, word, spoken);
           }
+          // And as the transcript alone reads it, where the scan read it too (below).
+          if (scanned?.covered.length) for (const word of said) {
+            const middle = (word.start + word.end) / 2;
+            if (middle >= part.source.start && middle < part.source.end && !names(word.text)) add(part, word, transcribed);
+          }
           mediaSides.push({ ...side(part), heard: read, said: said.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1),
             ...(scanned?.words.length && { scanned: scanned.words.filter(w => w.end > part.source.start - 1 && w.start < part.source.end + 1) }) });
         }
@@ -826,6 +831,11 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         if (!words) spokenTracks.set(w.track, words = []);
         words.push(w);
       }
+      for (const w of transcribed) {
+        let words = transcribedTracks.get(w.track);
+        if (!words) transcribedTracks.set(w.track, words = []);
+        words.push(w);
+      }
     } catch (err) {
       signal.throwIfAborted();
       ctx.log(`[dialogue] ${task.id}: couldn't audit the joins of ${mediaId}: ${clipText((err as Error)?.message ?? String(err))}`);
@@ -841,6 +851,14 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   const spokenLanes = [...spokenTracks.values()].map(words => words.sort(byTime));
   for (const lane of spokenLanes) for (const r of restarts(lane)) {
     if (!repeats.some(known => near(known.first.start, r.first.start) && near(known.second.start, r.second.start))) repeats.push(r);
+  }
+  // The transcript's own reading of what the scan read. Each misses words the other hears: the transcript tidies a
+  // restart away, and the scan can drop one. It read “the backbone of the internet in terms of cryptography” where the
+  // transcript had “internet, in terms of crypto, in terms of cryptography”, and the restart played on (2026-12-01).
+  // A restart either reading holds plays; one both hold is listed once, as the scan reads it.
+  const meet = (a: TimeRange, b: TimeRange) => a.start < b.end && b.start < a.end;
+  for (const lane of transcribedTracks.values()) for (const r of restarts(lane.sort(byTime))) {
+    if (!repeats.some(known => meet(known.first, r.first) && meet(known.second, r.second))) repeats.push(r);
   }
   repeats.sort((a, b) => a.first.start - b.first.start);
   const silences = silencesLeft(spokenLanes.flat().sort(byTime), silencesFrom, acousticWords);
