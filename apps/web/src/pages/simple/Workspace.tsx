@@ -288,11 +288,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const railView = rail.view();
   const railWorkingCount = railView.display.working;
   const railDoneCount = railView.display.done;
+  const railLowCount = railView.optional + railView.display.sections.low.length;
   useEffect(() => {
-    setRailOpen(was => (was.working && railWorkingCount === 0) || (was.done && railDoneCount === 0)
-      ? { ...was, ...(railWorkingCount === 0 && { working: false }), ...(railDoneCount === 0 && { done: false }) }
+    setRailOpen(was => (was.working && railWorkingCount === 0) || (was.done && railDoneCount === 0) || (was.low && railLowCount === 0)
+      ? { ...was, ...(railWorkingCount === 0 && { working: false }), ...(railDoneCount === 0 && { done: false }), ...(railLowCount === 0 && { low: false }) }
       : was);
-  }, [railWorkingCount, railDoneCount]);
+  }, [railWorkingCount, railDoneCount, railLowCount]);
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
   // Each request's pair stays the same object until its open list changes, and its setter is always the same one, so
@@ -696,12 +697,11 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // A and S reach the log as a bare key: this says which call it decided and how many still wait.
     appLog("action", choice === approves(allCalls.find(a => a.index === listening.index)) ? "approve-call" : "skip-call", { change: pass.id, cut: listening.index, at: listening.cut.start, left: remainingCalls.length });
     if (beta) {
-      // The new layout goes on down its column of edits: the next row that waits, else the first low-risk row.
+      // The new layout goes on down Needs review's waiting rows, closing once none remain without opening Safe edits.
       const view = rail.view();
       const currentCallRow = passThread ? view.findForCall(passThread.id, listening.index) : undefined;
       const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
-      const nextRow = nextRowAfter(waits, currentCallRow, listedAt.get(listening.index) ?? listening.cut.start)
-        ?? view.sections.low.find(isSteppableRailRow);
+      const nextRow = nextRowAfter(waits, currentCallRow, listedAt.get(listening.index) ?? listening.cut.start);
       const nextSamePassCall = nextRow?.isCall && nextRow.threadId === passThread?.id && nextRow.callIndex !== undefined
         ? allCalls.find(a => a.index === nextRow.callIndex) : undefined;
       player.pause();
@@ -1843,9 +1843,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       next.open?.();
       return;
     }
-    // Past the end of flagged rows, ↓ continues into Safe edits; above Safe edits, ↑ goes back into flagged rows.
-    // Working and Done stay within their own unified lists.
-    if (section === "you" && delta > 0) view.sections.low.find(isSteppableRailRow)?.open?.();
+    // Past the end of flagged rows, ↓ continues into Safe edits only when Safe edits is already open;
+    // above Safe edits, ↑ goes back into flagged rows. Working and Done stay within their own unified lists.
+    if (section === "you" && delta > 0 && railOpen.low) view.sections.low.find(isSteppableRailRow)?.open?.();
     else if (section === "low" && delta < 0) view.sections.you.findLast(isSteppableRailRow)?.open?.();
   }
   function stepEdit(delta: number) {
@@ -2220,11 +2220,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         ?? view.sections.you.find(r => isSteppableRailRow(r) && (r.needs || r.asks) && r.key !== current?.key);
     }
     const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
-    return nextRowAfter(waits, current, whereAt)
-      ?? view.sections.low.find(r => isSteppableRailRow(r) && r.key !== current?.key);
+    return nextRowAfter(waits, current, whereAt);
   }
-  /** Keep and Add in the new layout go on down the column: the next row that waits in Needs review (then
-   * the first low-risk row), or from a low-risk row to the next one (then what waits), else the card closes. */
+  /** Keep and Add in the new layout go on to the next row that waits in Needs review (without auto-opening Safe
+   * edits), or from a safe edit to the next safe edit (then what waits), else the card closes. */
   function moveOnInColumn() {
     if (openMoment && reviewingEdit && nextEditAfterKeep && openMoment.edits.includes(nextEditAfterKeep)) {
       latestActions.current.playEdit(nextEditAfterKeep, true);
