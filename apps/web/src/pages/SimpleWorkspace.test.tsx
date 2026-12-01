@@ -9496,6 +9496,121 @@ it("puts the tag taken off an empty box back on ⌘Z, until the box is aimed aga
   expect(boxTag()).toBeUndefined();
 });
 
+it("keeps the revising bar off after clearing it and sending a message, until another revision is picked", async () => {
+  appliedEdits();
+  data = { ...data, tasks: data.tasks.map(t => t.state === "waiting_for_user" ? { ...t, state: "done" as const, question: null } : t) };
+  useProjectStore.setState({ current: data });
+  await show();
+  const newEdit = JSON.stringify([PRJ, null]);
+  const turn = turnFor("chg_approved_2");
+  await click(rowNamedIn(turn, "wrap"));
+  await act(async () => {});
+  expect(boxTag()).toBe("Edit at 0:11");
+  // Remove the Revising bar, type a message, and send it: the bar must stay off.
+  await act(async () => composer.props!.onClearTarget!());
+  expect(boxTag()).toBeUndefined();
+  await act(async () => useUiStore.getState().setAgentDraft("Add a fade at the end"));
+  await act(async () => {
+    useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "Add a fade at the end", agentContext: "whole" });
+    composer.props!.onSent!();
+  });
+  expect(boxTag()).toBeUndefined();
+  expect([useUiStore.getState().draftOwner, useUiStore.getState().agentContext]).toEqual([newEdit, null]);
+  expect(editPanel()).not.toBeNull();
+  // Sending a second new edit still keeps the revising bar off.
+  await act(async () => useUiStore.getState().setAgentDraft("And boost the music"));
+  await act(async () => {
+    useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "And boost the music", agentContext: null });
+    composer.props!.onSent!();
+  });
+  expect(boxTag()).toBeUndefined();
+  expect([useUiStore.getState().draftOwner, useUiStore.getState().agentContext]).toEqual([newEdit, null]);
+  // Picking a timeline point, clearing it, and pressing ⌘Z restores the point without resurrecting Revising.
+  await pressTimeline(8);
+  const pickedPoint = useUiStore.getState().agentContext;
+  expect(pickedPoint).toMatchObject({ time: expect.any(Number) });
+  await act(async () => composer.props!.onClearTarget!());
+  let restored = false;
+  await act(async () => { restored = composer.props!.onRestoreTarget!(); });
+  expect(restored).toBe(true);
+  expect(useUiStore.getState().agentContext).toEqual(pickedPoint);
+  expect(boxTag()).toMatch(/^At /);
+  await act(async () => {
+    useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "", agentContext: pickedPoint });
+    composer.props!.onSent!();
+  });
+  expect(boxTag()).toBeUndefined();
+  // Clicking another revision brings the Revising bar back for that edit.
+  await click(rowNamedIn(turn, "captions"));
+  await act(async () => {});
+  expect(boxTag()).toBe("Edit at 0:00");
+  // Clearing with a draft already typed, then sending, also keeps Revising off until Revise (R) or clicking the row again.
+  await act(async () => useUiStore.getState().setAgentDraft("Make a separate title card"));
+  await act(async () => composer.props!.onClearTarget!());
+  expect(boxTag()).toBeUndefined();
+  await act(async () => {
+    useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "Make a separate title card", agentContext: "whole" });
+    composer.props!.onSent!();
+  });
+  expect(boxTag()).toBeUndefined();
+  // Pressing Revise (R) on the open card re-aims at that edit.
+  await click(buttonIn(editPanel()!, "Revise")!);
+  expect(boxTag()).toBe("Edit at 0:00");
+});
+
+it("keeps the revising bar off for an open dialogue call after clearing it and sending a message", async () => {
+  runningPass();
+  idle();
+  await show();
+  await act(async () => {});
+  const newEdit = JSON.stringify([PRJ, null]);
+  const firstCall = passRows()[0]!;
+  await click(firstCall);
+  await act(async () => {});
+  expect(boxTag()).toBe("Cut at 0:02");
+  await act(async () => composer.props!.onClearTarget!());
+  expect(boxTag()).toBeUndefined();
+  await act(async () => useUiStore.getState().setAgentDraft("Add background music"));
+  await act(async () => {
+    useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "Add background music", agentContext: "whole" });
+    composer.props!.onSent!();
+  });
+  expect(boxTag()).toBeUndefined();
+  expect(useUiStore.getState().draftOwner).toBe(newEdit);
+  // Clicking another cut brings the Revising bar back for that cut.
+  await click(passRows()[1]!);
+  await act(async () => {});
+  expect(boxTag()).toBe("Cut at 0:06");
+});
+
+it("keeps the revising bar off in the three-column layout after clearing and sending, until another edit is clicked", async () => {
+  await inNewLayout(async () => {
+    appliedEdits();
+    data = { ...data, tasks: data.tasks.map(t => t.state === "waiting_for_user" ? { ...t, state: "done" as const, question: null } : t) };
+    useProjectStore.setState({ current: data });
+    await showFolded();
+    await act(async () => {});
+    const newEdit = JSON.stringify([PRJ, null]);
+    await click(columnRows("Needs review").find(row => columnWords(row) === "wrap")!);
+    await act(async () => {});
+    expect(boxTag()).toBe("Edit at 0:11");
+    // Remove Revising bar, type and send a new message: the bar stays gone.
+    await act(async () => composer.props!.onClearTarget!());
+    expect(boxTag()).toBeUndefined();
+    await act(async () => useUiStore.getState().setAgentDraft("Add a smooth fade at the end"));
+    await act(async () => {
+      useUiStore.getState().clearSentDraft(newEdit, { agentDraft: "Add a smooth fade at the end", agentContext: "whole" });
+      composer.props!.onSent!();
+    });
+    expect(boxTag()).toBeUndefined();
+    expect(useUiStore.getState().draftOwner).toBe(newEdit);
+    // Clicking the same row again (or another edit row) brings the Revising bar back.
+    await click(columnRows("Needs review").find(row => columnWords(row) === "wrap")!);
+    await act(async () => {});
+    expect(boxTag()).toBe("Edit at 0:11");
+  });
+});
+
 it("keeps the box where it was while the editor speaks into it, and follows what opened once the message is sent", async () => {
   appliedEdits();
   // Scarlet hasn't asked anything, so with nothing open the box starts a new edit.
