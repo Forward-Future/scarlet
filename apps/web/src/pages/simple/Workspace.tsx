@@ -623,8 +623,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const itemIsOpen = useRef(false);
   /** The aim Backspace or the tag's × just took off the box, which ⌘Z puts back. */
   const tagTakenOff = useRef<{ aim: number; restore(): void }>(undefined);
+  /**
+   * The open cut, edit, or waiting question whose bar the editor explicitly dismissed (× or Backspace).
+   * Sending a new edit or background updates on that same open item won't put the bar back until the
+   * editor picks another revision, clicks this one again, or presses Revise / Answer / ⌘Z.
+   */
+  const dismissedAim = useRef<string | undefined>(undefined);
   /** Aim the message box at one cut, one edit or a whole proposal of a request, as the editor asked. */
   function aimAt(thread: Thread, target: AgentContext, label: string) {
+    dismissedAim.current = undefined;
     aimForItem.current = itemIsOpen.current;
     countAim();
     openDraft(current.id, thread.id);
@@ -1031,6 +1038,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   function replyToThread(thread: Thread) {
     // As Revise does, Answer waits for a message being spoken to go out: aiming the box now would drop it.
     if (useUiStore.getState().speaking) return;
+    if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
     const question = thread.question;
     if (pass && question?.cutConflict?.range) {
       const index = passIndex(question);
@@ -2675,6 +2683,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // its card; the message box is aimed at it.
   const itemThread = callCard ? passThread : editOpen ? focusThread : undefined;
   const selected = answeringCut && callCard ? `ask:${rechecking!.id}` : answeringEdit ? `ask:${editRevisionTask!.id}` : callCard ? `call:${listening!.key}/${versionBefore ?? ""}` : editOpen ? `edit:${editKey(reviewingEdit!)}` : askThread ? `ask:${askThread.id}` : "new";
+  // Stable identity of what the box would aim at on its own, without `versionBefore` or a revision's newer changeId,
+  // so background edits completing don't look like picking another revision.
+  const openAimKey = answeringCut && callCard ? `ask:${rechecking!.id}`
+    : answeringEdit ? `ask:${editRevisionTask!.id}`
+    : callCard ? `call:${listening!.key}`
+    : editOpen ? `edit:${editKey(reviewingEdit!.previous[0] ?? reviewingEdit!)}`
+    : notesMode ? undefined
+    : askThread ? `ask:${askThread.id}`
+    : undefined;
 
   // The message box talks to the cut or edit that's open; with none open it answers Scarlet's question, else starts a
   // new edit. A message being written stays aimed where it was, so moving to another cut never sends a half-written
@@ -2738,7 +2755,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // The box is built again when its request changes, which drops the caret. When the editor moved the message by
     // hand, or was typing in the box, what they type next still goes into it, not to A, S, R or K on the open card.
     const typing = carry || !!document.activeElement?.closest(".composer-input");
-    const aim: { thread?: Thread; target?: AgentContext; label?: string } = why === "new" ? {} : answeringCut && callCard ? { thread: passThread }
+    if (why === "take") dismissedAim.current = undefined;
+    const dismissed = !!openAimKey && dismissedAim.current === openAimKey;
+    const aim: { thread?: Thread; target?: AgentContext; label?: string } = why === "new" || dismissed ? {} : answeringCut && callCard ? { thread: passThread }
       : answeringEdit && focusThread ? { thread: focusThread }
       : callCard && passThread
       ? { thread: passThread, ...cutTarget(pass!, listening!.index, listening!.cut) }
@@ -2767,8 +2786,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     box.setAgentContext(marked ? withMarkedRange(aim.target, marked) : aim.target ?? (carry && !aim.thread ? "whole" : null));
     if (text) box.setAgentDraft(box.agentDraft ? `${box.agentDraft} ${text}` : text);
   };
+  const prevAimAgain = useRef(aimAgain);
   // Before the page is drawn, so the box never shows a moment of what it was aimed at before.
-  useLayoutEffect(() => { settleAim.current("moved"); }, [selected, aimAgain, notesMode]);
+  useLayoutEffect(() => {
+    if (aimAgain !== prevAimAgain.current) {
+      prevAimAgain.current = aimAgain;
+      dismissedAim.current = undefined;
+    } else if (dismissedAim.current && dismissedAim.current !== openAimKey) {
+      dismissedAim.current = undefined;
+    }
+    settleAim.current("moved");
+  }, [selected, openAimKey, aimAgain, notesMode]);
   // Revise (R) on a suggestion's card aimed the box there. That aim goes when the card closes, as one made for a cut
   // or an edit does.
   useLayoutEffect(() => { if (aimForItem.current) settleAim.current("moved"); }, [openSuggestion]);
@@ -3271,6 +3299,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setPicked(undefined);
     setOpenedFrom(undefined);
     setAutoClearWorking(undefined);
+    dismissedAim.current = undefined;
     setReplyTo(undefined);
     setTargetLabel(undefined);
     setPausedAt(undefined);
@@ -3367,13 +3396,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // it, the tag isn't ⌘Z's to put back: the words keep their own ⌘Z, also once the editor has deleted them.
   const clearTarget = () => {
     const ui = useUiStore.getState();
-    const was = { replyTo, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext };
+    const was = { replyTo, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext, dismissed: dismissedAim.current };
     const before = aims.current;
     settleAim.current("new");
-    tagTakenOff.current = aims.current === before || ui.agentDraft.trim() ? undefined : { aim: aims.current, restore: () => {
+    if (aims.current === before) { tagTakenOff.current = undefined; return; }
+    dismissedAim.current = openAimKey;
+    tagTakenOff.current = ui.agentDraft.trim() ? undefined : { aim: aims.current, restore: () => {
       const box = useUiStore.getState();
       // The new edit's own box keeps no "whole video" aim left from the tag taken off.
       if (!box.agentDraft) box.setAgentContext(null);
+      dismissedAim.current = was.dismissed;
       aimForItem.current = was.forItem;
       countAim();
       openDraft(current.id, was.replyTo);
