@@ -139,16 +139,22 @@ export const RepeatAuditRequest = z.object({
   pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(500) }).optional(),
 });
 
+/**
+ * Scene mode decodes every frame of its window to find the shot changes, so its window is bounded. Evenly spaced
+ * frames cost the same over any window: a long one is read by going straight to each of its frames.
+ */
+export const SCENE_SHEET_SECONDS = 120;
 export const SheetOptions = {
   from: z.number().finite().nonnegative(), to: z.number().finite().positive(),
-  count: z.number().int().min(2).max(12).default(9),
+  count: z.number().int().min(1).max(12).default(9),
   mode: z.enum(["uniform", "scene", "activity"]).default("uniform"),
   focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time"),
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),
 }).refine(v => !v.mediaId || !v.version, "Choose source mediaId or timeline version")
-  .refine(v => v.to > v.from && v.to - v.from <= 120 + WINDOW_SLACK, "Choose a positive window up to 120 seconds")
+  .refine(v => v.to > v.from, "Choose a window that ends after it starts")
+  .refine(v => v.mode !== "scene" || v.to - v.from <= SCENE_SHEET_SECONDS + WINDOW_SLACK, `Look for shot changes in windows up to ${SCENE_SHEET_SECONDS} seconds`)
   .refine(v => v.mode !== "activity" || v.to <= v.from + 12 + WINDOW_SLACK, "Check screen activity in windows up to twelve seconds")
   .refine(v => v.focus === undefined || (v.focus >= v.from && v.focus < v.to), "Focus must be within the window");
 /** Moments of an edit as the viewer would see them: a saved version, or that version with `ops` applied and not saved. */

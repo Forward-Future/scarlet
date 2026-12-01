@@ -1601,8 +1601,18 @@ describe("transcript tools", () => {
     expect(t).toContain('2 exact match(es) for "WELCOME back"');
     expect(t).toContain("#2 [1.10-1.80]");
     expect(t).toContain("#5 [3.60-4.30]");
+    expect(t).not.toContain("A search shows up to");
     const fuzzy = textOf(await client.callTool({ name: "transcript_search", arguments: { mediaId: "m1", query: "welcomes back to a show", match: "fuzzy" } }) as CallToolResult);
     expect(fuzzy).toMatch(/#5 \[3\.60-5\.30\] 0\.\d+/);
+    // Asked for more words round each match than a search shows, it shows as many as it can and says so: 35 and 45
+    // were refused (2026-11-30).
+    for (const match of ["exact", "fuzzy"]) {
+      const wide = await client.callTool({ name: "transcript_search", arguments: { mediaId: "m1", query: "welcome back", match, contextWords: 45 } }) as CallToolResult;
+      expect(wide.isError).toBeFalsy();
+      expect(textOf(wide)).toContain("#5 [3.60-");
+      expect(textOf(wide)).toContain("A search shows up to 30 words either side of a match, so these have 30. For more round one, read it with transcript_get.");
+    }
+    expect(mock.requests.every(req => Number(req.query.get("contextWords") ?? 0) <= 30)).toBe(true);
   });
   it("searches a complete word list when an older engine sends matches without the order they name", async () => {
     const before = mock.state.extra;
@@ -2967,6 +2977,43 @@ it("returns every window of a batch in one result, replays it, and keeps failure
     expect((await call({ batchId: first.header.batchId, cursor: 0 })).content).toEqual(first.content);
     expect(requests.sort()).toEqual([0, 1, 2]);
   } finally { release(); await editor.close(); mock.state.extra = original; }
+});
+
+it("answers a sheet of one frame and a long window, and a long window in scene mode with evenly spaced frames, saying so", async () => {
+  const original = mock.state.extra;
+  const editor = await connect();
+  mock.state.extra = (req, res) => {
+    if (!req.path.endsWith("/contact-sheet")) return false;
+    const { from, to } = req.body as { from: number; to: number };
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ state: "ready", windows: [{ id: "m1", clock: "source", range: { start: from, end: to }, timestamps: [from], columns: 1, jpeg: "eA==" }] }));
+    return true;
+  };
+  const asked = (from: number) => mock.requests.filter(r => r.path.endsWith("/contact-sheet") && (r.body as { from: number }).from === from).at(-1)?.body;
+  const said = (r: CallToolResult) => r.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n");
+  try {
+    // Six frames across 102–320 s of a screen recording, to survey it, were refused at two minutes (2026-11-30).
+    const survey = await editor.callTool({ name: "frame_contact_sheet", arguments: { mediaId: "m1", from: 102, to: 320, count: 6 } }) as CallToolResult;
+    expect(survey.isError).toBeFalsy();
+    expect(asked(102)).toMatchObject({ from: 102, to: 320, count: 6, mode: "uniform" });
+    expect(said(survey)).not.toContain("Scene mode");
+    // Scene mode reads every frame of its window, so a longer one has evenly spaced frames across all of it, and is
+    // told so. A shorter one keeps its scene mode.
+    const scenes = await editor.callTool({ name: "frame_contact_sheet_batch", arguments: { windows: [
+      { mediaId: "m1", from: 400, to: 618, count: 6, mode: "scene" }, { mediaId: "m1", from: 700, to: 760, mode: "scene" }] } }) as CallToolResult;
+    expect(scenes.isError).toBeFalsy();
+    expect(asked(400)).toMatchObject({ from: 400, to: 618, count: 6, mode: "uniform" });
+    expect(asked(700)).toMatchObject({ from: 700, to: 760, mode: "scene" });
+    expect(said(scenes)).toContain("Scene mode reads every frame to find the shot changes, so it covers up to 120 s: each longer window asked in scene mode has evenly spaced frames across all of it.");
+    // One frame is a single moment: passes asked for one and were refused (2026-11-30).
+    const moment = await editor.callTool({ name: "frame_contact_sheet_batch", arguments: { windows: [{ mediaId: "m1", from: 45, to: 45.1, count: 1 }] } }) as CallToolResult;
+    expect(moment.isError).toBeFalsy();
+    expect(asked(45)).toMatchObject({ count: 1 });
+    expect(said(moment)).not.toContain("A sheet holds");
+  } finally {
+    await editor.close();
+    mock.state.extra = original;
+  }
 });
 
 it("reports distinct prepared picture passages and confirmed review saves during a scan", async () => {

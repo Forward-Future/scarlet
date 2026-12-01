@@ -45,7 +45,7 @@ Steps 1 through 5 are carried out by each new mix's own run via its `instruction
 
 ## Closing reply
 
-Confirm the finished video was left untouched, list each clip mix created — its mix name, source timestamp range, approximate length, the prompt or interviewer question that set it up (in chat only, never overlaid on the video), and one short line on why it's clippable — and state clearly that each mix is still being built in the background and can be opened from the Mixes menu (never say a newly created clip is "ready", "done", or "finished" — `version_create` runs asynchronously and the clip is still being edited when you reply).
+Write the reply as plain sentences. Confirm the finished video was left untouched, then give each clip mix created a sentence of its own: its mix name, where it runs in the finished video and about how long it is, the prompt or interviewer question that set it up (in chat only, never overlaid on the video), and why it's clippable. Say clearly that each mix is still being built in the background and can be opened from the Mixes menu (never say a newly created clip is "ready", "done", or "finished" — `version_create` runs asynchronously and the clip is still being edited when you reply).
 
 If the editor also asks for social post copy, write clean, restrained copy rather than hype: one specific declarative hook line, a blank line, then 1 to 2 verbatim sentences from the speaker (`From [Speaker]: "..."`, using ellipses for non-contiguous quotes). Never attribute the interviewer's premise as the speaker's claim, and skip hashtags, emojis, and generic clickbait.
 

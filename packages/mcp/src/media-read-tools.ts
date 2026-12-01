@@ -5,6 +5,7 @@ import {
   indexTranscriptWords,
   normalizeTranscriptToken,
   ScarletApiError,
+  SEARCH_CONTEXT_WORDS_MOST,
   type AgentCapabilities,
   type ScarletClient,
   type Task,
@@ -235,9 +236,13 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       query: z.string().min(1).describe("Phrase to find"),
       match: z.enum(["exact", "fuzzy"]).default("exact"),
       minScore: z.number().min(0).max(1).default(.6).describe("Fuzzy only: lowest similarity to report"),
-      contextWords: z.number().int().min(0).max(30).default(6),
+      contextWords: z.number().int().min(0).default(6).describe(`Words shown either side of each match, up to ${SEARCH_CONTEXT_WORDS_MOST}; more are answered with ${SEARCH_CONTEXT_WORDS_MOST}`),
     },
-    async ({ mediaId, query, match, minScore, contextWords }) => {
+    async ({ mediaId, query, match, minScore, contextWords: asked }) => {
+      // Asked for more words round each match than a search shows, it shows as many as it can and says so: 35 and 45
+      // were refused (2026-11-30).
+      const contextWords = Math.min(asked, SEARCH_CONTEXT_WORDS_MOST);
+      const fewer = asked > SEARCH_CONTEXT_WORDS_MOST ? `\n\nA search shows up to ${SEARCH_CONTEXT_WORDS_MOST} words either side of a match, so these have ${SEARCH_CONTEXT_WORDS_MOST}. For more round one, read it with transcript_get.` : "";
       const words = match === "fuzzy" ? await transcriptWords(mediaId) : null;
       if (words) showWords(mediaId, words);
       const result = match === "exact" ? await exactMatches(mediaId, query, contextWords) :
@@ -246,7 +251,7 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       const { matches, wordCount } = result;
       if (!matches.length) return text(`No ${match} matches for "${query}" in ${mediaId} (${wordCount} words searched).`);
       const lines = matches.map((m) => `#${m.wordIndex} [${m.start.toFixed(2)}-${m.end.toFixed(2)}]${"score" in m ? ` ${m.score}` : ""}${m.speaker ? ` ${m.speaker}:` : ""} ${m.context}`);
-      return text(`${matches.length} ${match} match(es) for "${query}" in ${mediaId}:\n${lines.join("\n")}`);
+      return text(`${matches.length} ${match} match(es) for "${query}" in ${mediaId}:\n${lines.join("\n")}${fewer}`);
     },
   );
 
