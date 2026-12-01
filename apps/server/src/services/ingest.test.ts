@@ -1,4 +1,4 @@
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -23,7 +23,12 @@ it("keeps both microphone waveforms warm and reads replacements and legacy JSON"
     await writeFile(join(ctx.paths.waveforms("p"), "mic.json"), JSON.stringify({ duration: 1, pointsPerSecond: 1, peaks: [0.75] }));
     const first = await readWaveformCache(ctx, "p", "recording");
     expect((await readWaveformCache(ctx, "p", "mic"))?.peaks).toEqual([0.75]);
-    expect(await readWaveformCache(ctx, "p", "recording")).toBe(first);
+    const linked = join(dir, "linked.mkv");
+    const lookups = vi.spyOn(fs, "realpath");
+    try {
+      expect(await readWaveformCache(ctx, "p", "recording", { storage: "linked", path: linked })).toBe(first);
+      expect(lookups).not.toHaveBeenCalledWith(linked);
+    } finally { lookups.mockRestore(); }
     await writeFile(recording + ".part", samples(1));
     await rename(recording + ".part", recording);
     expect((await readWaveformCache(ctx, "p", "recording"))?.peaks[0]).toBe(1);
