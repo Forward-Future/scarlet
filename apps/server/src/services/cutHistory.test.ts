@@ -418,7 +418,7 @@ it("keeps unmoved non-frame-aligned cut edges intact, handles sub-ms video overl
 });
 
 it("connects a cut to the one beside it when its edge is dragged onto it, and keeps both cuts' edges that are free", async () => {
-  const { threadTimeline } = await import("@scarlet/shared");
+  const { matchesEdit, threadTimeline } = await import("@scarlet/shared");
   const { ctx } = app;
   const user = localUser(ctx);
   ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
@@ -447,6 +447,10 @@ it("connects a cut to the one beside it when its edge is dragged onto it, and ke
   const projected = threadTimeline({ id: "thread", title: "Tighten", changes: [passChange, change], tasks: [], notes: [] } as never, headTl, ctx.repos.versions.links(project.id), read, 30);
   // The two are one cut now, as any cuts at one join are: the earlier one, with all the footage that went.
   expect(projected.map(e => [e.label, e.at, e.beforeCut?.removed])).toEqual([["Cut pause", 10, { start: 10, end: 20 }]]);
+  // The tangent is in it now: its card, open while its edge was dragged, stays open on the one cut, and so does any link
+  // to the tangent or to the version the drag saved.
+  expect(matchesEdit(projected[0]!, { changeId: "chg_pass", spot: 1 })).toBe(true);
+  expect(matchesEdit(projected[0]!, { changeId: change.id, spot: 0 })).toBe(true);
   // Its edges move as any cut's do: a second of the end goes back.
   const merged = { changeId: "chg_pass", spot: 0, label: "Cut pause", range: { start: 10, end: 10 }, at: 10, before: { version: first.version, removed: { start: 10, end: 20 } } };
   expect(clipsOf(adjustAppliedCut(ctx, user, project.id, "thread", merged, { start: 10, end: 19 }, met.head!, branch).project.head!)).toEqual([[0, 0, 10], [10, 19, 60]]);

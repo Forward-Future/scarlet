@@ -177,6 +177,15 @@
 .timeline-cut-handle.is-held.is-meeting::after { box-shadow: 0 0 0 3px rgba(255, 160, 156, .75), 0 1px 6px rgb(0 0 0 / 65%); }
 .timeline-cut-handle:focus-visible { outline: none; }
 .timeline-cut-origin { position: absolute; z-index: 2; top: var(--ruler-height); bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--color-fg) 38%, transparent); pointer-events: none; }
+/* Where a dragged edge stops (the cut beside it, or the end of the footage it takes), faint on the way and firm once there.
+   It runs through the ruler too, so it still shows while the handle covers it. */
+.timeline-cut-stop { position: absolute; z-index: 5; top: 0; bottom: 0; width: 0; margin-left: -1px; pointer-events: none;
+  border-left: 2px solid color-mix(in srgb, var(--color-bad) 45%, transparent); }
+.timeline-cut-stop.is-call { border-left-color: color-mix(in srgb, var(--color-warn) 45%, transparent); }
+.timeline-cut-stop.is-edit { border-left-color: color-mix(in srgb, var(--color-fg) 45%, transparent); }
+.timeline-cut-stop.is-reached { border-left-color: var(--color-bad); }
+.timeline-cut-stop.is-call.is-reached { border-left-color: var(--color-warn); }
+.timeline-cut-stop.is-edit.is-reached { border-left-color: var(--color-fg); }
 .timeline-cut-readout { position: absolute; z-index: 12; bottom: calc(100% + 6px);
   display: inline-flex; align-items: center; gap: 7px; max-width: min(360px, 100%); padding: 4px 8px; border-radius: 6px;
   background: var(--color-panel); border: 1px solid var(--color-line); box-shadow: 0 6px 18px rgb(0 0 0 / 50%);
