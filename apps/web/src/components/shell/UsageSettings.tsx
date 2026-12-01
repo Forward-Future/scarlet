@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isExtraProvider, type AgentId, type UsageGroup, type UsageResponse } from "@scarlet/shared";
+import { AgentId, isExtraProvider, modelIdLabel, providerOfModel, type UsageGroup, type UsageResponse } from "@scarlet/shared";
 import { api, errorMessage } from "../../lib/client";
 import { plural, relTime, tokenBreakdown, tokenLabel } from "../../lib/format";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
@@ -36,7 +36,7 @@ interface UsageState {
 const INITIAL_ROWS = 6;
 const ACTIVITY_DAYS = 14;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const KNOWN_PROVIDERS = new Set<string>(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom", "api"]);
+const KNOWN_PROVIDERS = new Set<string>(AgentId.options);
 
 /** Compact numeric token count without unit word: 900, 48.2K, 1.3M, 1.2B. */
 function compactNumber(n: number): string {
@@ -69,21 +69,6 @@ function sinceDateLabel(iso: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
-/** Human-friendly model label from known hosts or versioned Claude IDs. */
-function formatModelId(id: string): string {
-  const [, family, major, minor] = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)$/.exec(id) ?? [];
-  return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}` : id;
-}
-
-/** Best-effort provider icon match for a model ID when no live host reports it. */
-function inferProviderFromModel(id: string): AgentId | null {
-  const lower = id.toLowerCase();
-  if (lower.startsWith("claude") || lower === "opus" || lower === "sonnet" || lower === "haiku") return "claude";
-  if (lower.startsWith("gemini")) return "gemini";
-  if (/^(gpt|o[1-9]|codex)/.test(lower)) return "codex";
-  return null;
 }
 
 /** Compact single-line breakdown for a breakdown row (full exact figures stay on hover). */
@@ -535,13 +520,13 @@ export function UsageSettings() {
                       if (!g.key) {
                         primary = "Default model";
                       } else {
-                        const friendly = modelCatalog.labels.get(g.key) ?? formatModelId(g.key);
+                        const friendly = modelCatalog.labels.get(g.key) ?? modelIdLabel(g.key);
                         primary = friendly;
                         if (friendly !== g.key) secondaryCode = g.key;
                         // A model a live host serves through Ollama, LM Studio, OpenRouter or a custom endpoint is that provider's, whatever
                         // its name suggests (Ollama's gpt-oss is not Codex's).
                         const owner = modelCatalog.owners.get(g.key);
-                        providerIconId = (owner && isExtraProvider(owner) ? owner : inferProviderFromModel(g.key) ?? owner) ?? null;
+                        providerIconId = (owner && isExtraProvider(owner) ? owner : providerOfModel(g.key) ?? owner) ?? null;
                       }
                     }
 

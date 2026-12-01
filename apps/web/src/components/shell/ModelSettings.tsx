@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AgentId } from "@scarlet/shared";
+import { RECOMMENDED_MODELS, type AgentId } from "@scarlet/shared";
 import { ModelProviders } from "../agent/ModelProviders";
 import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { Icon, Loading, SectionTitle, Toggle } from "../ui/primitives";
 

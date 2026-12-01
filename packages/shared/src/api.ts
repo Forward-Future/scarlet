@@ -514,12 +514,6 @@ export const ServerSettings = z.object({
     whisperModelPath: z.string().optional(),
     language: z.string().optional(),
   }),
-  /** Small-model "note cleanup" (voice transcript → precise instruction). */
-  noteCleanup: z.object({
-    enabled: z.boolean().default(false),
-    provider: z.enum(["anthropic", "openai", "gemini", "none"]).default("none"),
-    model: z.string().optional(),
-  }),
   render: z.object({
     /** Seconds of context on each side of a change clip. */
     handleSeconds: z.number().min(0).default(1.5),

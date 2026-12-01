@@ -117,7 +117,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
 it("shows only language and hardware acceleration on Advanced and saves each right away", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#advanced");
-  // No Save button, and internal knobs (preview quality, note cleanup, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
+  // No Save button, and internal knobs (preview quality, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
   expect(el.querySelector('button[type="submit"]')).toBeNull();
   expect(el.textContent).not.toMatch(/Preview quality|Preview height|Note cleanup|Handle seconds|Concurrency|OpenAI model|videotoolbox|nvenc/);
   expect(el.querySelector("#rd-height")).toBeNull();

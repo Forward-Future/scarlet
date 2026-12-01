@@ -161,7 +161,6 @@ it("serves on its own from the environment's port and library, says where, and s
   expect(out.filter(line => line.startsWith("  "))).toEqual([
     `  data:          ${resolve(directory)}`,
     expect.stringMatching(/^ {2}transcription: \w+$/),
-    "  note cleanup:  off",
     `  access token:  ${join(resolve(directory), "access-token")} (agent host / MCP: --token-file)`,
   ]);
   // The token is on disk for an agent host to read. It is never printed.

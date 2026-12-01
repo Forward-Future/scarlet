@@ -1,6 +1,7 @@
 import {
   AgentId,
   dialogueCommand,
+  harnessResumes,
   isAsideTask,
   isBatchSummary,
   isHandOff,
@@ -37,7 +38,7 @@ import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds } from "./runAttempts.js";
-import { aboutStagedCut, followUpInstruction, RESUMABLE } from "./taskPrompts.js";
+import { aboutStagedCut, followUpInstruction } from "./taskPrompts.js";
 
 /** States a task never leaves. */
 export const FINISHED_TASK: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
@@ -283,7 +284,7 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   } else if (ev.type === "change" && typeof ev.data?.changeId === "string") {
     const id = ev.data.changeId;
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };
-  } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && RESUMABLE.has(task.agent)) {
+  } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
     if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
   }

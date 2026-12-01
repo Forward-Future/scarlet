@@ -62,6 +62,18 @@ export interface AgentCapabilities {
    * `tool_call`'s index is kept under this ceiling.
    */
   toolDescriptionChars?: number;
+  /**
+   * The harness keeps a run's session, so a run cut short (an answer, a quit, a pause) carries on in it where it left
+   * off, and Scarlet tells it only what changed since. Started afresh, a pass resumed after a quit spent 120 more turns
+   * and 13.7M tokens finding its place again (2026-11-18); two Gemini revisions restarted afresh measured their edges all
+   * over again, four more minutes each (2026-11-23).
+   */
+  resume?: boolean;
+  /**
+   * With no model named, the harness runs the model its own settings give, so a signed-in host that lists no models
+   * still offers it, on that default.
+   */
+  unlistedDefault?: boolean;
 }
 
 /** Wait for a client whose tool deadline is unknown: a margin below the common 60-second one. */
@@ -89,10 +101,11 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // harness's own shell, file and web tools as well (`workspaceCapabilities`).
   // claude -p then runs with tool search alone (--tools ToolSearch, no file tools); Claude models take images but not audio.
   // Plan: Claude Code 2.1.316 has TaskCreate and TaskUpdate (TodoWrite before it) only when --tools names them.
-  claude: { images: true, audio: false, files: false, plan: false, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
+  claude: { images: true, audio: false, files: false, plan: false, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true },
   // codex exec has a writable workspace. It forwards MCP audio blocks, but only some models hear them (`HEARING_MODELS`).
   // Plan: Codex 0.166 has update_plan only with tools.update_plan.enabled, and reports it as `todo_list` items.
-  codex: { images: true, audio: false, files: true, plan: false, toolWaitSeconds: 240 },
+  // Resume: a Codex run keeps its thread in a private Codex home beside its task folder, out of the user's own list.
+  codex: { images: true, audio: false, files: true, plan: false, toolWaitSeconds: 240, resume: true },
   // agy acp then runs with Scarlet's permission handler allowing only Scarlet MCP tools (no file tools); audio forwarding from MCP is unverified. Its runner reads no plan.
   // Brief tools: agy 1.x keeps about 60 KB of MCP tool definitions a session and drops the largest past it, listing
   // nothing in their place. On 2026-11-19 it dropped seven of Scarlet's 50 (117 KB), timeline_propose and
@@ -109,18 +122,18 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // Gemini an MP4 as one frame a second at .467 s with its sound: Gemini 4 Neon wrote out the spoken sentence and a
   // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
   // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
-  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120 },
+  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true },
   // Ollama, LM Studio, OpenRouter and a custom endpoint run through Claude Code pointed at their Anthropic-compatible endpoint, so the
   // harness is Claude Code's, but the model is not Claude. Claude Code turns its tool search off for an endpoint that
   // isn't Anthropic's, and would then send all of Scarlet's definitions (about 117 KB) every turn, more than a local
   // model's context holds; listed briefly they are about 43 KB. Images reach only a model that reads them
   // (`IMAGE_MODELS`): sent to one that doesn't, the request fails. Local models get shorter pages for their smaller
   // contexts.
-  ollama: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
-  lmstudio: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
-  openrouter: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
+  ollama: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true },
+  lmstudio: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, resultChars: 16_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true },
+  openrouter: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true },
   // A custom endpoint is usually a gateway in front of hosted models, so its pages are OpenRouter's length.
-  custom: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240 },
+  custom: { images: false, audio: false, files: false, plan: false, briefTools: true, toolDescriptionChars: 4_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true },
 };
 
 /**
@@ -340,6 +353,11 @@ export function watchingModels(agents: ReadonlyArray<SignedInAgent>): Listener[]
     }
   }
   return out;
+}
+
+/** Whether this agent's harness carries a run on in its own session (`resume`). */
+export function harnessResumes(agent: string | undefined): boolean {
+  return !!(agent && Object.hasOwn(KNOWN, agent) && KNOWN[agent]!.resume);
 }
 
 /**

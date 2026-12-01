@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { buildSystemPrompt, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, wellFormed, isAsideTask, isHandOff, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
@@ -17,16 +17,6 @@ import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
-
-/**
- * CLIs whose sessions Scarlet resumes after an answer, a quit or a pause of the project's editing. A Codex run keeps
- * its thread in a private Codex home beside its task folder, out of the user's own Codex thread list. Started afresh, a
- * pass resumed after a quit spent 120 more turns and 13.7M tokens finding its place again (2026-11-18). agy keeps a
- * Gemini session across its process (`session/resume`): two revisions restarted afresh after a quit measured their
- * edges all over again, four more minutes each (2026-11-23). Ollama, LM Studio, OpenRouter and a custom endpoint run
- * in Claude Code sessions, which resume the same way.
- */
-export const RESUMABLE = new Set<string>(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]);
 
 /** What a run hears when it carries on in its own CLI session after Scarlet closed on it. */
 const INTERRUPTED = "Scarlet closed while you were working on this request, and it is open again. Carry on from where you stopped. " +
@@ -115,7 +105,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const answered = last?.type === "answer";
   // A run interrupted before it finished carries on in the CLI session it was working in, when its host still has it.
   const interrupted = !last && !!task.resumeRootId;
-  const resumeSession = !opts.fresh && (answered || interrupted) && task.session?.agent === task.agent && RESUMABLE.has(task.agent) ? task.session.id : undefined;
+  const resumeSession = !opts.fresh && (answered || interrupted) && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
   // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
   // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
   // in its own session is told it too, since the session never had it: the edits refused after its last save, the cuts
