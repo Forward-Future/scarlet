@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Settings › Style guides now shows Built-in styles right under its compact header instead of an empty "No style guides yet" box with a second New style guide button.
 - The Versions menu at the top right of the player is now called Mixes.
 - `/clips` now checks each clip's actual audio edges and opening frame directly (listening to the edit's start and end, inspecting sharp frames for frame 0 and captions, and adding tiny edge fades to prevent clicks), protects natural cadence on multi-cam interviews, avoids source-range overlap across versions, and notes the question or context that set up each clip.
 - Reframing a camera inset or adjusting a clip over an earlier cutaway now keeps its own label (such as Reframe) instead of being labeled B-roll, and screen layouts paired with a camera inset read as Overlay rather than B-roll.

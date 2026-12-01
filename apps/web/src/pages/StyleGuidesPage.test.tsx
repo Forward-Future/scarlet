@@ -73,10 +73,13 @@ it("renders the style guides gallery with default badge, preview image, and empt
     expect(el.textContent).toContain("@clean-white");
     expect(el.textContent).toContain("No preview yet");
 
-    // Empty state
+    // Empty state skips the redundant empty card and leaves a single New style guide action above Built-in styles.
     useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
     await act(async () => {});
-    expect(el.textContent).toContain("No style guides yet");
+    expect(el.textContent).not.toContain("No style guides yet");
+    expect(el.querySelectorAll('a[href="/settings/style-guides/new"]')).toHaveLength(1);
+    expect(el.textContent).toContain("Import file");
+    expect(el.textContent).toContain("Built-in styles");
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -369,7 +372,7 @@ it("handles empty @ cleanly by highlighting Create a style guide, switches from 
   }
 });
 
-it("keeps empty Style guides intro inside the box and lets editors add a built-in starter style", async () => {
+it("shows the compact Style guides header above Built-in styles when empty and lets editors add a built-in starter style", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
   const createSpy = vi.spyOn(api, "createStyleGuide").mockImplementation(async body => ({
@@ -394,10 +397,12 @@ it("keeps empty Style guides intro inside the box and lets editors add a built-i
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    // No separate subtitle paragraph above the empty-state box; explanation lives inside the box.
-    expect(el.querySelector("section > p")).toBeNull();
-    expect(el.textContent).toContain("No style guides yet");
-    expect(el.textContent).toContain("captions, lower thirds, callout boxes, and graphics");
+    // Compact header and one-line explainer sit directly above Built-in styles, with no empty-state card or duplicate CTA.
+    expect(el.querySelector(".empty-state")).toBeNull();
+    expect(el.textContent).not.toContain("No style guides yet");
+    expect(el.querySelectorAll('a[href="/settings/style-guides/new"]')).toHaveLength(1);
+    expect(el.textContent).toContain("Your default style applies automatically.");
+    expect(el.textContent).toContain("Import file");
     // Built-in styles cover captions, lower thirds, callout boxes, and graphics, each with its own distinct specimen layout.
     expect(el.textContent).toContain("Built-in styles");
     expect(el.textContent).toContain("@clean-captions");
