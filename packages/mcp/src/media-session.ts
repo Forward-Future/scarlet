@@ -20,7 +20,7 @@ import {
   type Transcript,
   type TranscriptWord,
 } from "@scarlet/timeline";
-import { dbfs, isTag } from "./analysis.js";
+import { isTag } from "./analysis.js";
 import type { DialogueEvidence } from "./dialogue-decisions.js";
 import {
   clipEdgeSound,
@@ -38,7 +38,7 @@ import {
   measureWordRangeLevel,
   QUIET_PHRASE_CONTEXT,
   quietPhrases,
-  roomRms,
+  roomLevel,
   speakingLevel,
   type GapLevels,
   type GapSound,
@@ -427,7 +427,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
         return readPrepared(mediaId, "waveform", () => client.waveform(mediaId, from, to, levelPoints(from, to), true));
       }).then(wf => {
         const levels = { from: wf.from, to: wf.to, rms: wf.rms ?? [] };
-        return { levels, speech: speakingLevel(levels), room: dbfs(roomRms(levels.rms, (levels.to - levels.from) / Math.max(1, levels.rms.length))) };
+        return { levels, speech: speakingLevel(levels), room: roomLevel(levels) };
       });
       levelChunks.set(key, chunk);
       chunk.catch(() => levelChunks.delete(key));
