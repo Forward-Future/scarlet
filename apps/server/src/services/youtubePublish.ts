@@ -68,6 +68,12 @@ export function isUploadActive(phase: YouTubeUploadJob["phase"]): boolean {
   return phase === "queued" || phase === "rendering" || phase === "uploading";
 }
 
+export function activeProjectUpload(ctx: Ctx, projectId: string): Readonly<YouTubeUploadJob> | undefined {
+  for (const { job } of stores.get(ctx)?.byId.values() ?? []) {
+    if (job.projectId === projectId && isUploadActive(job.phase)) return job;
+  }
+}
+
 function fetchImpl(ctx: Ctx): typeof fetch {
   return ctx.options.youtube?.fetch ?? globalThis.fetch;
 }
@@ -191,6 +197,7 @@ export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJo
   if (!entry) throw notFound(`YouTube upload ${uploadId}`);
   if (!isUploadActive(entry.job.phase)) return { ...entry.job };
 
+  const wasRendering = entry.job.phase === "rendering";
   entry.controller.abort();
   if (entry.job.renderId && entry.renderOwner) {
     ctx.renders.release(entry.job.renderId, entry.renderOwner);
@@ -200,6 +207,9 @@ export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJo
     phase: "cancelled",
     finishedAt: now(),
   };
+  if (wasRendering && ctx.repos.projects.header(entry.job.projectId)?.mediaPaused) {
+    ctx.renders.stopProject(entry.job.projectId, true);
+  }
   emitUpload(ctx, entry.job);
   ctx.log(`[youtube] upload cancelled id=${uploadId}`);
   return { ...entry.job };
@@ -231,8 +241,7 @@ export function startYouTubePublish(
 
   // Prevent overlapping active uploads on the same project.
   const store = uploadStore(ctx);
-  const existingActive = [...store.byId.values()].find(e => e.job.projectId === projectId && isUploadActive(e.job.phase));
-  if (existingActive) {
+  if (activeProjectUpload(ctx, projectId)) {
     throw new HttpError(409, "youtube_upload_in_progress", "A YouTube upload is already running for this project.");
   }
 
@@ -251,6 +260,7 @@ export function startYouTubePublish(
       exportOptions,
     },
     renderOwner,
+    "youtube",
   );
   const reusedRender = render.state === "done";
   const context = fullRenderContext({ ...project, head: version });

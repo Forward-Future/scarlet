@@ -376,20 +376,18 @@ fn resolve_library_target(current: &Path, picked: &Path, home: &Path) -> Result<
         return Err("Choose a real folder, not a file or shortcut.".into());
     }
 
+    let same = |target: &Path| LibraryTargetInfo {
+        kind: "same".into(),
+        target_path: target.to_string_lossy().into_owned(),
+        library_bytes: library_copy_bytes(current).unwrap_or(0),
+        target_free_bytes: free_disk_bytes(target).unwrap_or(0),
+        enough_space: true,
+    };
     let cur_canon = canonical_best_effort(current);
     let picked_canon = canonical_best_effort(picked);
 
     if picked_canon == cur_canon {
-        let mut size = Size::default();
-        let _ = size.measure(current);
-        let free = free_disk_bytes(picked).unwrap_or(0);
-        return Ok(LibraryTargetInfo {
-            kind: "same".into(),
-            target_path: picked.to_string_lossy().into_owned(),
-            library_bytes: size.bytes,
-            target_free_bytes: free,
-            enough_space: true,
-        });
+        return Ok(same(picked));
     }
 
     let (target, kind) = if !is_shared_root(picked, home) && is_scarlet_library(picked) {
@@ -405,16 +403,7 @@ fn resolve_library_target(current: &Path, picked: &Path, home: &Path) -> Result<
                 }
                 let sub_canon = canonical_best_effort(&sub);
                 if sub_canon == cur_canon {
-                    let mut size = Size::default();
-                    let _ = size.measure(current);
-                    let free = free_disk_bytes(&sub).unwrap_or(0);
-                    return Ok(LibraryTargetInfo {
-                        kind: "same".into(),
-                        target_path: sub.to_string_lossy().into_owned(),
-                        library_bytes: size.bytes,
-                        target_free_bytes: free,
-                        enough_space: true,
-                    });
+                    return Ok(same(&sub));
                 }
                 if is_scarlet_library(&sub) {
                     (sub, "existing_library")
@@ -436,50 +425,152 @@ fn resolve_library_target(current: &Path, picked: &Path, home: &Path) -> Result<
 
     probe_writable(&target)?;
 
-    let mut size = Size::default();
-    let _ = size.measure(current);
+    let library_bytes = match library_copy_bytes(current) {
+        Ok(bytes) => bytes,
+        Err(_) if kind == "existing_library" => 0,
+        Err(e) => return Err(format!("Couldn’t measure the library to copy: {e}")),
+    };
     let free = free_disk_bytes(&target).map_err(|e| format!("Couldn’t check free space on that drive: {e}"))?;
-    let needed = size.bytes.saturating_add(MOVE_HEADROOM_BYTES);
+    let needed = library_bytes.saturating_add(MOVE_HEADROOM_BYTES);
     let enough_space = kind == "existing_library" || free >= needed;
 
     Ok(LibraryTargetInfo {
         kind: kind.into(),
         target_path: target.to_string_lossy().into_owned(),
-        library_bytes: size.bytes,
+        library_bytes,
         target_free_bytes: free,
         enough_space,
     })
 }
 
-/// Copy a Scarlet library directory without following symlinks and skipping transient SQLite shared-memory files.
-fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<()> {
-    if !dst.exists() {
-        fs::create_dir_all(dst)?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o700));
-    }
-    for entry in fs::read_dir(src)? {
+/// Visit each entry a library move will copy. Both the space check and the copy use this list.
+fn visit_library(root: &Path, relative: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
+    for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "scarlet.db-shm" {
-            continue;
-        }
-        let from = entry.path();
-        let meta = fs::symlink_metadata(&from)?;
-        if linked(&meta) {
-            continue;
-        }
-        let to = dst.join(&name);
-        if meta.is_dir() {
-            copy_library_dir(&from, &to)?;
-        } else if meta.is_file() {
-            fs::copy(&from, &to)?;
-        }
+        if relative.as_os_str().is_empty() && name == "scarlet.db-shm" { continue; }
+        let meta = fs::symlink_metadata(entry.path())?;
+        if linked(&meta) || !(meta.is_file() || meta.is_dir()) { continue; }
+        let path = relative.join(name);
+        visit(&path, &meta)?;
+        if meta.is_dir() { visit_library(root, &path, visit)?; }
     }
     Ok(())
+}
+
+fn library_copy_bytes(src: &Path) -> io::Result<u64> {
+    let mut bytes = 0u64;
+    visit_library(src, Path::new(""), &mut |_, meta| {
+        if meta.is_file() { bytes = bytes.saturating_add(meta.len()); }
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+struct LibraryCopy {
+    // Parents precede their children, including the source root.
+    originals: Vec<(PathBuf, fs::Metadata)>,
+}
+
+fn check_unchanged(path: &Path, before: &fs::Metadata) -> io::Result<()> {
+    let current = fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        before.dev() == current.dev() && before.ino() == current.ino()
+    };
+    #[cfg(windows)]
+    let same_file = {
+        use std::os::windows::fs::MetadataExt;
+        before.creation_time() == current.creation_time()
+    };
+    if same_file && !linked(&current) && before.file_type() == current.file_type()
+        && before.len() == current.len() && before.modified()? == current.modified()? {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("{} changed during the library move.", path.display())))
+}
+
+impl LibraryCopy {
+    fn verify_source(&self) -> io::Result<()> {
+        for (path, meta) in &self.originals {
+            check_unchanged(path, meta)?;
+        }
+        Ok(())
+    }
+
+    fn remove_source(self) -> io::Result<()> {
+        for (path, meta) in self.originals.into_iter().rev() {
+            if meta.is_dir() {
+                // A file can arrive even after verification. Never remove an unrecorded entry.
+                fs::remove_dir(path)?;
+            } else {
+                check_unchanged(&path, &meta)?;
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Create each entry exclusively. On failure, undo only this copy's work, including empty directories it created.
+fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
+    let root = fs::symlink_metadata(src)?;
+    if !root.is_dir() || linked(&root) {
+        return Err(io::Error::other("The original library folder is unavailable."));
+    }
+    let mut originals = vec![(src.to_owned(), root)];
+    // SQLite rebuilds this file on open. Remove the old one only if it was already here and stayed unchanged.
+    let shm = src.join("scarlet.db-shm");
+    match fs::symlink_metadata(&shm) {
+        Ok(meta) if meta.is_file() && !linked(&meta) => originals.push((shm, meta)),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut copied = LibraryCopy { originals };
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+    match builder.create(dst) {
+        Ok(()) => dirs.push(dst.to_path_buf()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && plain_dir(dst)? && is_empty_dir(dst)? => {}
+        Err(e) => return Err(e),
+    }
+    let copy = (|| {
+        crate::config::private_directory(dst).map_err(io::Error::other)?;
+        visit_library(src, Path::new(""), &mut |path, meta| {
+            let from = src.join(path);
+            let to = dst.join(path);
+            if meta.is_dir() {
+                builder.create(&to)?;
+                dirs.push(to);
+            } else {
+                let temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+                if fs::copy(&from, temp.path())? != meta.len() {
+                    return Err(io::Error::other(format!("{} changed while it was being copied.", from.display())));
+                }
+                let written = temp.as_file().metadata()?;
+                temp.persist_noclobber(&to).map_err(|e| e.error)?;
+                files.push((to, written));
+            }
+            copied.originals.push((from, meta.clone()));
+            Ok(())
+        })?;
+        verify_copied_library(src, dst)?;
+        copied.verify_source()
+    })();
+    if let Err(error) = copy {
+        for (file, written) in files {
+            if check_unchanged(&file, &written).is_ok() { let _ = fs::remove_file(file); }
+        }
+        for dir in dirs.into_iter().rev() { let _ = fs::remove_dir(dir); }
+        return Err(error);
+    }
+    Ok(copied)
 }
 
 fn verify_copied_library(src: &Path, dst: &Path) -> io::Result<()> {
@@ -492,6 +583,45 @@ fn verify_copied_library(src: &Path, dst: &Path) -> io::Result<()> {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Database verification failed after copying library."));
         }
     }
+    Ok(())
+}
+
+fn prepare_library_move(copy_src: &Path, copy_dst: &Path, home: &Path) -> Result<LibraryCopy, String> {
+    let check_root = if copy_dst.try_exists().map_err(|e| e.to_string())? { copy_dst } else {
+        copy_dst.parent().ok_or_else(|| "Invalid destination folder.".to_string())?
+    };
+    let info = resolve_library_target(copy_src, check_root, home)?;
+    if canonical_best_effort(Path::new(&info.target_path)) != canonical_best_effort(copy_dst) {
+        return Err("That folder changed while the move was waiting. Choose the destination again.".into());
+    }
+    if info.kind == "same" {
+        return Err("Scarlet is already using that folder.".into());
+    }
+    if info.kind != "empty" {
+        return Err("That folder already contains a Scarlet library. Switch to it instead of overwriting it.".into());
+    }
+    if !info.enough_space {
+        return Err("That drive doesn’t have enough free space to copy your library.".into());
+    }
+    copy_library_dir(copy_src, copy_dst).map_err(|e| format!("Couldn’t finish copying your library: {e}"))
+}
+
+fn prepare_library_switch(target: &Path) -> Result<(), String> {
+    if !is_scarlet_library(target) {
+        return Err("The selected library is no longer in that folder. Choose its location again.".into());
+    }
+    probe_writable(target)
+}
+
+fn save_open_library(status: crate::engine::EngineStatus, config: &mut crate::config::AppConfig,
+    config_file: &Path, location: Option<String>) -> Result<(), String> {
+    if status.state != "ready" {
+        return Err(status.error.unwrap_or_else(|| "Scarlet couldn’t open the new library folder.".into()));
+    }
+    let mut next = config.clone();
+    next.data_dir = location;
+    next.save(config_file).map_err(|e| format!("Couldn’t save the new library setting: {e}"))?;
+    *config = next;
     Ok(())
 }
 
@@ -518,6 +648,8 @@ pub async fn change_library_location(
     if crate::is_demo(&app) {
         return Err("Library location can’t be changed in demo mode.".into());
     }
+    static CHANGING_LIBRARY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _change = CHANGING_LIBRARY.try_lock().map_err(|_| "A library change is already in progress.".to_string())?;
     if state.host.has_running().await {
         return Err("Scarlet is working on an edit right now. Wait for it to finish before changing the library folder.".into());
     }
@@ -546,91 +678,62 @@ pub async fn change_library_location(
 
     let copy_src = current.clone();
     let copy_dst = target_path.clone();
-    let mode_clone = mode.clone();
     let home = state.paths.home.clone();
 
-    let prepared: Result<bool, String> = tauri::async_runtime::spawn_blocking(move || {
-        let mut created_new_target = false;
-        if mode_clone == "reset" {
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        if mode == "reset" {
             fs::create_dir_all(&copy_dst).map_err(|e| format!("Couldn’t open the default library folder: {e}"))?;
-            return Ok(false);
+            return Ok(None);
         }
-        if mode_clone == "move" {
-            // Re-validate after stopping the engine so nothing raced.
-            let check_root = if copy_dst.exists() { copy_dst.clone() } else {
-                copy_dst.parent().map(Path::to_path_buf).ok_or_else(|| "Invalid destination folder.".to_string())?
-            };
-            let info = resolve_library_target(&copy_src, &check_root, &home)?;
-            if info.kind == "same" {
-                return Err("Scarlet is already using that folder.".into());
-            }
-            if info.kind != "empty" {
-                return Err("That folder already contains a Scarlet library. Switch to it instead of overwriting it.".into());
-            }
-            if !info.enough_space {
-                return Err("That drive doesn’t have enough free space to copy your library.".into());
-            }
-            created_new_target = !copy_dst.exists();
-            crate::config::private_directory(&copy_dst).map_err(|e| format!("Couldn’t prepare the new library folder: {e}"))?;
-            if let Err(err) = copy_library_dir(&copy_src, &copy_dst).and_then(|()| verify_copied_library(&copy_src, &copy_dst)) {
-                // Roll back cleanly: keep original library intact and wipe partial copy.
-                let _ = fs::remove_dir_all(&copy_dst);
-                return Err(format!("Couldn’t finish copying your library (your original files weren’t touched): {err}"));
-            }
-            Ok(created_new_target)
+        if mode == "move" {
+            prepare_library_move(&copy_src, &copy_dst, &home).map(Some)
         } else {
-            // "switch": validate target is an empty folder or an existing Scarlet library.
-            if copy_dst.exists() {
-                if !plain_dir(&copy_dst).unwrap_or(false) {
-                    return Err("Destination must be a folder.".into());
-                }
-                if !is_scarlet_library(&copy_dst) && !is_empty_dir(&copy_dst).unwrap_or(false) {
-                    return Err("Choose an empty folder or an existing Scarlet library.".into());
-                }
-            } else {
-                crate::config::private_directory(&copy_dst).map_err(|e| format!("Couldn’t create the new library folder: {e}"))?;
-                created_new_target = true;
-            }
-            probe_writable(&copy_dst)?;
-            Ok(created_new_target)
+            prepare_library_switch(&copy_dst).map(|_| None)
         }
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .unwrap_or_else(|e| Err(e.to_string()));
 
-    if let Err(err) = prepared {
-        log::warn!("storage: changing library location failed: {err}");
-        state.engine.restart_with_data_dir().await;
-        return Err(err);
-    }
-
-    let is_default = canonical_best_effort(&target_path) == canonical_best_effort(&default_dir);
-    let save_result = {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.data_dir = if is_default { None } else { Some(target_path.to_string_lossy().into_owned()) };
-        cfg.save(&state.paths.config_file)
+    let copied = match prepared {
+        Ok(copied) => copied,
+        Err(err) => {
+            log::warn!("storage: changing library location failed: {err}");
+            state.engine.restart_with_data_dir().await;
+            return Err(err);
+        }
     };
-    if let Err(e) = save_result {
-        log::error!("storage: failed to save desktop.json after moving library: {e:#}");
-        state.engine.restart_with_data_dir().await;
-        return Err(format!("Couldn’t save the new library setting: {e}"));
-    }
 
+    // Keep the original library and the last working setting until the engine has actually opened the copy.
     state.paths.set_data_dir(target_path.clone());
+    state.engine.restart_with_data_dir().await;
+    let status = state.engine.wait_ready(Duration::from_secs(65)).await;
+    let is_default = canonical_best_effort(&target_path) == canonical_best_effort(&default_dir);
+    let location = (!is_default).then(|| target_path.to_string_lossy().into_owned());
+    let config = state.config.clone();
+    let config_file = state.paths.config_file.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(copy) = &copied {
+            copy.verify_source().map_err(|e| format!("Couldn’t finish the move. Your original library was kept: {e}"))?;
+        }
+        save_open_library(status, &mut config.lock().unwrap(), &config_file, location)?;
+        Ok(copied)
+    }).await.unwrap_or_else(|e| Err(e.to_string()));
+    let copied = match saved {
+        Ok(copied) => copied,
+        Err(err) => {
+            log::warn!("storage: kept the original library: {err}");
+            state.paths.set_data_dir(current);
+            state.engine.restart_with_data_dir().await;
+            return Err(err);
+        }
+    };
 
-    if mode == "move" && canonical_best_effort(&current) != canonical_best_effort(&target_path) {
-        let old = current.clone();
+    if let Some(copy) = copied {
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            if let Err(e) = fs::remove_dir_all(&old) {
-                log::warn!("storage: moved library cleanly, but couldn’t remove old folder {}: {e}", old.display());
+            if let Err(e) = copy.remove_source() {
+                log::warn!("storage: library moved, but some files were kept in {}: {e}", current.display());
             }
         }).await;
-    }
-
-    state.engine.restart_with_data_dir().await;
-    let status = state.engine.wait_ready(Duration::from_secs(12)).await;
-    if status.state == "error" {
-        return Err(status.error.unwrap_or_else(|| "Scarlet couldn’t start with the new library folder.".into()));
     }
 
     let final_path = target_path.to_string_lossy().into_owned();
@@ -842,6 +945,7 @@ mod tests {
         write_synced(&current.join("scarlet.db"), &db_bytes);
         write_synced(&current.join("scarlet.db-shm"), b"transient");
         write_synced(&current.join("projects/p1/media/clip.mp4"), b"footage");
+        write_synced(&current.join("projects/p1/attachments/att_log/scarlet.db-shm"), b"attached file");
 
         // Same directory reports "same".
         let same = resolve_library_target(&current, &current, &home).unwrap();
@@ -863,12 +967,18 @@ mod tests {
         assert_eq!(info2.kind, "empty");
         assert_eq!(PathBuf::from(&info2.target_path), drive.join(LIBRARY_SUBDIR_NAME));
 
+        // Reject a folder nested inside the current library.
+        let nested = current.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(resolve_library_target(&current, &nested, &home).is_err());
+
         // Copying library copies regular files, skips .db-shm, and passes verification.
         let moved = drive.join(LIBRARY_SUBDIR_NAME);
-        copy_library_dir(&current, &moved).unwrap();
+        let copy = copy_library_dir(&current, &moved).unwrap();
         verify_copied_library(&current, &moved).unwrap();
         assert!(moved.join("projects/p1/media/clip.mp4").is_file());
         assert!(!moved.join("scarlet.db-shm").exists());
+        assert_eq!(fs::read(moved.join("projects/p1/attachments/att_log/scarlet.db-shm")).unwrap(), b"attached file");
 
         // Inspecting the moved folder (or its parent drive) recognizes it as an existing library!
         let existing = resolve_library_target(&current, &moved, &home).unwrap();
@@ -877,10 +987,128 @@ mod tests {
         assert_eq!(existing_via_parent.kind, "existing_library");
         assert_eq!(PathBuf::from(&existing_via_parent.target_path), moved);
 
-        // Rejects choosing a folder nested inside the current library.
-        let nested = current.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        assert!(resolve_library_target(&current, &nested, &home).is_err());
+        copy.verify_source().unwrap();
+        copy.remove_source().unwrap();
+        assert!(!current.exists());
+        assert_eq!(fs::read(moved.join("projects/p1/media/clip.mp4")).unwrap(), b"footage");
+    }
+
+    #[test]
+    fn move_preserves_original_files_added_after_final_verification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current = tmp.path().join("current");
+        let moved = tmp.path().join("moved");
+        let clip = Path::new("projects/p1/media/clip.mp4");
+        let late = Path::new("projects/p1/media/added.mp4");
+        write_synced(&current.join("scarlet.db"), SQLITE_HEADER);
+        write_synced(&current.join(clip), b"version one");
+        let copy = copy_library_dir(&current, &moved).unwrap();
+        copy.verify_source().unwrap();
+        write_synced(&current.join(late), b"added while opening");
+
+        assert!(copy.remove_source().is_err());
+        assert!(current.join(late).is_file(), "the new file was lost");
+        assert_eq!(fs::read(moved.join(clip)).unwrap(), b"version one");
+    }
+
+    #[test]
+    fn move_keeps_an_original_that_changed_while_the_new_library_opened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current = tmp.path().join("current");
+        let moved = tmp.path().join("moved");
+        let clip = Path::new("projects/p1/media/clip.mp4");
+        write_synced(&current.join(clip), b"version one");
+        let copy = copy_library_dir(&current, &moved).unwrap();
+        write_synced(&current.join(clip), b"updated version");
+
+        assert!(copy.verify_source().is_err());
+        assert!(copy.remove_source().is_err());
+        assert_eq!(fs::read(current.join(clip)).unwrap(), b"updated version");
+        assert_eq!(fs::read(moved.join(clip)).unwrap(), b"version one");
+    }
+
+    #[test]
+    fn switching_requires_the_existing_library_the_editor_selected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("selected");
+        write_synced(&dest.join("scarlet.db"), SQLITE_HEADER);
+        prepare_library_switch(&dest).unwrap();
+        fs::rename(&dest, tmp.path().join("renamed")).unwrap();
+        assert!(prepare_library_switch(&dest).is_err());
+        assert!(!dest.exists());
+        fs::create_dir(&dest).unwrap();
+        assert!(prepare_library_switch(&dest).is_err());
+    }
+
+    #[test]
+    fn move_rechecks_the_exact_folder_after_the_editor_confirms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current = tmp.path().join("current");
+        let destination = tmp.path().join("destination");
+        write_synced(&current.join("scarlet.db"), SQLITE_HEADER);
+        fs::create_dir(&destination).unwrap();
+        let selection = resolve_library_target(&current, &destination, tmp.path()).unwrap();
+        assert_eq!(selection.kind, "empty");
+        write_synced(&destination.join("notes.txt"), b"my notes");
+
+        let result = prepare_library_move(&current, Path::new(&selection.target_path), tmp.path());
+        assert!(result.is_err());
+        assert_eq!(fs::read(destination.join("notes.txt")).unwrap(), b"my notes");
+        assert!(!destination.join("scarlet.db").exists());
+    }
+
+    #[test]
+    fn a_failed_library_copy_leaves_the_selected_folder_available_for_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current = tmp.path().join("current");
+        let destination = tmp.path().join("destination");
+        write_synced(&current.join("scarlet.db"), b"incomplete");
+        write_synced(&current.join("projects/p1/media/clip.mp4"), b"footage");
+        fs::create_dir(&destination).unwrap();
+
+        assert!(prepare_library_move(&current, &destination, tmp.path()).is_err());
+        assert!(is_empty_dir(&destination).unwrap());
+        write_synced(&current.join("scarlet.db"), SQLITE_HEADER);
+        prepare_library_move(&current, &destination, tmp.path()).unwrap();
+        assert_eq!(fs::read(destination.join("projects/p1/media/clip.mp4")).unwrap(), b"footage");
+    }
+
+    #[test]
+    fn moving_a_library_counts_the_bytes_its_linked_copies_will_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("linked-original");
+        let current = tmp.path().join("current");
+        let destination = tmp.path().join("destination");
+        let bytes = vec![1u8; 1024 * 1024];
+        write_synced(&source, &bytes);
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::hard_link(&source, current.join("first.mp4")).unwrap();
+        fs::hard_link(&source, current.join("second.mp4")).unwrap();
+        write_synced(&current.join("scarlet.db-shm"), b"transient");
+        let selection = resolve_library_target(&current, &destination, tmp.path()).unwrap();
+        assert_eq!(selection.library_bytes, 2 * bytes.len() as u64);
+    }
+
+    #[test]
+    fn the_library_setting_changes_only_after_opening_and_saving_succeed() {
+        use crate::{config::AppConfig, engine::EngineStatus};
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("desktop.json");
+        let old = Some("old".to_string());
+        let new = Some("new".to_string());
+        let mut config = AppConfig { data_dir: old.clone(), ..Default::default() };
+        config.save(&file).unwrap();
+        let status = |state: &str| EngineStatus { state: state.into(), ..Default::default() };
+        for state in ["starting", "error"] {
+            assert!(save_open_library(status(state), &mut config, &file, new.clone()).is_err());
+            assert_eq!(config.data_dir, old);
+            assert_eq!(AppConfig::load(&file).data_dir, old);
+        }
+        assert!(save_open_library(status("ready"), &mut config, &file.join("unwritable"), new.clone()).is_err());
+        assert_eq!(config.data_dir, old);
+        save_open_library(status("ready"), &mut config, &file, new.clone()).unwrap();
+        assert_eq!(AppConfig::load(&file).data_dir, new);
     }
 
     #[test]

@@ -6,6 +6,12 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
+- Freeing disk space now keeps the video Scarlet is uploading to YouTube.
+- Cancelling a motion graphic as it starts now lets the next graphic take its turn.
+- Automatic cleanup keeps your previews while the original footage is offline and can carry on if a cache file becomes unreadable.
+- Moving your library now checks how much space the copy needs and protects files added or changed in either folder during the move.
+- Scarlet now tells you if a library folder has disappeared when you open the app or switch libraries.
 - When Scarlet edits a clip in the background, the checks it runs on it now listen to and watch that clip, in its own shape, instead of the mix you have open.
 - Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
 
