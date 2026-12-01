@@ -7,10 +7,10 @@ import { useUiStore } from "../../stores/ui";
 import { ProviderIcon } from "../agent/ModelProviders";
 import {
   LOW_QUOTA_THRESHOLD,
-  QUOTA_STALE_MS,
   formatPercent,
   formatRelativeAge,
   formatResetCountdown,
+  isQuotaStale,
   isSubscriptionProvider,
   minRemainingPercent,
   providerShortName,
@@ -136,12 +136,8 @@ function SubscriptionLimits() {
   // so asking on every change kept the checks running and Refresh flipping to "Refreshing…".
   const asked = useRef(new Set<string>());
   useEffect(() => {
-    const stale = subscriptionAgents.some(a => {
-      if (asked.current.has(a.id)) return false;
-      if (!a.quota) return true;
-      const ms = Date.parse(a.quota.fetchedAt);
-      return !Number.isFinite(ms) || Date.now() - ms > QUOTA_STALE_MS;
-    });
+    const now = Date.now();
+    const stale = subscriptionAgents.some(a => !asked.current.has(a.id) && isQuotaStale(a.quota, now));
     if (!stale) return;
     // One check reads every plan's limits.
     for (const a of subscriptionAgents) asked.current.add(a.id);
@@ -177,7 +173,7 @@ function SubscriptionLimits() {
 
         <div className="usage-quota-grid">
           {quotaProviders.map(agent => {
-            const minPct = minRemainingPercent(agent.quota);
+            const minPct = minRemainingPercent(agent.quota, { agentId: agent.id });
             const isLow = minPct !== undefined && minPct < LOW_QUOTA_THRESHOLD;
             const planBadge = agent.quota.plan ?? agent.plan;
             return (

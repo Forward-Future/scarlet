@@ -60,7 +60,7 @@ export function QuotaDetails({ quotaProviders, refreshingQuota, onRefresh, onDon
       </div>
       <div className="space-y-2 px-3 pb-2.5">
         {quotaProviders.map((agent) => {
-          const minPct = minRemainingPercent(agent.quota);
+          const minPct = minRemainingPercent(agent.quota, { agentId: agent.id });
           const isLow = minPct !== undefined && minPct < LOW_QUOTA_THRESHOLD;
           const planBadge = agent.quota.plan ?? agent.plan;
           return (

@@ -14,7 +14,7 @@ import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { BoltIcon, EffortDial, GaugeIcon, TuneDrawer } from "./ModelControls";
 import { STANDARD_SPEEDS, defaultSpeedTitle, effortLevel, normalizeSpeedTier, optionLabel, orderEfforts, pickerOptions, supportedOptions } from "./modelOptions";
 import {
-  LOW_QUOTA_THRESHOLD, QUOTA_STALE_MS, formatPercent, isSubscriptionProvider, minRemainingPercent, providerShortName, type QuotaAgent,
+  LOW_QUOTA_THRESHOLD, formatPercent, formatQuotaTooltip, isQuotaStale, isSubscriptionProvider, isThirdPartyGeminiModel, minRemainingPercent, providerShortName, type QuotaAgent,
 } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
 import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
@@ -335,12 +335,23 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const quotaProviders = subscriptionAgents.filter((a): a is QuotaAgent => Boolean(a.quota));
   const activeQuotaProvider = quotaProviders.find((a) => a.id === selected?.agent)
     ?? quotaProviders.reduce<QuotaAgent | undefined>((lowest, cur) => {
-      const curMin = minRemainingPercent(cur.quota) ?? 100;
-      const lowMin = lowest ? (minRemainingPercent(lowest.quota) ?? 100) : Infinity;
+      const curMin = minRemainingPercent(cur.quota, { agentId: cur.id }) ?? 100;
+      const lowMin = lowest ? (minRemainingPercent(lowest.quota, { agentId: lowest.id }) ?? 100) : Infinity;
       return curMin < lowMin ? cur : lowest;
     }, undefined);
-  const activeQuotaMin = minRemainingPercent(activeQuotaProvider?.quota);
+  const activeQuotaScope = activeQuotaProvider
+    ? { agentId: activeQuotaProvider.id, model: activeQuotaProvider.id === selected?.agent ? selected?.model : undefined }
+    : undefined;
+  const activeQuotaMin = minRemainingPercent(activeQuotaProvider?.quota, activeQuotaScope);
   const activeQuotaLow = activeQuotaMin !== undefined && activeQuotaMin < LOW_QUOTA_THRESHOLD;
+  const activeQuotaLabel = activeQuotaProvider
+    ? activeQuotaProvider.id === "gemini" && isThirdPartyGeminiModel(activeQuotaScope?.model)
+      ? "Claude/GPT"
+      : providerShortName(activeQuotaProvider.id)
+    : "Subscription quota";
+  const activeQuotaTitle = activeQuotaProvider
+    ? formatQuotaTooltip(activeQuotaLabel, activeQuotaProvider.quota, activeQuotaScope)
+    : "Subscription quota";
   const quotaPillText = activeQuotaProvider?.quota.unlimited && !activeQuotaProvider.quota.buckets.length
     ? "∞"
     : activeQuotaMin !== undefined
@@ -374,15 +385,12 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
             setDrawer("none");
             modelRefresh.clear();
             if (emptyCatalog && !iconOnly) void modelRefresh.refresh();
-            // Stale-while-revalidate: trigger a non-blocking background quota check when missing or >60s old.
+            // Stale-while-revalidate: trigger a non-blocking background quota check when missing, >60s old, or past reset.
             if (subscriptionAgents.length > 0) {
               const now = Date.now();
-              const needsQuotaRefresh = subscriptionAgents.some((a) => {
-                if (!a.quota) return true;
-                const ts = Date.parse(a.quota.fetchedAt);
-                return !Number.isFinite(ts) || now - ts >= QUOTA_STALE_MS;
-              });
-              if (needsQuotaRefresh) void refreshQuota({ force: false });
+              if (subscriptionAgents.some((a) => isQuotaStale(a.quota, now))) {
+                void refreshQuota({ force: false });
+              }
             }
           }
           setOpen(!open);
@@ -605,7 +613,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                           aria-expanded={false}
                           aria-label="Subscription quota"
                           data-low={activeQuotaLow ? "true" : "false"}
-                          title={activeQuotaProvider ? `${providerShortName(activeQuotaProvider.id)} quota remaining` : "Subscription quota"}
+                          title={activeQuotaTitle}
                           onClick={() => { setGearOpen(false); setDrawer("quota"); }}
                           className={`inline-flex shrink-0 items-center gap-1.5 px-2.5 py-2 text-[11.5px] font-medium tabular-nums transition-colors ${
                             activeQuotaLow

@@ -889,7 +889,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
    Every hover note is drawn on this one surface: the panel's colour, a line round it, 6px corners and this shadow
    (.tokens-tip, .review-rail-tip, .picture-mark-tip, .media-transcription-tip, .update-hint). A short name keeps to one
    line; a longer hover wraps at the note's width, on the lines it was written in. */
-.button-tip { position: fixed; z-index: 40; width: max-content; max-width: min(240px, calc(100vw - 16px)); padding: 5px 9px;
+.button-tip { position: fixed; z-index: 60; width: max-content; max-width: min(260px, calc(100vw - 16px)); padding: 5px 9px;
   border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
   font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; }
 .unit-tokens { flex: none; align-self: baseline; font-size: 12.5px; line-height: 19px; white-space: nowrap; }

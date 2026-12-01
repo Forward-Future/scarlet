@@ -1,4 +1,4 @@
-import type { AgentId, SubscriptionQuota } from "@scarlet/shared";
+import { providerOfModel, type AgentId, type QuotaBucket, type SubscriptionQuota } from "@scarlet/shared";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 
 export const LOW_QUOTA_THRESHOLD = 20;
@@ -6,13 +6,48 @@ export const QUOTA_STALE_MS = 60_000;
 
 export type QuotaAgent = OnlineAgent & { quota: SubscriptionQuota };
 
+export interface QuotaSummaryScope {
+  agentId?: AgentId;
+  model?: string;
+}
+
 export function isSubscriptionProvider(agent: Pick<OnlineAgent, "id" | "auth">): boolean {
   return (agent.id === "claude" || agent.id === "codex" || agent.id === "gemini") && agent.auth !== "api_key";
 }
 
-export function minRemainingPercent(quota?: SubscriptionQuota): number | undefined {
+function isThirdPartyGeminiBucket(bucket: Pick<QuotaBucket, "id" | "label">): boolean {
+  const id = bucket.id.toLowerCase();
+  const label = bucket.label.toLowerCase();
+  if (id.startsWith("gemini") || label.startsWith("gemini")) return false;
+  return id.startsWith("3p") || label.includes("claude") || label.includes("gpt") || label.includes(" · ");
+}
+
+export function isThirdPartyGeminiModel(model?: string): boolean {
+  if (!model) return false;
+  const owner = providerOfModel(model);
+  return owner === "claude" || owner === "codex";
+}
+
+/**
+ * The buckets that represent this provider's own headline quota (or the selected model's pool).
+ * Antigravity (`gemini`) can include a separate `Claude/GPT` pool alongside `Gemini Models`;
+ * keep that secondary pool out of Gemini's headline percentage unless a Claude/GPT model is selected.
+ */
+export function summaryBuckets(quota?: SubscriptionQuota, scope?: QuotaSummaryScope): QuotaBucket[] {
+  if (!quota || !quota.buckets.length) return [];
+  if (scope?.agentId === "gemini") {
+    const gemini = quota.buckets.filter((b) => !isThirdPartyGeminiBucket(b));
+    const thirdParty = quota.buckets.filter(isThirdPartyGeminiBucket);
+    if (isThirdPartyGeminiModel(scope.model) && thirdParty.length > 0) return thirdParty;
+    if (gemini.length > 0) return gemini;
+  }
+  return quota.buckets;
+}
+
+export function minRemainingPercent(quota?: SubscriptionQuota, scope?: QuotaSummaryScope): number | undefined {
   if (!quota) return undefined;
-  if (quota.buckets.length > 0) return Math.min(...quota.buckets.map((b) => b.remainingPercent));
+  const buckets = summaryBuckets(quota, scope);
+  if (buckets.length > 0) return Math.min(...buckets.map((b) => b.remainingPercent));
   return quota.unlimited ? 100 : undefined;
 }
 
@@ -20,10 +55,49 @@ export function formatPercent(pct: number): string {
   return `${Math.round(pct)}%`;
 }
 
+function shortWindowLabel(bucket: Pick<QuotaBucket, "label" | "window">): string {
+  const w = (bucket.window ?? "").toLowerCase();
+  const raw = bucket.label.includes(" · ") ? bucket.label.slice(bucket.label.indexOf(" · ") + 3) : bucket.label;
+  const lower = raw.toLowerCase();
+  if (w === "5h" || lower === "5h" || lower.includes("5-hour") || lower.includes("five hour")) return "5h";
+  if (w === "weekly" || w === "7d" || lower === "7d" || lower.includes("weekly")) return "Weekly";
+  return raw;
+}
+
+/**
+ * Hover text for a provider pill or dock quota gauge. Names every window in the summary pool so a
+ * lower 5-hour or weekly limit is never mistaken for the other window.
+ */
+export function formatQuotaTooltip(baseLabel: string, quota?: SubscriptionQuota, scope?: QuotaSummaryScope): string {
+  if (!quota) return baseLabel;
+  const buckets = summaryBuckets(quota, scope);
+  if (!buckets.length) {
+    return quota.unlimited ? `${baseLabel} · Unlimited` : baseLabel;
+  }
+  if (buckets.length === 1) {
+    const win = shortWindowLabel(buckets[0]!);
+    return `${baseLabel} · ${formatPercent(buckets[0]!.remainingPercent)} left${win ? ` (${win})` : ""}`;
+  }
+  const breakdown = buckets.map((b) => `${shortWindowLabel(b)} ${formatPercent(b.remainingPercent)}`).join(" · ");
+  return `${baseLabel} · ${breakdown} left`;
+}
+
+/** Whether a cached quota snapshot needs a fresh probe (missing, older than 60 s, or a reset time already passed). */
+export function isQuotaStale(quota?: SubscriptionQuota, nowMs = Date.now()): boolean {
+  if (!quota) return true;
+  const fetchedMs = Date.parse(quota.fetchedAt);
+  if (!Number.isFinite(fetchedMs) || nowMs - fetchedMs >= QUOTA_STALE_MS) return true;
+  return quota.buckets.some((b) => {
+    if (!b.resetsAt) return false;
+    const resetMs = Date.parse(b.resetsAt);
+    return Number.isFinite(resetMs) && resetMs > 0 && resetMs <= nowMs;
+  });
+}
+
 export function formatResetCountdown(resetsAt?: string, nowMs = Date.now()): string | undefined {
   if (!resetsAt) return undefined;
   const ms = Date.parse(resetsAt);
-  if (!Number.isFinite(ms)) return undefined;
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
   const diffMins = Math.round((ms - nowMs) / 60_000);
   if (diffMins <= 0) return "soon";
   if (diffMins < 60) return `${diffMins}m`;

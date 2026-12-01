@@ -172,7 +172,8 @@ pub struct HostRuntime {
     agents: RwLock<Vec<AgentAvailability>>,
     detecting: Mutex<()>,
     quota_refreshing: Mutex<()>,
-    last_quota_at: StdMutex<Option<std::time::Instant>>,
+    /// When each provider's quota was last refreshed successfully (or reported live).
+    last_quota_at: StdMutex<HashMap<String, std::time::Instant>>,
     /// Holds back the limits a run reports to one word to the engine every few seconds (`take_live_quota`).
     live_quota: StdMutex<agents::LiveQuotaBeat>,
     running: RunningTasks,

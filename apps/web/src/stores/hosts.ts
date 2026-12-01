@@ -30,6 +30,8 @@ let retries = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingRefresh: Promise<void> | undefined;
 let pendingQuotaRefresh: Promise<void> | undefined;
+let pendingQuotaForced = false;
+let queuedForcedQuotaRefresh: Promise<void> | undefined;
 
 export const useHostsStore = create<HostsState>((set, get) => ({
   hosts: [],
@@ -91,7 +93,17 @@ export const useHostsStore = create<HostsState>((set, get) => ({
   refreshQuota(opts) {
     if (IS_MOCK) return Promise.resolve();
     const force = Boolean(opts?.force);
-    if (pendingQuotaRefresh) return pendingQuotaRefresh;
+    if (pendingQuotaRefresh) {
+      if (!force || pendingQuotaForced) return pendingQuotaRefresh;
+      if (queuedForcedQuotaRefresh) return queuedForcedQuotaRefresh;
+      const queued = pendingQuotaRefresh.then(() => {
+        queuedForcedQuotaRefresh = undefined;
+        return get().refreshQuota({ force: true });
+      });
+      queuedForcedQuotaRefresh = queued;
+      return queued;
+    }
+    pendingQuotaForced = force;
     set({ refreshingQuota: true });
     pendingQuotaRefresh = (async () => {
       try {
@@ -113,7 +125,8 @@ export const useHostsStore = create<HostsState>((set, get) => ({
       }
     })().finally(() => {
       pendingQuotaRefresh = undefined;
-      set({ refreshingQuota: false });
+      pendingQuotaForced = false;
+      if (!queuedForcedQuotaRefresh) set({ refreshingQuota: false });
     });
     return pendingQuotaRefresh;
   },

@@ -36,7 +36,8 @@ function normalizeResetTime(value: unknown): string | undefined {
     const trimmed = value.trim();
     if (!trimmed) return undefined;
     const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+    // Ignore Unix epoch 0 (e.g. agy's "1970-01-01T00:00:00Z" on untouched buckets).
+    return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : undefined;
   }
   const num = finiteNumber(value);
   if (num === undefined || num <= 0) return undefined;

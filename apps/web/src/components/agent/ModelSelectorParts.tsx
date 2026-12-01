@@ -12,7 +12,7 @@ import type { ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
 import { FavoriteButton } from "./FavoriteButton";
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
-import { LOW_QUOTA_THRESHOLD, formatPercent, isSubscriptionProvider, minRemainingPercent } from "./subscriptionQuota";
+import { LOW_QUOTA_THRESHOLD, formatQuotaTooltip, isSubscriptionProvider, minRemainingPercent } from "./subscriptionQuota";
 
 /** The rows a scope and a search show, favorites first. A search looks across every provider. */
 export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: ModelScope) {
@@ -61,11 +61,10 @@ export function ModelScopeBar({ providers, agents, active, onScope, onSearch, ch
       </button>
       {providers.map((id) => {
         const agentInfo = agents.find((a) => a.id === id);
-        const minPct = agentInfo && isSubscriptionProvider(agentInfo) ? minRemainingPercent(agentInfo.quota) : undefined;
+        const quota = agentInfo && isSubscriptionProvider(agentInfo) ? agentInfo.quota : undefined;
+        const minPct = minRemainingPercent(quota, { agentId: id });
         const isLow = minPct !== undefined && minPct < LOW_QUOTA_THRESHOLD;
-        const pillTitle = minPct !== undefined
-          ? `${AGENT_LABEL[id]} · ${formatPercent(minPct)} remaining`
-          : AGENT_LABEL[id];
+        const pillTitle = formatQuotaTooltip(AGENT_LABEL[id], quota, { agentId: id });
         return (
           <button
             key={id}
