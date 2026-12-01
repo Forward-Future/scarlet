@@ -16,14 +16,14 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-26
-            # Every PR compiles and tests the desktop shell here; pushes to main also test it on Windows.
+            # Every PR compiles and tests the desktop shell on both macOS and Windows.
             rust: always
           # Opening a library on Windows sets its access rules through PowerShell, so the engine's tests take
           # several times as long there as anywhere else. They get a runner of their own beside the rest.
           - name: Windows
             os: windows-latest
             part: rest
-            rust: push
+            rust: always
           - name: Windows engine
             os: windows-latest
             part: engine
@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core >/dev/null
+            sudo apt-get -o Acquire::Retries=5 update -qq && sudo apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core >/dev/null
             exit 0
           fi
           node apps/desktop/scripts/fetch-ffmpeg.mjs

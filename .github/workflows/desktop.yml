@@ -13,10 +13,12 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes test builds. Releases, manual builds and retries get their own group.
+# Test builds cancel superseded runs immediately. Releases share one main queue with cancel-in-progress: false,
+# so a running release always finishes while bursts of merges collapse into one pending build of latest main.
+# Manual builds and retries get their own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' }}
 
 jobs:
   ci:
@@ -38,10 +40,10 @@ jobs:
           node-version: 24
       - name: Test release tooling
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y minisign
+          sudo apt-get -o Acquire::Retries=5 update -qq && sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends minisign
           node --test .github/scripts/prepare-desktop-updates.test.mjs
           ruby .github/tests/desktop_permissions_test.rb
-          node --test apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs
+          node --test apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs .github/scripts/release-watchdog.test.mjs
       - name: Resolve the version for this commit
         id: number
         env:
@@ -123,8 +125,8 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y minisign
+          sudo apt-get -o Acquire::Retries=5 update -qq
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends minisign
           node .github/scripts/prepare-desktop-updates.mjs "$RELEASE_VERSION" installers
       - name: Publish the verified macOS, Windows and Ubuntu installers together
         env:

@@ -42,8 +42,8 @@ jobs:
 
       - name: Install native build and headless test tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libxdo-dev patchelf ffmpeg fonts-dejavu-core \
             webkit2gtk-driver xvfb xauth dbus-x11 espeak-ng
