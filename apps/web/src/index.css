@@ -18,6 +18,8 @@
   --color-ok: #7ed4b3;
   --color-warn: #edc285;
   --color-bad: #ffa09c;
+  /* Where the keyboard is: a faint ring, enough to find, never louder than the control it sits round. */
+  --color-focus: rgba(255, 255, 255, .26);
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -96,7 +98,7 @@ body {
   scrollbar-color: #454545 transparent;
 }
 
-/* Where the keyboard is, on anything that can be pressed: one thin ring, the same on every button, link and
+/* Where the keyboard is, on anything that can be pressed: one faint 1px ring, the same on every button, link and
    checkbox. A press with the mouse shows none. A menu's row lights up instead, as it does under the pointer. The
    base layer, so a control's own rule or a utility can move the ring or leave it out. */
 @layer base {
@@ -107,11 +109,11 @@ body {
   /* The ring has its colour before the keyboard arrives and only its width is new, or it would fade in from the
      colour of the button's words wherever a button's colours change gradually. */
   :is(button, a, summary, input[type="checkbox"]):not([role="menuitem"]) {
-    outline: 0 solid var(--color-muted);
+    outline: 0 solid var(--color-focus);
     outline-offset: 2px;
 
     &:focus-visible {
-      outline-width: 2px;
+      outline-width: 1px;
     }
   }
 }
@@ -120,7 +122,7 @@ body {
   border-bottom: 2px solid transparent;
 
   &:focus-visible {
-    border-bottom-color: var(--color-muted);
+    border-bottom-color: var(--color-focus);
   }
 }
 
