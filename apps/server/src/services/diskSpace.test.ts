@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../db.js";
 import { Bus } from "../events.js";
 import { Paths } from "../paths.js";
@@ -51,9 +51,9 @@ describe("startWalCheckpointer", () => {
     const checkpointer = startWalCheckpointer(db, file, msg => logs.push(msg), 25);
     try {
       expect(checkpointer).toBeDefined();
-      // Wait for worker ready so wal_autocheckpoint switches to 0.
-      await new Promise(resolve => setTimeout(resolve, 150));
-      expect(Number(db.pragma("wal_autocheckpoint", { simple: true }))).toBe(0);
+      // Wait for worker ready so wal_autocheckpoint switches to 0: a worker thread can take longer than a fixed wait to
+      // start on a busy Windows runner.
+      await vi.waitFor(() => expect(Number(db.pragma("wal_autocheckpoint", { simple: true }))).toBe(0), { timeout: 10_000 });
       // Corrupt the WAL file header? No — leave db healthy and verify clean stop restores autocheckpoint.
       writeFileSync(join(dir, "probe.txt"), "ok");
     } finally {
