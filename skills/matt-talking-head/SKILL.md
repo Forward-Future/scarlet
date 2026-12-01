@@ -14,7 +14,7 @@ Keep the delivery meant for the viewer. If the wording of two takes is the same 
 
 Never keep muttered or off-energy dialogue — a line said low, under my breath, or much quieter than the speech around it, whether I am cueing an edit, thinking out loud, or trailing into a note to the editor. Cut it, and if a full-voice take of those words exists earlier or later in the recording, splice in the full-voice take instead (reordering if needed) rather than settling for a muttered one in forward order.
 
-When two identical words side by side could be a stumble or could both belong, and the delivery doesn't make it clear, bring it to me for review with the full phrase and the word you would remove.
+When two identical words side by side could be a stumble or could both belong, and the delivery doesn't make it clear, bring it to me for review with the full phrase and the word you would remove. The same goes for a rephrase or a restart: when you can't tell whether I meant it, stage its cut for my review instead of keeping it.
 
 ## Notes to the editor
 
@@ -61,7 +61,7 @@ Watch the framed demo back as it plays before you finish, so a frame that jumps 
 
 ## Camera punch-ins
 
-/punch-in at every jump cut between sentences on full-screen camera footage. Keep the camera framing steady through mid-sentence cuts. Punch in or out mid-sentence only when my body position or placement in the frame changes enough to make the framing change necessary. That should be rare. Apply this rule once the dialogue cuts are in and again on any cut I approve later. Then look at a few of them in the edit (`timeline_frame`) to check each punch-in keeps my face whole and steady.
+/punch-in at every jump cut between sentences on full-screen camera footage. Keep the camera framing steady through mid-sentence cuts. My full-screen camera shouldn't sit on one framing for long either: where no cut falls for a while, change the framing on a beat between sentences about every ten to fifteen seconds as a guide, so the picture keeps moving. Punch in or out mid-sentence only when my body position or placement in the frame changes enough to make the framing change necessary. That should be rare. Apply this rule once the dialogue cuts are in and again on any cut I approve later. Then look at a few of them in the edit (`timeline_frame`) to check each punch-in keeps my face whole and steady.
 
 ## When requested
 

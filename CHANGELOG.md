@@ -14,6 +14,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Finished chat replies that made edits now end with a compact jump pill (`▶ 3:23` for one edit or `▶ N edits` for several): clicking jumps straight to the edit on the timeline, unfolds its section in the Edits column, and for multi-edit replies highlights that reply's rows while dimming the rest (click again to step through them, or press Esc to clear).
 - Moving an existing clip earlier on the timeline no longer creates a bogus extra cut beside the move.
 - Scarlet's last check of a dialogue cut now catches a repeated line that only one of its two transcripts heard, and one left playing behind a held cut it decided to keep.
+- Scarlet no longer uses AI-generated pictures for B-roll: it shows real footage, pages and screenshots, or draws a clean graphic.
+- A dialogue pass now cuts restarts that change their words, and stalls such as a filler and a hum, or puts them in Needs review when it can't tell whether they were meant.
+- Punch-ins now also change the framing now and then on a long stretch of camera with no cut, so the picture doesn't sit still.
 - Scarlet can now see and act on everything happening across your project when you ask: inspect or manage edits in Needs review, Safe edits, Working, and Done, work across mixes and version history, manage queued or paused tasks, adjust project and media settings, update notes, learnings, and skills, and start exports or YouTube uploads.
 - Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
