@@ -1,4 +1,4 @@
-import { cutKindOfRow, type MediaClip, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { cutKindOfRow, firstIndexBy, type Timeline, type Transcript } from "@scarlet/timeline";
 import { flattenWords, LEFT_OUT, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 
@@ -11,29 +11,36 @@ const QUOTED = 5;
 const named = new Map<string, string>();
 const NAMED_KEEP = 20_000;
 /** Each transcript's words, read once for each revision of it. */
-const transcriptWords = new Map<string, TranscriptWord[]>();
+function indexWords(transcript: Transcript) {
+  const words = flattenWords(transcript).map(w => ({ text: w.text, mid: (w.start + w.end) / 2 }));
+  // Overlapping speakers can put midpoints out of order, even when their starts are sorted.
+  const ordered = words.every((w, i) => i === 0 || w.mid >= words[i - 1]!.mid);
+  return { words, ordered };
+}
+const transcriptWords = new Map<string, ReturnType<typeof indexWords>>();
 const TRANSCRIPTS_KEEP = 64;
 
 const quote = (words: readonly { text: string }[], more = false) => `“${words.map(w => w.text.trim()).join(" ").replace(/[.,!?;:]+$/, "")}${more ? "…" : ""}”`;
 
 /** The transcript's words on a version, in its clock, around `range`. */
-function wordsAround(timeline: Timeline, words: (mediaId: string) => TranscriptWord[] | undefined, start: number, end: number) {
+function wordsAround(timeline: Timeline, words: (mediaId: string) => ReturnType<typeof indexWords> | undefined, start: number, end: number) {
   const out: { text: string; start: number; end: number }[] = [];
   for (const track of timeline.tracks) {
     if (track.kind === "caption") continue;
     for (const clip of track.clips) {
       if (clip.kind !== "media" || !clip.enabled) continue;
-      const media = clip as MediaClip;
-      const speed = media.speed ?? 1;
-      const clipEnd = media.timelineIn + (media.sourceOut - media.sourceIn) / speed;
-      if (clipEnd < start || media.timelineIn > end) continue;
-      const list = words(media.mediaId);
-      if (!list) continue;
-      for (const w of list) {
-        // A word belongs to the clip that keeps its midpoint, as captions go.
-        const mid = (w.start + w.end) / 2;
-        if (mid < media.sourceIn || mid >= media.sourceOut) continue;
-        const at = media.timelineIn + (mid - media.sourceIn) / speed;
+      const speed = clip.speed ?? 1;
+      const timelineAt = (source: number) => clip.timelineIn + (source - clip.sourceIn) / speed;
+      if (timelineAt(clip.sourceOut) < start || clip.timelineIn > end) continue;
+      const index = words(clip.mediaId);
+      if (!index) continue;
+      const list = index.words;
+      const first = index.ordered ? firstIndexBy(list, w => w.mid >= clip.sourceIn && timelineAt(w.mid) >= start) : 0;
+      for (let i = first; i < list.length; i++) {
+        const w = list[i]!;
+        const at = timelineAt(w.mid);
+        if (index.ordered && (w.mid >= clip.sourceOut || at > end)) break;
+        if (w.mid < clip.sourceIn || w.mid >= clip.sourceOut) continue;
         if (at < start || at > end || !w.text.trim()) continue;
         out.push({ text: w.text, start: at, end: at });
       }
@@ -71,7 +78,7 @@ export function nameCutRowsByWords(ctx: Ctx, projectId: string, edits: ThreadEdi
     if (!list) {
       const transcript = ctx.repos.transcripts.get(id);
       if (!transcript) return undefined;
-      list = flattenWords(transcript);
+      list = indexWords(transcript);
       if (transcriptWords.size >= TRANSCRIPTS_KEEP) transcriptWords.delete(transcriptWords.keys().next().value!);
       transcriptWords.set(revisionOf(id), list);
     }

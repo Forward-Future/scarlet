@@ -23,7 +23,7 @@ const source: MediaAsset = { id: "interview", kind: "video", name: "Interview", 
 const segments = Array.from({ length: PASSAGES }, (_, s) => ({
   id: "s" + s, start: s * 6, end: s * 6 + 6, text: "spoken passage",
   words: Array.from({ length: WORDS }, (_, w) => ({
-    text: w % 5 === 4 ? "word." : w === 0 ? "Word" : "word",
+    text: w % 5 === 4 ? "word." : w === 0 ? "Well" : "word",
     start: s * 6 + w * 0.38, end: s * 6 + w * 0.38 + 0.3, speaker: Math.floor(s / 10) % 2 ? "Guest" : "Host",
   })),
 }));
@@ -56,10 +56,12 @@ async function prepare() {
 function teardown() { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
 
 describe("Transcript of a one-hour interview on its working cut, 9,000 words", () => {
-  bench("build the column again for a new working cut", () => {
+  bench("build and settle the column for a new working cut", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);
-    flushSync(() => root.render(<MemoryRouter><TranscriptPane draft={timeline} onAsk={() => {}} /></MemoryRouter>));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await act(async () => root.render(<MemoryRouter><TranscriptPane draft={timeline} onAsk={() => {}} /></MemoryRouter>));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
     const shown = container.querySelectorAll("[data-w]").length;
     root.unmount();
     if (shown !== words) throw new Error(`Expected ${words} words, saw ${shown}`);
@@ -80,4 +82,24 @@ describe("Transcript of a one-hour interview on its working cut, 9,000 words", (
     for (let i = 0; i < 60; i++) flushSync(() => usePlayerStore.getState().setTime(i * 55));
     if (!container.querySelector("[data-current]")) throw new Error("No word lit");
   }, open);
+
+  let next: HTMLButtonElement, previous: HTMLButtonElement, count: HTMLElement;
+  const searchCount = () => count.textContent;
+  bench("move to the next of 600 search matches and back", () => {
+    flushSync(() => next.click());
+    if (searchCount() !== "2 of 600") throw new Error("Search did not advance");
+    flushSync(() => previous.click());
+    if (searchCount() !== "1 of 600") throw new Error("Search did not go back");
+  }, { ...open, async setup() {
+    await mount();
+    const field = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "well");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    count = container.querySelector<HTMLElement>(".transcript-search-count")!;
+    next = container.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
+    previous = container.querySelector<HTMLButtonElement>('button[aria-label="Previous match"]')!;
+    if (!next || !previous) throw new Error("Expected multiple search results");
+  } });
 });
