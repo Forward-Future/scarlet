@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { FfmpegError } from "../render/ffmpeg.js";
+import { audioWorker } from "./audioWorker.js";
 import { crisperWorker, type CrisperRequest } from "./crisperWorker.js";
 
 /**
@@ -136,6 +137,24 @@ it("stops an idle worker after a minute, which gives its memory back", async () 
   vi.advanceTimersByTime(1_000);
   vi.useRealTimers();
   expect(await exited(pid)).toBe(true);
+});
+
+it("keeps an idle worker warm while an agent is working, then stops it after 5 minutes idle", async () => {
+  const previousWanted = audioWorker.wanted;
+  audioWorker.wanted = () => true;
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const log = vi.fn();
+    const { pid } = await read("a.wav", { log });
+    vi.advanceTimersByTime(4 * 60_000 + 59_000);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    vi.advanceTimersByTime(1_000);
+    vi.useRealTimers();
+    expect(await exited(pid)).toBe(true);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("stopped after 5 minutes idle"));
+  } finally {
+    audioWorker.wanted = previousWanted;
+  }
 });
 
 it("says which program could not start", async () => {

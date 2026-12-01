@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
 - Freeing disk space now keeps the video Scarlet is uploading to YouTube.
 - Cancelling a motion graphic as it starts now lets the next graphic take its turn.

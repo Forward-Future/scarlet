@@ -100,14 +100,23 @@ it("reports whisper-cli's progress lines for a full recording", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-it("reads with the CrisperWhisper worker and logs just its device, fallback and quiet notes, even for a window without progress", async () => {
+it("reads with the CrisperWhisper worker and logs its device, fallback, quiet and memory-wait notes, even for a window without progress", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-crisper-log-"));
   try {
     const requests: CrisperRequest[] = [];
     vi.spyOn(crisperWorker, "transcribe").mockImplementation(async request => {
       requests.push(request);
-      for (const line of ["crisperwhisper device = mps", "GPU recognition failed: model detail", "crisperwhisper fallback = mps",
-        "crisperwhisper device = cpu", "crisperwhisper quiet = 412.5 s of 600.0 s not read", "other decoder output"]) {
+      for (const line of [
+        "crisperwhisper waiting for memory (slots=1/2, headroom=16.0 GiB, needed=20.0 GiB)",
+        "crisperwhisper memory slot claimed after 4.2 s",
+        "local transcription waiting for memory",
+        "crisperwhisper device = mps",
+        "GPU recognition failed: model detail",
+        "crisperwhisper fallback = mps",
+        "crisperwhisper device = cpu",
+        "crisperwhisper quiet = 412.5 s of 600.0 s not read",
+        "other decoder output",
+      ]) {
         request.onStderrLine?.(line);
       }
       await writeFile(request.out + ".json", JSON.stringify({ result: { language: "en" }, transcription: [] }));
@@ -116,8 +125,15 @@ it("reads with the CrisperWhisper worker and logs just its device, fallback and 
     const log = vi.fn();
     const provider = new WhisperCppProvider({ binary: "python", model: "model.safetensors", crisperScript: "crisper_cli.py", log });
     await provider.transcribeWav("sample.wav", dir, undefined, "en", "Um, uh.");
-    expect(log.mock.calls.flat()).toEqual(["[transcribe] crisperwhisper device = mps", "[transcribe] crisperwhisper fallback = mps",
-      "[transcribe] crisperwhisper device = cpu", "[transcribe] crisperwhisper quiet = 412.5 s of 600.0 s not read"]);
+    expect(log.mock.calls.flat()).toEqual([
+      "[transcribe] crisperwhisper waiting for memory (slots=1/2, headroom=16.0 GiB, needed=20.0 GiB)",
+      "[transcribe] crisperwhisper memory slot claimed after 4.2 s",
+      "[transcribe] local transcription waiting for memory",
+      "[transcribe] crisperwhisper device = mps",
+      "[transcribe] crisperwhisper fallback = mps",
+      "[transcribe] crisperwhisper device = cpu",
+      "[transcribe] crisperwhisper quiet = 412.5 s of 600.0 s not read",
+    ]);
     expect(requests).toMatchObject([{ binary: "python", args: ["-I", "-B", "crisper_cli.py", "--serve", "-m", "model.safetensors", "-t", String(whisperThreads())],
       wav: "sample.wav", language: "en", progress: false }]);
     expect(run).not.toHaveBeenCalled();

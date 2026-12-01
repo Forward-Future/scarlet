@@ -3,9 +3,10 @@
  *
  * Started fresh for every window, each run of the adapter started Python, imported torch and moved 3 GB of weights to
  * the GPU before it read anything, and a dialogue pass's short readings each paid that again. The worker starts on the
- * first request, reads one at a time, and exits after a minute without one, which gives back its memory and its slot in
- * the adapter's memory budget. It stays while an agent is at work (audioWorker.wanted), whose readings come a turn
- * apart. A request that fails ends the worker on its side, and the next request starts another.
+ * first request, reads one at a time, and releases its macOS admission slot between requests so an idle worker never
+ * blocks another library. It exits after a minute without a request (or after five minutes even while an agent is at
+ * work in `audioWorker.wanted`, so long non-ASR runs don't pin GPU weights indefinitely). A request that fails ends the
+ * worker on its side, and the next request starts another.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
@@ -38,6 +39,8 @@ type Job = { id: number; request: CrisperRequest; resolve(): void; reject(error:
   cancel?: () => void; background?: StillBackground; replied?: boolean; stderrEnded?: boolean };
 
 const IDLE_MS = 60_000;
+/** Even while an agent is at work, stop an idle worker after 5 minutes so ~3.8 GiB of GPU weights aren't pinned indefinitely. */
+const AGENT_IDLE_LIMIT = 5;
 /**
  * The line an adapter writes on stderr, after everything else it wrote for a request and before its reply, when the
  * reply says `stderr_end`. Stdout and stderr are read separately (on Windows the reply often comes first), so a request
@@ -171,10 +174,12 @@ function pump() {
   const job = queue.shift();
   if (!job) {
     if (worker) hold(worker, false);
+    let minutes = 0;
     const rest = () => {
       idle = setTimeout(() => {
-        if (worker && audioWorker.wanted?.()) return rest();
-        stop("stopped after a minute idle");
+        minutes++;
+        if (worker && audioWorker.wanted?.() && minutes < AGENT_IDLE_LIMIT) return rest();
+        stop(minutes > 1 ? `stopped after ${minutes} minutes idle` : "stopped after a minute idle");
       }, IDLE_MS);
       idle.unref?.();
     };

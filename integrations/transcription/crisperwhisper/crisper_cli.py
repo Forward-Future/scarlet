@@ -1,6 +1,8 @@
 """Local CrisperWhisper 2.0 adapter for Scarlet's whisper.cpp JSON interface."""
 import argparse
 from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import gc
@@ -22,9 +24,13 @@ SPACELESS_LANGUAGES = {"zh", "ja", "th", "lo", "my", "yue"}
 TAG = re.compile(r"\[(UH|UM|breath|cough|crying|fart|laughter|lipsmack|noise|scream|sigh|sneeze|sniff|throatclearing|yawn|(?:verbatim|intended)_\d+)\]", re.I)
 
 GIB = 1024**3
-# Leave margin above the observed ~19 GiB peak of a long CrisperWhisper decode.
-ASR_WORKER_BUDGET = 22 * GIB
+# SDPA + single-pass cross-attention peaks around ~5.8 GiB on Apple silicon MPS (~9-10 GiB on CPU fp32 fallback).
+ASR_WORKER_BUDGET = 12 * GIB
 ASR_MIN_HEADROOM = 8 * GIB
+# 16 GiB unified memory leaves too little headroom alongside macOS and Scarlet; steer those Macs to bundled Whisper.
+ASR_MIN_PHYSICAL_MEMORY = 24 * GIB
+# Cap concurrent local decoders on one Mac so multiple libraries don't thrash the shared Metal GPU.
+ASR_MAX_SLOTS = 2
 
 
 def key(text):
@@ -334,6 +340,69 @@ def preferred_device(torch):
     return "cpu"
 
 
+_LIBPROC = None
+
+
+class _RusageInfoV0(ctypes.Structure):
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        ("ri_user_time", ctypes.c_uint64),
+        ("ri_system_time", ctypes.c_uint64),
+        ("ri_pkg_idle_wkups", ctypes.c_uint64),
+        ("ri_interrupt_wkups", ctypes.c_uint64),
+        ("ri_pageins", ctypes.c_uint64),
+        ("ri_wired_size", ctypes.c_uint64),
+        ("ri_resident_size", ctypes.c_uint64),
+        ("ri_phys_footprint", ctypes.c_uint64),
+        ("ri_proc_start_abstime", ctypes.c_uint64),
+        ("ri_proc_exit_abstime", ctypes.c_uint64),
+    ]
+
+
+def macos_process_footprint(pid):
+    """Physical footprint in bytes (including Metal buffers) of `pid` on macOS, or None if unavailable."""
+    global _LIBPROC
+    if pid is None or pid <= 0:
+        return None
+    try:
+        if _LIBPROC is None:
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.proc_pid_rusage.restype = ctypes.c_int
+            _LIBPROC = lib
+        info = _RusageInfoV0()
+        if _LIBPROC.proc_pid_rusage(int(pid), 0, ctypes.byref(info)) == 0:
+            return int(info.ri_phys_footprint)
+    except OSError:
+        return None
+    return None
+
+
+def _read_slot_pid(fd):
+    try:
+        text = os.pread(fd, 32, 0).decode("ascii", errors="ignore").strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def _write_slot_pid(fd):
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+    except OSError:
+        pass
+
+
+def _remaining_budget(pid, worker_budget):
+    """Headroom still to be allocated by `pid` before reaching `worker_budget` (avoids double-counting vm_stat)."""
+    footprint = macos_process_footprint(pid)
+    if footprint is None:
+        return worker_budget
+    return max(0, worker_budget - footprint)
+
+
 def macos_asr_headroom(physical_memory):
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], text=True)
@@ -352,6 +421,7 @@ def claim_local_asr_slot(directory, slot_count, worker_budget, reserve, physical
     with (directory / "local-asr-admission.lock").open("a") as admission:
         fcntl.flock(admission, fcntl.LOCK_EX)
         free_slots = []
+        occupied_pids = []
         try:
             for index in range(slot_count):
                 name = "local-asr.lock" if index == 0 else f"local-asr-{index + 1}.lock"
@@ -360,38 +430,99 @@ def claim_local_asr_slot(directory, slot_count, worker_budget, reserve, physical
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    os.close(free_slots.pop())
-            if free_slots:
-                # Reserve the full estimate for every admitted worker. Some may still be loading weights.
-                occupied_slots = slot_count - len(free_slots)
-                needed = reserve + (occupied_slots + 1) * worker_budget
-                if macos_asr_headroom(physical_memory) >= needed:
-                    return free_slots.pop(0)
+                    free_slots.pop()
+                    occupied_pids.append(_read_slot_pid(fd))
+                    os.close(fd)
+            headroom = macos_asr_headroom(physical_memory)
+            # Reserve only the unallocated growth remaining for this worker and every active holder:
+            # weights and buffers already in RAM/MPS are already subtracted from `headroom` by vm_stat.
+            needed = reserve + _remaining_budget(os.getpid(), worker_budget) + sum(
+                _remaining_budget(pid, worker_budget) for pid in occupied_pids)
+            state = {
+                "occupied": len(occupied_pids),
+                "slots": slot_count,
+                "headroom": headroom,
+                "needed": needed,
+                "low_memory": headroom < needed,
+            }
+            if free_slots and headroom >= needed:
+                claimed = free_slots.pop(0)
+                _write_slot_pid(claimed)
+                return claimed, state
+            return None, state
         finally:
             for fd in free_slots:
                 os.close(fd)
 
 
+def release_local_asr_slot(fd):
+    if fd is None:
+        return
+    try:
+        os.ftruncate(fd, 0)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _release_cached_recognizer():
+    """Drop cached model weights while waiting for memory so idle/waiting workers cannot deadlock each other."""
+    if not _recognizer:
+        return
+    forget_recognizer()
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        release_device_cache(torch, preferred_device(torch))
+
+
 def wait_for_local_asr_slot():
     if sys.platform != "darwin":
-        return
+        return None
 
-    # Metal and CPU share memory. Allow extra workers only within half the Mac's RAM.
+    # Metal and CPU share memory. Allow extra workers only within half the Mac's RAM, capped at ASR_MAX_SLOTS.
     physical_memory = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], text=True))
     reserve = min(ASR_MIN_HEADROOM, physical_memory // 8)
-    if physical_memory < ASR_WORKER_BUDGET + reserve:
+    if physical_memory < max(ASR_MIN_PHYSICAL_MEMORY, ASR_WORKER_BUDGET + reserve):
         raise SystemExit("This Mac has too little memory for CrisperWhisper. Choose bundled Whisper in Scarlet.")
-    slot_count = max(1, physical_memory // 2 // ASR_WORKER_BUDGET)
+    slot_count = max(1, min(ASR_MAX_SLOTS, physical_memory // 2 // ASR_WORKER_BUDGET))
     directory = Path.home() / "Library/Application Support/com.forwardfuture.scarlet"
     directory.mkdir(parents=True, exist_ok=True)
-    # A successful claim's non-inheritable descriptor stays open until the worker exits.
-    if claim_local_asr_slot(directory, slot_count, ASR_WORKER_BUDGET, reserve, physical_memory) is not None:
-        return
-    print("local transcription waiting for memory", file=sys.stderr, flush=True)
+    # A successful claim's non-inheritable descriptor stays open for the duration of the active decode.
+    fd, state = claim_local_asr_slot(directory, slot_count, ASR_WORKER_BUDGET, reserve, physical_memory)
+    if fd is not None:
+        return fd
+    if state["low_memory"] and _recognizer:
+        _release_cached_recognizer()
+        fd, state = claim_local_asr_slot(directory, slot_count, ASR_WORKER_BUDGET, reserve, physical_memory)
+        if fd is not None:
+            return fd
+    print(
+        f"crisperwhisper waiting for memory (slots={state['occupied']}/{state['slots']}, "
+        f"headroom={max(0, state['headroom']) / GIB:.1f} GiB, needed={state['needed'] / GIB:.1f} GiB)",
+        file=sys.stderr, flush=True,
+    )
+    waited_from = time.monotonic()
     while True:
         time.sleep(1)
-        if claim_local_asr_slot(directory, slot_count, ASR_WORKER_BUDGET, reserve, physical_memory) is not None:
-            return
+        fd, state = claim_local_asr_slot(directory, slot_count, ASR_WORKER_BUDGET, reserve, physical_memory)
+        if fd is not None:
+            print(f"crisperwhisper memory slot claimed after {time.monotonic() - waited_from:.1f} s",
+                  file=sys.stderr, flush=True)
+            return fd
+        if state["low_memory"] and _recognizer:
+            _release_cached_recognizer()
+
+
+@contextmanager
+def local_asr_slot():
+    fd = wait_for_local_asr_slot()
+    try:
+        yield
+    finally:
+        release_local_asr_slot(fd)
 
 
 # The model on the device it last ran on. A worker that serves several requests (--serve) loads it once: started
@@ -745,8 +876,7 @@ def serve(model, threads, requests=sys.stdin):
     replies = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
-    wait_for_local_asr_slot()
-    cache, torch, load_audio = prepare_runtime(model, threads)
+    runtime = None
 
     def reply(**fields):
         sys.stderr.write(f"scarlet-crisper-end {fields.get('id')}\n")
@@ -764,14 +894,21 @@ def serve(model, threads, requests=sys.stdin):
         try:
             request = json.loads(line)
             progress_wanted = bool(request.get("progress"))
-            transcribe_file(Path(request["wav"]), Path(request["out"]), request.get("language") or "auto",
-                            model, cache, torch, load_audio)
+            # Hold a macOS ASR slot only while actively loading/decoding so idle workers never block other libraries.
+            with local_asr_slot():
+                if runtime is None:
+                    runtime = prepare_runtime(model, threads)
+                cache, torch, load_audio = runtime
+                try:
+                    transcribe_file(Path(request["wav"]), Path(request["out"]), request.get("language") or "auto",
+                                    model, cache, torch, load_audio)
+                finally:
+                    # The weights stay. What the decode left in the device's cache goes back while the worker waits.
+                    release_device_cache(torch, preferred_device(torch))
         except Exception as error:
             reply(id=request.get("id") if isinstance(request, dict) else None,
                   error=str(error).partition("\n")[0][:500] or type(error).__name__)
             return 1
-        # The weights stay. What the decode left in the device's cache goes back while the worker waits.
-        release_device_cache(torch, preferred_device(torch))
         reply(id=request.get("id"), ok=True)
 
 
@@ -805,10 +942,10 @@ def main():
         parser.error(f"Input audio does not exist: {args.f}")
     if not args.of.parent.is_dir():
         parser.error(f"Output folder does not exist: {args.of.parent}")
-    wait_for_local_asr_slot()
-    cache, torch, load_audio = prepare_runtime(model, args.t)
-    progress_wanted = args.pp
-    transcribe_file(args.f, args.of, args.l, model, cache, torch, load_audio)
+    with local_asr_slot():
+        cache, torch, load_audio = prepare_runtime(model, args.t)
+        progress_wanted = args.pp
+        transcribe_file(args.f, args.of, args.l, model, cache, torch, load_audio)
 
 
 if __name__ == "__main__":
