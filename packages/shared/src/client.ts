@@ -11,7 +11,8 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
-import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
+import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, DialogueVoiceRoles, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
+import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
@@ -97,6 +98,39 @@ export class ScarletClient extends ClientTransport {
   workspace(id: string) {
     return this.get<Pick<ProjectDetail, "project" | "timeline">>(`/projects/${id}?view=workspace`);
   }
+  /** Authoritative workspace state: Needs review, Safe edits, Working, Done, mixes, tasks, and project status. */
+  workspaceState(
+    projectId: string,
+    opts: {
+      branch?: string;
+      section?: WorkspaceEditSection;
+      summary?: boolean;
+      include?: ("edits" | "tasks" | "handOffs")[];
+      query?: string;
+      from?: number;
+      to?: number;
+      limit?: number;
+      offset?: number;
+      taskState?: string;
+    } = {},
+  ) {
+    return this.get<WorkspaceStateResponse>(withQuery(`/projects/${apiPathId(projectId)}/workspace-state`, {
+      branch: opts.branch,
+      section: opts.section,
+      summary: opts.summary ? "1" : undefined,
+      include: opts.include?.length ? opts.include.join(",") : undefined,
+      query: opts.query,
+      from: opts.from,
+      to: opts.to,
+      limit: opts.limit,
+      offset: opts.offset,
+      taskState: opts.taskState,
+    }));
+  }
+  /** Perform an edit-review or change-lifecycle action (keep, unkeep, reject_edit, adjust_cut, adjust_edit, approve/reject/unapprove/reopen, decide_calls). */
+  editAction(projectId: string, body: EditActionRequest) {
+    return this.post<EditActionResponse>(`/projects/${apiPathId(projectId)}/edits/action`, body);
+  }
   /** Opening the workspace asks for many threads in the same turn. Share the engine's project history
    * read across them. A thread whose list fails to project fails alone. */
   async threadEdits(projectId: string, threadId: string): Promise<ThreadEdits> {
@@ -138,8 +172,8 @@ export class ScarletClient extends ClientTransport {
   updateProject(id: string, body: Record<string, unknown>) {
     return this.patch<{ project: Project }>(`/projects/${id}`, body);
   }
-  stopEditing(id: string) {
-    return this.post<{ project: Project; tasks: Task[] }>(`/projects/${apiPathId(id)}/stop-editing`);
+  stopEditing(id: string, body?: { exceptTaskId?: string }) {
+    return this.post<{ project: Project; tasks: Task[] }>(`/projects/${apiPathId(id)}/stop-editing`, body);
   }
   resumeEditing(id: string, body?: RunChoice) {
     return this.post<{ project: Project; tasks: Task[] }>(`/projects/${apiPathId(id)}/resume-editing`, body);
@@ -237,6 +271,10 @@ export class ScarletClient extends ClientTransport {
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection) {
     return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/audio-track`, { audioTrack });
   }
+  /** Assign isolated voice inputs (me / other) on a synchronized multi-input recording. */
+  setMediaVoiceRoles(mediaId: string, body: { roles: DialogueVoiceRoles; from: number; to: number }) {
+    return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/voice-roles`, body);
+  }
   waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false) {
     return this.withResource("media", mediaId, path => this.get<WaveformResponse>(withQuery(`${path}/waveform`, {
       from, to, points, cachedOnly: cachedOnly ? "1" : undefined, speechActivity: speechActivity ? "1" : undefined,
@@ -312,8 +350,8 @@ export class ScarletClient extends ClientTransport {
       `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/cut-playback-file`, range, { signal });
     return { url: this.renderFileUrl(renderId), ...file };
   }
-  versions(projectId: string) {
-    return this.get<{ versions: VersionSummary[] }>(`/projects/${projectId}/versions`);
+  versions(projectId: string, branch?: string) {
+    return this.get<{ versions: VersionSummary[] }>(withQuery(`/projects/${projectId}/versions`, { branch }));
   }
   diff(projectId: string, a: string, b: string, clipNames?: "id") {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
@@ -354,11 +392,18 @@ export class ScarletClient extends ClientTransport {
   renameBranch(projectId: string, currentName: string, name: string) {
     return this.patch<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(currentName)}`, { name });
   }
+  updateBranch(projectId: string, currentName: string, body: { name?: string; settings?: Partial<ProjectSettings> }) {
+    return this.patch<{ project: Project }>(`/projects/${apiPathId(projectId)}/branches/${encodeURIComponent(currentName)}`, body);
+  }
   deleteBranch(projectId: string, name: string) {
     return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
   }
-  historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string) {
-    return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/versions/${version}/${action}`, { expectedHead, branch });
+  historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string, opts?: { allowBackgroundBranch?: boolean }) {
+    return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/versions/${version}/${action}`, {
+      expectedHead,
+      branch,
+      ...(opts?.allowBackgroundBranch && { allowBackgroundBranch: true }),
+    });
   }
   /** Put back what applied edits the editor rejected changed, with no model. Refused (409) where the engine can't. */
   rejectEdits(projectId: string, body: { expectedHead: string; branch: string; threadId: string;
@@ -388,6 +433,13 @@ export class ScarletClient extends ClientTransport {
   }
   vttUrl(projectId: string, version: string, opts?: { trackId?: string; start?: number; end?: number }) {
     return this.captionUrl(projectId, version, "vtt", opts);
+  }
+  exportCaptions(projectId: string, version: string, format: "srt" | "vtt", opts?: { trackId?: string; start?: number; end?: number }) {
+    return this.getText(withQuery(`/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/export.${format}`, {
+      trackId: opts?.trackId,
+      start: opts?.start,
+      end: opts?.end,
+    }));
   }
   private captionUrl(projectId: string, version: string, format: "srt" | "vtt", opts?: { trackId?: string; start?: number; end?: number }) {
     return this.fileUrl(`/projects/${projectId}/versions/${version}/export.${format}`, { trackId: opts?.trackId, start: opts?.start, end: opts?.end });

@@ -61,6 +61,7 @@ import {
   type ToolResult,
 } from "./tool-result.js";
 import { readArtifact, removeSessionFiles, writeArtifact } from "./workspace-files.js";
+import { registerWorkspaceTools } from "./workspace-tools.js";
 
 export { SCARLET_TOOL_NAMES, type ScarletToolName } from "@scarlet/shared";
 export { doubledSoundText, validateOps } from "./timeline-validation.js";
@@ -98,8 +99,11 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
 const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "skill_edit", "style_guide_edit", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
-const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats"]);
-const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save"]);
+const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "export_manage"]);
+const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
+
+/** Workspace controls a hand-off doesn't get: it does one piece of a request's work and reads the workspace only. */
+const NOT_FOR_HAND_OFFS: ReadonlySet<string> = new Set(["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "export_manage"]);
 
 /** When the tool call under way has to have answered by, in ms since the epoch: its harness's tool wait from when it began. */
 const callDeadline = new AsyncLocalStorage<number>();
@@ -269,6 +273,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // A hand-off does one piece of a request's work for the model running it. Nobody waits on its questions: what it
     // can't settle goes back in its closing words. Neither a hand-off nor a version spawned by another request creates more versions.
     if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off" || name === "version_create")) return false;
+    // Nor does it manage the editor's workspace: reviews, mixes, history, the queue, settings, skills or exports are the
+    // request's and the editor's to change, and pausing editing from a hand-off would stop the request it works for.
+    if (ctx.task?.kind === "hand_off" && NOT_FOR_HAND_OFFS.has(name)) return false;
     if (name === "version_create" && ctx.task?.context.spawnedFromTaskId) return false;
     return true;
   }
@@ -530,6 +537,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     registerExportAndTaskTools({
       tool, client, projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
       agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft,
+      exported: path => { if (!ctx.workDir) keptExports.add(path); },
+    });
+
+    registerWorkspaceTools({
+      tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, session, artifactDir,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 

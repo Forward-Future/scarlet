@@ -167,6 +167,21 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
       const label = field(input, "name");
       return typeof label === "string" && label.trim() ? `Creating mix “${label.trim().slice(0, 40)}”` : "Creating a new mix";
     }
+    case "edits_list": return "Checking your edits";
+    case "edit_manage": return "Updating an edit";
+    case "mix_list": return "Checking your mixes";
+    case "mix_manage": return "Updating a mix";
+    case "version_history": return "Reading version history";
+    case "version_restore": return "Restoring a version";
+    case "tasks_list": return "Checking active requests";
+    case "task_manage": return "Updating the queue";
+    case "scarlet_status": return "Checking Scarlet’s status";
+    case "project_update": return "Updating project settings";
+    case "media_manage": return "Updating media";
+    case "note_manage": return "Updating a note";
+    case "learning_manage": return "Updating a learning rule";
+    case "skill_manage": return "Updating a skill";
+    case "export_manage": return "Exporting";
     case "captions_generate": return "Making captions";
     case "captions_import_srt": return "Importing captions";
     case "render_request": return "Rendering a preview";

@@ -66,9 +66,9 @@ describe("brief tools", () => {
     // A call through it may save an edit or open a web page, so the harness treats it as the boldest tool it reaches.
     expect(call.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     // agy dropped the largest of Scarlet's tools past about 60 KB of definitions (2026-11-19). 54 KB listed each tool
-    // by its first sentence and parameters; one line each stays well under 16 KB, a quarter of that limit (15 KB until
-    // the watch tools joined the listing, 2026-11-29).
-    expect(size(brief)).toBeLessThan(16_000);
+    // by its first sentence and parameters; one line each stays well under 18 KB, less than a third of that limit
+    // (15 KB until the watch tools joined on 2026-11-29; 16 KB until the 15 workspace context & control tools joined on 2026-12-01).
+    expect(size(brief)).toBeLessThan(18_000);
   });
 
   it("grows the listing by one index line per tool, however large the tool", async () => {

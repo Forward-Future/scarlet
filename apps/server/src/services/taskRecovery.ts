@@ -94,7 +94,7 @@ function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefi
 }
 
 /** Retire the workers' attempts and leave their requests at the front of the project's held queue. */
-export function holdProjectEditing(ctx: Ctx, projectId: string) {
+export function holdProjectEditing(ctx: Ctx, projectId: string, opts: { exceptTaskId?: string } = {}) {
   return ctx.db.transaction(() => ctx.bus.asSaved(() => {
     const previous = ctx.repos.projects.header(projectId);
     if (!previous) throw notFound("project");
@@ -102,10 +102,14 @@ export function holdProjectEditing(ctx: Ctx, projectId: string) {
     const project = ctx.repos.projects.get(projectId)!;
     if (!previous.editingPaused) ctx.bus.publish({ type: "project.updated", projectId, project });
 
+    const exceptTask = opts.exceptTaskId ? ctx.repos.tasks.get(opts.exceptTaskId) : undefined;
+    const exceptRoot = exceptTask ? runRoot(exceptTask) : opts.exceptTaskId;
+
     // Only a run at work is retired. One waiting on the editor's answer, or back in line after it, holds no worker:
     // it keeps its question, its answer and its CLI session, and the paused queue keeps it from starting.
     const active = ctx.repos.tasks.select(`project_id = ? AND kind IN ${PROJECT_EDIT_KINDS} AND state IN ('claimed','running')`,
-      [projectId], "created_at, rowid");
+      [projectId], "created_at, rowid")
+      .filter(task => !exceptRoot || (task.id !== opts.exceptTaskId && runRoot(task) !== exceptRoot));
     const tasks = active.flatMap(task => {
       const next = resumeTask(ctx, task, { afterProjectStop: true });
       return [ctx.repos.tasks.get(task.id)!, next];
@@ -114,6 +118,7 @@ export function holdProjectEditing(ctx: Ctx, projectId: string) {
     // edits: it stops, as one does whose request was retired above. What it saved stays the request's, and the
     // request hears it was stopped when it next asks after it.
     for (const run of ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off' AND state IN ('claimed','running')", [projectId], "created_at, rowid")) {
+      if (opts.exceptTaskId && run.id === opts.exceptTaskId) continue;
       cancelTask(ctx, run);
     }
     return { project, tasks };
