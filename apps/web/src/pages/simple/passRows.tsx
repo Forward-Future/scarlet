@@ -5,7 +5,7 @@
  * its column of edits.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type EditRef, type ThreadEdit } from "@scarlet/shared";
+import { continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type EditRef, type KeptCallRanges, type ThreadEdit } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
@@ -158,8 +158,8 @@ interface RequestEdits {
 }
 
 /** What a dialogue pass's block knows before it draws a row, the same in both layouts. */
-export function usePassFacts({ projectId, thread, edits, rejected, actions, listedNeed, working }: RequestEdits & {
-  listedNeed: RefObject<Set<string>>; working?: boolean;
+export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working }: RequestEdits & {
+  listedNeed: RefObject<Set<string>>; working?: boolean; keptCalls?: KeptCallRanges;
 }) {
   const reviewed = useReviewed(projectId, thread);
   const canUnkeep = useCanUnkeep(projectId, thread);
@@ -178,8 +178,8 @@ export function usePassFacts({ projectId, thread, edits, rejected, actions, list
   // Calls the editor decided before the pass applied are rows of Done: approved cuts link to their applied edit row,
   // and skipped calls (or approved keep proposals) are decided rows of their own.
   const { decidedCallEditKeys, decidedCallRows } = useMemo(
-    () => decidedPassCalls(pass ? undefined : thread, edits, rejected),
-    [pass, thread, edits, rejected],
+    () => decidedPassCalls(pass ? undefined : thread, edits, rejected, keptCalls),
+    [pass, thread, edits, rejected, keptCalls],
   );
   const isForYouEdit = (e: Edit) => !!e.check || decidedCallEditKeys.has(editKey(e));
   const isForYouRejected = (e: Edit) => !!e.wasCheck || decidedCallEditKeys.has(editKey(e)) || listedBefore(listedNeed.current, e);

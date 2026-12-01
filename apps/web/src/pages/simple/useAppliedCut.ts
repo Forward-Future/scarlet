@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { makeTimeMap, timelineDuration, type TimeRange } from "@scarlet/timeline";
+import { makeTimeMap, sameContent, timelineDuration, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { usePlaybackCache } from "../../components/player/usePlaybackCache";
 import type { PreparedCut } from "../../components/review/usePrepareNextCut";
@@ -221,9 +221,16 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     ? { url: preparedEdit.after.file, state: preparedEdit.after.file ? "ready" : "uncached" } : undefined);
   // A file or window prepared ahead belongs to one version. It plays only under the clock made for that version.
   const preparedAfter = appliedJoined && preparedEdit?.after.version === appliedJoined.version ? preparedEdit.after : undefined;
-  const joinPending = appliedSide === "after" && !!afterSource && (!afterTimeline || (!!appliedJoined && !appliedCache));
+  // A later version can change the actual join or move one of its sides elsewhere. Never present the original
+  // timeline as After when the current video's passage cannot be placed on the open cut's ruler.
+  // Identical timelines may still audition a historical cut by stepping over its range on the shared footage.
+  const unmatched = useMemo(() => appliedSide === "after" && !!appliedListen && !!afterSource
+    && !!beforeTimeline && !!afterTimeline && !appliedJoined && !sameContent(beforeTimeline, afterTimeline),
+  [appliedSide, appliedListen, afterSource, beforeTimeline, afterTimeline, appliedJoined]);
+  const joinPending = unmatched || appliedSide === "after" && !!afterSource && (!afterTimeline || (!!appliedJoined && !appliedCache));
   const cutLoadError = cutBefore.error ? { message: "Couldn’t open Before.", reason: cutBefore.error, retry: cutBefore.retry }
-    : appliedSide === "after" && cutAfter.error ? { message: "Couldn’t open After.", reason: cutAfter.error, retry: cutAfter.retry } : undefined;
+    : appliedSide === "after" && cutAfter.error ? { message: "Couldn’t open After.", reason: cutAfter.error, retry: cutAfter.retry }
+    : unmatched ? { message: "This cut’s After passage could not be matched to the current video." } : undefined;
   // As with a call, only the editor starts the listen. A new working cut landing under it leaves it where it is, and
   // so does a revision of the open cut: it is taken up as it was, paused if the editor paused it, also when its new
   // version takes a moment to arrive. `heardPick` is shared with the player's own passage, which plays an edit that

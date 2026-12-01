@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { EditVersion, RejectedMark, ThreadAction, ThreadEdits } from "../../components/review/ThreadEdits";
 import { asksEditor, listPlaces, revisionWord } from "../../components/review/threadEditState";
@@ -94,11 +94,12 @@ function useHeldRows(held?: ReviewLinger) {
  * request about one cut or edit that is still in the chat (`nests`) sits directly under that cut's or edit's row.
  * `aside` is what the run used, when that shows.
  */
-export function PassSummary({ projectId, thread, edits, rejected = noRejected, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, linger: heldLinger, lastOpen: heldOpen, listLoaded, onTabs, laterRequests = 0 }: { projectId: string; thread: Thread; edits: Omit<ThreadEdit, "at">[];
+export function PassSummary({ projectId, thread, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, linger: heldLinger, lastOpen: heldOpen, listLoaded, onTabs, laterRequests = 0 }: { projectId: string; thread: Thread; edits: Omit<ThreadEdit, "at">[];
   /** Hears whether the rows are under Needs review, Working and Done: Scarlet's reply then stays over them. */
   onTabs?(tabbed: boolean): void;
   /** Edits the editor rejected: out of the video, each keeps a row in the list of every edit, with a × and "Rejected". */
   rejected?: Omit<ThreadEdit, "at">[];
+  keptCalls?: KeptCallRanges;
   actions: ChatActions; aside?: ReactNode; list: PassList; listedNeed: RefObject<Set<string>>; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
   /** The rows just acted on and the edit last opened, held by the turn: see `ThreadResult`. */
   linger?: ReviewLinger; lastOpen?: RefObject<string | undefined>;
@@ -106,7 +107,7 @@ export function PassSummary({ projectId, thread, edits, rejected = noRejected, a
   listLoaded?: boolean;
   /** Newer requests below this one in the chat; an increase collapses held blank tab space. */
   laterRequests?: number }) {
-  const facts = usePassFacts({ projectId, thread, edits, rejected, actions, listedNeed, working });
+  const facts = usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working });
   const { pass, need, hasForYou, totalRows, fold, single, empty, waiting } = facts;
   const linger = useHeldRows(heldLinger);
   const [open, setOpen] = listState;

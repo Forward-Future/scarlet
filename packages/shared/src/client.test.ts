@@ -24,17 +24,18 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("workspace edit lists", () => {
   it("batches independent reads per project and revalidates a later request", async () => {
+    const ranges = { "pass/1": { start: 5, end: 6 } };
     const { client, calls } = engine(c => c.method === "POST"
-      ? json({ version: "v1", lists: { one: [], two: [{ changeId: "change" }] } })
-      : json({ version: "v2", edits: [] }));
+      ? json({ version: "v1", lists: { one: [], two: [{ changeId: "change" }] }, keptCalls: { two: ranges } })
+      : json({ version: "v2", edits: [], keptCalls: ranges }));
     const [one, two, missing, other] = await Promise.all([
       client.threadEdits("p", "one"), client.threadEdits("p", "two"),
       failure(client.threadEdits("p", "missing")), client.threadEdits("q", "one"),
     ]);
     expect(one).toEqual({ version: "v1", edits: [] });
-    expect(two.edits).toEqual([{ changeId: "change" }]);
+    expect(two).toEqual({ version: "v1", edits: [{ changeId: "change" }], keptCalls: ranges });
     expect(missing.status).toBe(404);
-    expect(other.version).toBe("v2");
+    expect(other).toEqual({ version: "v2", edits: [], keptCalls: ranges });
     expect(calls.map(c => [c.path, c.body])).toEqual([
       ["/projects/p/thread-edits", { threads: ["one", "two", "missing"] }], ["/projects/q/threads/one/edits", undefined],
     ]);

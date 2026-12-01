@@ -8,6 +8,7 @@ import type { HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
+import type { KeptCallRanges } from "./threadTimeline.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
@@ -59,8 +60,8 @@ function audioExt(audio: Blob): string {
   return ".webm";
 }
 
-type ThreadEdits = { version: string | null; edits: ThreadEdit[] };
-type ThreadEditLists = { version: string | null; lists: Record<string, ThreadEdit[]>; failed?: Record<string, string> };
+type ThreadEdits = { version: string | null; edits: ThreadEdit[]; keptCalls?: KeptCallRanges };
+type ThreadEditLists = { version: string | null; lists: Record<string, ThreadEdit[]>; keptCalls?: Record<string, KeptCallRanges>; failed?: Record<string, string> };
 type ThreadEditBatch = { ids: Set<string>; read: Promise<ThreadEditLists> };
 
 export class ScarletClient extends ClientTransport {
@@ -142,8 +143,8 @@ export class ScarletClient extends ClientTransport {
       const read = Promise.resolve().then(async () => {
         if (this.editBatches.get(projectId)?.ids === ids) this.editBatches.delete(projectId);
         if (ids.size === 1) {
-          const { version, edits } = await single();
-          return { version, lists: { [threadId]: edits } };
+          const { version, edits, keptCalls } = await single();
+          return { version, lists: { [threadId]: edits }, ...(keptCalls && { keptCalls: { [threadId]: keptCalls } }) };
         }
         return this.post<ThreadEditLists>(`${path}/thread-edits`, { threads: [...ids] });
       });
@@ -152,10 +153,10 @@ export class ScarletClient extends ClientTransport {
     }
     batch.ids.add(threadId);
     try {
-      const { version, lists, failed } = await batch.read;
+      const { version, lists, keptCalls, failed } = await batch.read;
       if (failed && Object.hasOwn(failed, threadId)) throw new ScarletApiError(500, "internal_error", failed[threadId]!);
       if (!Object.hasOwn(lists, threadId)) throw new ScarletApiError(404, "not_found", "thread not found");
-      return { version, edits: lists[threadId]! };
+      return { version, edits: lists[threadId]!, ...(keptCalls && Object.hasOwn(keptCalls, threadId) && { keptCalls: keptCalls[threadId] }) };
     } catch (error) {
       // Clients connected to an older engine can still read each list through its original route. The engine
       // may name the path decoded or behind a prefix, so only the method and the route's last segment are matched.

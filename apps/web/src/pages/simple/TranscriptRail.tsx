@@ -14,12 +14,13 @@ const TranscriptPane = lazy(async () => ({ default: (await import("../../compone
 type TranscriptPaneProps = Parameters<typeof TranscriptPane>[0];
 
 /** The Transcript is its own column on the right of the player, so the chat stays in view beside it. */
-export function TranscriptRail({ compact, paneKey, draft, source, beside = "simple-chat", onAsk, onClose }: {
+export function TranscriptRail({ compact, paneKey, draft, displayClock, source, beside = "simple-chat", onAsk, onClose }: {
   compact: boolean;
   /** The version the words are read from: a new one opens a new pane. */
   paneKey: string | null | undefined;
   draft: TranscriptPaneProps["draft"];
   source: TranscriptPaneProps["source"];
+  displayClock?: TranscriptPaneProps["displayClock"];
   /** Other rails sharing the row whose widths count against the room this one can be dragged into. */
   beside?: string | readonly string[];
   onAsk: TranscriptPaneProps["onAsk"];
@@ -34,7 +35,7 @@ export function TranscriptRail({ compact, paneKey, draft, source, beside = "simp
     <div className="simple-transcript"><Suspense fallback={<Loading label="Opening transcript…" />}>
       {/* An applied cut plays on the version before it, so its transcript is that version's: the working cut's
           would highlight and seek early by everything the pass took out before that point. */}
-      <TranscriptPane key={paneKey} draft={draft} source={source}
+      <TranscriptPane key={paneKey} draft={draft} source={source} displayClock={displayClock}
         onAsk={onAsk} />
     </Suspense></div>
   </ChatRail>;

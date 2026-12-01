@@ -6,7 +6,7 @@
  */
 import { buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
-import type { ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
+import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
   AgentHost,
   CreateNoteRequest,
@@ -165,8 +165,9 @@ export class MockClient implements ScarletApi {
     const thread = this.projectThread(id, threadId);
     const head = project.head && this.store.db.timelines[project.head];
     const projectChanges = this.store.db.changes.filter(c => c.projectId === id);
-    return { version: project.head, edits: head ? threadTimeline(thread, head, this.store.db.versions[id] ?? [],
-      version => this.store.db.timelines[version], project.settings.fps, this.store.db.media[id], projectChanges) : [] };
+    const keptCalls: KeptCallRanges = {};
+    return { version: project.head, keptCalls, edits: head ? threadTimeline(thread, head, this.store.db.versions[id] ?? [],
+      version => this.store.db.timelines[version], project.settings.fps, this.store.db.media[id], projectChanges, keptCalls) : [] };
   }
 
   async setThreadDone(id: string, threadId: string, done: boolean, revision: string) {

@@ -11,6 +11,8 @@ export interface MarkedFrame {
   mediaId?: string;
   /** Where the picture of that frame is, as the engine draws it, for its copy by the message box and the one sent. */
   picture?: string;
+  /** The comparison that can reopen this version when another side is on screen. */
+  review?: { bookmark: string; side: "before" | "after" };
   marks: PictureMark[];
 }
 

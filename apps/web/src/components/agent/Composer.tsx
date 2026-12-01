@@ -10,9 +10,8 @@ import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamp
 import { useFileDropTarget } from "../../lib/uiHooks";
 import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
 import { useMediaDragStore } from "../../stores/mediaDrag";
-import { usePictureMarksStore } from "../../stores/pictureMarks";
-import { player } from "../../lib/player";
-import { toggleMarking } from "../player/PictureMarks";
+import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
+import { reopenMarkedFrame } from "../player/PictureMarks";
 import { isComposing, matchesClearRangeKey } from "../../lib/hotkeys";
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
@@ -70,6 +69,8 @@ interface ComposerProps {
   /** The tag is a moment a new edit is about ("At 18:28"), not something being revised. Its × makes the message about the whole video. */
   targetIsPoint?: boolean;
   messageClock?: MessageClock;
+  /** Restore the original side before opening a frame marked during a comparison. */
+  onOpenMarked?(frame: MarkedFrame): boolean;
   /** What taking the tag off does. Without it, the message becomes a reply to the whole request. */
   onClearTarget?(): void;
   /** ⌘Z in an empty box puts back the tag Backspace or its × just took off. Says whether there was one to put back. */
@@ -119,7 +120,7 @@ interface ComposerProps {
   notes?: NotesTarget;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -691,9 +692,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
         onRemove={key => { detach(project.id, key); inputRef.current?.focus(); }}
         onRemoveMedia={id => { detachMedia(project.id, id); inputRef.current?.focus(); }}
         marked={markedFrame} onOpenMarked={frame => {
-          player.pause();
-          player.seek(frame.time, true);
-          if (usePictureMarksStore.getState().marking !== project.id) toggleMarking(project.id, frame);
+          if (!onOpenMarked?.(frame)) reopenMarkedFrame(project.id, frame);
         }} onRemoveMarked={() => { usePictureMarksStore.getState().clear(project.id); inputRef.current?.focus(); }} />}
       {/* Esc leaves a queued request's words as they were, unless the skill list took it first. */}
       {/* While an input method composes, Esc is its own: it puts away its candidates, and the words stay in the box. */}

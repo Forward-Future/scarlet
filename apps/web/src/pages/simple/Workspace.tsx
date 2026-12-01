@@ -61,8 +61,10 @@ import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamp
 import { editTargetAt, insertInDraft, markedRangeOf, playheadPoints, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
 import { AimHostContext } from "../../components/review/AimRow";
 import { CutPreview } from "../WatchPage";
+import type { MarkedFrame } from "../../stores/pictureMarks";
+import { reopenMarkedFrame } from "../../components/player/PictureMarks";
 import { EditHoverContext, type TimelineDot, type TimelineGap } from "../../components/review/TimelineScrubber";
-import { aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, noEdits, noop, shortTitle, stepsOver, tagOf,
+import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, noEdits, noop, shortTitle, stepsOver, tagOf,
   type ChatActions, type HoveredReviewRow, type Listening, type LocatedReview, type OpenList, type OpenPass, type Panel, type PassList, type ReportReviewMarkers } from "./types";
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import { WorkspaceComposer as WorkspaceComposerBeta } from "./beta/WorkspaceComposerBeta";
@@ -89,7 +91,7 @@ import { nextQuestionQueue, type QuestionQueueState } from "./questionQueue";
 import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
 import { useCutAdjust } from "./useCutAdjust";
-import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useDraftTimeline, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
+import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
 import "../../simple.css";
 import "./beta/beta.css";
 
@@ -467,9 +469,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // A suggestion can change several places. The player is on one of them at a time, starting with the first.
   const [place, setPlace] = useState(0);
   useEffect(() => { setSide("after"); setPlace(0); }, [reviewId]);
-  // Its places on the side that's playing: Before plays the working cut, where a place can sit elsewhere.
-  const places = useMemo(() => viewed?.ranges.map((range, i) => side === "after" ? range : viewed.renders[i]?.beforeRange ?? range) ?? [], [viewed, side]);
-  const shownPlace = place < places.length ? place : 0;
+  const { places, shownPlace, savedBefore: suggestionAsReviewed, draftVersion, draft, draftFailed, retryDraft } =
+    useSuggestionPreview(current.id, viewed, side, place, head, timeline, fps);
   // The editor's presses on a suggestion's line in the chat, counted: each plays it. A card that comes back by itself,
   // after an apply the engine refused, comes back paused.
   const [reviewPlays, setReviewPlays] = useState(0);
@@ -560,7 +561,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const cutDuration = useMemo(() => timeline && timelineDuration(timeline), [timeline]);
   // The timeline zooms to the place the player is on, as it does to any edit that opens, with the suggestion's band on it.
   const placeOnScreen = places[shownPlace];
-  const suggestionLine = placeOnScreen && focusAround(placeOnScreen, cutDuration ?? 0, undefined, { undecided: true });
+  const suggestionLine = placeOnScreen && focusAround(placeOnScreen, draft ? timelineDuration(draft) : cutDuration ?? 0, undefined, { undecided: true });
   // The version an applied cut's After plays: the one its change made, or the video as it runs now once anything
   // has changed it since. An undone cut, whose version before it is the video now, keeps its own.
   const afterOf = (made: { version: string; removed?: TimeRange[] } | undefined, before: string | undefined) =>
@@ -587,11 +588,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     listenCache, openingJoin, listenSide, hearGapInCall, listenFrom,
   } = useCallListen({ current, pass, passThread, revisionInput, listening, setListening, cutReview, cutRuns, head, timeline, fps,
     focusThread, threadTimeline, draftCache, preparedCandidates, quietOpen });
-  // The proposed version a suggestion would produce. Before shows the working cut at the same spot.
-  const draftVersion = side === "after" && viewed && viewed.state !== "failed" && viewed.toVersion !== head ? viewed.toVersion : undefined;
-  const { draft, draftFailed, retryDraft } = useDraftTimeline(current.id, draftVersion);
-  const beforeAt = side === "before" ? places[shownPlace]?.start : undefined;
-  useLayoutEffect(() => { if (beforeAt !== undefined) player.seek(Math.max(0, beforeAt - 1), true); }, [beforeAt, suggestion?.id]);
+  const beforeAt = side === "before" && (!draftVersion || draft) ? places[shownPlace]?.start : undefined;
+  useLayoutEffect(() => { if (beforeAt !== undefined) player.seek(Math.max(0, beforeAt - 1), true); }, [beforeAt, draftVersion, head, suggestion?.id]);
 
   const hasCut = !!head && !!cutDuration;
   const workingCache = usePlaybackCache(current.project, {
@@ -1309,7 +1307,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // A suggestion's band is on the place the player is on. Each of its other places is a dot beside it, and a press
     // on one moves the player and the band there. The place on screen has a dot only when it has no band, as when it
     // runs over most of the video: a press on that one scrubs, as on any point of the timeline.
-    : places.flatMap((r, i): TimelineDot[] => i === shownPlace && suggestionLine ? [] : [{ time: r.start, title: `Suggestion · ${clockLabel(r.start)}`, summary: suggestion?.description,
+    : places.flatMap((r, i): TimelineDot[] => !r || (i === shownPlace && suggestionLine) ? [] : [{ time: r.start, title: `Suggestion · ${clockLabel(r.start)}`, summary: suggestion?.description,
       detail: span(r), ...i !== shownPlace && { open: () => { player.pause(); setPlace(i); } } }]);
   // The call that's open, also one sent back for revision: it keeps its note, Before and After while Scarlet works on it.
   const openCall = listening && listening.changeId === pass?.id ? allCalls.find(a => a.index === listening.index) : undefined;
@@ -1546,9 +1544,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // left. A suggestion's After is a version that isn't the working cut yet, so it has no time to give. The speed
   // they were watching at goes with the place.
   const placeOnCut = () => draftVersion ? undefined : chosenSource ? cutPlace.current : cutKey ? shownAt : usePlayerStore.getState().time;
-  const openBookmark = () => openCall && pass ? `call:${pass.id}:${openCall.index}`
-    // Until it has been opened again, what is to be opened is still what was open.
-    : reviewingEdit && focusThread ? `edit:${focusThread.id}:${reviewingEdit.changeId}:${reviewingEdit.spot}` : reopen;
+  const currentBookmark = openCall && pass ? `call:${pass.id}:${openCall.index}`
+    : reviewingEdit && focusThread ? `edit:${focusThread.id}:${reviewingEdit.changeId}:${reviewingEdit.spot}` : undefined;
+  // Until it has been opened again, what is to be opened is still what was open.
+  const openBookmark = () => currentBookmark ?? reopen;
   // Open again what was open at the last quit, once its request and its calls are here. One that is gone since, a call
   // decided or a pass applied meanwhile, opens nothing.
   const reviewRead = cutReview.review !== undefined || !!cutReview.error;
@@ -1576,7 +1575,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const onVideo = openCall && conflict ? (heard && callTimeline ? `Current passage at ${clockLabel(heard.start)}` : undefined)
     : openCall && visit?.side === "before" ? `Showing cut at ${visit.label} · Before`
     : openCall ? (cutPosition ? `Showing ${cutPosition} · ${listening!.side === "after" ? "After" : "Before"}${pinnedCallVersion ? " · As reviewed" : ""}` : undefined)
-    : suggestion ? `Showing the suggestion · ${side === "after" ? "After" : "Before"}`
+    : suggestion ? `Showing the suggestion · ${side === "after" ? "After" : "Before"}${suggestionAsReviewed ? " · As reviewed" : ""}`
     : shownEdit && visiting ? `Showing cut at ${visiting.at} · Before`
     : shownEdit && appliedCut ? `Showing “${shownEdit.label}” · ${appliedSide === "after" ? "After" : "Before"}`
     : shownEdit ? `Showing “${openContinuousBroll?.label ?? shownEdit.label}” at ${clockLabel(reviewRange?.start ?? openContinuousBroll?.range.start ?? shownEdit.at ?? shownEdit.range.start)}`
@@ -1860,8 +1859,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     false,
   ) : [];
   const { decidedCallEditKeys, decidedCallRows } = useMemo(
-    () => decidedPassCalls(pass && passThread?.id === focusThread?.id ? undefined : focusThread, threadEdits, threadTimeline.rejected),
-    [pass, passThread?.id, focusThread, threadEdits, threadTimeline.rejected],
+    () => decidedPassCalls(pass && passThread?.id === focusThread?.id ? undefined : focusThread, threadEdits, threadTimeline.rejected, threadTimeline.keptCalls),
+    [pass, passThread?.id, focusThread, threadEdits, threadTimeline.rejected, threadTimeline.keptCalls],
   );
   // Whether the request has something for the editor to review, now or decided: its rows are then under Needs review,
   // Working and Done in the chat, as its block there works it out. With nothing to review it has one list of every edit.
@@ -3533,6 +3532,33 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     [displayViewTimeline, displayWorkingTimeline, fps],
   );
   const playerVersion = previewVersion ?? timeline?.version ?? head ?? undefined;
+  const markSide = appliedCut ? appliedSide : openCall ? listening?.side : undefined;
+  const markReview = currentBookmark && markSide ? { bookmark: currentBookmark, side: markSide } : undefined;
+  const monitorVersion = source ? undefined : joinedPlayer?.version ?? playerVersion;
+  const [returnMark, setReturnMark] = useState<MarkedFrame>();
+  const returnToMarked = (frame: MarkedFrame) => {
+    const review = frame.review;
+    if (!review || frame.version === monitorVersion && frame.mediaId === source?.id) return false;
+    player.pause();
+    setReturnMark(frame);
+    if (review.bookmark !== currentBookmark) setReopen(review.bookmark);
+    return true;
+  };
+  useEffect(() => {
+    if (!returnMark?.review || reopen || currentBookmark !== returnMark.review.bookmark) return;
+    if (markSide !== returnMark.review.side) {
+      if (appliedCut) chooseCutSide(returnMark.review.side);
+      else if (openCall) listenSide(returnMark.review.side);
+      return;
+    }
+    if (appliedCut ? joinPending && !cutLoadError : openingJoin) return;
+    // The side's audition starts after its decoder mounts. Reopen the mark after that first seek.
+    return afterPlayerMount(() => {
+      if (monitorVersion === returnMark.version) reopenMarkedFrame(current.id, returnMark);
+      setReturnMark(undefined);
+      return noop;
+    });
+  }, [returnMark, reopen, currentBookmark, markSide, monitorVersion, joinPending, openingJoin, cutLoadError]); // eslint-disable-line react-hooks/exhaustive-deps
   const seekFromMessage = useRef<((time: number) => void) | null>(null);
   // Clicking a timestamp in a new message while an applied cut or earlier-version call is open closes that pre-cut
   // clock first so the jump lands at the exact timestamp on the real working cut.
@@ -3874,6 +3900,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const sentOnAim = sentUnder(aims.current);
   const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
+    onOpenMarked: returnToMarked,
     welcome: !ordered.length && media.length > 0,
     // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
     newEdit: !replyTo || takingNotes, playerVersion, mediaId: source?.id, thread: takingNotes ? undefined : replyThread, dropTarget: false,
@@ -4054,7 +4081,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
+          <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} /> : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
             gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
@@ -4081,7 +4108,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}
             draftFailed={openingJoin ? !!single.error || (!!single.preview && !listenJoined) : pinnedCallVersion ? !!savedBefore.error : !appliedCut && draftFailed}
             onRetryDraft={openingJoin ? single.retry : pinnedCallVersion ? savedBefore.retry : retryDraft} source={source} autoPlaySource={sourceChoice.play && source === chosenSource} hasCut={hasCut}
-            change={draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={!!draftVersion && !appliedCut} playChange={reviewPlays}
+            change={side === "after" && draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={side === "after" && !!draftVersion && !appliedCut} playChange={reviewPlays}
             active={workspaceActive} onMedia={() => setPanel("media")} joined={joinedPlayer} />
           {!beta && chosenSource && hasCut && source === chosenSource && <div className="simple-decide" role="region" aria-label="Source preview">
             <span className="simple-decide-text"><small>Source clip</small>{chosenSource.name}</span>
@@ -4089,7 +4116,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           </div>}
         </Dropzone>
         {transcript && <TranscriptRail compact={compact} paneKey={source?.id ?? previewVersion ?? head}
-          draft={previewTimeline} source={source} beside={beta ? ["simple-chat", "simple-review-rail"] : undefined} onAsk={askAbout} onClose={() => setTranscript(false)} />}
+          draft={previewTimeline} displayClock={displayClock} source={source} beside={beta ? ["simple-chat", "simple-review-rail"] : undefined} onAsk={askAbout} onClose={() => setTranscript(false)} />}
       </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} notesMode={beta} openId={notesMode ? chosenSource!.id : undefined}

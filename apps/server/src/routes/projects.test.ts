@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Change, createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { applyOps, Change, createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type ProjectSummary, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -78,6 +78,35 @@ it("projects simultaneous edit lists from one history read and returns just the 
   expect(await result.json()).toEqual({ version, lists: { one: one.edits, ["__proto__"]: special.edits } });
   expect(one.edits[0].changeId).toBe("change0");
   expect(special.edits[0].changeId).toBe("change1");
+});
+
+it("returns the current range of a rejected dialogue cut in both edit-list routes after a later trim", async () => {
+  const { ctx } = workspace;
+  const base = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null });
+  const cut = { op: "rippleDelete", start: 5, end: 6 } as const;
+  const applied = storeVersion(ctx, project.id, applyOps(base, [cut]), { parent: base.version, changeId: "pass" });
+  const author = { type: "agent", name: "Scarlet" };
+  ctx.repos.changes.put(Change.parse({ id: "pass", threadId: "dialogue", projectId: project.id, state: "approved", author,
+    description: "Tighten dialogue", createdAt: "2026-01-01T00:00:00Z", fromVersion: base.version, toVersion: applied.version,
+    ops: [cut], cutChoices: [{ index: 0, choice: "cut", start: 5, end: 6 }, { index: 1, choice: "keep", start: 10, end: 11 }],
+    appliedReview: { originalVersion: base.version, originalDuration: 30, duration: 29, joins: [{ at: 5, removed: { start: 5, end: 6 }, reviewIndex: 0 }] } }));
+  const trim = { op: "rippleDelete", start: 0, end: 4 } as const;
+  const head = storeVersion(ctx, project.id, applyOps(applied, [trim]), { parent: applied.version, changeId: "trim" });
+  ctx.repos.changes.put(Change.parse({ id: "trim", threadId: "intro", projectId: project.id, state: "approved", author,
+    description: "Trim the opening", createdAt: "2026-01-02T00:00:00Z", fromVersion: applied.version, toVersion: head.version, ops: [trim] }));
+  ctx.repos.projects.update(project.id, { head: head.version });
+
+  const path = "/projects/" + project.id;
+  const single = await api("GET", path + "/threads/dialogue/edits");
+  const batch = await api("POST", path + "/thread-edits", { threads: ["intro", "dialogue"] });
+  expect([single.status, batch.status]).toEqual([200, 200]);
+  const one = await single.json(), many = await batch.json();
+  // The kept words began at 10s, moved to 9s after the pass, and now play at 5s.
+  const keptCalls = { "pass/1": { start: 5, end: 6 } };
+  expect(one).toMatchObject({ version: head.version, keptCalls });
+  expect(many.version).toBe(head.version);
+  expect(many.keptCalls).toEqual({ dialogue: keptCalls });
+  expect(many.lists.dialogue).toEqual(one.edits);
 });
 
 it("fails only the thread whose edit list cannot be projected", async () => {

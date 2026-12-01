@@ -1,4 +1,5 @@
-import { clipRange, firstIndex, historyLineage, makeTimeMap, straightenJoinFades, timelineDuration, withHandles, type Change, type Clip, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, clipRange, findClip, firstIndex, historyLineage, makeStagedCutMapper, makeTimeMap, sourceAt, sourceToTimeline, straightenJoinFades, timelineDuration, withHandles, type Change, type Clip, type MediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { framedPassage } from "./editKind.js";
 import type { Thread } from "./threads.js";
 import { filterSupersededEdits, matchesEdit, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
@@ -51,11 +52,11 @@ function reviewTimeIn(check: string) {
  * Read clip by clip and not through a time map: the version that shows a cut's footage can lay the sound that
  * followed the cut under the picture it put back, and a map then finds that stretch on the working cut by its sound.
  */
-function playsAll(before: Timeline, span: TimeRange, head: Timeline, fps: number) {
+function playsAll(before: Timeline, span: TimeRange, head: Timeline, between: TimeRange, fps: number) {
   const slack = 1 / fps;
   let any = false;
   for (const track of before.tracks) for (const clip of track.clips) {
-    if (!("mediaId" in clip)) continue;
+    if (clip.kind !== "media" || clip.enabled === false || (track.kind === "audio" ? track.muted : track.hidden)) continue;
     let placed: TimeRange;
     try { placed = clipRange(clip); } catch { continue; }
     const from = Math.max(span.start, placed.start), to = Math.min(span.end, placed.end);
@@ -63,8 +64,15 @@ function playsAll(before: Timeline, span: TimeRange, head: Timeline, fps: number
     any = true;
     const speed = clip.speed ?? 1;
     const need = { start: clip.sourceIn + (from - placed.start) * speed, end: clip.sourceIn + (to - placed.start) * speed };
-    const have = head.tracks.filter(other => other.kind === track.kind).flatMap(other => other.clips)
-      .flatMap(other => "mediaId" in other && other.mediaId === clip.mediaId ? [{ start: other.sourceIn, end: other.sourceOut }] : [])
+    const have = head.tracks.filter(other => other.kind === track.kind && !(other.kind === "audio" ? other.muted : other.hidden)).flatMap(other => other.clips)
+      .flatMap(other => {
+        if (other.kind !== "media" || other.enabled === false || other.mediaId !== clip.mediaId) return [];
+        const placed = clipRange(other);
+        const start = Math.max(placed.start, between.start), end = Math.min(placed.end, between.end);
+        if (end <= start) return [];
+        const speed = other.speed ?? 1;
+        return [{ start: other.sourceIn + (start - placed.start) * speed, end: other.sourceIn + (end - placed.start) * speed }];
+      })
       .sort((x, y) => x.start - y.start);
     let reach = need.start;
     for (const piece of have) {
@@ -77,9 +85,12 @@ function playsAll(before: Timeline, span: TimeRange, head: Timeline, fps: number
   return any;
 }
 
+/** The current footage of calls whose proposed cut was left out. A missing passage has no playable range. */
+export type KeptCallRanges = Record<string, TimeRange | null>;
+
 /** Return playable ranges on the working cut, never mixing clocks from different versions or branches. */
 export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVersionLink[],
-  readVersion: (version: string) => Timeline | undefined, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[]): ThreadEdit[] {
+  readVersion: (version: string) => Timeline | undefined, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): ThreadEdit[] {
   const { lineage, undone } = historyLineage(links, head.version);
   const duration = timelineDuration(head);
   if (!duration) return [];
@@ -107,8 +118,10 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     read,
   );
   const headClips = new Map<string, Clip>();
+  const pictures = new Set<string>();
   for (const track of head.tracks) for (const clip of track.clips) {
     if (!headClips.has(clip.id)) headClips.set(clip.id, clip);
+    if (track.kind === "video" && !track.hidden) pictures.add(clip.id);
   }
   const currentClipSpan = (placedClips: SavedEdit["placedClips"]): TimeRange | undefined => {
     if (!placedClips?.length) return;
@@ -135,6 +148,38 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     }
     return maps.get(version);
   };
+  const keptPassages = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
+  if (keptCalls) for (const change of thread.changes) {
+    for (const choice of change.cutChoices ?? []) {
+      if (change.state !== "approved" || choice.choice !== "keep") continue;
+      const key = `${change.id}/${choice.index}`;
+      keptCalls[key] = null;
+      if (!visible(change.appliedVersion ?? change.toVersion)) continue;
+      // Assessments and choices use the staged review's clock, even when the pass was carried onto
+      // another version at approval. A first assembly can have a separate original review timeline.
+      const revised = change.cutEdits?.find(edit => edit.index === choice.index);
+      const stagedVersion = change.appliedOnto && change.appliedOnto !== change.fromVersion ? change.fromVersion
+        : change.appliedReview?.originalVersion ?? change.fromVersion;
+      const version = revised?.version ?? stagedVersion;
+      const map = mapFrom(version);
+      if (!map) continue;
+      const span = revised?.range ?? change.cutAssessments?.find(a => a.index === choice.index) ?? choice;
+      const { start, end } = mapRange(map, span);
+      if (start !== null && end !== null && end >= start) {
+        keptCalls[key] = { start, end };
+      } else {
+        // A later cut can take one edge of the passage, or both. Locate what still plays or the join left there.
+        let locate = keptPassages.get(version);
+        if (!locate) {
+          locate = makeStagedCutMapper(read(version)!, head, fps);
+          keptPassages.set(version, locate);
+        }
+        const located = locate(span);
+        if (located.kind === "gone") keptCalls[key] = { start: located.at, end: located.at };
+        else if (located.kind !== "conflict") keptCalls[key] = located.range;
+      }
+    }
+  }
   const linksByVersion = new Map(links.map(link => [link.version, link]));
   const legacyLocation = (check: string, flaggedAt: string) => {
     const time = reviewTimeIn(check);
@@ -148,7 +193,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       return;
     }
   };
-  const placeReview = (edit: ThreadEdit, location?: SavedEdit["reviewLocation"]) => {
+  const placeReview = (edit: ThreadEdit, location?: SavedEdit["reviewLocation"], placedClips?: SavedEdit["placedClips"]) => {
     if (!edit.check || edit.at !== undefined || edit.beforeCut || edit.kind === "cut" || edit.marker) return;
     const saved = location ?? (edit.recheck && legacyLocation(edit.check, edit.recheck));
     if (!saved) return;
@@ -157,6 +202,32 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     // The editor checks what the words point at, and the card says where that is now.
     const named = location && namedSpan(edit.check, location.range);
     const flagged = named?.range ?? saved.range;
+    // A check on the overlay itself travels with its clip. The general map follows the underlying shot,
+    // which can stay put when a title, graphic or music cue is moved independently.
+    if (placedClips?.length && saved.version !== head.version) {
+      const source = read(saved.version);
+      let anchored = false, start = Infinity, end = -Infinity;
+      for (const placed of placedClips) {
+        const before = source && (findClip(source, placed.id) ?? (placed.originalId && findClip(source, placed.originalId)));
+        const current = headClips.get(placed.id);
+        if (!before || !current || before.kind !== current.kind || flagged.start < before.timelineIn || flagged.end > clipEnd(before)) continue;
+        anchored = true;
+        if (before.kind === "media" && current.kind === "media" && !before.freezeFrame && !current.freezeFrame) {
+          if (before.mediaId !== current.mediaId) continue;
+          const a = sourceAt(before, flagged.start), b = sourceAt(before, flagged.end);
+          const lo = Math.max(current.sourceIn, Math.min(a, b)), hi = Math.min(current.sourceOut, Math.max(a, b));
+          if (hi < lo || (hi === lo && flagged.end > flagged.start)) continue;
+          const first = sourceToTimeline(current, lo), last = sourceToTimeline(current, hi);
+          start = Math.min(start, first, last);
+          end = Math.max(end, first, last);
+        } else {
+          const from = current.timelineIn + flagged.start - before.timelineIn;
+          const to = Math.min(clipEnd(current), current.timelineIn + flagged.end - before.timelineIn);
+          if (from <= to) { start = Math.min(start, from); end = Math.max(end, to); }
+        }
+      }
+      if (anchored) return end >= start ? { range: { start, end }, says: named?.says } : undefined;
+    }
     const { start, end } = mapRange(map, flagged);
     if (start === null && end === null) return;
     const from = start ?? end!;
@@ -192,8 +263,10 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     if (!named || edit.previous.length) return undefined;
     const words = edit.label.trim().toLowerCase(), at = edit.at ?? edit.range.start;
     const listed = listedAs.get(words) ?? [];
-    const same = listed.find(other => other.changeId !== edit.changeId && Math.abs(other.at - at) <= SAME_PLACE)?.edit ??
-      flaggedSoFar.find(other => restated(other, edit));
+    // Two saves which actually took footage out have distinct identities. The join pass below
+    // combines them only if the current cut really joins their two removals at one place.
+    const same = listed.find(other => other.changeId !== edit.changeId && !(other.edit.beforeCut && edit.beforeCut) && Math.abs(other.at - at) <= SAME_PLACE)?.edit ??
+      flaggedSoFar.find(other => !(other.beforeCut && edit.beforeCut) && restated(other, edit));
     if (!same) {
       listedAs.set(words, [...listed, { at, changeId: edit.changeId, edit }]);
       if (edit.check) flaggedSoFar.push(edit);
@@ -299,7 +372,8 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const reshaped = new Set<ThreadEdit>();
   /** Places of a save Scarlet named no edit for where the video plays as it did (`quiet`): they finished other edits. */
   const quietly = new Set<ThreadEdit>();
-  for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, placedClips, placedSpan, reviewLocation, quiet, ...edit } of edits) {
+  for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, reviewLocation, quiet, ...edit } of edits) {
+    let placedClips = descendants;
     const map = mapFrom(version);
     if (!map) continue;
     const mappedBack = putBack ? mapRange(map, putBack) : undefined;
@@ -324,11 +398,28 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     // Named at a point, footage put back is still a stretch of the video, and is drawn as one.
     if (back && edit.range.start === edit.range.end) edit.range = putBack!;
     const point = edit.range.end === edit.range.start;
-    const right = map(edit.range.start, "right"), left = point || right === null ? map(edit.range.start, "left") : null;
+    let framed: TimeRange | undefined;
+    if (!point && !edit.rejected && version !== head.version && framing) {
+      // Project each surviving descendant from the original named source interval. Mapping the old
+      // timeline endpoints here would follow the camera under a moved overlay or a different replay.
+      const live = [];
+      for (const placed of placedClips ?? []) {
+        const current = headClips.get(placed.id);
+        const origin = framing.find(f => f.clip.id === (placed.originalId ?? placed.id));
+        if (!origin || current?.kind !== "media" || !pictures.has(current.id)) continue;
+        const part = framedPassage(origin, current, edit.range);
+        if (!part) continue;
+        live.push(placed);
+        framed = framed ? { start: Math.min(framed.start, part.start), end: Math.max(framed.end, part.end) } : part;
+      }
+      if (!framed) continue;
+      placedClips = live;
+    }
+    const right = framed?.start ?? map(edit.range.start, "right"), left = point || right === null ? map(edit.range.start, "left") : null;
     // Footage put back since on the right of a join moved the frame after it along. The join is where the frame before it ends.
     let start = point && right !== null && left !== null && left < right - 1e-6 && joinNear(left, 1e-4) !== undefined && joinNear(right, 1e-4) === undefined
       ? left : right ?? left;
-    const mapped = point ? start : map(edit.range.end, "left");
+    const mapped = point ? start : framed?.end ?? map(edit.range.end, "left");
     // Nothing plays before a version's start, so a cut there has no frame either side to follow to the working cut: it
     // is at the start for as long as its footage stays out (`playsAgain`). The talk before Matt's first line, 2:15 of a
     // 28-minute recording, went unlisted once picture sync had moved the first frame along (2026-11-23).
@@ -343,7 +434,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     const range = (!edit.rejected && !edit.beforeCut && !edit.marker && placedSpan ? currentClipSpan(placedClips) : undefined) ?? mappedRange;
     // A removal has a join but no surviving frames of its own. Audition the join with context.
     const placed: ThreadEdit = range.end === range.start ? { ...edit, at: range.start, range: withHandles(range, 1.5, duration) } : { ...edit, range };
-    const review = placeReview(placed, reviewLocation);
+    const review = placeReview(placed, reviewLocation, placedClips);
     if (review) placed.reviewRange = review.range;
     if (review?.says) placed.reviewSays = review.says;
     if (placed.check && reviewLocation) flaggedAt.set(placed.check, reviewLocation);
@@ -373,7 +464,14 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const playsAgain = (cut: ThreadEdit) => {
     const { version, removed } = cut.beforeCut!, before = read(version);
     // A version that reads as the working cut's own tracks has nothing taken out to compare.
-    return !!before && before.tracks !== head.tracks && removed.end - removed.start > 0.5 / fps && playsAll(before, removed, head, fps);
+    if (!before || before.tracks === head.tracks || removed.end - removed.start <= 0.5 / fps) return false;
+    // The footage must play between the original neighbours. An alternate take or a replay
+    // later in the program can use every missing frame while this join still skips all of them.
+    const map = mapFrom(version);
+    if (!map) return false;
+    const start = removed.start <= 0.5 / fps ? 0 : map(removed.start, "left");
+    const end = removed.end >= timelineDuration(before) - 0.5 / fps ? duration : map(removed.end, "right");
+    return start !== null && end !== null && end > start && playsAll(before, removed, head, { start, end }, fps);
   };
   const gone = new Set(result.filter(edit => edit.beforeCut && edit.at !== undefined && playsAgain(edit)));
   for (const cut of gone) {
@@ -410,8 +508,9 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const order = (cut: ThreadEdit) => (savedAt.get(cut.changeId) ?? thread.changes.length) * 1e6 + cut.spot;
   const length = (range: TimeRange) => range.end - range.start;
   /** A stretch of a recording: what a join skips, or what a cut took out. */
-  type Footage = { mediaId: string; start: number; end: number; from: number };
-  type MediaPiece = { mediaId: string; timelineIn: number; sourceIn: number; sourceOut: number; speed: number; end: number };
+  type Footage = { mediaId: string; start: number; end: number };
+  type RemovedPiece = Footage & { clip: MediaClip };
+  type MediaPiece = MediaClip & { end: number };
   const piecesCache = new Map<Timeline, MediaPiece[][]>();
   const piecesOf = (timeline: Timeline) => {
     let cached = piecesCache.get(timeline);
@@ -419,8 +518,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       const tracks = timeline === head ? headTracks : straightenJoinFades(timeline, fps);
       cached = tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
         if (clip.kind !== "media" || clip.enabled === false) return [];
-        const speed = clip.speed ?? 1;
-        return [{ mediaId: clip.mediaId, timelineIn: clip.timelineIn, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, speed, end: clip.timelineIn + (clip.sourceOut - clip.sourceIn) / speed }];
+        return [{ ...clip, end: clipEnd(clip) }];
       }).sort((x, y) => x.timelineIn - y.timelineIn)).filter(track => track.length);
       piecesCache.set(timeline, cached);
     }
@@ -428,16 +526,17 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   };
   // The footage the working cut skips at each place, track by track: before its first piece, between two pieces of one
   // recording, and after its last. A join in the picture is a few edges, one a track, a millisecond or a frame or two
-  // apart (a crossfade moves the sound's), so the ones within two frames of each other are one place.
+  // apart (a crossfade moves the sound's), so nearby edges on separate tracks may be one place.
+  // Two distinct edges on the same track have surviving footage between them, even if it is only one frame.
   const skips: Array<{ at: number; gap: Footage & { track: number } }> = [];
   piecesOf(head).forEach((track, trackIndex) => {
     const first = track[0]!, last = track.at(-1)!;
-    if (first.timelineIn <= 0.5 / fps) skips.push({ at: 0, gap: { mediaId: first.mediaId, start: -Infinity, end: first.sourceIn, from: 0, track: trackIndex } });
-    if (last.end >= duration - 2 / fps) skips.push({ at: duration, gap: { mediaId: last.mediaId, start: last.sourceOut, end: Infinity, from: 0, track: trackIndex } });
+    if (first.timelineIn <= 0.5 / fps) skips.push({ at: 0, gap: { mediaId: first.mediaId, start: -Infinity, end: first.sourceIn, track: trackIndex } });
+    if (last.end >= duration - 2 / fps) skips.push({ at: duration, gap: { mediaId: last.mediaId, start: last.sourceOut, end: Infinity, track: trackIndex } });
     for (let i = 1; i < track.length; i++) {
       const left = track[i - 1]!, right = track[i]!;
       if (left.mediaId === right.mediaId && right.timelineIn - left.end <= 2 / fps && right.sourceIn - left.sourceOut > 0.5 / fps)
-        skips.push({ at: right.timelineIn, gap: { mediaId: left.mediaId, start: left.sourceOut, end: right.sourceIn, from: 0, track: trackIndex } });
+        skips.push({ at: right.timelineIn, gap: { mediaId: left.mediaId, start: left.sourceOut, end: right.sourceIn, track: trackIndex } });
     }
   });
   skips.sort((x, y) => x.at - y.at);
@@ -445,20 +544,31 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const spots: Spot[] = [];
   for (const { at, gap } of skips) {
     const spot = spots.at(-1);
-    if (spot && at - spot.end <= 2 / fps && at < duration - 0.5 / fps === spot.end < duration - 0.5 / fps && spot.start > 0.5 / fps === at > 0.5 / fps) {
+    if (spot && at - spot.end <= 2 / fps && !spot.gaps.some(other => other.track === gap.track) && at < duration - 0.5 / fps === spot.end < duration - 0.5 / fps && spot.start > 0.5 / fps === at > 0.5 / fps) {
       spot.end = at;
       spot.gaps.push(gap);
     } else spots.push({ start: at, end: at, gaps: [gap] });
   }
-  const spotAt = (t: number) => spots.find(spot => t >= spot.start - 2 / fps && t <= spot.end + 2 / fps);
+  const spotEnds = spots.map(spot => spot.end);
+  const spotAt = (t: number) => {
+    const nearby = firstIndex(spotEnds, end => end >= t - 2 / fps);
+    let best: Spot | undefined, distance = Infinity;
+    for (let i = nearby; i < spots.length && spots[i]!.start <= t + 2 / fps; i++) {
+      const spot = spots[i]!, gap = Math.max(spot.start - t, t - spot.end, 0);
+      if (gap < distance) { best = spot; distance = gap; }
+    }
+    return best;
+  };
   /** The footage a cut took out, on each track of the version it was cut from. */
-  const taken = new Map<ThreadEdit | Omit<ThreadEdit, "at">, Footage[][]>();
+  const taken = new Map<ThreadEdit | Omit<ThreadEdit, "at">, RemovedPiece[][]>();
   const takenBy = (cut: ThreadEdit | Omit<ThreadEdit, "at">) => {
     if (!taken.has(cut)) {
       const { version, removed } = cut.beforeCut!, source = read(version);
-      taken.set(cut, !source ? [] : piecesOf(source).map(track => track.flatMap((piece): Footage[] => {
+      taken.set(cut, !source ? [] : piecesOf(source).map(track => track.flatMap((piece): RemovedPiece[] => {
         const from = Math.max(piece.timelineIn, removed.start), to = Math.min(piece.end, removed.end);
-        return to - from > 1e-6 ? [{ mediaId: piece.mediaId, start: piece.sourceIn + (from - piece.timelineIn) * piece.speed, end: piece.sourceIn + (to - piece.timelineIn) * piece.speed, from }] : [];
+        if (to - from <= 1e-6) return [];
+        const a = sourceAt(piece, from), b = sourceAt(piece, to);
+        return [{ mediaId: piece.mediaId, start: Math.min(a, b), end: Math.max(a, b), clip: piece }];
       })));
     }
     return taken.get(cut)!;
@@ -468,18 +578,23 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
    * Each track is read against each track of the working cut: a picture moved a few frames to sit with its sound
    * skips the same seconds a little later in its recording.
    */
-  const outAt = (cut: ThreadEdit | Omit<ThreadEdit, "at">, spot: Spot) => {
-    let best: { seconds: number; range: TimeRange } | undefined;
+  const outAt = (cut: ThreadEdit | Omit<ThreadEdit, "at">, spot: Spot, availableSource = Infinity) => {
+    let best: { seconds: number; sourceSeconds: number; range: TimeRange } | undefined;
     for (const track of takenBy(cut)) for (const gap of spot.gaps) {
-      let seconds = 0, start = Infinity, end = -Infinity;
+      let seconds = 0, sourceSeconds = 0, start = Infinity, end = -Infinity;
       for (const piece of track) {
         const from = Math.max(piece.start, gap.start), to = Math.min(piece.end, gap.end);
         if (piece.mediaId !== gap.mediaId || to - from <= 1e-6) continue;
-        seconds += to - from;
-        start = Math.min(start, piece.from + (from - piece.start));
-        end = Math.max(end, piece.from + (to - piece.start));
+        const sourceLength = Math.min(to - from, availableSource - sourceSeconds);
+        if (sourceLength <= 0) break;
+        const a = sourceToTimeline(piece.clip, piece.clip.reverse ? to : from);
+        const b = sourceToTimeline(piece.clip, piece.clip.reverse ? to - sourceLength : from + sourceLength);
+        sourceSeconds += sourceLength;
+        seconds += Math.abs(b - a);
+        start = Math.min(start, a, b);
+        end = Math.max(end, a, b);
       }
-      if (seconds > (best?.seconds ?? 0.5 / fps)) best = { seconds, range: { start, end } };
+      if (seconds > (best?.seconds ?? 0)) best = { seconds, sourceSeconds, range: { start, end } };
     }
     return best;
   };
@@ -534,7 +649,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
         const placed = track.flatMap(piece => out.flatMap(footage => {
           if (footage.mediaId !== piece.mediaId) return [];
           const from = Math.max(piece.sourceIn, footage.start), to = Math.min(piece.sourceOut, footage.end);
-          return to - from > 1e-6 ? [{ start: piece.timelineIn + (from - piece.sourceIn) / piece.speed, end: piece.timelineIn + (to - piece.sourceIn) / piece.speed }] : [];
+          return to - from > 1e-6 ? [{ start: sourceToTimeline(piece, piece.reverse ? to : from), end: sourceToTimeline(piece, piece.reverse ? from : to) }] : [];
         })).sort((x, y) => x.start - y.start);
         if (!placed.length) continue;
         let reach = placed[0]!.start;
@@ -587,8 +702,11 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       const { removed } = cut.beforeCut!, out = outAt(cut, spot);
       // A cut whose version doesn't show the join's footage is left as it is, with what it says it took.
       if (!out) { last = cut; continue; }
-      const take = Math.min(out.seconds, length(removed), left);
-      left -= take;
+      // The join's remaining capacity is in source seconds. The label, transcript and preview use
+      // the clock of the cut's before version, which can run at a different speed.
+      const available = out.sourceSeconds <= left ? out : outAt(cut, spot, left);
+      const take = Math.min(available?.seconds ?? 0, length(removed));
+      left -= available?.sourceSeconds ?? 0;
       if (take <= 0.5 / fps && last) {
         note(last, cut);
         fold(last, cut);
@@ -596,7 +714,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       }
       if (take < length(removed) - 0.5 / fps) {
         // What is still out, where its own version shows it; otherwise that much from where it began.
-        const still = out && Math.abs(length(out.range) - take) <= 1 / fps ? out.range : { start: removed.start, end: removed.start + take };
+        const still = available && Math.abs(length(available.range) - take) <= 1 / fps ? available.range : { start: removed.start, end: removed.start + take };
         cut.beforeCut = { ...cut.beforeCut!, removed: still };
       }
       last = cut;

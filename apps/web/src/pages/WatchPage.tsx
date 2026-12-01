@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { ThreadEdit } from "@scarlet/shared";
 import { isPlayableMedia, timelineDuration, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
-import { arrowSeekTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, useHotkeys } from "../lib/hotkeys";
+import { playbackArrowTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, useHotkeys } from "../lib/hotkeys";
 import { matchesShortcut } from "../stores/shortcuts";
 import { canPlayOriginal, isPreparingMedia } from "../lib/upload";
 import { useImportCount } from "../components/media/UploadDropzone";
@@ -39,6 +39,7 @@ import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePre
 import { FramingPreview } from "../components/review/FramingPreview";
 import { useNotePositions } from "../lib/useNotePositions";
 import type { ProgressFocus } from "../components/player/SimpleProgress";
+import type { MarkedFrame } from "../stores/pictureMarks";
 import { inFullScreen } from "./simple/types";
 import { editFocus } from "../lib/editKind";
 import { failureReason } from "../lib/threads";
@@ -82,7 +83,7 @@ interface PreviewProps {
   draft?: Timeline;
   draftFailed?: boolean;
   openingJoin?: boolean;
-  cutLoadError?: { message: string; reason: string; retry(): void };
+  cutLoadError?: { message: string; reason?: string; retry?(): void };
   onRetryDraft(): void;
   source?: MediaAsset;
   hasCut: boolean;
@@ -107,6 +108,7 @@ interface PreviewProps {
    */
   simple: { cutPlayback?: { key: string; start: number; side: "before" | "after"; beforeFile?: string; afterFile?: string; beforeWindow?: CutPlaybackWindow; afterWindow?: CutPlaybackWindow };
     nextCutPlayback?: PreparedCut;
+    markReview?: MarkedFrame["review"];
     marks: TimelineDot[];
     typedTimes?: number[];
     seekFromMessage?: Ref<(time: number) => void>;
@@ -385,8 +387,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const [selectedTime, setSelectedTime] = useState<number>();
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
   useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);
+  const monitorTimeline = joined?.timeline ?? displayedTimeline;
   const selectedFrameUrl = useMemo(() => selectedTime === undefined ? undefined
-    : cutFrameUrl(current.project, displayedTimeline, selectedTime, true, true), [current.project, displayedTimeline, selectedTime]);
+    : cutFrameUrl(current.project, monitorTimeline, joined?.clock.toMedia(selectedTime) ?? selectedTime, true, true),
+  [current.project, monitorTimeline, joined?.clock, selectedTime]);
   const selectTime = (time: number, how: "seek" | "n" | "pause" | "add" = "seek") => {
     const at = Math.min(time, lastFrame);
     if (!source) setSelectedTime(at);
@@ -452,9 +456,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const canMark = !!simple.onPick && playable && !playingBefore && !framing && !expanded;
   const markFrame = () => {
     if (!canMark) return;
-    const time = Math.min(usePlayerStore.getState().time, lastFrame);
-    const picture = source ? api.frameUrl(source.id, time, 1280) : cutFrameUrl(current.project, displayedTimeline, time, true, true);
-    toggleMarking(current.id, { time, version: source ? undefined : rangeVersion, mediaId: source?.id, picture });
+    const viewTime = Math.min(usePlayerStore.getState().time, lastFrame);
+    const time = joined?.clock.toMedia(viewTime) ?? viewTime;
+    const picture = source ? api.frameUrl(source.id, time, 1280) : cutFrameUrl(current.project, monitorTimeline, time, true, true);
+    toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id, picture, review: simple.markReview });
   };
   const reviewPassage = selectedEdit && simple.reviewRange && !playingBefore ? editPlaybackRange(simple.reviewRange, duration) : undefined;
   const passage = simple.holdPassage ? undefined : reached?.range ?? reviewPassage ?? selectedPassage;
@@ -582,7 +587,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       e.preventDefault();
       if (!playable || duration <= 0) return;
       const dir = matchesShortcut(e, "stepBack", { allowShift: true }) ? "ArrowLeft" : "ArrowRight";
-      const target = Math.max(0, Math.min(lastFrame, arrowSeekTime(usePlayerStore.getState().time, dir, e.shiftKey, fps)));
+      const target = Math.max(0, Math.min(lastFrame, playbackArrowTime(usePlayerStore.getState().time, dir, e.shiftKey, fps)));
       seekFull(target);
       selectTime(target);
     } else if (matchesShortcut(e, "markFrame") && simple.onPick) {
@@ -766,7 +771,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             canWatchBefore={reviewCut?.side === "after" && !openingJoin}
           />
           {simple.label && <div className="simple-on-video" role="status">{simple.label}</div>}
-          {!expanded && !playingBefore && !framing && <PictureMarks projectId={current.id} version={source ? undefined : rangeVersion} mediaId={source?.id} fps={fps} />}
+          {!expanded && !playingBefore && !framing && <PictureMarks projectId={current.id} version={source ? undefined : monitorTimeline?.version ?? rangeVersion} mediaId={source?.id} fps={fps} />}
           {/* The edits saved while the video played come in as it stops, with a word that they did. */}
           {!source && <CaughtUpOnMonitor />}
           {/* ⌘Z says on the picture that it is taking a step back, and then that it has. */}
@@ -774,8 +779,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {simple.notice}
           {cutLoadError && <div className="cut-load-error absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
             {/* Why, on hover, only when it reads as a sentence: a command, a path or a code says nothing to the editor. */}
-            <span role="alert" title={failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>
-            <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>
+            <span role="alert" title={cutLoadError.reason && failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>
+            {cutLoadError.retry && <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>}
           </div>}
           {playingBefore && originalChange && selectedPassage ? <EditBeforePreview key={threadView?.request}
             change={originalChange} original={original} passage={selectedPassage} active={active} loading={loading}

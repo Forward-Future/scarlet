@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type ComponentProps, type Ref, type RefObject } from "react";
 import type { TimeRange } from "@scarlet/timeline";
-import { arrowSeekTime } from "../../lib/hotkeys";
+import { arrowSeekTime, playbackArrowTime } from "../../lib/hotkeys";
 import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
 import { timelinePosition } from "./useTimelineZoom";
@@ -124,7 +124,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         e.stopPropagation();
-        selectPosition(arrowSeekTime(at, e.key, e.shiftKey, fps));
+        selectPosition(playhead === undefined ? playbackArrowTime(at, e.key, e.shiftKey, fps) : arrowSeekTime(at, e.key, e.shiftKey, fps));
         return;
       }
       const target = { Home: start, End: end, PageDown: at + span, PageUp: at - span }[e.key];

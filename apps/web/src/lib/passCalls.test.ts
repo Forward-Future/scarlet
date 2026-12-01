@@ -79,6 +79,11 @@ it("maps approved pass calls to their applied edit keys and keeps skipped calls 
   // A press on its row opens it as a rejected edit's row does. It made no edit, so it stands in as one that isn't in
   // the video, under a spot no edit has: where its footage plays now, with Scarlet's note, and Needs review's to step from.
   const calls = rejectedCallEdits(thread, [applied]);
+  // Another request took four seconds from the opening. The row and the passage its click auditions use the same clock.
+  const moved = { "chg_pass/1": { start: 5, end: 6 } };
+  expect(decidedPassCalls(thread, [applied], [], moved).decidedCallRows).toMatchObject([{ at: 5, length: 1 }]);
+  expect(rejectedCallEdits(thread, [applied], [], moved)).toMatchObject([{ range: { start: 5, end: 6 } }]);
+  expect(rejectedCallEdits(thread, [applied], [], { "chg_pass/1": null })).toEqual([]);
   expect(calls).toEqual([{ changeId: "chg_pass", spot: -2, label: "Aside", range: { start: 9, end: 10 }, previous: [], rejected: true, wasCheck: true, reason: "Aside." }]);
   expect([rejectedCallRef("chg_pass", 1), rejectedCallIndex(calls[0]!), rejectedCallIndex(applied)]).toEqual([{ changeId: "chg_pass", spot: -2 }, 1, undefined]);
   // Listed with the rejected edits, it is no edit a call could have made: the rows stay as they were.

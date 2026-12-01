@@ -705,6 +705,8 @@ export const player = {
   mediaTime(t: number) {
     return clock ? clock.toMedia(t) : t;
   },
+  /** Where a frame of the attached media lies on the timeline currently drawn. */
+  viewTime(media: number) { return clock ? clock.toView(media) : media; },
   elementTime(t: number) { return this.mediaTime(t) - streamOffset(); },
   /** A bounded file can naturally end before another clock sample. Honor the listen's stop
    * before deciding whether a stretched passage needs the rest of the timeline. */

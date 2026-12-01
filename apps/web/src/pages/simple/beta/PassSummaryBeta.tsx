@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
-import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
 import { ThreadAction } from "../../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../../components/review/threadEditState";
@@ -142,9 +142,10 @@ function editClipIdsBySpot(changes: readonly Change[], edits: readonly Omit<Thre
  * the timeline. In the chat the block is one sentence on what the pass applied, See edit when it made one, and a
  * request about a cut or edit with no row (`nests`). `aside` is what the run used, when that shows.
  */
-export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
+export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
   /** Edits the editor rejected: out of the video, each keeps a row in the list of every edit, with a × and "Rejected". */
   rejected?: Omit<ThreadEdit, "at">[];
+  keptCalls?: KeptCallRanges;
   actions: ChatActions; aside?: ReactNode; list: PassList; listedNeed: RefObject<Set<string>>; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
   /** The edit last opened, held by the turn: see `ThreadResult`. `linger` is the chat's held rows, which the column doesn't use. */
   linger?: ReviewLinger; lastOpen?: RefObject<string | undefined>;
@@ -156,7 +157,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   replyHasPill?: boolean;
   /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
   fallbackPill?: ReactNode }) {
-  const facts = usePassFacts({ projectId, thread, edits, rejected, actions, listedNeed, working });
+  const facts = usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working });
   const { canUnkeep, pass, decidedCallEditKeys, need, moments, totalRows, fold, single, empty, waiting } = facts;
   const [open, setOpen] = listState;
   const [host, reveal] = useReveal(open);
