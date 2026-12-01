@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -5006,7 +5006,10 @@ it("puts the editor's words on the part of a cut they marked, and tells Scarlet 
   const { note, task } = await res.json() as { note: Note; task: Task };
   expect(note).toMatchObject({ time: 8, end: 8.3 });
   expect(task.context).toMatchObject({ time: 8, end: 9, cutIndex: 1 });
-  expect(task.instruction).toContain("The editor marked 8.00–8.30 s with these words: its first 0.30 s of the cut's 1.00 s.");
+  // Their words are kept as said; the prompt says which part of the cut they marked.
+  expect(task.instruction).toBe("leave this part in");
+  const { instruction } = await (await api("GET", `/tasks/${task.id}/prompt`)).json() as TaskPrompt;
+  expect(instruction).toContain("The editor marked 8.00–8.30 s with these words: its first 0.30 s of the cut's 1.00 s.");
 });
 
 it("keeps a call with the editor, and its number, after their revision leaves its footage in", async () => {
