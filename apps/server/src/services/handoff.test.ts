@@ -78,3 +78,38 @@ it("reuses imported timecode and audio headers until a linked recording is repla
     expect(replaced.files.find(f => f.path.endsWith(".fcpxml"))).toMatchObject({ text: expect.stringMatching(/start="7200s"[^>]*audioChannels="2"/) });
   } finally { read.mockRestore(); await rm(root, { recursive: true, force: true }); }
 });
+
+it("aborts handoff probing instead of logging the file as unreadable", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-abort-")));
+  const file = join(root, "camera.mov");
+  const log = vi.fn();
+  const read = vi.spyOn(mediaTools, "ffprobe");
+  try {
+    await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=0.2",
+      "-c:v", "libx264", "-threads", "1", file,
+    ]);
+    await probeMedia(file);
+    const ctx = { paths: { media: () => root, tmp: root }, log } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: file, storage: "linked", fps: 25, duration: 0.2 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 0.2, 0)];
+    await expect(buildHandoff(ctx, project, timeline, join(root, "Transfer"), AbortSignal.abort(new Error("cancelled"))))
+      .rejects.toThrow("cancelled");
+    expect(read).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    read.mockImplementationOnce(async () => {
+      controller.abort(new Error("cancelled mid-probe"));
+      throw new Error("ffprobe cancelled");
+    });
+    const coldFile = join(root, "cold.mov");
+    await rename(file, coldFile);
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: coldFile, storage: "linked", fps: 25, duration: 0.2 }];
+    await expect(buildHandoff(ctx, project, timeline, join(root, "Transfer"), controller.signal))
+      .rejects.toThrow("cancelled mid-probe");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); await rm(root, { recursive: true, force: true }); }
+});

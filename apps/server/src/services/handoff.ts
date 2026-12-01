@@ -22,8 +22,8 @@ import { getTransitionPack } from "./transitions.js";
 
 /** What another app needs to know about a file that Scarlet's own record leaves out: its timecode and its sound. */
 async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSignal, unreadable?: (reason: string) => void) {
+  signal?.throwIfAborted();
   try {
-    signal?.throwIfAborted();
     let json = cachedMediaHeaders(file, info);
     if (!json?.format || !json.streams?.length) {
       const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", file], { signal });
@@ -36,6 +36,7 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
       json.format?.tags?.timecode;
     return { timecode, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined };
   } catch (error) {
+    signal?.throwIfAborted();
     // A file ffprobe can't read still goes in the folder; it starts at zero.
     unreadable?.((error as Error)?.message ?? String(error));
     return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined };
