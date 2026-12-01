@@ -89,12 +89,27 @@ export function matchesSpeakerStream(media: MediaAsset, decoded?: HeardAudio) {
   return heardAudioKey(decoded) === heardAudioKey(speakerAudio(media));
 }
 
+const SHORT_SEGMENT_ERROR = /this segment is too short/i;
+const SHORT_SEGMENT_RETRY_MIN_DURATIONS = [0.5, 1] as const;
+
+/** Backoff between automatic retries of a failed speaker analysis: 5 minutes, 30 minutes, then 6 hours. */
+export function speakerRetryDelayMs(failures: number): number {
+  if (failures <= 1) return 5 * 60_000;
+  if (failures === 2) return 30 * 60_000;
+  return 6 * 60 * 60_000;
+}
+
+function isShortSegmentError(error: unknown): boolean {
+  return SHORT_SEGMENT_ERROR.test(error instanceof Error ? error.message : String(error ?? ""));
+}
+
 export class RecordingSpeakers {
   private readonly segmentation: LocalWhisperModel;
   private readonly embedding: LocalWhisperModel;
   private readonly cache = new AnalysisCache<SpeakerTurn[]>(v => v.length * 48, 8 * 1024 * 1024, speakersAtOnce());
   private readonly revisions = new Map<string, Promise<void>>();
   private readonly retryAfter = new Map<string, number>();
+  private readonly retryFailures = new Map<string, number>();
   private readonly active = new Map<string, { projectId: string; progress: SpeakerProgress }>();
   /** Analyses asked for and not yet ended, each settled when it ends either way. `priority`: a dialogue pass is waiting for it. */
   private readonly analyses = new Map<Promise<void>, { projectId: string; mediaId: string; priority: boolean }>();
@@ -196,26 +211,56 @@ export class RecordingSpeakers {
         report({ phase: "models" });
         const models = await Promise.all([this.segmentation.get(signal), this.embedding.get(signal)]);
         const args = isSea() ? [] : [fileURLToPath(new URL("../../dist/cli.js", import.meta.url))];
-        const diarize = (cpuOnly: boolean) => run(process.execPath, [...args, "diarize-audio", wav, ...models, ...(cpuOnly ? ["cpu"] : [])], { signal,
+        const diarize = (cpuOnly: boolean, minDurationOn?: number) => run(process.execPath, [
+          ...args,
+          "diarize-audio",
+          wav,
+          ...models,
+          ...(minDurationOn !== undefined ? [`--min-duration-on=${minDurationOn}`] : []),
+          ...(cpuOnly ? ["cpu"] : []),
+        ], {
+          signal,
           onMessage: message => {
             const progress = SpeakerProgress.safeParse(message);
             if (progress.success) report(progress.data);
           },
         });
+        const runWithShortSegmentRetry = async (cpuOnly: boolean): Promise<Buffer> => {
+          try {
+            return await diarize(cpuOnly);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!isShortSegmentError(error)) throw error;
+            let lastError: unknown = error;
+            for (const minDurationOn of SHORT_SEGMENT_RETRY_MIN_DURATIONS) {
+              ctx.log(`[speakers] ${media.id}: a short speech segment crashed sherpa-onnx; retrying with minDurationOn=${minDurationOn}s`);
+              try {
+                return await diarize(cpuOnly, minDurationOn);
+              } catch (retryError) {
+                signal.throwIfAborted();
+                if (!isShortSegmentError(retryError)) throw retryError;
+                lastError = retryError;
+              }
+            }
+            throw lastError;
+          }
+        };
         // Speaker analysis is a long local model run. It takes its turn in the engine's audio lane unless the machine
         // has cores for both. It runs on the GPU runtime when one is bundled, and again on the CPU in a fresh worker
         // if that fails.
         const started = Date.now();
         const turn = <T>(job: () => Promise<T>) => this.beside ? job() : audioLane(ctx).run({ mediaId: media.id, kind: "speakers" }, signal, job);
         const bytes = await turn(async () => {
-          if (this.gpuFailed || !speakerGpuRuntime()) return diarize(this.gpuFailed);
-          try { return await diarize(false); }
+          if (this.gpuFailed || !speakerGpuRuntime()) return runWithShortSegmentRetry(this.gpuFailed);
+          try { return await runWithShortSegmentRetry(false); }
           catch (error) {
             signal.throwIfAborted();
+            // A short-segment crash is data-dependent in sherpa-onnx, not a GPU runtime failure.
+            if (isShortSegmentError(error)) throw error;
             ctx.log(`[speakers] An analysis failed on the GPU runtime and runs again on the CPU: ${(error as Error).message}`);
             // Only the same analysis finishing on the CPU shows the failure was the GPU runtime's. Audio the worker
             // can't read fails there too: that error is thrown, and the next recording tries the GPU runtime again.
-            const onCpu = await diarize(true);
+            const onCpu = await runWithShortSegmentRetry(true);
             this.gpuFailed = true;
             ctx.log("[speakers] That analysis finished on the CPU, so speaker analysis uses the CPU until Scarlet restarts.");
             return onCpu;
@@ -305,11 +350,18 @@ export class RecordingSpeakers {
         ctx.bus.publish({ type: "media.updated", projectId, media: saved });
       }, "immediate")();
       this.retryAfter.delete(key);
+      this.retryFailures.delete(key);
     })().catch(err => {
       // A pause can't have stopped an analysis made for a request under way, so its failure is one.
       if (!stop.aborted && !(awaited ? ctx.projectSignal(projectId) : ctx.mediaSignal(projectId)).aborted) {
-        if (this.retryAfter.size >= 256) this.retryAfter.delete(this.retryAfter.keys().next().value!);
-        this.retryAfter.set(key, Date.now() + 5 * 60_000);
+        const failures = (this.retryFailures.get(key) ?? 0) + 1;
+        if (this.retryAfter.size >= 256) {
+          const oldest = this.retryAfter.keys().next().value!;
+          this.retryAfter.delete(oldest);
+          this.retryFailures.delete(oldest);
+        }
+        this.retryFailures.set(key, failures);
+        this.retryAfter.set(key, Date.now() + speakerRetryDelayMs(failures));
         ctx.log(`[speakers] ${media.id}: ${err instanceof Error ? err.message : err}`);
       }
     }).finally(() => this.revisions.delete(key)), projectId);

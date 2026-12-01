@@ -9,6 +9,7 @@ import { authMiddleware, type AppEnv } from "./auth.js";
 import { createContext, noteEngineStart, type Ctx, type ServerOptions } from "./context.js";
 import { HttpError } from "./errors.js";
 import { clip, humanDuration, requestLogId, REQUEST_ID_HEADER } from "./logText.js";
+import { isOutOfDiskError, outOfDiskError } from "./services/diskSpace.js";
 import { editorFirst } from "./services/editorFirst.js";
 import { graphicsLoad, recentLoad, watchMachine } from "./services/machine.js";
 import { startFileLog } from "./files.js";
@@ -240,6 +241,11 @@ export function createApp(options: ServerOptions): ScarletApp {
     // fault: no stack in the log, and the same answer the routes that check for it give.
     const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted";
     if (cancelled && (c.req.raw.signal?.aborted || ctx.shutdown.aborted)) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
+    if (isOutOfDiskError(err)) {
+      const diskErr = outOfDiskError();
+      ctx.log(`[error] ${c.req.method} ${c.req.path}: out of disk space (${clip(err.message, 200)})`);
+      return c.json({ error: { code: diskErr.code, message: diskErr.message } }, 507);
+    }
     ctx.log(`[error] ${c.req.method} ${c.req.path}: ${err.stack ?? err.message}`);
     return c.json({ error: { code: "internal_error", message: err.message || "internal error" } }, 500);
   });

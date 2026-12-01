@@ -8,7 +8,8 @@
 import type { Ctx } from "./context.js";
 import { clip, humanDuration } from "./logText.js";
 
-const DEFAULT_MODEL = { anthropic: "claude-opus-5-5", openai: "gpt-4o-mini", gemini: "gemini-2.5-flash" };
+const DEFAULT_MODEL = { anthropic: "claude-opus-5-5", openai: "gpt-4o-mini", gemini: "gemini-3-flash-preview" };
+const GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite-preview";
 // The note waits for its cleanup, so a provider that stops answering must not hold it for the HTTP client's five minutes.
 const CLEANUP_TIMEOUT_MS = 30_000;
 
@@ -30,7 +31,8 @@ export async function cleanupNote(
     provider === "anthropic" ? env.SCARLET_CLEANUP_ANTHROPIC_MODEL
     : provider === "openai" ? env.SCARLET_CLEANUP_OPENAI_MODEL
     : env.SCARLET_CLEANUP_GEMINI_MODEL;
-  const model = cfg.model || envModel || DEFAULT_MODEL[provider];
+  const isDefaultModel = !cfg.model && !envModel;
+  let model = cfg.model || envModel || DEFAULT_MODEL[provider];
   const where = `at ${context.time.toFixed(2)}s${context.end !== undefined ? ` to ${context.end.toFixed(2)}s` : ""}` +
     (context.clipIds?.length ? ` on clip(s) ${context.clipIds.join(", ")}` : "");
   const user = `Playhead ${where}.\n\nSpoken note:\n"""${transcript}"""`;
@@ -75,17 +77,27 @@ export async function cleanupNote(
     }
     if (provider === "gemini") {
       if (!ctx.env.geminiKey) return done(null, "no Gemini key");
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": ctx.env.geminiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
-          contents: [{ role: "user", parts: [{ text: user }] }],
-          generationConfig: { maxOutputTokens: 1024 },
-        }),
-        signal: stop,
-      });
-      if (!res.ok) throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      const candidates = isDefaultModel ? [model, GEMINI_FALLBACK_MODEL] : [model];
+      let res!: Response;
+      for (let i = 0; i < candidates.length; i++) {
+        model = candidates[i]!;
+        res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": ctx.env.geminiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM }] },
+            contents: [{ role: "user", parts: [{ text: user }] }],
+            generationConfig: { maxOutputTokens: 1024 },
+          }),
+          signal: stop,
+        });
+        if (!res.ok) {
+          const body = (await res.text()).slice(0, 300);
+          if (res.status === 404 && i + 1 < candidates.length) continue;
+          throw new Error(`gemini ${res.status}: ${body}`);
+        }
+        break;
+      }
       const json = (await res.json()) as {
         candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       };

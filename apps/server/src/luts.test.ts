@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { createProject, type Project } from "@scarlet/timeline";
+import { createProject, makeTrack, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
 
@@ -60,4 +60,32 @@ it("builds a look from plain settings, kept apart from LUTs that convert Log", a
   const unknown = await post({ name: "Mystery", look: {}, fromLog: { curve: "Mystery Log" } });
   expect(unknown.status).toBe(400);
   expect((await post({ name: "Too much", look: { contrast: 4 } })).status).toBe(400);
+});
+
+it("rejects proposals that introduce a missing LUT file, while allowing saved LUTs", async () => {
+  const headers = { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" };
+  const propose = (ops: unknown[], extra: Record<string, unknown> = {}) => workspace.app.request(`/api/projects/${project.id}/changes`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ description: "Apply LUT", ops, ...extra }),
+  });
+
+  // Add a video track first so track effects can be applied.
+  const setup = await propose([{ op: "addTrack", track: makeTrack("video", "Video", "v-lut") }], { autoApprove: true });
+  expect(setup.status).toBe(201);
+
+  // An invented/unimported LUT file is rejected immediately instead of breaking every future frame and render.
+  const broken = await propose([{ op: "updateTrack", trackId: "v-lut", patch: { effects: [{ type: "lut", params: { file: "missing-grade.cube" }, enabled: true }] } }]);
+  expect(broken.status).toBe(400);
+  expect(await broken.json()).toMatchObject({ error: { code: "invalid_lut", message: expect.stringContaining("missing-grade.cube") } });
+
+  // An invalid LUT interpolation mode is also rejected.
+  const saved = await (await post({ name: "Valid.cube", text: cube })).json() as { file: string };
+  const badInterp = await propose([{ op: "updateTrack", trackId: "v-lut", patch: { effects: [{ type: "lut", params: { file: saved.file, interp: "bogus" }, enabled: true }] } }]);
+  expect(badInterp.status).toBe(400);
+  expect(await badInterp.json()).toMatchObject({ error: { code: "invalid_lut" } });
+
+  // Once saved in the project's media folder, the LUT proposal succeeds cleanly.
+  const ok = await propose([{ op: "updateTrack", trackId: "v-lut", patch: { effects: [{ type: "lut", params: { file: saved.file }, enabled: true }] } }]);
+  expect(ok.status).toBe(201);
 });

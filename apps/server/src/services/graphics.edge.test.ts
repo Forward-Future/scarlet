@@ -388,4 +388,32 @@ describe("drawing a graphic", () => {
       workspace.ctx.render.probeMedia = origProbe;
     }
   });
+
+  it("returns HTTP 507 insufficient_space when ffmpeg runs out of disk space, and serializes overlapping graphic renders", async () => {
+    drawing.renderGraphic.mockRejectedValueOnce(
+      new Error("ffmpeg couldn't write the graphic (exit 4294967268): Terminating thread with return code -28 (No space left on device)"),
+    );
+    await expect(draw({ options: { duration: 3, name: "FullDisk" } })).rejects.toMatchObject({
+      status: 507,
+      code: "insufficient_space",
+      message: expect.stringContaining("render this graphic"),
+    });
+
+    // Two concurrent graphic renders take turns in the graphic lane rather than running Chrome+ffmpeg at the same time.
+    let active = 0;
+    let peakActive = 0;
+    drawing.renderGraphic.mockImplementation(async () => {
+      active++;
+      peakActive = Math.max(peakActive, active);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      active--;
+      return { output: "", frames: 1, missingFonts: [{ family: "Missing", sample: "X" }], installedFonts: [], problems: [], elapsedMs: 1 };
+    });
+    drawing.graphicCoverage.mockResolvedValue([]);
+    await Promise.all([
+      draw({ options: { duration: 2, name: "First" } }),
+      draw({ options: { duration: 2, name: "Second" } }),
+    ]);
+    expect(peakActive).toBe(1);
+  });
 });

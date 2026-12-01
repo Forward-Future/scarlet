@@ -9,9 +9,21 @@ const workerSource = `
   const { parentPort, workerData } = require("node:worker_threads");
   const db = new DatabaseSync(workerData.file);
   const wal = workerData.file + "-wal";
+  let failing = false;
   const timer = setInterval(() => {
     if ((statSync(wal, { throwIfNoEntry: false })?.size ?? 0) >= 64 * 1024) {
-      db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      try {
+        db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+        if (failing) {
+          failing = false;
+          parentPort.postMessage({ type: "recovered" });
+        }
+      } catch (error) {
+        if (!failing) {
+          failing = true;
+          parentPort.postMessage({ type: "error", message: error && error.message ? error.message : String(error) });
+        }
+      }
     }
   }, workerData.everyMs);
   parentPort.once("message", () => {
@@ -19,7 +31,7 @@ const workerSource = `
     db.close();
     parentPort.close();
   });
-  parentPort.postMessage("ready");
+  parentPort.postMessage({ type: "ready" });
 `;
 
 export function startWalCheckpointer(db: Db, file: string, log: (message: string) => void, everyMs = 2000) {
@@ -32,8 +44,18 @@ export function startWalCheckpointer(db: Db, file: string, log: (message: string
     return;
   }
   let stopping = false;
-  worker.once("message", () => {
-    if (!stopping) db.pragma("wal_autocheckpoint = 0");
+  let ready = false;
+  worker.on("message", (msg: unknown) => {
+    const type = typeof msg === "string" ? msg : (msg as { type?: string } | null)?.type;
+    if (type === "ready" && !ready) {
+      ready = true;
+      if (!stopping) db.pragma("wal_autocheckpoint = 0");
+    } else if (type === "error") {
+      const message = (msg as { message?: string }).message ?? "checkpoint failed";
+      log(`[db] Background checkpoint paused after error: ${message}`);
+    } else if (type === "recovered") {
+      log("[db] Background checkpoint recovered");
+    }
   });
   worker.once("error", error => log(`[db] Background checkpoint failed: ${error.message}`));
   const exited = new Promise<void>(resolve => worker.once("exit", () => {

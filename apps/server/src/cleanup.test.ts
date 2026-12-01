@@ -66,11 +66,27 @@ it("asks Gemini via x-goog-api-key header with systemInstruction and ignores tho
   const { ctx } = engine({ enabled: true, provider: "gemini" }, { geminiKey: "AIza-fixture" });
   expect(await cleanupNote(ctx, spoken, { time: 0 })).toBe("Cut the cough at the start.");
   expect(sent).toHaveLength(1);
-  expect(sent[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
+  expect(sent[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent");
   expect(sent[0]!.headers["x-goog-api-key"]).toBe("AIza-fixture");
   expect(sent[0]!.url).not.toContain("AIza-fixture");
   expect(sent[0]!.body.systemInstruction.parts[0].text).toContain("Keep every timestamp");
   expect(sent[0]!.body.contents[0].parts[0].text).toBe(`Playhead at 0.00s.\n\nSpoken note:\n"""${spoken}"""`);
+});
+
+it("falls back to the secondary Gemini Flash model on 404 when using the default model", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes("gemini-3-flash-preview")) return new Response("not found", { status: 404 });
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Cut the cough." }] } }] }), { status: 200 });
+  });
+  const { ctx } = engine({ enabled: true, provider: "gemini" }, { geminiKey: "AIza-fixture" });
+  expect(await cleanupNote(ctx, spoken, { time: 0 })).toBe("Cut the cough.");
+  expect(urls).toEqual([
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent",
+  ]);
 });
 
 it("uses the model from Settings, then the environment's, then its own default", async () => {
@@ -96,7 +112,7 @@ it("uses the model from Settings, then the environment's, then its own default",
   expect(sent.slice(4).map(s => s.url)).toEqual([
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-settings:generateContent",
     "https://generativelanguage.googleapis.com/v1beta/models/env-gemini:generateContent",
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
   ]);
 });
 
@@ -123,8 +139,8 @@ it("leaves the note as spoken when the model refuses or answers with nothing", a
     "[cleanup] anthropic claude-opus-5-5 kept the spoken note (empty reply)",
     "[cleanup] openai gpt-4o-mini kept the spoken note (empty reply)",
     "[cleanup] openai gpt-4o-mini kept the spoken note (empty reply)",
-    "[cleanup] gemini gemini-2.5-flash kept the spoken note (stopped: SAFETY)",
-    "[cleanup] gemini gemini-2.5-flash kept the spoken note (empty reply)",
+    "[cleanup] gemini gemini-3-flash-preview kept the spoken note (stopped: SAFETY)",
+    "[cleanup] gemini gemini-3-flash-preview kept the spoken note (empty reply)",
   ]);
   for (const line of all) expect(line).not.toMatch(/failed|help with|blocked/);
 });
