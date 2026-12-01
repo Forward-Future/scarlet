@@ -157,9 +157,11 @@ export interface ChatActions {
   listOpen(threadId: string, open: boolean, moved?: boolean): void;
   /** Light the timeline's marker at this time, or none: the pointer is over that edit's row in the chat. */
   lightMark(time?: number, target?: HoveredReviewRow): void;
-  reply(thread: Thread): void;
+  reply(thread: Thread, task?: Task): void;
   /** The question the message box is answering now, by its task: its Answer link in the chat would only say so again. */
   answering?: string;
+  /** The earliest-queued waiting question in `thread`, so chat Answer links follow the workspace's FIFO queue. */
+  firstQuestionId?(thread: Thread): string | undefined;
   revise(thread: Thread, change: Change): void;
   /**
    * What a request about one cut is called while that cut is a call of the pass waiting now, or an edit of its request

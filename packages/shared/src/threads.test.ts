@@ -304,6 +304,18 @@ describe("buildThreads", () => {
     const askingEdit = { ...revisingEdit, state: "waiting_for_user" as const, question: "Which opening?" };
     expect(countReviewDecisions({ notes: [], tasks: [run, askingEdit], changes: [flaggedEdit] })).toBe(1);
 
+    // When two parallel tasks in one thread both wait on questions, thread.question picks the one asked first.
+    const earlierTaskLaterAsk = task("rev_1", {
+      kind: "revise", state: "waiting_for_user", question: "Asked second?",
+      createdAt: at(1), questionAt: at(10), context: { threadId: "request", branch: "main" },
+    });
+    const laterTaskEarlierAsk = task("rev_2", {
+      kind: "revise", state: "waiting_for_user", question: "Asked first?",
+      createdAt: at(2), questionAt: at(8), context: { threadId: "request", branch: "main" },
+    });
+    const [multiAskThread] = buildThreads({ notes: [], tasks: [run, earlierTaskLaterAsk, laterTaskEarlierAsk], changes: [] });
+    expect(multiAskThread?.question?.id).toBe("rev_2");
+
     // A later change that removes a to-do marker supersedes it so it no longer counts.
     const resolvedMarker = change("c_resolve", {
       state: "approved", threadId: "request", taskId: "run", createdAt: at(4),

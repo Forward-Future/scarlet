@@ -84,6 +84,7 @@ import { Turn as TurnBeta } from "./beta/TurnBeta";
 import { ChatSlotContext, ChatSlotStore } from "./beta/chatSlots";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./beta/RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
+import { nextQuestionQueue, type QuestionQueueState } from "./questionQueue";
 import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall } from "./useAppliedCut";
 import { useCutAdjust } from "./useCutAdjust";
@@ -245,10 +246,20 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setDockList(savedDockList(current.id));
   }, [current.id, dockList]);
 
+  // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
+  // of the queue instead of displacing the question the editor is currently answering.
+  const questionQueueRef = useRef<QuestionQueueState | undefined>(undefined);
+  const { state: nextQuestionsState, questions } = nextQuestionQueue(
+    questionQueueRef.current,
+    `${current.id}\0${activeBranch}`,
+    tasks,
+    useProjectStore.getState().current?.taskEvents,
+  );
+  questionQueueRef.current = nextQuestionsState;
   // The request Scarlet is asking about: the question at the front of the line. With no cut or edit open, the next
   // message answers it.
-  const asking = tasks.find(t => t.kind !== "transcribe" && t.state === "waiting_for_user");
-  const askThread = asking && threads.find(t => t.question?.id === asking.id);
+  const asking = questions[0];
+  const askThread = asking && threads.find(t => t.tasks.some(x => x.id === asking.id));
   // Opening an edit clears what the message box was aimed at, also when it is the edit already open. This asks for the
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
@@ -644,6 +655,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Reply and Answer aim the box at one request. Sending clears it. Scarlet's own work in that request doesn't:
   // a run that resumes or asks a question while the editor types leaves their message aimed where it was.
   const [replyTo, setReplyTo] = useState<string>();
+  const [replyQuestionId, setReplyQuestionId] = useState<string>();
   const replyThread = threads.find(t => t.id === replyTo);
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
@@ -652,7 +664,11 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // Words chosen in the passage of the call that's open, which the box is aimed at as that call's revision.
   const wordsInCall = useRef<AgentContext | undefined>(undefined);
   // The box may already have moved on to another request by the time this runs: only an aim still on the missing one goes.
-  useEffect(() => { if (replyGone) setReplyTo(aimed => aimed === replyTo ? undefined : aimed); }, [replyGone]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!replyGone) return;
+    setReplyTo(aimed => aimed === replyTo ? undefined : aimed);
+    setReplyQuestionId(undefined);
+  }, [replyGone]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     openDraft(current.id, replyTo);
     // A point picked on the timeline, or words chosen in the transcript, are for the message written then. An empty
@@ -691,6 +707,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     countAim();
     openDraft(current.id, thread.id);
     setReplyTo(thread.id);
+    setReplyQuestionId(undefined);
     setTargetLabel(label);
     useUiStore.getState().setAgentContext(target);
   }
@@ -1117,11 +1134,13 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     startRevision(thread, wholeEdit(change), "this whole edit");
   }
-  function replyToThread(thread: Thread) {
+  function replyToThread(thread: Thread, questionTask?: Task) {
     // As Revise does, Answer waits for a message being spoken to go out: aiming the box now would drop it.
     if (useUiStore.getState().speaking) return;
     if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
-    const question = thread.question;
+    const question = (questionTask && questions.find(q => q.id === questionTask.id))
+      ?? questions.find(q => thread.tasks.some(x => x.id === q.id))
+      ?? thread.question;
     if (pass && question?.cutConflict?.range) {
       const index = passIndex(question);
       const call = allCalls.find(a => a.index === index);
@@ -1132,6 +1151,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     openDraft(current.id, thread.id);
     setTargetLabel(undefined);
     setReplyTo(thread.id);
+    setReplyQuestionId(question?.id);
     const ui = useUiStore.getState();
     // The answer goes to the question. A cut or an edit the box was on would make it a revision of that instead.
     ui.setAgentContext(null);
@@ -1244,12 +1264,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     review: reviewSuggestion,
     revise: reviseChange,
     reply: replyToThread,
-    // The one question that waits, while the box is on it and says Answer. Answer on a question about a cut also opens
-    // that cut, and with several waiting it says which the box is on: those keep their link. In the new layout the
-    // question the box answers sits on top of it, so its band needs no Answer; aimed elsewhere, it has one.
-    answering: beta ? replyThread?.question && (!agentContext || agentContext === "whole") ? replyThread.question.id : undefined
-      : replyThread?.question && !replyThread.question.cutConflict?.range && (!agentContext || agentContext === "whole")
-      && tasks.filter(t => t.kind !== "transcribe" && t.state === "waiting_for_user" && !!t.question).length === 1 ? replyThread.question.id : undefined,
     cutName,
     callTime: (changeId, cutIndex) => callAtTime({ changeId, cutIndex }),
   };
@@ -2765,7 +2779,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         placing={placing} stagedOnError={stagedOn.error} onRetryStagedOn={stagedOn.retry} workspaceActive={workspaceActive}
         onToggleSide={() => listenSide(listening.side === "after" ? "before" : "after")}
         onToggleScript={() => setScriptFor(callScriptOpen ? undefined : callKey)} openCallBack={openCallBack}
-        callRun={cutRuns.get(openCall.index)} onAnswerCut={answeringCut && passThread ? () => actions.reply(passThread) : undefined}
+        callRun={cutRuns.get(openCall.index)} onAnswerCut={answeringCut && passThread ? () => actions.reply(passThread, rechecking) : undefined}
         choice={passChoices[openCall.index]} deciding={!!deciding} onDecide={choice => void decideCut(choice)} onRevise={reviseReview} /> : undefined;
 
   // A suggestion that isn't a dialogue pass opens the same card on top of the timeline, as the same single row:
@@ -2781,7 +2795,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The chat is one conversation and stays where it is. A cut or an edit that's open has its words and its controls on
   // its card; the message box is aimed at it.
   const itemThread = callCard ? passThread : editOpen ? focusThread : undefined;
-  const selected = answeringCut && callCard ? `ask:${rechecking!.id}` : answeringEdit ? `ask:${editRevisionTask!.id}` : callCard ? `call:${listening!.key}/${versionBefore ?? ""}` : editOpen ? `edit:${editKey(reviewingEdit!)}` : askThread ? `ask:${askThread.id}` : "new";
+  const openCardKey = callCard ? `call:${listening!.key}`
+    : editOpen ? `edit:${editKey(reviewingEdit!.previous[0] ?? reviewingEdit!)}`
+    : undefined;
+  const selected = answeringCut && callCard ? `ask:${rechecking!.id}` : answeringEdit ? `ask:${editRevisionTask!.id}` : callCard ? `call:${listening!.key}/${versionBefore ?? ""}` : editOpen ? `edit:${editKey(reviewingEdit!)}` : asking ? `ask:${asking.id}` : "new";
   // Stable identity of what the box would aim at on its own, without `versionBefore` or a revision's newer changeId,
   // so background edits completing don't look like picking another revision.
   const openAimKey = answeringCut && callCard ? `ask:${rechecking!.id}`
@@ -2789,8 +2806,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : callCard ? `call:${listening!.key}`
     : editOpen ? `edit:${editKey(reviewingEdit!.previous[0] ?? reviewingEdit!)}`
     : notesMode ? undefined
-    : askThread ? `ask:${askThread.id}`
+    : asking ? `ask:${asking.id}`
     : undefined;
+  const aimedNow = agentContext && agentContext !== "whole" ? agentContext : undefined;
+  const liveAnsweredQuestion = !aimedNow && replyThread && replyQuestionId
+    ? questions.find(q => q.id === replyQuestionId && replyThread.tasks.some(x => x.id === q.id))
+    : undefined;
+  const liveAnsweredQuestionRef = useRef<Task | undefined>(undefined);
+  liveAnsweredQuestionRef.current = liveAnsweredQuestion;
+  const replyQuestionGone = !aimedNow && !!replyQuestionId && !liveAnsweredQuestion;
 
   // The message box talks to the cut or edit that's open; with none open it answers Scarlet's question, else starts a
   // new edit. A message being written stays aimed where it was, so moving to another cut never sends a half-written
@@ -2858,18 +2882,18 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const closedForSpot = why === "sent" && closedForPendingSpot.current;
     if (closedForSpot) closedForPendingSpot.current = false;
     const dismissed = !!openAimKey && dismissedAim.current === openAimKey;
-    const aim: { thread?: Thread; target?: AgentContext; label?: string } = why === "new" || dismissed ? {}
-      : closedForSpot ? (notesMode ? {} : { thread: askThread })
-      : answeringCut && callCard ? { thread: passThread }
-      : answeringEdit && focusThread ? { thread: focusThread }
+    const aim: { thread?: Thread; questionId?: string; target?: AgentContext; label?: string } = why === "new" || dismissed ? {}
+      : closedForSpot ? (notesMode ? {} : { thread: askThread, questionId: asking?.id })
+      : answeringCut && callCard ? { thread: passThread, questionId: rechecking!.id }
+      : answeringEdit && focusThread ? { thread: focusThread, questionId: editRevisionTask!.id }
       : callCard && passThread
       ? { thread: passThread, ...cutTarget(pass!, listening!.index, listening!.cut) }
       : editOpen && focusThread && shownChange ? { thread: focusThread, ...editAim(reviewingEdit!, shownChange) }
       // In Notes mode the box takes notes: a waiting question is answered from its Answer in the chat.
-      : notesMode ? {} : { thread: askThread };
-    // The box is already on this request (or on New edit). An aim the editor made there by hand stays as it is; one
+      : notesMode ? {} : { thread: askThread, questionId: asking?.id };
+    // The box is already on this request/question (or on New edit). An aim the editor made there by hand stays as it is; one
     // left from a cut or an edit that has since closed doesn't.
-    if (why === "moved" && !aim.target && replyTo === aim.thread?.id && !aimForItem.current) return;
+    if (why === "moved" && !aim.target && replyTo === aim.thread?.id && replyQuestionId === aim.questionId && !aimForItem.current) return;
     const text = carry ? ui.agentDraft : "";
     // A stretch marked on the ruler stays with the box as it is aimed elsewhere, until it is sent or taken off.
     const marked = why === "sent" ? undefined : markedRangeOf(ui.agentContext);
@@ -2880,6 +2904,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const box = useUiStore.getState();
     aimForItem.current = !!aim.target;
     setReplyTo(aim.thread?.id);
+    setReplyQuestionId(aim.questionId);
     if (typing) ui.focusComposer();
     // A message saved for this request comes back as it was aimed.
     if (!carry && box.agentDraft.trim()) return setTargetLabel(undefined);
@@ -2890,30 +2915,39 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (text) box.setAgentDraft(box.agentDraft ? `${box.agentDraft} ${text}` : text);
   };
   const prevAimAgain = useRef(aimAgain);
+  const prevAimNav = useRef({ card: openCardKey, notesMode, aimAgain });
   // Before the page is drawn, so the box never shows a moment of what it was aimed at before.
   useLayoutEffect(() => {
+    const prev = prevAimNav.current;
+    const navigated = prev.card !== openCardKey || prev.notesMode !== notesMode || prev.aimAgain !== aimAgain;
+    prevAimNav.current = { card: openCardKey, notesMode, aimAgain };
     if (aimAgain !== prevAimAgain.current) {
       prevAimAgain.current = aimAgain;
       dismissedAim.current = undefined;
     } else if (dismissedAim.current && dismissedAim.current !== openAimKey) {
       dismissedAim.current = undefined;
     }
+    // While the editor is already answering a live waiting question and didn't navigate to another
+    // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
+    if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
-  }, [selected, openAimKey, aimAgain, notesMode]);
+  }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone]);
   // Revise (R) on a suggestion's card aimed the box there. That aim goes when the card closes, as one made for a cut
   // or an edit does.
   useLayoutEffect(() => { if (aimForItem.current) settleAim.current("moved"); }, [openSuggestion]);
   // An answer being written when its question goes away, as when the request is stopped, has no question to go to. With
   // nothing open it starts a new edit, as the box does then, and keeps its words: no tag names a reply to that request.
-  const asked = replyThread?.question ? replyThread.id : undefined;
+  const asked = liveAnsweredQuestion ? { threadId: replyThread!.id, taskId: liveAnsweredQuestion.id } : undefined;
   const wasAsked = useRef(asked);
   useLayoutEffect(() => {
     const was = wasAsked.current;
     wasAsked.current = asked;
     // An answer on its way out takes the question with it too, and then Scarlet is at work on the request again: those
     // words are the answer being sent, not a message left behind.
-    if (was && !asked && replyTo === was && !replyThread?.active && !itemIsOpen.current && !aimForItem.current && useUiStore.getState().agentDraft.trim()) settleAim.current("new");
-  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
+    const wasTask = was ? tasks.find(t => t.id === was.taskId) : undefined;
+    const wasTaskActive = !!wasTask && (wasTask.state === "queued" || wasTask.state === "claimed" || wasTask.state === "running");
+    if (was && !asked && replyTo === was.threadId && !wasTaskActive && !itemIsOpen.current && !aimForItem.current && useUiStore.getState().agentDraft.trim()) settleAim.current("new");
+  }, [asked?.taskId]); // eslint-disable-line react-hooks/exhaustive-deps
   const speaking = useUiStore(s => s.speaking);
   useLayoutEffect(() => {
     const held = heldForVoice.current;
@@ -3029,21 +3063,20 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (written) tagTakenOff.current = undefined;
     if (cleared) emptied.current();
   }, [written]);
-  // An answer says so too, so a message meant as a new edit isn't sent to Scarlet's question by mistake.
-  const boxTag = aimedAt ? (aimed && cutName(aimed)) ?? tagOf(aimedAt) : replyThread ? replyThread.question ? "Answer" : "Reply" : undefined;
   // Scarlet can have several questions waiting, one from each cut or edit it works on. The box answers them one at a
   // time, in the order asked, and its tag says which this one is: "Answer 1 of 2". In the new layout, the question for
   // the open cut or edit is the one answered, and the header over the box names which edit it is about.
-  const questions = tasks.filter(t => t.kind !== "transcribe" && t.state === "waiting_for_user" && !!t.question);
-  const activeAskedTask = boxTag === "Answer"
-    ? (answeringCut && rechecking?.state === "waiting_for_user" && rechecking.question ? rechecking
-      : answeringEdit && editRevisionTask ? editRevisionTask
-      : replyThread?.question)
+  const activeAskedTask = !aimedAt && replyThread
+    ? (replyQuestionId
+      ? liveAnsweredQuestion
+      : answeringCut && passThread?.id === replyThread.id && rechecking?.state === "waiting_for_user" && rechecking.question ? rechecking
+      : answeringEdit && focusThread?.id === replyThread.id && editRevisionTask ? editRevisionTask
+      : questions.find(q => replyThread.tasks.some(x => x.id === q.id)) ?? replyThread.question)
     : undefined;
-  const answerNote = beta
-    ? activeAskedTask && questions.length > 1 ? `${questions.findIndex(t => t.id === activeAskedTask.id) + 1} of ${questions.length}` : undefined
-    : boxTag === "Answer" && questions.length > 1 && replyThread?.question
-      ? `${questions.findIndex(t => t.id === replyThread.question!.id) + 1} of ${questions.length}` : undefined;
+  // An answer says so too, so a message meant as a new edit isn't sent to Scarlet's question by mistake.
+  const boxTag = aimedAt ? (aimed && cutName(aimed)) ?? tagOf(aimedAt) : replyThread ? activeAskedTask ? "Answer" : "Reply" : undefined;
+  const answerIndex = activeAskedTask ? questions.findIndex(t => t.id === activeAskedTask.id) : -1;
+  const answerNote = answerIndex >= 0 && questions.length > 1 ? `${answerIndex + 1} of ${questions.length}` : undefined;
   const askedInfo = useMemo(() => {
     if (!beta || !activeAskedTask || !replyThread) return undefined;
     const { changeId, cutIndex, editIndex } = activeAskedTask.context;
@@ -3072,14 +3105,14 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     return undefined;
   }, [beta, activeAskedTask, replyThread, pass, passThread, changes, tasks, footage, allCalls, callNo, focusThread?.id, threadEdits, media, passEditNo, rail, railVersion, threads]);
-  const aimOnOpen = callCard ? answeringCut ? !aimed : aimed?.changeId === pass!.id && aimed.cutIndex === listening!.index
-    : editOpen ? answeringEdit ? !aimed : !!aimed && aimed.cutIndex === undefined && (aimed.changeId === reviewingEdit!.changeId || aimed.changeId === shownChange!.id)
+  const aimOnOpen = callCard ? answeringCut ? !aimed && activeAskedTask?.id === rechecking?.id : aimed?.changeId === pass!.id && aimed.cutIndex === listening!.index
+    : editOpen ? answeringEdit ? !aimed && activeAskedTask?.id === editRevisionTask?.id : !!aimed && aimed.cutIndex === undefined && (aimed.changeId === reviewingEdit!.changeId || aimed.changeId === shownChange!.id)
       && (aimed.editIndex === undefined || aimed.editIndex === reviewingEdit!.spot)
     : false;
   const aimMatches = itemThread ? replyThread?.id === itemThread.id && aimOnOpen
     // A suggestion that's open is what the box is on once Revise (R) aims it there.
     : openSuggestion && aimed?.changeId === openSuggestion ? replyThread?.id === suggestionThread!.id
-    : askThread ? replyThread?.id === askThread.id && !aimedAtItem : !replyThread;
+    : askThread ? replyThread?.id === askThread.id && !aimedAtItem && activeAskedTask?.id === asking?.id : !replyThread;
   // Only an aim made for a cut or an edit follows what's open. One the editor made on a whole request stays theirs.
   emptied.current = () => { if (aimForItem.current && !aimMatches) settleAim.current("moved"); };
   // A message sent while the box is aimed at the cut or edit that's open is a revision of it.
@@ -3097,7 +3130,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : targetLabel ? `Revising ${targetLabel}`
     // A message that came back with its aim names it from the aim itself: a cut by where it is, an edit by its name.
     : aimedAtItem ? `Revising ${aimed!.cutIndex !== undefined ? `the cut at ${clockLabel(aimed!.time)}` : aimed!.label ? `“${aimed!.label}”` : "this edit"}`
-    : `${replyThread.question ? "Answering" : "Replying to"} “${replyThread.title}”`;
+    : `${activeAskedTask ? "Answering" : "Replying to"} “${replyThread.title}”`;
   /**
    * What a queued request is waiting for. Held by the pass whose calls are all made, it waits on Scarlet and not the
    * editor: the pass goes in once Scarlet's revisions or rechecks of its cuts are done.
@@ -3410,11 +3443,20 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setSpotlightThreadId(nextSpotlight);
     target.open?.();
   }
-  const chatActionsNow: ChatActions = { ...actions, waitsOn, ...(nextQueuedId && { nextQueuedId }),
+  // The one question that waits, while the box is on it and says Answer. Answer on a question about a cut also opens
+  // that cut, and with several waiting it says which the box is on: those keep their link. In the new layout the
+  // question the box answers sits on top of it, so its band needs no Answer; aimed elsewhere, it has one.
+  const answering = beta
+    ? activeAskedTask && (!agentContext || agentContext === "whole") ? activeAskedTask.id : undefined
+    : activeAskedTask && !activeAskedTask.cutConflict?.range && (!agentContext || agentContext === "whole")
+      && questions.length === 1 ? activeAskedTask.id : undefined;
+  const firstQuestionId = (thread: Thread) => questions.find(q => thread.tasks.some(x => x.id === q.id))?.id ?? thread.question?.id;
+  const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, ...(nextQueuedId && { nextQueuedId }),
     ...(beta && { spotlightThreadId, openThreadEdits }) };
   // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
   // (for a request in line) and `cutName` (for a request about one cut or edit) answer for the requests there are.
   const chatActions = useStableChatActions(chatActionsNow, [
+    questions.map(q => q.id).join("|"),
     requestTasks.filter(t => t.state === "queued").map(t => {
       const held = waitsOn(t);
       return held ? `${t.id}:${held.words}:${held.startNow ? 1 : 0}` : "";
@@ -3567,6 +3609,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     dismissedAim.current = undefined;
     setSelectedPendingSpot(undefined);
     setReplyTo(undefined);
+    setReplyQuestionId(undefined);
     setTargetLabel(undefined);
     setPausedAt(undefined);
     setBackgroundReview(new Map());
@@ -3662,7 +3705,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // it, the tag isn't ⌘Z's to put back: the words keep their own ⌘Z, also once the editor has deleted them.
   const clearTarget = () => {
     const ui = useUiStore.getState();
-    const was = { replyTo, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext, dismissed: dismissedAim.current };
+    const was = { replyTo, replyQuestionId, label: targetLabel, forItem: aimForItem.current, context: ui.agentContext, dismissed: dismissedAim.current };
     const before = aims.current;
     settleAim.current("new");
     if (aims.current === before) { tagTakenOff.current = undefined; return; }
@@ -3676,6 +3719,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       countAim();
       openDraft(current.id, was.replyTo);
       setReplyTo(was.replyTo);
+      setReplyQuestionId(was.replyQuestionId);
       setTargetLabel(was.label);
       useUiStore.getState().setAgentContext(was.context);
       useUiStore.getState().focusComposer();
@@ -3745,14 +3789,17 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : steerItems, [cardActionsInRail, steerItems, chatQueuedIds]);
   const chatQueueHint = !editingPaused && chatQueued[0] ? waitHint(chatQueued[0]) : undefined;
   const chatQueueWaitsOn = !editingPaused && chatQueued[0] ? waitsOnEditor(chatQueued[0]) : undefined;
-  const chatQueueAsked = useMemo(() => {
+  const chatQueueAskedTask = useMemo(() => {
     const wait = !editingPaused && chatQueued[0] ? waitOf(chatQueued[0]) : undefined;
-    if (wait?.kind !== "question") return undefined;
-    return threads.find(t => t.question?.id === wait.task.id) ?? threads.find(t => !!t.question && t.tasks.some(x => x.id === wait.task.id));
-  }, [editingPaused, chatQueued, waitOf, threads]);
+    return wait?.kind === "question" ? wait.task : undefined;
+  }, [editingPaused, chatQueued, waitOf]);
+  const chatQueueAsked = useMemo(() => {
+    if (!chatQueueAskedTask) return undefined;
+    return threads.find(t => t.tasks.some(x => x.id === chatQueueAskedTask.id));
+  }, [chatQueueAskedTask, threads]);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
   const queueRows = beta && (chatSteerItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={chatSteerItems} onSteer={steer} hint={chatQueueHint} waits={chatQueueWaitsOn} rewording={rewordingItem?.id}
-      onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked) : undefined}
+      onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked, chatQueueAskedTask) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}
@@ -3797,7 +3844,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
     messageClock, pausedAt: replyTo ? pausedAt : undefined, targetTime,
-    targetTag: takingNotes ? undefined : boxTag, targetTagNote: takingNotes ? undefined : answerNote, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
+    targetTag: takingNotes ? undefined : boxTag, targetTagNote: takingNotes ? undefined : answerNote, askedTask: takingNotes ? undefined : activeAskedTask, onClearTarget: clearTarget, onRestoreTarget: restoreTarget,
     // A queued request's words have the box to themselves: its row in the queue, lit, says which request they are.
     rewording: rewordingItem && { id: rewordingItem.id, text: rewording!.text,
       onChange: (text: string) => setRewording(r => r && { ...r, text }),
@@ -3814,9 +3861,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
-    askedSubject={takingNotes ? undefined : askedInfo?.subject} askedTask={takingNotes ? undefined : activeAskedTask}
+    askedSubject={takingNotes ? undefined : askedInfo?.subject}
     // A question about a cut opens that cut from the question over the box, as long as it isn't open already.
-    onOpenAsked={replyThread?.question?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread) : undefined} />
+    onOpenAsked={activeAskedTask?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread!, activeAskedTask) : undefined} />
     : <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}
     // Pause, Resume and Stop are at the right of the band of the request Scarlet has. Only with no such band, editing
     // paused while requests wait their turn, does the tray hold Resume.
@@ -3857,7 +3904,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           // The new layout also leaves room for its column of edits at its narrowest.
           reserve={(beta && !notesMode ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
-            threadInput={replyThread ? replyThread.question ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
+            threadInput={replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}

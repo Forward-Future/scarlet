@@ -270,7 +270,7 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   let next: Task = task;
   if (task.state === "claimed") next = { ...next, state: "running", startedAt: next.startedAt ?? receivedAt };
   if (ev.type === "question") {
-    next = { ...recordWorkThrough(next, receivedAt), state: "waiting_for_user", question: ev.text, questionChoices: questionChoicesOf(ev.data) };
+    next = { ...recordWorkThrough(next, receivedAt), state: "waiting_for_user", question: ev.text, questionAt: event.at ?? receivedAt, questionChoices: questionChoicesOf(ev.data) };
     notify(ctx, `Agent question: ${ev.text.slice(0, 80)}`, {
       body: ev.text,
       projectId: task.projectId,
@@ -278,7 +278,7 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     });
   } else if (ev.type === "answer") {
     const operation = editsDialogue(task.kind) && requestedDialogue(ctx, ev.text);
-    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionChoices: undefined,
+    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
   } else if (ev.type === "change" && typeof ev.data?.changeId === "string") {
@@ -426,6 +426,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     error: body.error,
     changeIds,
     question: null,
+    questionAt: undefined,
+    questionChoices: undefined,
     finishedAt,
     // The host stopped a stalled run. Its saved work stands, and the editor can resume it.
     ...(body.state === "failed" && body.interrupted ? { interrupted: true } : {}),

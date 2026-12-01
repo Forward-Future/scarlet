@@ -271,9 +271,10 @@ it("keeps the answers a question offers until it is answered, from whichever pro
   await api("POST", `/tasks/${task.id}/question`, { startedAt: asking.startedAt, text: "Keep the cold open?", choices });
   await api("POST", `/tasks/${task.id}/question`, { startedAt: asking.startedAt, text: "Keep the cold open?", sessionId: "s1" });
   expect(get(task.id)).toMatchObject({ state: "waiting_for_user", question: "Keep the cold open?", questionChoices: choices });
-  // Answered, the question goes with its answers.
+  expect(get(task.id).questionAt).toEqual(expect.any(String));
+  // Answered, the question goes with its answers and question timestamp.
   await api("POST", `/tasks/${task.id}/answer`, { text: "Cut it" });
-  expect([get(task.id).question, get(task.id).questionChoices]).toEqual([null, undefined]);
+  expect([get(task.id).question, get(task.id).questionAt, get(task.id).questionChoices]).toEqual([null, undefined, undefined]);
   // The host hands the next one over first, without them: the MCP process's copy adds them.
   const again = (await claim(task.id))!;
   await api("POST", `/tasks/${task.id}/question`, { startedAt: again.startedAt, text: "Which take?", sessionId: "s1" });
