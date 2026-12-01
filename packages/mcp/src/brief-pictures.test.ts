@@ -59,6 +59,52 @@ describe("briefPictures", () => {
     expect(newBriefPictures(before, after, media, canvas)).toEqual([]);
     expect(newBriefPictures(edit(86.32), before, media, canvas)).toHaveLength(1);
   });
+
+  it("catches a 1-frame hold-keyframe framing flash right after a cut, including across a source jump with the same initial framing", () => {
+    const insetCam = { x: 0.35, y: 0.32, scale: 0.3, rotation: 0, cropLeft: 0.15, cropRight: 0.12, cropTop: 0, cropBottom: 0.15 };
+    const tl = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Camera", clips: [] } },
+      // 0..45.8791: full-screen camera covering v1.
+      { op: "addClip", trackId: "v1", clip: { id: "s0", kind: "media", mediaId: "screen", sourceIn: 100, sourceOut: 145.8791, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 100, sourceOut: 145.8791, timelineIn: 0 } },
+      // 45.8791..60: inset reveals v1, which holds the old framing for 0.0009 s (1 frame) before snapping via ease:"hold".
+      { op: "addClip", trackId: "v1", clip: { id: "s1", kind: "media", mediaId: "screen", sourceIn: 228, sourceOut: 242.1209, timelineIn: 45.8791,
+        transform: { x: 0.08, y: 0.1, scale: 1.2, rotation: 0, cropLeft: 0.27, cropRight: 0.31, cropTop: 0.2, cropBottom: 0.37 },
+        keyframes: [
+          { time: -45.8791, transform: { x: 0.08, y: 0.1, scale: 1.2 }, ease: "hold" },
+          { time: 0.0009, transform: { x: -0.03, y: -0.05, scale: 1.1 }, ease: "hold" },
+        ] } },
+      { op: "addClip", trackId: "v2", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 228, sourceOut: 242.1209, timelineIn: 45.8791, transform: insetCam } },
+      // 60..70: source jump (242 -> 350) that starts with the SAME framing as s1's end for 0.0001 s before snapping via ease:"hold".
+      { op: "addClip", trackId: "v1", clip: { id: "s2", kind: "media", mediaId: "screen", sourceIn: 350, sourceOut: 360, timelineIn: 60,
+        transform: { x: -0.03, y: -0.05, scale: 1.1, rotation: 0, cropLeft: 0.27, cropRight: 0.31, cropTop: 0.2, cropBottom: 0.37 },
+        keyframes: [
+          { time: -3, transform: { x: -0.03, y: -0.05, scale: 1.1 }, ease: "hold" },
+          { time: 0.0001, transform: { x: 0, y: 0.25, scale: 1.5 }, ease: "hold" },
+        ] } },
+      { op: "addClip", trackId: "v2", clip: { id: "c2", kind: "media", mediaId: "camera", sourceIn: 350, sourceOut: 360, timelineIn: 60, transform: insetCam } },
+      // 70..80: legitimate mid-clip hold cut 5 s in (must NOT be flagged), and hidden hold flash under full-screen camera at 80..90 (must NOT be flagged).
+      { op: "addClip", trackId: "v1", clip: { id: "s3", kind: "media", mediaId: "screen", sourceIn: 400, sourceOut: 410, timelineIn: 70,
+        transform: { x: 0, y: 0.25, scale: 1.5, rotation: 0, cropLeft: 0.27, cropRight: 0.31, cropTop: 0.2, cropBottom: 0.37 },
+        keyframes: [
+          { time: 0, transform: { x: 0, y: 0.25, scale: 1.5 }, ease: "hold" },
+          { time: 5, transform: { x: 0, y: -0.25, scale: 1.5 }, ease: "hold" },
+        ] } },
+      { op: "addClip", trackId: "v2", clip: { id: "c3", kind: "media", mediaId: "camera", sourceIn: 400, sourceOut: 410, timelineIn: 70, transform: insetCam } },
+      { op: "addClip", trackId: "v1", clip: { id: "s4", kind: "media", mediaId: "screen", sourceIn: 500, sourceOut: 510, timelineIn: 80,
+        transform: { x: 0, y: -0.25, scale: 1.5, rotation: 0, cropLeft: 0.27, cropRight: 0.31, cropTop: 0.2, cropBottom: 0.37 },
+        keyframes: [
+          { time: -5, transform: { x: 0, y: -0.25, scale: 1.5 }, ease: "hold" },
+          { time: 0.002, transform: { x: 0, y: 0.2, scale: 1.3 }, ease: "hold" },
+        ] } },
+      { op: "addClip", trackId: "v2", clip: { id: "c4", kind: "media", mediaId: "camera", sourceIn: 500, sourceOut: 510, timelineIn: 80 } },
+    ] as never);
+
+    expect(briefPictures(tl, media, canvas)).toEqual([
+      { from: 45.879, to: 45.88, seconds: 0.001, shows: ["c1", "s1"], before: ["c0"], after: ["c1", "s1"] },
+      { from: 60, to: 60, seconds: 0.001, shows: ["c2", "s2"], before: ["c1", "s1"], after: ["c2", "s2"] },
+    ]);
+  });
 });
 
 describe("briefPictures with the cuts in a recording", () => {

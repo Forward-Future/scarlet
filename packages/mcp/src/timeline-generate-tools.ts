@@ -183,11 +183,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           return read.cuts;
         } catch (err) { unavailableOnce(`failed to read where ${mediaId} cuts for framing`, err); return undefined; }
       })() : undefined;
+      const firstAt = plan.frames[0]?.at ?? framings[0]!.at;
       const beforeClip = before.tracks
         .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
         .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
-        .find(c => c.timelineIn <= framings[0]!.at + 1e-6 && framings[0]!.at < clipEnd(c) - 1e-6);
-      const initialFrame = beforeClip ? frameShown(beforeClip, Math.max(0, framings[0]!.at - beforeClip.timelineIn), mediaSize, project.settings) : null;
+        .find(c => c.timelineIn <= firstAt + 1e-6 && firstAt < clipEnd(c) - 1e-6);
+      const initialFrame = beforeClip ? frameShown(beforeClip, Math.max(0, firstAt - beforeClip.timelineIn), mediaSize, project.settings) : null;
       const report = plan.frames.map((f, i) => {
         const show = fraction(framings[i]!.show);
         const [, ft, , fb] = f.frame, fh = fb - ft;
@@ -224,7 +225,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       // One edit for the stretch, in the model's own words, unless it listed its own. A run looks at a framing once it
       // is saved and frames the stretch again: 16 saves for 11 demos on one run (2026-11-16), each a row in the editor's
       // list. A save over a stretch an earlier one of this run framed revises that row.
-      const stretch = { start: framings[0]!.at, end: Math.min(to ?? Infinity, Math.max(...plan.frames.map(f => f.settles + f.holds))) };
+      const stretch = { start: firstAt, end: Math.max(...plan.frames.map(f => f.settles + f.holds)) };
       // Of the earlier framings this one covers, the longest is the row it revises.
       const earlier = !taskId ? [] : framed.filter(f => f.mediaId === mediaId && f.trackId === trackId && stretch.start <= f.from + 0.05 && stretch.end >= f.to - 0.05)
         .sort((a, b) => (b.to - b.from) - (a.to - a.from));
@@ -244,6 +245,10 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       }
       const content: ToolResult["content"] = [...(saved?.content ?? []),
         { type: "text", text: JSON.stringify({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
+          ...(plan.snappedEdges.length && {
+            snappedEdges: plan.snappedEdges,
+            snappedEdgesNext: "Scarlet snapped each time in snappedEdges onto the nearest clip or cover cut so rounded times don't flash 1 frame of the previous framing or split sub-frame slivers. Check the before/at-cut pictures below and watch a short window across any snapped cut whose motion or timing matters (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the snap makes sense — if a snap landed on the wrong shot or timing, adjust it.",
+          }),
           // Named once ahead of the list: among a hundred framings, the few with text under a cover or a glide across a screen change were read past.
           ...(covered.length && { textUnderCover: covered }),
           ...(acrossChange.length && { movesAcrossScreenChange: acrossChange }),
@@ -253,11 +258,55 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         const shown = plan.frames.map((f, index) => ({ f, index })).slice(picturesFrom, picturesFrom + FRAMING_PICTURES);
         // The picture a moment after the frame settles, and before it gives way to the next.
         const times = shown.map(({ f }) => f.settles + Math.min(0.1, f.holds / 2));
+        const shownIndices = new Set(shown.map(s => s.index));
+        const fps = project.settings.fps > 0 ? project.settings.fps : 30;
+        const frameSec = 1 / fps;
+        const totalDur = timelineDuration(before);
+        const MAX_SNAP_LOOKS = 6;
+        const candidateSnaps = picturesFrom === 0
+          ? plan.snappedEdges
+          : plan.snappedEdges.filter(s => s.what === "to" ? picturesFrom + shown.length >= plan.frames.length : shownIndices.has(s.what));
+        const seenSnap = new Set<number>();
+        const uniqueSnaps = candidateSnaps.filter(s => {
+          const key = Math.round(s.snappedTo * 1000);
+          if (seenSnap.has(key)) return false;
+          seenSnap.add(key);
+          return true;
+        });
+        const picturedSnaps = uniqueSnaps.slice(0, MAX_SNAP_LOOKS);
+        // For each snapped boundary, also show the last frame before the cut and exact frame 0 at the cut
+        // (offset +0.25 frame inside frame 0 so 4-decimal rounding never floors back to the previous frame even at 60–120 fps).
+        const snapSlots: Array<{ time: number; label: string }> = [];
+        for (const s of picturedSnaps) {
+          const name = s.what === "to" ? "`to`" : `framings[${s.what}]`;
+          if (s.snappedTo >= frameSec) {
+            snapSlots.push({
+              time: +Math.max(0, s.snappedTo - frameSec * 0.5).toFixed(4),
+              label: `snapped ${name} (asked ${s.asked} s -> ${s.edge} cut ${s.snappedTo} s) — frame before cut:`,
+            });
+          }
+          if (s.snappedTo < totalDur - 1e-3) {
+            snapSlots.push({
+              time: +Math.min(totalDur - 1e-4, s.snappedTo + frameSec * 0.25).toFixed(4),
+              label: `snapped ${name} — first frame at ${s.edge} cut (${s.snappedTo} s):`,
+            });
+          }
+        }
         try {
-          const { pictures } = shown.length ? await client.timelinePictures(projectId, { version: before.version, ops: plan.ops as Array<Record<string, unknown>>, times }) : { pictures: [] };
+          const [{ pictures }, snapGot] = await Promise.all([
+            shown.length ? client.timelinePictures(projectId, { version: before.version, ops: plan.ops as Array<Record<string, unknown>>, times }) : Promise.resolve({ pictures: [] }),
+            snapSlots.length ? client.timelinePictures(projectId, { version: before.version, ops: plan.ops as Array<Record<string, unknown>>, times: snapSlots.map(b => b.time) }) : Promise.resolve({ pictures: [] }),
+          ]);
           pictures.forEach((picture, n) => content.push(
             { type: "text", text: `framings[${shown[n]!.index}] at ${picture.time.toFixed(2)} s, as the video plays it:` },
             { type: "image", mimeType: "image/jpeg", data: picture.jpeg }));
+          snapGot.pictures.forEach((picture, n) => content.push(
+            { type: "text", text: snapSlots[n]!.label },
+            { type: "image", mimeType: "image/jpeg", data: picture.jpeg }));
+          if (uniqueSnaps.length > MAX_SNAP_LOOKS) {
+            const rest = uniqueSnaps.slice(MAX_SNAP_LOOKS).map(s => `${s.snappedTo} s`).join(", ");
+            content.push({ type: "text", text: `${uniqueSnaps.length - MAX_SNAP_LOOKS} more snapped cuts not pictured above (${rest}): check them with watch_video / watch or frame_contact_sheet.` });
+          }
           const next = picturesFrom + shown.length;
           if (next < plan.frames.length) content.push({ type: "text", text: `Pictures of framings ${picturesFrom}–${next - 1}. picturesFrom ${next} with preview shows the next ${Math.min(FRAMING_PICTURES, plan.frames.length - next)}.` });
         } catch (error) {

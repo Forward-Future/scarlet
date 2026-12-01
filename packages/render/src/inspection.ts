@@ -406,8 +406,8 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
   const corner = await hasDrawtext()
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
-  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it.
-  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? 2 * slow : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it (capped at 60 fps).
+  const picture = ["scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   const silent = opts.audio === false || slow > 1;
   // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
   const copy = opts.picture;
