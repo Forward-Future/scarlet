@@ -479,7 +479,7 @@ ${OPS_DOC}`,
 
   tool(
     "version_create",
-    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix right away (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). Pass `skills` (such as `[\"add-captions\"]`) to load specific skills for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
+    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix asynchronously (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). When `instruction` is passed, this tool returns immediately while the new mix is still being edited and NOT ready yet — even if its head changes mid-run, its run may still be checking audio/frames and polishing edits. Do not wait for, poll `project_get` for, or inspect the new mix from this run (its own run builds and verifies it), and never tell the editor it is ready or finished; say it is still being built in Mixes. Pass `skills` (such as `[\"add-captions\"]`) to load specific skills for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
     {
       name: z.string().trim().min(1).max(80).describe("Unique plain-English mix name shown in the Mixes menu (e.g. 'Clip 1 - Hot take on agents')"),
       aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional().describe("Video shape for the new mix (e.g. '16:9' for horizontal or '9:16' for vertical). Defaults to the source mix's shape."),
@@ -499,7 +499,12 @@ ${OPS_DOC}`,
         version: res.branch.name,
         head: res.branch.head,
         settings: res.branch.settings,
-        ...(res.task && { taskId: res.task.id, taskState: res.task.state }),
+        ...(res.task && {
+          taskId: res.task.id,
+          taskState: res.task.state,
+          editing: true,
+          note: "Edit run started asynchronously on this mix — it is still being edited in the background and is not ready yet. Do not poll or inspect it from this run; tell the editor it is building in Mixes.",
+        }),
       });
     },
   );

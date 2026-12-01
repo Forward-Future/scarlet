@@ -41,9 +41,11 @@ For every chosen moment, call `version_create` with `name`, `aspect`, `skills: [
    - **Inspect sharp frames independently of audio** with `timeline_frame` on frame 0 (the opening frame), a caption cue, and the final frame — plus `frame_contact_sheet` across the clip — to confirm frame 0 opens cleanly on the speaker rather than an awkward reaction, interviewer cutaway, or dead transition (never clipping into the first word just to reach a later camera change), and that framing, caption spelling/wrapping, and contrast are clean with no black frames or overlapping graphics.
    - **Report only checks actually run** in the mix's closing summary.
 
+Steps 1 through 5 are carried out by each new mix's own run via its `instruction`. Once you have called `version_create` for the chosen clip(s), stop and send your closing reply right away — do not poll `project_get`, wait for, or inspect the new mix(es) from this run.
+
 ## Closing reply
 
-Confirm the finished video was left untouched, list each clip mix created — its mix name, source timestamp range, approximate length, the prompt or interviewer question that set it up (in chat only, never overlaid on the video), and one short line on why it's clippable — and note that each mix is building in the background and can be opened from the Mixes menu.
+Confirm the finished video was left untouched, list each clip mix created — its mix name, source timestamp range, approximate length, the prompt or interviewer question that set it up (in chat only, never overlaid on the video), and one short line on why it's clippable — and state clearly that each mix is still being built in the background and can be opened from the Mixes menu (never say a newly created clip is "ready", "done", or "finished" — `version_create` runs asynchronously and the clip is still being edited when you reply).
 
 If the editor also asks for social post copy, write clean, restrained copy rather than hype: one specific declarative hook line, a blank line, then 1 to 2 verbatim sentences from the speaker (`From [Speaker]: "..."`, using ellipses for non-contiguous quotes). Never attribute the interviewer's premise as the speaker's claim, and skip hashtags, emojis, and generic clickbait.
 

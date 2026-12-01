@@ -5,11 +5,38 @@ import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { actorFor, logActivity } from "./activity.js";
 import { renamedTo } from "./skillSeed.js";
-import { createTask } from "./tasks.js";
+import { createTask, PROJECT_EDIT_KINDS } from "./tasks.js";
 import { ensureProjectHead, storeVersion } from "./timeline.js";
 
 /** Maximum number of versions one request may spin off via `version_create`. */
 export const MAX_SPAWNED_VERSIONS = 12;
+
+export type ActiveBranchTaskState = "queued" | "claimed" | "running" | "waiting_for_user";
+export type ListedBranch = BranchSummary & { duration?: number; taskState?: ActiveBranchTaskState };
+
+const ACTIVE_TASK_STATE_RANK: Record<ActiveBranchTaskState, number> = {
+  queued: 1,
+  waiting_for_user: 2,
+  claimed: 3,
+  running: 4,
+};
+
+/** Active project edit task state per branch (`running` > `claimed` > `waiting_for_user` > `queued`). */
+export function activeBranchTaskStates(ctx: Ctx, projectId: string): Map<string, ActiveBranchTaskState> {
+  const rows = ctx.db.prepare(
+    `SELECT coalesce(json_extract(json, '$.context.branch'), 'main') AS branch, state
+     FROM tasks
+     WHERE project_id = ? AND kind IN ${PROJECT_EDIT_KINDS} AND state IN ('queued','claimed','running','waiting_for_user')`,
+  ).all(projectId) as Array<{ branch: string; state: ActiveBranchTaskState }>;
+  const byBranch = new Map<string, ActiveBranchTaskState>();
+  for (const row of rows) {
+    const prev = byBranch.get(row.branch);
+    if (!prev || ACTIVE_TASK_STATE_RANK[row.state] > ACTIVE_TASK_STATE_RANK[prev]) {
+      byBranch.set(row.branch, row.state);
+    }
+  }
+  return byBranch;
+}
 
 export function resolveBranchSettings(base: ProjectSettings, patch?: Partial<ProjectSettings>): ProjectSettings {
   if (!patch) return base;
@@ -19,18 +46,21 @@ export function resolveBranchSettings(base: ProjectSettings, patch?: Partial<Pro
   return ProjectSettings.parse({ ...base, ...patch, ...inferred });
 }
 
-export function listBranches(ctx: Ctx, projectId: string, opts: { duration?: boolean } = {}): BranchSummary[] {
+export function listBranches(ctx: Ctx, projectId: string, opts: { duration?: boolean; status?: boolean } = {}): ListedBranch[] {
   const project = ctx.repos.projects.header(projectId);
   if (!project) throw notFound("project");
   const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
     .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
+  const active = opts.status ? activeBranchTaskStates(ctx, project.id) : undefined;
   return rows.map(row => {
     const duration = opts.duration && row.head ? ctx.repos.versions.duration(project.id, row.head) : undefined;
+    const taskState = active?.get(row.name);
     return {
       name: row.name,
       head: row.head,
       settings: row.settings ? ProjectSettings.parse(JSON.parse(row.settings)) : project.settings,
       ...(duration !== undefined && { duration }),
+      ...(taskState && { taskState }),
     };
   });
 }

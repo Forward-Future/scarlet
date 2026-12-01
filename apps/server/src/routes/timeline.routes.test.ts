@@ -547,7 +547,55 @@ it("creates background versions without switching main, isolates spawned edits t
     expect((await api("GET", path("/timeline"), undefined, childHeaders)).json.timeline.version).toBe(clipHead);
     expect((await api("GET", path("/timeline"))).json.timeline.version).toBe(cut.version);
 
+    // Branches status reports the active edit state on Clip 1 even after it saved an intermediate edit,
+    // ignores side-check tasks like listen_check, prioritizes running over queued, and clears once done.
+    const queuedOnClip = createTask(ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Polish captions",
+      context: { branch: "Clip 1 - Hot take" },
+      createdBy: { type: "human", name: "Editor" },
+    });
+    const sideCheck = ctx.repos.tasks.put({
+      ...createTask(ctx, {
+        projectId: project.id,
+        kind: "listen_check",
+        agent: "gemini",
+        instruction: "Hear clip edges",
+        context: { branch: "main" },
+        createdBy: { type: "human", name: "Editor" },
+      }),
+      state: "running",
+    });
+    const withStatus = await api("GET", path("/branches?include=duration,status"));
+    expect(withStatus.status).toBe(200);
+    expect(withStatus.json.branches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "main", duration: 58, taskState: "running" }),
+      expect.objectContaining({ name: "Clip 1 - Hot take", head: clipHead, duration: 20, taskState: "running" }),
+    ]));
+    // Without status requested, taskState is omitted.
+    const withoutStatus = await api("GET", path("/branches"));
+    expect(withoutStatus.json.branches.every((b: Record<string, unknown>) => !("taskState" in b))).toBe(true);
+    // Parent's prompt notes that another mix is currently being edited.
+    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project, 1 currently being edited; `project_get` lists it).');
+
+    // Finishing the running edit leaves the queued edit visible; finishing both clears taskState even if a listen_check runs.
+    ctx.repos.tasks.put({ ...child, state: "done" });
+    const afterRunningDone = await api("GET", path("/branches?include=status"));
+    expect(afterRunningDone.json.branches.find((b: { name: string }) => b.name === "Clip 1 - Hot take")).toMatchObject({ taskState: "queued" });
+    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project; `project_get` lists it).');
+    ctx.repos.tasks.put({ ...queuedOnClip, state: "done" });
+    ctx.repos.tasks.put({ ...parent, state: "done" });
+    const afterAllEditsDone = await api("GET", path("/branches?include=status"));
+    expect(afterAllEditsDone.json.branches.find((b: { name: string }) => b.name === "main")).not.toHaveProperty("taskState");
+    expect(afterAllEditsDone.json.branches.find((b: { name: string }) => b.name === "Clip 1 - Hot take")).not.toHaveProperty("taskState");
+    // Re-activate parent for the remaining assertions below and finish the side-check task.
+    ctx.repos.tasks.put({ ...sideCheck, state: "done" });
+    ctx.repos.tasks.put({ ...parent, state: "running" });
+
     // A spawned child cannot recursively create more versions.
+    ctx.repos.tasks.put({ ...child, state: "running" });
     expect(await api("POST", path("/branches"), { name: "Nested", switch: false }, childHeaders))
       .toMatchObject({ status: 400, code: "nested_version_create" });
 
