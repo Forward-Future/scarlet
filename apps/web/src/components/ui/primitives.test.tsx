@@ -30,7 +30,7 @@ it("opens a confirmation with the keyboard on Cancel, and rings whatever button,
   // keyboard is there, and not on a menu's row, which lights up instead.
   const { readFileSync } = await import("node:fs");
   const ring = readFileSync(`${import.meta.dirname}/../../index.css`, "utf8")
-    .match(/:is\(([^)]+)\):not\(\[role="menuitem"\]\) \{\s*outline: 0 solid var\(--color-muted\);\s*outline-offset: 2px;\s*&:focus-visible \{\s*outline-width: 2px;/);
+    .match(/:is\(([^)]+)\):not\(\[role="menuitem"\]\) \{\s*outline: 0 solid var\(--color-focus\);\s*outline-offset: 2px;\s*&:focus-visible \{\s*outline-width: 1px;/);
   expect(ring?.[1]?.split(", ")).toEqual(["button", "a", "summary", 'input[type="checkbox"]']);
 });
 

@@ -811,7 +811,7 @@
    button Esc landed on, so a click on Save or Send shows no outline. */
 .settings-page form[data-unsaved] button[type="submit"]:focus,
 .skill-editor-toolbar[data-unsaved] > .btn-primary[data-esc-focus]:focus,
-.skill-chat .composer-send[data-esc-focus]:focus { outline: 2px solid var(--color-muted); outline-offset: 2px; }
+.skill-chat .composer-send[data-esc-focus]:focus { outline: 1px solid var(--color-focus); outline-offset: 2px; }
 .diag-card { container-type: inline-size; }
 .diag-rows { display: grid; }
 .diag-row {
