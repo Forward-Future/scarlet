@@ -170,6 +170,55 @@ fn build_bundle(log_dir: &Path, system: &serde_json::Value, token: Option<&str>,
     Ok(Bundle { bytes: zip.finish() })
 }
 
+fn safe_cli_version(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| {
+        !v.is_empty()
+            && v.len() <= 48
+            && v.bytes().next().is_some_and(|c| c.is_ascii_digit())
+            && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+    })
+}
+
+fn safe_plan_label(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| {
+        !v.is_empty()
+            && v.len() <= 32
+            && v.as_bytes()[0].is_ascii_alphabetic()
+            && v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
+    })
+}
+
+/// Non-sensitive CLI and provider status for `system.json`: never exports custom URLs, keys, or model names.
+fn support_agent(a: &crate::host::types::AgentAvailability) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), serde_json::json!(a.id));
+    obj.insert("installed".into(), serde_json::json!(a.installed));
+    obj.insert("loggedIn".into(), serde_json::json!(a.logged_in));
+    if a.installed {
+        let auth = a.auth.as_deref().filter(|auth| matches!(*auth, "subscription" | "api_key"));
+        if let Some(auth) = auth {
+            obj.insert("auth".into(), serde_json::json!(auth));
+        }
+        if crate::host::types::CLI_AGENTS.contains(&a.id.as_str()) {
+            if auth != Some("api_key") {
+                if let Some(plan) = safe_plan_label(a.plan.as_deref()) {
+                    obj.insert("plan".into(), serde_json::json!(plan));
+                }
+            }
+            if let Some(version) = safe_cli_version(a.version.as_deref()) {
+                obj.insert("version".into(), serde_json::json!(version));
+            }
+            if let Some(latest) = safe_cli_version(a.latest_version.as_deref()) {
+                obj.insert("latestVersion".into(), serde_json::json!(latest));
+            }
+        }
+        if let Some(models) = a.models.as_ref() {
+            obj.insert("modelCount".into(), serde_json::json!(models.len()));
+        }
+    }
+    serde_json::Value::Object(obj)
+}
+
 /// The system report both bundles carry, and the engine token to take out of everything in them.
 async fn system_report(state: &AppState, exported_at: &str) -> (serde_json::Value, Option<String>) {
     let mut engine = state.engine.status();
@@ -184,7 +233,7 @@ async fn system_report(state: &AppState, exported_at: &str) -> (serde_json::Valu
         "osVersion": os_version(),
         "engine": { "state": engine.state, "kind": engine.engine_kind, "version": engine.engine_version, "pid": engine.pid, "restarts": engine.restarts },
         "agentHost": { "connected": host.connected, "configured": host.configured, "running": host.running,
-            "agents": host.agents.iter().map(|a| serde_json::json!({ "id": a.id, "installed": a.installed, "loggedIn": a.logged_in })).collect::<Vec<_>>() },
+            "agents": host.agents.iter().map(support_agent).collect::<Vec<_>>() },
         "desktopConfig": config,
     });
     (system, token)
@@ -514,5 +563,104 @@ mod tests {
     fn suggests_a_dated_report_name() {
         let shape = regex::Regex::new(r"^scarlet-report-20\d\d-[01]\d-[0-3]\d-[0-2]\d[0-5]\d\.zip$").unwrap();
         assert!(shape.is_match(&dated_name("scarlet-report")));
+    }
+
+    #[test]
+    fn support_agent_keeps_safe_cli_diagnostics_and_drops_private_or_malformed_fields() {
+        use crate::host::types::{AgentAvailability, QuotaBucket, SubscriptionQuota};
+        use std::collections::BTreeMap;
+
+        let codex = AgentAvailability {
+            id: "codex".into(),
+            installed: true,
+            logged_in: Some(true),
+            auth: Some("subscription".into()),
+            plan: Some("Plus".into()),
+            version: Some("0.160.0-alpha.2".into()),
+            latest_version: Some("0.172.0".into()),
+            model: Some("gpt-6.1-terra".into()),
+            models: Some(vec!["gpt-6.1-terra".into(), "gpt-6.1-sol".into()]),
+            model_labels: BTreeMap::from([("gpt-6.1-terra".into(), "GPT-6.1 Terra".into())]),
+            model_options: BTreeMap::new(),
+            quota: Some(SubscriptionQuota {
+                plan: Some("Plus".into()),
+                buckets: vec![QuotaBucket { id: "5h".into(), label: "5-hour".into(), window: None, remaining_percent: 80.0, resets_at: None }],
+                unlimited: None,
+                fetched_at: "2026-12-01T21:00:00Z".into(),
+            }),
+        };
+        assert_eq!(support_agent(&codex), serde_json::json!({
+            "id": "codex",
+            "installed": true,
+            "loggedIn": true,
+            "auth": "subscription",
+            "plan": "Plus",
+            "version": "0.160.0-alpha.2",
+            "latestVersion": "0.172.0",
+            "modelCount": 2,
+        }));
+
+        // API-key CLI omits plan and drops malformed or secret-looking strings.
+        let dirty = AgentAvailability {
+            id: "claude".into(),
+            installed: true,
+            logged_in: Some(true),
+            auth: Some("api_key".into()),
+            plan: Some("max".into()),
+            version: Some("sk-ant-api03-secret123456".into()),
+            latest_version: Some("/Users/ana/bin".into()),
+            models: None,
+            ..Default::default()
+        };
+        assert_eq!(support_agent(&dirty), serde_json::json!({
+            "id": "claude",
+            "installed": true,
+            "loggedIn": true,
+            "auth": "api_key",
+        }));
+
+        // Invalid auth/plan values (emails, paths, unknown auth modes) are stripped.
+        let weird = AgentAvailability {
+            id: "gemini".into(),
+            installed: true,
+            logged_in: Some(true),
+            auth: Some("custom_token".into()),
+            plan: Some("alice@example.com".into()),
+            version: Some("1.5.14".into()),
+            models: Some(vec![]),
+            ..Default::default()
+        };
+        assert_eq!(support_agent(&weird), serde_json::json!({
+            "id": "gemini",
+            "installed": true,
+            "loggedIn": true,
+            "version": "1.5.14",
+            "modelCount": 0,
+        }));
+
+        // Extra providers report only installed/loggedIn/modelCount — never custom URLs, plans, or private model names.
+        let custom = AgentAvailability {
+            id: "custom".into(),
+            installed: true,
+            logged_in: Some(true),
+            version: Some("1.0.0".into()),
+            plan: Some("PrivateCorp".into()),
+            models: Some(vec!["internal-secret-model".into()]),
+            ..Default::default()
+        };
+        assert_eq!(support_agent(&custom), serde_json::json!({
+            "id": "custom",
+            "installed": true,
+            "loggedIn": true,
+            "modelCount": 1,
+        }));
+
+        // Uninstalled provider stays compact.
+        let missing = AgentAvailability { id: "ollama".into(), installed: false, ..Default::default() };
+        assert_eq!(support_agent(&missing), serde_json::json!({
+            "id": "ollama",
+            "installed": false,
+            "loggedIn": null,
+        }));
     }
 }
