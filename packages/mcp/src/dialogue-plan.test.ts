@@ -4,7 +4,7 @@ import { createProject, emptyTimeline, makeMediaClip, type MediaAsset, type Medi
 import { DialogueEvidence } from "./dialogue-decisions.js";
 import { joinEvidence, type JoinPage } from "./dialogue-join.js";
 import { cutsReach, dialogueGate, equivalentShifts, joinPlays, keptText, planDialogueCuts, quotesAwayFromCut, resolveCutRange, timelineWordsNear, type DialogueCutInput, type DialoguePlanSources } from "./dialogue-plan.js";
-import { firstCutRanges } from "./first-cut-ranges.js";
+import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
 
 const words = [
   { start: 1, end: 1.38, text: "finish" }, { start: 1.8, end: 2.2, text: "first" },
@@ -644,6 +644,21 @@ describe("dialogue plan", () => {
       .rejects.toThrow(/first.*dBFS/s);
     const pictureHold = await firstCutRanges([before, middle, after], project.id, mic, sources);
     expect(pictureHold.ranges[1]).toMatchObject(middle);
+  });
+
+  it("lists every indexed keep that doesn't play its words in one refusal, with where each was placed", async () => {
+    const { sources } = fixture();
+    const project = await sources.project();
+    const mic = { ...project.media[0]!, duration: 5 };
+    // “finish” ends at 1.38 and “first” is said 1.8–2.2: the first two keeps stop before their words' middles.
+    const keep = [{ start: 0, end: 1.1, fromWord: 0, toWord: 0 }, { start: 1.5, end: 1.9, fromWord: 1, toWord: 1 }, { start: 3.2, end: 5, fromWord: 2, toWord: 2 }];
+    const refused = await firstCutRanges(keep, project.id, mic, sources).catch(err => err);
+    expect(refused).toBeInstanceOf(KeepsNeedRevision);
+    expect(refused).toMatchObject({ buildable: true, issues: [expect.stringMatching(/^keep\[0\] .*#0–#0/), expect.stringMatching(/^keep\[1\] .*#1–#1/)],
+      ranges: [{ start: 0, end: 1.1 }, { start: 1.5, end: 1.9 }, { start: 3.2, end: 5 }] });
+    expect(refused.message).toMatch(/keep\[0\].*\n.*keep\[1\].*\n.*correct each one/s);
+    // A keep that runs past the recording can't be assembled, so nothing is built to measure.
+    await expect(firstCutRanges([keep[0]!, { ...keep[2]!, end: 6 }], project.id, mic, sources)).rejects.toMatchObject({ buildable: false });
   });
 
   it("applies a join in running speech as placed when the agent says so, but never an edge inside a sounding word", async () => {

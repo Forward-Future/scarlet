@@ -39,7 +39,7 @@ import {
 } from "./analysis.js";
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
 import { parseSubRip } from "./subrip.js";
-import { firstCutRanges } from "./first-cut-ranges.js";
+import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
 import { boxInCorner, cornerOf, CORNERS, coverOnText, framingOps, frameShown, MOVE_EASES, type Box, type Corner } from "./framing.js";
 import { moveCrossesScreenChange } from "./framing-report.js";
 import {
@@ -369,7 +369,13 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         ...r, start: r.start === undefined ? undefined : r.start - offset,
         end: r.end === undefined ? undefined : r.end - offset,
       })) : keep;
-      const placed = await firstCutRanges(handles, projectId, indexedLayer ? second! : audio, { ...planSources, pace }, leave);
+      // Keeps that don't play as asked are said together with the edges in sound below, in one refusal.
+      let revise = undefined as KeepsNeedRevision | undefined;
+      const placed = await firstCutRanges(handles, projectId, indexedLayer ? second! : audio, { ...planSources, pace }, leave).catch(err => {
+        if (!(err instanceof KeepsNeedRevision) || !err.buildable) throw err;
+        revise = err;
+        return { ranges: err.ranges, evidence: [] as string[] };
+      });
       const ranges = offset ? placed.ranges.map(r => ({ ...r, start: r.start + offset, end: r.end + offset })) : placed.ranges;
       // The heard layer can run past mediaId at either end (a camera started before the screen recording), and its head
       // and tail handles go with it. V1 plays mediaId, so such a keep starts and ends where mediaId has footage.
@@ -391,6 +397,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           problems.push(`keep[${i}]: end ${r.end} exceeds media duration ${media.duration}`);
         }
       });
+      if (revise && problems.length) throw revise;
       if (problems.length) return errorText(`Invalid keep ranges:\n${problems.map((p) => `- ${p}`).join("\n")}`);
       // The layer plays the source seconds of the keeps, `offset` later in its own recording.
       const preset = layer && second && !layer.framing ? await presetInsetOver(detail.project, second,
@@ -429,10 +436,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         tl = build();
         sounding = await measure(tl);
       }
-      if (sounding.length) throw new Error(sounding.slice(0, 12).map(e => {
+      const inSound = sounding.length ? sounding.slice(0, 12).map(e => {
         const i = rangeOf(tl, e.clipId);
         return edgeInSoundText(e, i < 0 ? `clip ${e.clipId}` : `keep[${i}]`);
-      }).join("; ") + `${sounding.length > 12 ? `; and ${sounding.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.`);
+      }).join("; ") + `${sounding.length > 12 ? `; and ${sounding.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.` : "";
+      if (revise) throw new Error(revise.message + (inSound ? `\n${inSound}` : "\nNothing was saved."));
+      if (inSound) throw new Error(inSound);
       const result = await propose({ intent, timeline: tl, firstCut: true, description, reason, noteIds }, before);
       const total = ranges.reduce((acc, r) => acc + (r.end - r.start), 0);
       // What the layer covers is evidence: a wrong offset or a short recording shows here, before anything is cut.

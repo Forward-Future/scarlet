@@ -225,4 +225,28 @@ describe("pictureFindings", () => {
     expect(found.filter(f => f.kind === "playerControls")).toMatchObject([{ kind: "playerControls", mediaId: "screen", showing: ["0:02 / 0:14"] }]);
     expect(found.filter(f => f.kind === "underCover" && f.lines?.includes("$0.20 / MTok"))).toHaveLength(1);
   });
+
+  it("catches a player's clock shown alone that counts on with the recording, and not a time that stays put", () => {
+    const media: MediaAsset[] = [{ id: "screen", kind: "video", name: "scr", path: "scr.mp4", width: 1920, height: 1080 }];
+    const canvas = { width: 1920, height: 1080 };
+    // A chart sped up twice over, then a slide.
+    const tl = applyOps(emptyTimeline("p-clock"), [
+      { op: "addClip", trackId: "v1", clip: { id: "chart", kind: "media", mediaId: "screen", timelineIn: 0, sourceIn: 0, sourceOut: 10, speed: 2, volume: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "slide", kind: "media", mediaId: "screen", timelineIn: 5, sourceIn: 20, sourceOut: 30, volume: 0 } },
+    ]);
+    const lines: ScreenLine[] = [
+      // The chart's recorded player shows only its running time, moving along the bottom with the scrub dot.
+      ...Array.from({ length: 10 }, (_, i): ScreenLine => ({ start: i, end: i + 1, text: `00:0${i}`, box: [0.05 + i * 0.03, 0.9, 0.09 + i * 0.03, 0.93] })),
+      // The slide says when the talk starts: a time that doesn't move.
+      { start: 20, end: 30, text: "10:30", box: [0.4, 0.5, 0.5, 0.55] },
+    ];
+    const evidence: BesideEvidence = { lines: new Map([["screen", lines]]), seconds: new Map(), cuts: new Map([["screen", []]]), words: [] };
+    const controls = pictureFindings(tl, [], framingReport(null, tl, media, canvas, [], [], evidence), []).filter(f => f.kind === "playerControls");
+    expect(controls).toMatchObject([{ kind: "playerControls", mediaId: "screen", showing: ["00:00", "00:01", "00:02"] }]);
+    expect(controls.flatMap(f => f.showing ?? [])).not.toContain("10:30");
+    // The slide alone shows no player.
+    const slide = applyOps(emptyTimeline("p-slide"), [
+      { op: "addClip", trackId: "v1", clip: { id: "slide", kind: "media", mediaId: "screen", timelineIn: 0, sourceIn: 20, sourceOut: 30, volume: 0 } }]);
+    expect(pictureFindings(slide, [], framingReport(null, slide, media, canvas, [], [], evidence), []).filter(f => f.kind === "playerControls")).toEqual([]);
+  });
 });

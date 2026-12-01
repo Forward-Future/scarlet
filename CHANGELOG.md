@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
+- A first cut comes back sooner when Scarlet has several of its kept stretches to correct, since it now corrects them all in one go.
 - Motion graphics no longer flash or ghost between beats from leftover browser probe state, CSS transitions, or background animation timers, and multi-beat graphics now clear outgoing labels before bringing new ones in instead of overlapping stacked text.
 
 ## November 30, 2026
