@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Link your Macs in Settings › General to see every Mac's projects in one list, edit a project on another Mac as if it were here, move a project from one Mac to another with its footage and edits, and keep your skills, style guides, LUTs and transitions the same on each.
 - Codex installed on its own (the way Scarlet installs it, or with OpenAI's installer) can now be updated from Scarlet when a newer version is out, so its newest models keep showing up in the model selector.
 - Exported logs and problem reports now say which version of Claude Code, Codex and Gemini is installed, whether a newer one is out, how each is signed in and how many models it offers, so a missing model is quicker to explain.
 - Gemini's remaining quota no longer drops because of separate Claude/GPT usage on the same Antigravity account, the hover label now shows both the 5-hour and weekly limits, and quota updates appear as soon as each provider answers instead of waiting for slower ones.

@@ -41,7 +41,6 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <Link to="/" className="btn-icon simple-back" onClick={() => player.pause()} title="Projects" aria-label="Projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
     <ConnectionStatus />
-    {activeDevice && <span className="device-pill" title="Project home">{deviceName(activeDevice)}</span>}
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
       <AgentChip variant="header" direction="down" threadInput={props.threadInput} />
@@ -75,6 +74,8 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
     {close => <>
       {projectName && <>
         <div className="simple-menu-project" title={projectName}>{projectName}</div>
+        {/* A project from a linked Mac says where it lives here, keeping the header's room for the model's name. */}
+        {activeDevice && <div className="simple-menu-device">On {deviceName(activeDevice)}</div>}
         <div role="separator" className="my-1 border-t border-line" />
       </>}
       <CachingMenuItem close={close} />
