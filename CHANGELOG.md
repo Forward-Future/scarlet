@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Exporting a style guide now includes its rendered preview and attached files so re-importing restores the full guide right away, and importing a `.style.json` without a saved preview shows its confirmation notice, imported rules and color swatches, full-rules view, and a one-click Render preview button instead of an empty page.
 - Export now puts Video, Captions, Timeline and YouTube in one set of tabs, brings quality, resolution and range up front with live output details in the footer, and switches to a focused progress view while an export runs.
 - Switching to a mix for the first time now starts the playhead at 0:00, and returning to a mix you already opened picks up where you left off.
 - Creating a new clip or mix now reports it as building in Mixes instead of claiming it is ready while Scarlet is still editing it in the background.

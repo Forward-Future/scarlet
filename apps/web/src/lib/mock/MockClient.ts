@@ -973,6 +973,13 @@ export class MockClient implements ScarletApi {
     const edits = this.store.db.tasks.filter(t => t.kind === "style_guide_edit" && t.context.styleGuideId === styleGuideId).map(t => ({ ...t })).reverse();
     return this.latency({ styleGuide, edits }, 100);
   }
+  async exportStyleGuide(styleGuideId: string): Promise<{ definition: Record<string, unknown> }> {
+    this.requireAuth();
+    const styleGuide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
+    if (!styleGuide) throw new ScarletApiError(404, "not_found", "style guide not found");
+    const { serializeStyleGuideDefinition } = await import("@scarlet/shared");
+    return this.latency({ definition: serializeStyleGuideDefinition(styleGuide) }, 80);
+  }
   async createStyleGuide(body: import("@scarlet/shared").CreateStyleGuideRequest): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
     this.requireAuth();
     if (this.store.db.styleGuides.some(g => g.name.toLowerCase() === body.name.toLowerCase())) {
@@ -1014,6 +1021,7 @@ export class MockClient implements ScarletApi {
       const updated = await this.updateStyleGuide(existing.id, {
         ...(parsed.description !== undefined && { description: parsed.description }),
         ...(parsed.instructions !== undefined && { instructions: parsed.instructions }),
+        ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
         ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
         ...(parsed.transitions !== undefined && { transitions: parsed.transitions }),
         ...(parsed.sounds !== undefined && { sounds: parsed.sounds }),
@@ -1031,6 +1039,7 @@ export class MockClient implements ScarletApi {
       name: uniqueName,
       description: parsed.description,
       instructions: parsed.instructions,
+      ...(parsed.captionStyle ? { captionStyle: parsed.captionStyle } : {}),
       isDefault: parsed.isDefault,
       transitions: parsed.transitions,
       sounds: parsed.sounds,

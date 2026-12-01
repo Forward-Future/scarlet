@@ -276,6 +276,26 @@ const StyleGuideDefinitionColorLookInput = z.object({
   adjustments: StyleGuideColorAdjustments.partial().optional(),
 });
 
+const StyleGuideDefinitionPreviewLinkedInput = z.object({
+  path: z.string().trim().min(1).max(255),
+  dataBase64: z.string().min(1).max(4 * 1024 * 1024),
+});
+
+const StyleGuideDefinitionPreviewInput = z.object({
+  width: z.number().int().positive().max(3840).optional(),
+  height: z.number().int().positive().max(2160).optional(),
+  html: z.string().max(512 * 1024).optional(),
+  pngBase64: z.string().min(1).max(5 * 1024 * 1024).optional(),
+  linked: z.array(StyleGuideDefinitionPreviewLinkedInput).max(32).optional(),
+});
+
+const StyleGuideDefinitionAssetInput = z.object({
+  id: Id.optional(),
+  name: z.string().trim().min(1).max(255),
+  mime: z.string().max(200).optional(),
+  dataBase64: z.string().min(1).max(4 * 1024 * 1024),
+});
+
 const StyleGuideDefinitionSchema = z.object({
   version: z.number().int().positive().optional(),
   name: z.string().trim().max(120).optional(),
@@ -286,7 +306,12 @@ const StyleGuideDefinitionSchema = z.object({
   transitions: z.array(StyleGuideDefinitionTransitionInput).max(32).optional(),
   sounds: z.array(StyleGuideDefinitionSoundInput).max(64).optional(),
   colorLook: StyleGuideDefinitionColorLookInput.nullable().optional(),
+  preview: StyleGuideDefinitionPreviewInput.optional(),
+  assets: z.array(StyleGuideDefinitionAssetInput).max(32).optional(),
 });
+
+export type StyleGuideDefinitionPreview = z.infer<typeof StyleGuideDefinitionPreviewInput>;
+export type StyleGuideDefinitionAsset = z.infer<typeof StyleGuideDefinitionAssetInput>;
 
 export interface ParsedStyleGuideDefinition {
   name?: string;
@@ -297,6 +322,8 @@ export interface ParsedStyleGuideDefinition {
   transitions?: StyleGuideTransition[];
   sounds?: StyleGuideSound[];
   colorLook?: StyleGuideColorLook | null;
+  preview?: StyleGuideDefinitionPreview;
+  assets?: StyleGuideDefinitionAsset[];
 }
 
 const DEFINITION_SIGNAL_KEYS = ["description", "instructions", "captionStyle", "transitions", "sounds", "colorLook"] as const;
@@ -342,7 +369,12 @@ export function parseStyleGuideDefinitionJson(
   const parsed = StyleGuideDefinitionSchema.safeParse(obj);
   if (!parsed.success) return null;
   const data = parsed.data;
-  const existingAssets = opts.existingAssetIds ?? new Set<string>();
+  const availableAssets = new Set(opts.existingAssetIds ?? []);
+  if (data.assets?.length) {
+    for (const asset of data.assets) {
+      if (asset.id) availableAssets.add(asset.id);
+    }
+  }
 
   const slug = data.name ? slugifyStyleGuideName(data.name) : (opts.fallbackName ? slugifyStyleGuideName(opts.fallbackName) : "");
   const out: ParsedStyleGuideDefinition = {
@@ -351,6 +383,8 @@ export function parseStyleGuideDefinitionJson(
     ...(data.instructions !== undefined ? { instructions: data.instructions } : {}),
     ...(data.captionStyle !== undefined ? { captionStyle: data.captionStyle } : {}),
     ...(data.isDefault !== undefined ? { isDefault: data.isDefault } : {}),
+    ...(data.preview && (data.preview.pngBase64 || data.preview.html) ? { preview: data.preview } : {}),
+    ...(data.assets?.length ? { assets: data.assets } : {}),
   };
 
   let normalizedSounds: StyleGuideSound[] | undefined;
@@ -367,7 +401,7 @@ export function parseStyleGuideDefinitionJson(
         : (s.source !== "asset" && s.name ? BUILT_IN_STYLE_SOUNDS.find(b => b.name.toLowerCase() === s.name!.toLowerCase()) : undefined);
 
       if (s.source === "asset" || (!builtIn && s.assetId)) {
-        if (!s.assetId || !existingAssets.has(s.assetId)) continue;
+        if (!s.assetId || !availableAssets.has(s.assetId)) continue;
         const id = s.id && !usedIds.has(s.id) ? (usedIds.add(s.id), s.id) : stableId("sfx", s.name ?? s.assetId, i, usedIds);
         const entry = StyleGuideSound.parse({
           id,
@@ -440,7 +474,7 @@ export function parseStyleGuideDefinitionJson(
     if (data.colorLook === null) {
       out.colorLook = null;
     } else {
-      const keepLut = Boolean(data.colorLook.lutAssetId && existingAssets.has(data.colorLook.lutAssetId));
+      const keepLut = Boolean(data.colorLook.lutAssetId && availableAssets.has(data.colorLook.lutAssetId));
       out.colorLook = StyleGuideColorLook.parse({
         name: data.colorLook.name ?? "",
         notes: data.colorLook.notes ?? "",
