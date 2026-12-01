@@ -968,6 +968,7 @@ describe("style_guide_manage & settings_update", () => {
   const brand = () => ({
     id: "sg_ff", name: "ff-style", description: "Forward Future", instructions: "Keep titles small.", isDefault: false, assets: [],
     transitions: [{ id: "tr_dip", name: "Dip", type: "dip", duration: 0.5, direction: "left", usageRule: "", isDefault: true }],
+    graphics: [],
     sounds: [{ id: "sfx_pop", name: "Pop", source: "builtin", builtInId: "subtle-pop", volumeDb: -14, usageRule: "" }],
     createdAt: now, updatedAt: now,
   });
@@ -1019,7 +1020,25 @@ describe("style_guide_manage & settings_update", () => {
       expect(third.transitions[0]!.soundId).toBeUndefined();
       expect(third.captionStyle).toBeNull();
 
+      // Adding a reusable HTML sting graphic + sting transition works, and removing the graphic cleans up the sting transition.
+      mock.requests.length = 0;
+      await ok(c, "style_guide_manage", {
+        action: "update", styleGuideId: "ff-style",
+        graphics: [{ id: "gfx_sting", name: "Brand Sting", kind: "sting", html: "<html><body>Sting</body></html>", editableText: false, usageRule: "Between chapters" }],
+        transitions: [{ id: "tr_sting", name: "Sting", type: "sting", duration: 0.8, direction: "left", graphicId: "gfx_sting", usageRule: "", isDefault: true }],
+      });
+      const withSting = mock.requests.find(r => r.method === "PUT")!.body as { graphics: Array<{ id: string }>; transitions: Array<{ id: string; isDefault: boolean }> };
+      expect(withSting.graphics.map(g => g.id)).toEqual(["gfx_sting"]);
+      expect(withSting.transitions.map(t => [t.id, t.isDefault])).toEqual([["tr_dip", false], ["tr_sting", true]]);
+      mock.requests.length = 0;
+      await ok(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", removeGraphicIds: ["gfx_sting"] });
+      const afterRemoveGfx = mock.requests.find(r => r.method === "PUT")!.body as { graphics: unknown[]; transitions: Array<{ id: string; isDefault: boolean }> };
+      expect(afterRemoveGfx.graphics).toEqual([]);
+      expect(afterRemoveGfx.transitions).toEqual([expect.objectContaining({ id: "tr_dip", isDefault: true })]);
+
       // Missing sounds, unknown built-in sounds, unattached assets, missing removals, or unknown guides are refused with what to do.
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ id: "tr_bad_sting", name: "Sting", type: "sting", duration: 0.8, direction: "left", graphicId: "gfx_missing", usageRule: "", isDefault: false }] }))).toContain("graphics first");
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", graphics: [{ id: "gfx_file", name: "Logo", kind: "overlay", assetId: "as_missing", editableText: false, usageRule: "" }] }))).toContain("attach_file");
       expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, soundId: "sfx_missing" }] }))).toContain("doesn't have");
       expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, soundId: "builtin:not-real" }] }))).toContain("unknown built-in sound");
       expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", sounds: [{ id: "sfx_bad", name: "Bad", source: "builtin", builtInId: "not-real", volumeDb: -14, usageRule: "" }] }))).toContain("builtInId");

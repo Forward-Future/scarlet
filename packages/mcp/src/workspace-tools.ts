@@ -13,6 +13,7 @@ import {
   findBuiltInStyleSound,
   SkillSlug,
   StyleGuideColorLook,
+  StyleGuideGraphic,
   StyleGuideSlug,
   StyleGuideSound,
   StyleGuideTransition,
@@ -980,7 +981,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   const styleSummary = (g: StyleGuideRecord) => ({
     id: g.id, name: g.name, description: g.description, isDefault: g.isDefault,
     transitions: g.transitions.map(t => ({ id: t.id, name: t.name, type: t.type, duration: t.duration, direction: t.direction,
-      ...(t.packId && { packId: t.packId }), ...(t.soundId && { soundId: t.soundId }), ...(t.isDefault && { isDefault: true }) })),
+      ...(t.graphicId && { graphicId: t.graphicId }), ...(t.packId && { packId: t.packId }), ...(t.soundId && { soundId: t.soundId }), ...(t.isDefault && { isDefault: true }) })),
+    graphics: (g.graphics ?? []).map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.assetId && { assetId: gr.assetId }) })),
     sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
     hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
   });
@@ -1001,11 +1003,18 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   function validateStyleRefs(
     guideName: string,
     assetIds: ReadonlySet<string>,
+    graphicsToCheck: readonly StyleGuideGraphic[] | undefined,
+    knownGraphicIds: ReadonlySet<string>,
     soundsToCheck: readonly StyleGuideSound[] | undefined,
     knownSoundIds: ReadonlySet<string>,
     transitionsToCheck: readonly StyleGuideTransition[] | undefined,
     colorLook: StyleGuideColorLook | null | undefined,
   ): string | undefined {
+    for (const gr of graphicsToCheck ?? []) {
+      if (gr.assetId && !assetIds.has(gr.assetId)) {
+        return `Graphic "${gr.name}" needs an assetId attached to @${guideName}. Attach the file with attach_file first.`;
+      }
+    }
     for (const s of soundsToCheck ?? []) {
       if (s.source === "builtin" && (!s.builtInId || !findBuiltInStyleSound(s.builtInId))) {
         return `Sound "${s.name}" needs a valid builtInId (${builtInIds}).`;
@@ -1015,6 +1024,12 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       }
     }
     for (const t of transitionsToCheck ?? []) {
+      if (t.type === "sting" && (!t.graphicId || !knownGraphicIds.has(t.graphicId))) {
+        return `Sting transition "${t.name}" needs a graphicId in @${guideName}. Add the sting graphic in graphics first.`;
+      }
+      if (t.graphicId && t.type !== "sting" && !knownGraphicIds.has(t.graphicId)) {
+        return `"${t.name}" references a graphic @${guideName} doesn't have. Add it in graphics first.`;
+      }
       if (!t.soundId) continue;
       if (t.soundId.startsWith("builtin:")) {
         if (!findBuiltInStyleSound(t.soundId.slice("builtin:".length))) {
@@ -1032,9 +1047,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "style_guide_manage",
-    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
-      "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour and pack (packId, packName, packMode) with any sound it is paired with, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
-      "update merges: transitions and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
+    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a reusable graphic/sting/overlay/intro/outro, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
+      "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour, graphicId (for sting) and pack (packId, packName, packMode) with any sound it is paired with, a graphic's HTML or attached asset, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
+      "update merges: transitions, graphics and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds, removeGraphicIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
       "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId. edit_with_agent starts Scarlet on the guide in its own chat with a prompt, for work on its graphics and preview sheet. Changes are saved at once: say in your closing words what you saved and to which guide.",
     {
       action: z.enum(["create", "update", "attach_file", "edit_with_agent"]),
@@ -1047,6 +1062,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       colorLook: StyleGuideColorLook.nullable().optional().describe("The guide's camera colour look; null clears it"),
       transitions: z.array(StyleGuideTransition).max(32).optional().describe("Transitions to add, or to replace by id, each with a short stable id such as tr_swipe"),
       removeTransitionIds: z.array(z.string().min(1)).max(32).optional(),
+      graphics: z.array(StyleGuideGraphic).max(64).optional().describe("Reusable graphics, overlays, stings, intros or outros to add, or to replace by id, each with a short stable id such as gfx_lower_third"),
+      removeGraphicIds: z.array(z.string().min(1)).max(64).optional(),
       sounds: z.array(StyleGuideSound).max(64).optional().describe("Sound effects to add, or to replace by id, each with a short stable id such as sfx_whoosh"),
       removeSoundIds: z.array(z.string().min(1)).max(64).optional(),
       isDefault: z.boolean().optional().describe("Whether this guide applies to every project unless another is named"),
@@ -1067,6 +1084,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       if (args.action === "create") {
         const slug = StyleGuideSlug.safeParse(args.name);
         if (!slug.success) return errorText("Give the new guide a `name` of lowercase letters, digits and hyphens (e.g. \"brand-style\").");
+        const graphicList = args.graphics ? merged([], args.graphics, undefined).list : undefined;
         const soundList = args.sounds ? merged([], args.sounds, undefined).list : undefined;
         const rawTransitions = args.transitions ? merged([], args.transitions, undefined).list : undefined;
         const firstDefault = rawTransitions?.find(t => t.isDefault)?.id;
@@ -1076,6 +1094,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         const refErr = validateStyleRefs(
           slug.data,
           new Set(),
+          graphicList,
+          new Set((graphicList ?? []).map(gr => gr.id)),
           soundList,
           new Set((soundList ?? []).map(s => s.id)),
           transitionList,
@@ -1092,6 +1112,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           ...(args.captionStyle && { captionStyle: args.captionStyle }),
           ...(args.colorLook && { colorLook: args.colorLook }),
           ...(transitionList?.length && { transitions: transitionList }),
+          ...(graphicList?.length && { graphics: graphicList }),
           ...(soundList?.length && { sounds: soundList }),
           ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
         });
@@ -1102,25 +1123,52 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       switch (args.action) {
         case "update": {
           const transitions = args.transitions || args.removeTransitionIds ? merged(guide.transitions, args.transitions, args.removeTransitionIds) : undefined;
+          const graphics = args.graphics || args.removeGraphicIds ? merged(guide.graphics ?? [], args.graphics, args.removeGraphicIds) : undefined;
           const sounds = args.sounds || args.removeSoundIds ? merged(guide.sounds, args.sounds, args.removeSoundIds) : undefined;
-          const missing = [...transitions?.missing ?? [], ...sounds?.missing ?? []];
-          if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions and sounds by id.`);
+          const missing = [...transitions?.missing ?? [], ...graphics?.missing ?? [], ...sounds?.missing ?? []];
+          if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions, graphics and sounds by id.`);
           // One default transition: the one just made default takes it from the others.
           const newDefault = args.transitions?.find(t => t.isDefault)?.id;
           let transitionList = transitions && newDefault ? transitions.list.map(t => t.id === newDefault || !t.isDefault ? t : { ...t, isDefault: false }) : transitions?.list;
+          const knownGraphicIds = new Set((graphics?.list ?? guide.graphics ?? []).map(gr => gr.id));
           const knownSoundIds = new Set((sounds?.list ?? guide.sounds).map(s => s.id));
-          // Removing a sound clears its pairing on untouched transitions (matching deleting a sound asset or removing in Settings).
-          if (args.removeSoundIds?.length) {
-            const removed = new Set(args.removeSoundIds.filter(id => !knownSoundIds.has(id)));
+          // Removing a sound unpairs untouched transitions; removing a graphic removes untouched sting transitions backed by it.
+          const removedSounds = new Set((args.removeSoundIds ?? []).filter(id => !knownSoundIds.has(id)));
+          const removedGraphics = new Set((args.removeGraphicIds ?? []).filter(id => !knownGraphicIds.has(id)));
+          if (removedSounds.size || removedGraphics.size) {
             const touched = new Set((args.transitions ?? []).map(t => t.id));
             const base = transitionList ?? guide.transitions;
-            if (removed.size && base.some(t => !touched.has(t.id) && t.soundId && removed.has(t.soundId))) {
-              transitionList = base.map(t => (!touched.has(t.id) && t.soundId && removed.has(t.soundId) ? { ...t, soundId: undefined } : t));
+            const affected = base.some(t => !touched.has(t.id) && (
+              (t.soundId && removedSounds.has(t.soundId))
+              || (t.graphicId && removedGraphics.has(t.graphicId))
+            ));
+            if (affected) {
+              let lostDefault = false;
+              let cleaned = base
+                .filter(t => {
+                  if (!touched.has(t.id) && t.type === "sting" && t.graphicId && removedGraphics.has(t.graphicId)) {
+                    if (t.isDefault) lostDefault = true;
+                    return false;
+                  }
+                  return true;
+                })
+                .map(t => {
+                  if (touched.has(t.id)) return t;
+                  const clearSound = Boolean(t.soundId && removedSounds.has(t.soundId));
+                  const clearGraphic = Boolean(t.graphicId && removedGraphics.has(t.graphicId));
+                  return clearSound || clearGraphic ? { ...t, ...(clearSound && { soundId: undefined }), ...(clearGraphic && { graphicId: undefined }) } : t;
+                });
+              if (lostDefault && cleaned.length > 0 && !cleaned.some(t => t.isDefault)) {
+                cleaned = cleaned.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
+              }
+              transitionList = cleaned;
             }
           }
           const refErr = validateStyleRefs(
             guide.name,
             new Set(guide.assets.map(a => a.id)),
+            args.graphics,
+            knownGraphicIds,
             args.sounds,
             knownSoundIds,
             args.transitions,
@@ -1136,10 +1184,11 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
             ...(args.captionStyle !== undefined && { captionStyle: args.captionStyle }),
             ...(args.colorLook !== undefined && { colorLook: args.colorLook }),
             ...(transitionList && { transitions: transitionList }),
+            ...(graphics && { graphics: graphics.list }),
             ...(sounds && { sounds: sounds.list }),
             ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
           };
-          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, sounds, their removals, or isDefault.");
+          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, graphics, sounds, their removals, or isDefault.");
           const { styleGuide } = await client.updateStyleGuide(guide.id, body);
           return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
         }
