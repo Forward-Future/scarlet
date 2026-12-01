@@ -616,12 +616,14 @@ describe("scarlet server", () => {
     const claim1 = await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { token: agentToken, body: {} });
     expect(claim1.json.task?.kind).toBe("revise");
     expect(claim1.json.task?.state).toBe("claimed");
-    // The revision is about one cut of its change and saves into that change, so the note, a request of another thread
-    // about the video, starts beside it.
+    // The revision is about one cut, at 1.75–2.25 s. The note is a new request about 1.5–2.5 s, the same footage, so it
+    // waits for the revision instead of starting beside it, and starts once the revision is done.
+    const waiting = await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { token: agentToken, body: {} });
+    expect(waiting.json.task).toBeNull();
+    await api("POST", `/tasks/${claim1.json.task!.id}/complete`, { token: agentToken, body: { state: "done", summary: "Revised" } });
     const claim2 = await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { token: agentToken, body: {} });
     expect(claim2.json.task?.id).toBe(noteTask.id);
     expect(claim2.json.task?.hostId).toBe(host.id);
-    await api("POST", `/tasks/${claim1.json.task!.id}/complete`, { token: agentToken, body: { state: "done", summary: "Revised" } });
     const claim3 = await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim?wait=1`, { token: agentToken, body: {} });
     expect(claim3.json.task).toBeNull();
 
@@ -852,10 +854,10 @@ describe("scarlet server", () => {
     const claim = async (taskId: string) => (await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { body: { taskId } })).json.task?.state;
     expect(await claim(asked.id)).toBe("claimed");
     expect(await claim(check!.id)).toBe("claimed");
+    // A later request about one moment waits for neither the check nor the request, which touched no footage near it.
     const later = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Now add captions.", context: { time: 125 } } })).json.task;
-    expect(await claim(later.id)).toBeUndefined();
-    await api("POST", `/tasks/${asked.id}/complete`, { body: { state: "done", summary: "Done." } });
     expect(await claim(later.id)).toBe("claimed");
+    await api("POST", `/tasks/${asked.id}/complete`, { body: { state: "done", summary: "Done." } });
 
     // It is shown the words, the editor's skills and what was asked before, and told to decide one thing.
     const prompt = (await api<{ systemPrompt: string; instruction: string; plan?: boolean }>("GET", `/tasks/${check!.id}/prompt`)).json;
