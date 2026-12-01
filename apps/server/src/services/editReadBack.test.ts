@@ -114,6 +114,65 @@ describe("reading the finished edit back", () => {
     expect(capped.unread).toMatch(/time cap/);
   });
 
+  it("confirms multi-join batch mismatches solo to drop Whisper hallucination loops while keeping real mismatches", async () => {
+    const { app } = setupApp();
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("ReadBackSolo"));
+    ctx.paths.ensureProject(project.id);
+    writeSilentWav(join(ctx.paths.media(project.id), "mic.wav"), 80);
+    ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic.wav", path: "mic.wav", kind: "audio", hasAudio: true, duration: 80, hash: "h-readback-solo" }, "ready");
+    ctx.repos.transcripts.put({ id: "trs_en", projectId: project.id, mediaId: "mic", language: "en", segments: [] });
+    const fullProject = ctx.repos.projects.get(project.id)!;
+
+    // Two joins laid in one batch: join 0 is clean audio that suffered a batch Whisper loop; join 1 is a real mismatch.
+    const j0Out: ReadBackSide = { mediaId: "mic", clipId: "a1", trackId: "t1", timelineStart: 0, timelineEnd: 3, source: { start: 0, end: 3 } };
+    const j0In: ReadBackSide = { mediaId: "mic", clipId: "a2", trackId: "t1", timelineStart: 3, timelineEnd: 6, source: { start: 10, end: 13 } };
+    const j1Out: ReadBackSide = { mediaId: "mic", clipId: "b1", trackId: "t1", timelineStart: 20, timelineEnd: 23, source: { start: 30, end: 33 } };
+    const j1In: ReadBackSide = { mediaId: "mic", clipId: "b2", trackId: "t1", timelineStart: 23, timelineEnd: 26, source: { start: 40, end: 43 } };
+    const expected: ExpectedWord[] = [
+      ...said("open source model for the world", 0.5).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "a1" })),
+      ...said("today we are launching a preview", 3.1).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "a2" })),
+      ...said("for you to also review it", 20.5).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "b1" })),
+      ...said("lot we're gonna open math", 23.1).map(w => ({ said: w.text, start: w.start, end: w.end, clip: "b2" })),
+    ];
+    let callIdx = 0;
+    const prompts: Array<string | undefined> = [];
+    const mockProvider: TranscriptionProvider = {
+      name: "whispercpp",
+      localModel: "whispercpp",
+      modelLabel: "test-solo-model",
+      async transcribe(input) {
+        prompts.push(input.dialogueWindow?.prompt);
+        callIdx++;
+        if (callIdx === 1) {
+          // Batch call (starts at 1s and 8s): both joins loop/mismatch in the batch.
+          const w0 = [...said("see how it is going to happen", 1.5), ...said("see how it is going to happen", 4.1)];
+          const w1 = [...said("for you to also review it", 8.5), ...said("that we have today are going to", 11.1)];
+          return { segments: [{ id: "b", start: 1, end: 14, text: "", words: [...w0, ...w1] }] };
+        }
+        if (callIdx === 2) {
+          // Solo confirmation for join 0: plays cleanly!
+          const w0 = [...said("open source model for the world", 1.5), ...said("today we are launching a preview", 4.1)];
+          return { segments: [{ id: "s0", start: 1, end: 7, text: "", words: w0 }] };
+        }
+        // Solo confirmation for join 1: still disagrees!
+        const w1 = [...said("for you to also review it", 1.5), ...said("that we have today are going to", 4.1)];
+        return { segments: [{ id: "s1", start: 1, end: 7, text: "", words: w1 }] };
+      },
+    };
+
+    const res = await readBackJoins(ctx, fullProject, [[j0Out, j0In], [j1Out, j1In]], expected, new AbortController().signal, { provider: mockProvider });
+    expect(callIdx).toBe(3); // 1 batch + 2 solo confirmations
+    expect(prompts).toEqual([undefined, undefined, undefined]); // no VERBATIM_PROMPT even on English so -mc 0 stays on
+    expect(res.joins).toHaveLength(1);
+    expect(res.joins[0]).toMatchObject({ at: 23, missing: ["lot", "we're"], extra: ["that", "we", "have", "today"] });
+
+    // Second check hits the solo-confirmed cache with zero additional transcriptions.
+    const cached = await readBackJoins(ctx, fullProject, [[j0Out, j0In], [j1Out, j1In]], expected, new AbortController().signal, { provider: mockProvider });
+    expect(callIdx).toBe(3);
+    expect(cached.joins).toHaveLength(1);
+  });
+
   it("prefers bundled whisper-cli over CrisperWhisper for read-back when bundled weights are already on disk", async () => {
     const { dir, app } = setupApp();
     const { ctx } = app;

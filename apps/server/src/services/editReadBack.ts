@@ -19,8 +19,7 @@ import type { MediaAsset, Project, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip as clipText } from "../logText.js";
 import { getReadBackProvider, type TranscriptionProvider } from "../transcribe/index.js";
-import { VERBATIM_PROMPT } from "../transcribe/saidWords.js";
-import { pcmWavHeader, readsEnglishSpeech } from "../transcribe/wordAlign.js";
+import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import { round3 } from "../util.js";
 import { pageWhisperLane } from "./audioWork.js";
 import { recordingWav, type RecordingAudio } from "./recordingAudio.js";
@@ -31,8 +30,8 @@ const RATE = 16000;
 export const READ_BACK_SIDE = 3;
 /** Silence between two joins laid end to end, so Whisper ends one before it begins the next. */
 const SPACER = 1;
-/** Whisper reads a dialogue window of at most a minute (`TranscribeInput.dialogueWindow`). */
-const BATCH_SECONDS = 58;
+/** Stay inside one 30 s Whisper window so concatenated joins don't carry decoder context across chunks. */
+const BATCH_SECONDS = 28;
 /** Cap wall-clock time spent reading back in one check so slower CPUs or CrisperWhisper-only setups never hit tool timeouts. */
 const MAX_READ_BACK_MS = 60_000;
 /** A word this near the join, either side, is the join's: what plays there decides whether the join reads. */
@@ -89,8 +88,8 @@ interface HeardWord { text: string; start: number; end: number }
 /** What a join's window holds: where its out side ends in the laid-out audio, and how long the window is. */
 interface Window { key: string; out: ReadBackSide; in: ReadBackSide; outFrom: number; inTo: number; outLength: number; length: number; language?: string }
 
-/** Each window read, by its sound: a later version that keeps the join reads it from here. */
-const heardWindows = new Map<string, HeardWord[]>();
+/** Each window read, by its sound: a later version that keeps the join reads it from here. `solo` marks a join read alone rather than concatenated with others. */
+const heardWindows = new Map<string, { words: HeardWord[]; solo: boolean }>();
 const HEARD_KEPT = 5000;
 
 /** Longest common subsequence of two token lists, as the indices of each list it matches. */
@@ -213,9 +212,41 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   const budgetMs = opts.budgetMs ?? MAX_READ_BACK_MS;
   const began = performance.now();
   let newlyRead = 0;
+  let confirmedSolo = 0;
   let timedOut = 0;
+  const found: ReadBackJoin[] = [];
+  let readCount = 0;
+  const lane = pageWhisperLane(ctx, provider.separateWhisperLane);
+  const readBatch = async (batch: readonly Window[], language: string | undefined) => {
+    const { data, starts } = await layOut(batch, audio);
+    const wav = join(ctx.paths.tmp, `read-back-${randomUUID()}.wav`);
+    try {
+      await writeFile(wav, Buffer.concat([pcmWavHeader(data.length), data]));
+      // Leave prompt empty so whisper-cli passes `-mc 0` and doesn't carry text context into a repetition loop across joins.
+      const result = await lane.run({ mediaId: batch[0]!.out.mediaId, kind: "page", asked: true }, signal,
+        () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, language, dialogueWindow: {}, signal }));
+      const words = result.segments.flatMap(s => s.words).filter(w => w.text.trim());
+      const heard = batch.map(() => [] as HeardWord[]);
+      for (const w of words) {
+        // The window the word's middle is in, or the nearest: a time Whisper put in the silence between belongs to the closer.
+        const middle = (w.start + w.end) / 2;
+        let best = -1, distance = Infinity;
+        batch.forEach((win, i) => {
+          const d = middle < starts[i]! ? starts[i]! - middle : middle > starts[i]! + win.length ? middle - starts[i]! - win.length : 0;
+          if (d < distance) { best = i; distance = d; }
+        });
+        if (best < 0 || distance > SPACER / 2) continue;
+        heard[best]!.push({ text: w.text, start: w.start - starts[best]!, end: w.end - starts[best]! });
+      }
+      const solo = batch.length === 1;
+      batch.forEach((win, i) => heardWindows.set(win.key, { words: heard[i]!, solo }));
+      while (heardWindows.size > HEARD_KEPT) heardWindows.delete(heardWindows.keys().next().value!);
+      return heard;
+    } finally { await rm(wav, { force: true }); }
+  };
+
   try {
-    // Joins laid end to end a minute at a time per language, each minute one Whisper turn in the lane a pass's scan pages take.
+    // Joins laid end to end within one Whisper chunk per language, in the lane a pass's scan pages take.
     const byLanguage = new Map<string, Window[]>();
     for (const w of unheard) {
       const group = w.language ?? "";
@@ -231,7 +262,6 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
         else batches.push({ language, windows: [w] });
       }
     }
-    const lane = pageWhisperLane(ctx, provider.separateWhisperLane);
     for (let b = 0; b < batches.length; b++) {
       signal.throwIfAborted();
       if (b > 0 && performance.now() - began >= budgetMs) {
@@ -239,30 +269,47 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
         break;
       }
       const { language, windows: batch } = batches[b]!;
-      const { data, starts } = await layOut(batch, audio);
-      const wav = join(ctx.paths.tmp, `read-back-${randomUUID()}.wav`);
-      try {
-        await writeFile(wav, Buffer.concat([pcmWavHeader(data.length), data]));
-        const dialogueWindow = readsEnglishSpeech(language) ? { prompt: VERBATIM_PROMPT } : {};
-        const result = await lane.run({ mediaId: batch[0]!.out.mediaId, kind: "page", asked: true }, signal,
-          () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, language, dialogueWindow, signal }));
-        const words = result.segments.flatMap(s => s.words).filter(w => w.text.trim());
-        const heard = batch.map(() => [] as HeardWord[]);
-        for (const w of words) {
-          // The window the word's middle is in, or the nearest: a time Whisper put in the silence between belongs to the closer.
-          const middle = (w.start + w.end) / 2;
-          let best = -1, distance = Infinity;
-          batch.forEach((win, i) => {
-            const d = middle < starts[i]! ? starts[i]! - middle : middle > starts[i]! + win.length ? middle - starts[i]! - win.length : 0;
-            if (d < distance) { best = i; distance = d; }
-          });
-          if (best < 0 || distance > SPACER / 2) continue;
-          heard[best]!.push({ text: w.text, start: w.start - starts[best]!, end: w.end - starts[best]! });
-        }
-        batch.forEach((win, i) => heardWindows.set(win.key, heard[i]!));
-        newlyRead += batch.length;
-        while (heardWindows.size > HEARD_KEPT) heardWindows.delete(heardWindows.keys().next().value!);
-      } finally { await rm(wav, { force: true }); }
+      await readBatch(batch, language);
+      newlyRead += batch.length;
+    }
+
+    for (const w of windows) {
+      let cached = heardWindows.get(w.key);
+      if (!cached) continue;
+      readCount++;
+      // The window's clock: the out side from its start, the in side from where the out side ends. A crossfade plays
+      // both at once, so each word goes by the clip that plays it.
+      const outAt = w.out.timelineEnd - w.outLength, inAt = w.in.timelineStart, inEnd = inAt + w.length - w.outLength;
+      const middle = (x: ExpectedWord) => (x.start + x.end) / 2;
+      const words = expected.flatMap(x => {
+        if (x.clip === w.out.clipId && middle(x) >= outAt && middle(x) < w.out.timelineEnd) return [{ text: x.said, start: x.start - outAt, end: x.end - outAt }];
+        if (x.clip === w.in.clipId && middle(x) >= inAt && middle(x) < inEnd) return [{ text: x.said, start: w.outLength + x.start - inAt, end: w.outLength + x.end - inAt }];
+        return [];
+      })
+        // A word the window cuts into is only half heard.
+        .filter(x => x.start >= -.05 && x.end <= w.length + .05)
+        .sort((a, b) => a.start - b.start);
+      let verdict = compareReadBack(words, cached.words, w.outLength, w.length);
+      if (!verdict.differs) continue;
+      // A concatenated batch can send Whisper into a repetition loop across unrelated joins: confirm any batch mismatch solo.
+      if (!cached.solo) {
+        signal.throwIfAborted();
+        if (confirmedSolo > 0 && performance.now() - began >= budgetMs + 10_000) { timedOut++; continue; }
+        const [soloWords] = await readBatch([w], w.language);
+        confirmedSolo++;
+        cached = { words: soloWords!, solo: true };
+        verdict = compareReadBack(words, cached.words, w.outLength, w.length);
+        if (!verdict.differs) continue;
+      }
+      const text = (list: readonly HeardWord[]) => {
+        const before = list.filter(x => (x.start + x.end) / 2 < w.outLength).map(x => x.text.trim()).join(" ");
+        const after = list.filter(x => (x.start + x.end) / 2 >= w.outLength).map(x => x.text.trim()).join(" ");
+        return `${before} ‖ ${after}`.trim();
+      };
+      const at = round3(w.out.timelineEnd > w.in.timelineStart ? (w.out.timelineEnd + w.in.timelineStart) / 2 : w.in.timelineStart);
+      found.push({ id: createHash("sha256").update(JSON.stringify(["read-back", w.out.trackId, w.out.mediaId, round3(w.out.source.end), w.in.mediaId, round3(w.in.source.start)])).digest("hex").slice(0, 20),
+        at, mediaId: w.out.mediaId, out: round3(w.out.source.end), in: round3(w.in.source.start), ...(w.in.mediaId !== w.out.mediaId && { inMediaId: w.in.mediaId }),
+        heard: text(cached.words), expected: text(words), missing: verdict.missing, extra: verdict.extra });
     }
   } catch (err) {
     signal.throwIfAborted();
@@ -271,38 +318,7 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   } finally {
     for (const read of recordings.values()) void read.then(r => r.release(), () => {});
   }
-  if (newlyRead || timedOut) ctx.log(`[dialogue] read back ${newlyRead} of ${windows.length} joins of the edit with ${label} in ${Math.round(performance.now() - began)} ms${timedOut ? ` (${timedOut} left unread after time cap)` : ""}`);
-
-  const found: ReadBackJoin[] = [];
-  let readCount = 0;
-  for (const w of windows) {
-    const heard = heardWindows.get(w.key);
-    if (!heard) continue;
-    readCount++;
-    // The window's clock: the out side from its start, the in side from where the out side ends. A crossfade plays
-    // both at once, so each word goes by the clip that plays it.
-    const outAt = w.out.timelineEnd - w.outLength, inAt = w.in.timelineStart, inEnd = inAt + w.length - w.outLength;
-    const middle = (x: ExpectedWord) => (x.start + x.end) / 2;
-    const words = expected.flatMap(x => {
-      if (x.clip === w.out.clipId && middle(x) >= outAt && middle(x) < w.out.timelineEnd) return [{ text: x.said, start: x.start - outAt, end: x.end - outAt }];
-      if (x.clip === w.in.clipId && middle(x) >= inAt && middle(x) < inEnd) return [{ text: x.said, start: w.outLength + x.start - inAt, end: w.outLength + x.end - inAt }];
-      return [];
-    })
-      // A word the window cuts into is only half heard.
-      .filter(x => x.start >= -.05 && x.end <= w.length + .05)
-      .sort((a, b) => a.start - b.start);
-    const verdict = compareReadBack(words, heard, w.outLength, w.length);
-    if (!verdict.differs) continue;
-    const text = (list: readonly HeardWord[]) => {
-      const before = list.filter(x => (x.start + x.end) / 2 < w.outLength).map(x => x.text.trim()).join(" ");
-      const after = list.filter(x => (x.start + x.end) / 2 >= w.outLength).map(x => x.text.trim()).join(" ");
-      return `${before} ‖ ${after}`.trim();
-    };
-    const at = round3(w.out.timelineEnd > w.in.timelineStart ? (w.out.timelineEnd + w.in.timelineStart) / 2 : w.in.timelineStart);
-    found.push({ id: createHash("sha256").update(JSON.stringify(["read-back", w.out.trackId, w.out.mediaId, round3(w.out.source.end), w.in.mediaId, round3(w.in.source.start)])).digest("hex").slice(0, 20),
-      at, mediaId: w.out.mediaId, out: round3(w.out.source.end), in: round3(w.in.source.start), ...(w.in.mediaId !== w.out.mediaId && { inMediaId: w.in.mediaId }),
-      heard: text(heard), expected: text(words), missing: verdict.missing, extra: verdict.extra });
-  }
+  if (newlyRead || confirmedSolo || timedOut) ctx.log(`[dialogue] read back ${newlyRead} of ${windows.length} joins of the edit with ${label} in ${Math.round(performance.now() - began)} ms${confirmedSolo ? ` (${confirmedSolo} confirmed solo)` : ""}${timedOut ? ` (${timedOut} left unread after time cap)` : ""}`);
   const reasons: string[] = [];
   if (skipped) reasons.push(`${skipped} join${skipped === 1 ? "" : "s"} played at another speed, or from a recording that is gone, weren't read back.`);
   if (timedOut) reasons.push(`${timedOut} join${timedOut === 1 ? "" : "s"} weren't read back within the time cap; check again to read the rest.`);
