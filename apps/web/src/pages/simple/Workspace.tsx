@@ -3143,6 +3143,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return { id: t.id, text: isRedo(t) ? redoWords(t, tasks, changes) : requestText(t), target: shortTag,
       ...(revTarget && { revisionTarget: revTarget }),
       ...(t.context.attachments?.length && { attachments: t.context.attachments, excludeAttachmentId: t.context.pictureMarks?.attachmentId }),
+      ...(t.context.mediaIds?.length && { mediaIds: t.context.mediaIds }),
       // An Add or a Reject edit came from a press on the card: "Add it" and "Reject edit" are no words of the editor's
       // to change or to hand back to the message box.
       fixed: t.createdBy.type !== "human" || isAddRequest(t) || isRejectRequest(t) };
@@ -3581,7 +3582,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             <span>{menuError || "Some files need attention."}</span>
             {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}
           </div>}
-          <div {...chatDropProps} className="simple-thread" data-notes-mode={notesMode ? "" : undefined} onClick={beta ? undefined : letGoOnChatPress}>
+          <div {...chatDropProps} data-media-drop={rewordingItem ? "disabled" : "chat"} className="simple-thread" data-notes-mode={notesMode ? "" : undefined} onClick={beta ? undefined : letGoOnChatPress}>
             {/* Notes mode is a mode of its own: the column holds the open file's notes, not the conversation, which is
                 kept as it was for the way back. */}
             {notesMode && <NotesList name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id) ?? []}

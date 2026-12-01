@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
+import { Id } from "@scarlet/timeline";
 import { CompleteTaskRequest, CreateTaskRequest, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -49,6 +50,15 @@ export function taskRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
   const requireTask = (taskId: string, projectId?: string) => requireScoped(ctx.repos.tasks, "task", taskId, projectId);
+  const checkMediaIds = (projectId: string, raw: readonly string[] | undefined): string[] | undefined => {
+    if (!raw?.length) return undefined;
+    const ids = [...new Set(raw)];
+    const has = ctx.db.prepare("SELECT 1 FROM media WHERE id = ? AND project_id = ?");
+    for (const id of ids) {
+      if (!has.get(id, projectId)) throw badRequest("unknown_media", "The selected footage does not belong to this project.");
+    }
+    return ids;
+  };
 
   r.post("/projects/:id/tasks", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
@@ -65,6 +75,7 @@ export function taskRoutes(ctx: Ctx) {
     if (mediaId && !ctx.db.prepare("SELECT 1 FROM media WHERE id = ? AND project_id = ?").get(mediaId, project.id)) {
       throw badRequest("unknown_media", "The selected footage does not belong to this project.");
     }
+    const mediaIds = checkMediaIds(project.id, body.context?.mediaIds);
     if (version && version !== "head" && !ctx.repos.versions.exists(project.id, version)) {
       throw badRequest("unknown_version", "The selected edit version does not belong to this project.");
     }
@@ -98,7 +109,7 @@ export function taskRoutes(ctx: Ctx) {
         fast: body.fast,
         serviceTier: body.serviceTier,
         instruction,
-        context: { ...(body.context ?? {}), attachments, ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
+        context: { ...(body.context ?? {}), attachments, ...(mediaIds ? { mediaIds } : {}), ...(threadId || aboutCut ? { message: said, asked: said === body.instruction ? undefined : body.instruction } : {}) },
         createdBy: actorFor(user),
       });
       // A pass set to apply when Scarlet finishes waits for a call the editor sends back, instead of applying over it.
@@ -202,7 +213,7 @@ export function taskRoutes(ctx: Ctx) {
     return c.json(ctx.db.transaction(() => {
       const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
       const run = requireActiveAttempt(ctx, requestAttempt(c.req.raw), task.projectId, task.id) ?? task;
-      return { steers: takeSteers(ctx, run).map(({ text, at }) => ({ text, at })) };
+      return { steers: takeSteers(ctx, run).map(({ text, agentText, at }) => ({ text: agentText ?? text, at })) };
     }, "immediate")());
   });
 
@@ -223,14 +234,15 @@ export function taskRoutes(ctx: Ctx) {
       text: z.string().trim().max(8000).default(""),
       skillIds: z.array(z.string().min(1)).optional(),
       attachments: z.array(TaskAttachment).max(20).optional(),
+      mediaIds: z.array(Id).max(20).optional(),
       pictureMarks: PictureMarks.optional(),
     }).refine(
-      b => b.text.length > 0 || (b.attachments?.length ?? 0) > 0,
+      b => b.text.length > 0 || (b.attachments?.length ?? 0) > 0 || (b.mediaIds?.length ?? 0) > 0,
       { message: "Write an answer or attach a file.", path: ["text"] },
     ));
     if (body.agent === "api") throw badRequest("agent_unavailable", "Choose Claude, Codex or Gemini to run this request.");
-    // Files sent with an answer are kept with the request as its own files are, so the run is told of them the same way.
-    const answering = body.attachments?.length ? requireTask(c.req.param("taskId")) : undefined;
+    // Files and project media sent with an answer are kept with the request as its own are, so the run is told of them the same way.
+    const answering = (body.attachments?.length || body.mediaIds?.length) ? requireTask(c.req.param("taskId")) : undefined;
     let attached: TaskAttachment[] | undefined;
     if (answering && body.attachments?.length) {
       if (isStyleGuideEdit(answering) && answering.context.styleGuideId) {
@@ -242,6 +254,7 @@ export function taskRoutes(ctx: Ctx) {
         attached = await checkAttachments(ctx, answering.projectId, body.attachments);
       }
     }
+    const referencedMediaIds = answering && body.mediaIds?.length ? checkMediaIds(answering.projectId, body.mediaIds) : undefined;
     if (body.pictureMarks && !attached?.some(a => a.id === body.pictureMarks!.attachmentId)) {
       throw badRequest("unknown_attachment", "The marked frame's picture isn't attached to this message. Mark the frame again.");
     }
@@ -270,8 +283,16 @@ export function taskRoutes(ctx: Ctx) {
         // The request's own marked frame stays the one described. A frame marked for the answer is one of its files, with the marks drawn on it.
         prepared.context = { ...prepared.context, attachments: files, ...(body.pictureMarks && !prepared.context.pictureMarks && { pictureMarks: body.pictureMarks }) };
       }
-      const answerText = body.text || (attached?.length ? `Attached ${attached.map(a => a.name).join(", ")}.` : "");
-      const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText });
+      if (referencedMediaIds) {
+        const kept = prepared.context.mediaIds ?? [];
+        const merged = [...kept, ...referencedMediaIds.filter(id => !kept.includes(id))];
+        if (merged.length > 20) throw badRequest("too_many_attachments", "This request already references as many media assets as it can take.");
+        prepared.context = { ...prepared.context, mediaIds: merged };
+      }
+      const answerText = body.text
+        || (attached?.length ? `Attached ${attached.map(a => a.name).join(", ")}.` : "")
+        || (referencedMediaIds?.length ? `Referenced ${referencedMediaIds.length} project media ${referencedMediaIds.length === 1 ? "asset" : "assets"}.` : "");
+      const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(referencedMediaIds && { data: { mediaIds: referencedMediaIds } }) });
       if (switched) ctx.log(`[task] ${task.id} switched ${task.agent}/${task.model ?? "default"} → ${updated.agent}/${updated.model ?? "default"} on answer`);
       logActivity(ctx, { projectId: task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
       return updated;

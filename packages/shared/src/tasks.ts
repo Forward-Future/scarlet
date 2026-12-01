@@ -171,6 +171,8 @@ export const Task = z.object({
       message: z.string().optional(),
       /** Files the editor attached to this message. The engine gives the agent their paths. */
       attachments: z.array(TaskAttachment).max(20).optional(),
+      /** Project media assets the editor dragged into this message to name which asset(s) they are talking about. */
+      mediaIds: z.array(Id).max(20).optional(),
       /** Marks the editor drew on the picture for this message. Their picture is one of its attachments. */
       pictureMarks: PictureMarks.optional(),
       /** What such a request asked of the agent, without the thread's history. Its name alone doesn't say which edit, so the thread's later requests are told this. */
