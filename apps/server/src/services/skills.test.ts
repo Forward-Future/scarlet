@@ -242,6 +242,19 @@ describe("the skills Scarlet comes with", () => {
     expect(BUNDLED_SKILLS.filter(s => exampleSkill(s.content)).map(s => s.folder)).toEqual(["matt-talking-head"]);
   });
 
+  it("brings the sound guides the example talking-head style calls into its prompt, in full, after the cut and before its own words", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
+    const style = library.find(skill => skill.name === "matt-talking-head")!;
+    const prompt = assistantSkills(library, [style.id], true);
+    const names = prompt.map(skill => skill.name);
+    expect(names.indexOf("dialogue-pass")).toBeLessThan(names.indexOf("clean-up-audio"));
+    expect(names.indexOf("clean-up-audio")).toBeLessThan(names.indexOf("even-levels"));
+    expect(names.at(-1)).toBe("matt-talking-head");
+    // Read in full, not as a pointer to open it later.
+    for (const name of ["clean-up-audio", "even-levels"]) expect(prompt.find(skill => skill.name === name)!.content).not.toContain("Read this workflow");
+  });
+
   it("gives a copy the editor hasn't edited the text a later release ships", () => {
     expect(seed(shipped)).toBe(1);
     // Turning a skill off or rewording its description isn't an edit of what it says.

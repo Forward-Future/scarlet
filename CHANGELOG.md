@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- `/matt-talking-head` now includes dialogue sound optimization — white noise and room-noise reduction, rumble/de-ess/de-click cleanup, light voice EQ when needed, gentle compression, and online-video loudness leveling.
 - A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
 - A first cut comes back sooner when Scarlet has several of its kept stretches to correct, since it now corrects them all in one go.
 - Finished chat replies that made edits now end with a compact jump pill (`▶ 3:23` for one edit or `▶ N edits` for several): clicking jumps straight to the edit on the timeline, unfolds its section in the Edits column, and for multi-edit replies highlights that reply's rows while dimming the rest (click again to step through them, or press Esc to clear).

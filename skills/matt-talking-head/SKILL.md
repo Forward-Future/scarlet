@@ -1,12 +1,12 @@
 ---
 name: matt-talking-head
-description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with camera punch-ins and any synchronized screen demo framed around what is shown."
+description: "Edit talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, with dialogue sound optimization, camera punch-ins and any synchronized screen demo framed around what is shown."
 category: Examples
 ---
 
 # Matt’s talking-head edit
 
-This style is a /dialogue-pass cut tight, with screen demos framed and the camera punched in. Each part below calls the skill it builds on and says what it changes. A bare `/matt-talking-head` covers the current edit, including camera punch-ins and any screen demos. If I name a pass, source, selection or cut, work just on that. Keep an existing edit’s composition and sync. For separate camera, screen and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice and screen action stay lined up.
+This style is a /dialogue-pass cut tight, with dialogue sound optimized, screen demos framed and the camera punched in. Each part below calls the skill it builds on and says what it changes. A bare `/matt-talking-head` covers the current edit, including dialogue sound optimization, camera punch-ins and any screen demos. If I name a pass, source, selection or cut, work just on that. Keep an existing edit’s composition and sync. For separate camera, screen and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice and screen action stay lined up.
 
 ## Choose the take
 
@@ -43,6 +43,15 @@ The two spacings above hold at every cut, one you place by its seconds included,
 A silence of two seconds or more that you would keep in full goes to me for review: stage its cut, saying what the viewer sees or hears during it.
 
 Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Bring my voice in the moment the picture cuts: about two frames from the cut to my voice, whether the line starts a sentence, carries one on or opens a new topic, and right on the first sound of a word that starts softly. Where the screen plays across the cut and shows a result that needs a longer look, hold it before my voice; on camera, keep only a breath that is part of how I say the line. Keep my timing where my voice already enters naturally. Protect the first consonant and the release of the outgoing word through the crossfade.
+
+## Dialogue sound
+
+/clean-up-audio, then /even-levels, on my dialogue mic once the dialogue cuts are in. A bare `/matt-talking-head` isn't finished until both are done, with these changes:
+
+- Always take out steady white noise, hiss or hum under my voice, however light, keeping natural room tone between words. Where room echo or changing background noise still distracts after that, use `voiceCleanup` blended with the original.
+- Low thumps from plosives and desk bumps go with the rumble.
+- When my mic sounds muddy, boxy or dull, a light `eq` can ease it or add a little clarity, without changing how my voice sounds.
+- Leave the screen recording's own sound, music and sound effects out of the voice cleanup.
 
 ## Show the demo
 
