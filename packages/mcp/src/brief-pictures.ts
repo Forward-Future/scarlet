@@ -118,10 +118,59 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     else edges.push([t, t]);
   }
   type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
-  const changes: { at: number; before: Shown[]; after: Shown[]; cut?: Cut }[] = [];
+  const changes: { at: number; exactAt: number; before: Shown[]; after: Shown[]; cut?: Cut }[] = [];
   for (const [first, last] of edges) {
-    const before = picture(first - 1e-5), after = picture(last + 1e-5);
-    if (!same(before, after)) changes.push({ at: round3(first), before, after });
+    const before = picture(first - 1e-6), after = picture(last + 1e-6);
+    if (!same(before, after)) changes.push({ at: round3(first), exactAt: first, before, after });
+  }
+  // Instantaneous `ease: "hold"` keyframe steps inside a clip change the picture too — including a step a fraction of a
+  // millisecond after a clip starts, which flashes frame 0 with the previous framing before snapping on frame 1.
+  const holdTimes: Array<{ at: number; clip: MediaClip; trackOrder: number }> = [];
+  for (const { clip, order } of layers) {
+    const kfs = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
+    const dur = clipEnd(clip) - clip.timelineIn;
+    for (let i = 1; i < kfs.length; i++) {
+      if ((kfs[i - 1]!.ease ?? "linear") !== "hold") continue;
+      const local = kfs[i]!.time;
+      if (local <= 1e-6 || local >= dur - 1e-6) continue;
+      const at = clip.timelineIn + local;
+      if (at <= 0 || at >= end) continue;
+      if (edges.some(([first, last]) => at >= first - 1e-5 && at <= last + 1e-5)) continue;
+      holdTimes.push({ at, clip, trackOrder: order });
+    }
+  }
+  holdTimes.sort((a, b) => a.at - b.at);
+  const holdGroups: Array<{ first: number; last: number; clips: Array<{ clip: MediaClip; trackOrder: number }> }> = [];
+  for (const h of holdTimes) {
+    const last = holdGroups.at(-1);
+    if (last && h.at - last.last < 1e-5) { last.last = h.at; last.clips.push({ clip: h.clip, trackOrder: h.trackOrder }); }
+    else holdGroups.push({ first: h.at, last: h.at, clips: [{ clip: h.clip, trackOrder: h.trackOrder }] });
+  }
+  const sourceJumpsAt = (clip: MediaClip, trackOrder: number, side: "start" | "end") => {
+    const edge = side === "start" ? clip.timelineIn : clipEnd(clip);
+    const adj = layers.find(l => l.order === trackOrder && l.clip !== clip && l.clip.mediaId === clip.mediaId &&
+      near(side === "start" ? clipEnd(l.clip) : l.clip.timelineIn, edge, 0.002))?.clip;
+    if (!adj) return true;
+    return Math.abs(side === "start" ? clip.sourceIn - adj.sourceOut : adj.sourceIn - clip.sourceOut) > 0.05;
+  };
+  for (const { first, last, clips: stepped } of holdGroups) {
+    const before = picture(first - 1e-6), after = picture(last + 1e-6);
+    if (same(before, after)) continue;
+    changes.push({ at: round3(first), exactAt: first, before, after });
+    // Even if a clip entered with the same framing as the clip before it (so `edges` saw no framing change), a hold
+    // step within FLASH_SECONDS of a real source-jump cut still flashes 1–3 frames of the old framing on the new shot.
+    for (const { clip, trackOrder } of stepped) {
+      if (!before.some(s => s.clip === clip)) continue;
+      if (first - clip.timelineIn <= FLASH_SECONDS + 1e-6 && sourceJumpsAt(clip, trackOrder, "start") &&
+        !changes.some(c => Math.abs(c.exactAt - clip.timelineIn) < 1e-5)) {
+        changes.push({ at: round3(clip.timelineIn), exactAt: clip.timelineIn, before: picture(clip.timelineIn - 1e-6), after: before });
+      }
+      const cEnd = clipEnd(clip);
+      if (cEnd - last <= FLASH_SECONDS + 1e-6 && sourceJumpsAt(clip, trackOrder, "end") &&
+        !changes.some(c => Math.abs(c.exactAt - cEnd) < 1e-5)) {
+        changes.push({ at: round3(cEnd), exactAt: cEnd, before: after, after: picture(cEnd + 1e-6) });
+      }
+    }
   }
   // A cut in a recording, inside a clip that shows it, changes the picture there unless it falls on a clip edge.
   if (cuts?.size) for (const { clip, source } of layers) {
@@ -134,19 +183,20 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
       const area = sourceOnScreen(clip, at - clip.timelineIn, source, canvas);
       const share = area ? cutShareOf(cut, area) : 0;
       if (share < CUT_SHOWN) continue;
-      changes.push({ at: round3(at), before: shown, after: shown, cut: { at: round3(at), clip: clip.id, source: round3(cut.at), changed: Math.round(share * 100) } });
+      changes.push({ at: round3(at), exactAt: at, before: shown, after: shown, cut: { at: round3(at), clip: clip.id, source: round3(cut.at), changed: Math.round(share * 100) } });
     }
   }
-  changes.sort((a, b) => a.at - b.at);
+  changes.sort((a, b) => a.exactAt - b.exactAt);
   // A dissolve or fade blends one picture into the next over its length: it is not a hard change to judge here.
   const blended = (c: (typeof changes)[number]) => [...c.before, ...c.after].some(({ clip }) =>
-    clip.transitionIn || (clip.videoFadeIn > 0 && near(clip.timelineIn, c.at, 0.002)) || (clip.videoFadeOut > 0 && near(clipEnd(clip), c.at, 0.002)));
+    clip.transitionIn || (clip.videoFadeIn > 0 && near(clip.timelineIn, c.exactAt, 0.002)) || (clip.videoFadeOut > 0 && near(clipEnd(clip), c.exactAt, 0.002)));
   const found: BriefPicture[] = [];
   for (let i = 0; i + 1 < changes.length; i++) {
     const a = changes[i]!, b = changes[i + 1]!;
-    if (b.at - a.at >= min - 1e-6 || blended(a) || blended(b)) continue;
+    const dt = b.exactAt - a.exactAt;
+    if (dt >= min - 1e-6 || blended(a) || blended(b)) continue;
     const inRecording = [a.cut, b.cut].filter((c): c is Cut => !!c);
-    found.push({ from: a.at, to: b.at, seconds: round3(b.at - a.at), shows: a.after.map(s => s.clip.id),
+    found.push({ from: a.at, to: b.at, seconds: round3(dt) || 0.001, shows: a.after.map(s => s.clip.id),
       before: a.before.map(s => s.clip.id), after: b.after.map(s => s.clip.id), ...(inRecording.length && { recordingCuts: inRecording }) });
   }
   return found;
@@ -251,7 +301,7 @@ export function flashesOntoCuts(before: Timeline | null, after: Timeline, media:
 }
 
 export const MET_CUT_NEXT = `Each stretch in metCut showed a picture for ${FLASH_SECONDS} s or less between two others: Scarlet moved the listed ` +
-  "clips' edges onto the cut beside it, so the shot over it now changes on that cut.";
+  "clips' edges onto the cut beside it, so the shot over it now changes on that cut. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense — if it cut into the wrong moment or looks abrupt, adjust it.";
 
 /** An insert's edge Scarlet moved onto a cut in its recording: it was at `from` and is now at `to`, on `source` seconds of the recording. */
 export interface MetRecordingCut { from: number; to: number; seconds: number; clips: string[]; source: number }
@@ -339,4 +389,4 @@ function fillsFrame(tl: Timeline, media: readonly MediaAsset[], canvas: { width:
 
 export const MET_RECORDING_CUT_NEXT = "Each edge in metRecordingCut ran past a cut in its recording by pictures that each played under a second, " +
   "so the viewer saw them for a moment before the picture changed again: Scarlet moved the listed clips' edges from `from` to `to`, onto the recording's cut " +
-  "at `source` seconds of it, so the picture now changes there.";
+  "at `source` seconds of it, so the picture now changes there. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense — if it cut into the wrong moment or looks abrupt, adjust it.";

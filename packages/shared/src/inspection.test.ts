@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, SourceAudioRequest } from "./inspection.js";
+import { DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, SourceAudioRequest, WATCH_SLOWEST, WatchClipRequest } from "./inspection.js";
 
 const ok = (schema: { safeParse(v: unknown): { success: boolean } }, value: unknown) => schema.safeParse(value).success;
 const reason = (schema: { safeParse(v: unknown): { success: boolean; error?: { issues: Array<{ message: string }> } } }, value: unknown) =>
@@ -83,5 +83,13 @@ describe("the other inspection requests", () => {
     for (const bad of [{ changeId: "" }, { changeId: "c", index: -1 }, { changeId: "c", index: 1.5 }, { changeId: "c", handles: 0.2 }, { changeId: "c", handles: 3.5 }, { changeId: "c", edge: "middle" }]) {
       expect(ok(InspectionReviewRequest, bad), JSON.stringify(bad)).toBe(false);
     }
+  });
+
+  it("watch clips allow slow motion up to 30x within the 30-minute played limit", () => {
+    expect(WATCH_SLOWEST).toBe(30);
+    expect(ok(WatchClipRequest, { from: 45.5, to: 46.5, slow: 30 })).toBe(true);
+    expect(ok(WatchClipRequest, { from: 0, to: 60, slow: 30 })).toBe(true);
+    expect(ok(WatchClipRequest, { from: 0, to: 61, slow: 30 })).toBe(false);
+    expect(ok(WatchClipRequest, { from: 0, to: 1, slow: 31 })).toBe(false);
   });
 });

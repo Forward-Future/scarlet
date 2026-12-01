@@ -234,8 +234,8 @@ export type EditAudioResult =
  * tokens, and named every word shown and sentence said in it; the viewer refuses a file past 100 MB.
  */
 export const WATCH_SECONDS = 1800;
-/** The most times slower a clip plays for a closer look: eight pictures of each second for a model that reads one a second. */
-export const WATCH_SLOWEST = 8;
+/** The most times slower a clip plays for a closer look: up to 30 pictures of each second (every frame of a 30 fps cut) for a model that reads one a second. */
+export const WATCH_SLOWEST = 30;
 /** About how many tokens a second of a watched clip costs the model that opens it (measured: 30 minutes, 201,000). */
 export const WATCH_TOKENS_A_SECOND = 110;
 /** A stretch of a recording (`mediaId`, source seconds) or of the edit (`version`, timeline seconds; default head) to watch. */
@@ -244,7 +244,7 @@ export const WatchOptions = {
   version: z.string().min(1).optional().describe("The edit's version to watch, in timeline seconds; default head"),
   from: z.number().finite().nonnegative(),
   to: z.number().finite().positive(),
-  slow: z.number().int().min(1).max(WATCH_SLOWEST).optional().describe("Play it this many times slower, without sound, for a closer look at motion: 4 gives four pictures of each second. Default 1, at speed with sound"),
+  slow: z.number().int().min(1).max(WATCH_SLOWEST).optional().describe("Play it this many times slower, without sound, for a closer look at motion or cuts: 4 gives four pictures of each second; up to 30 over a short ~0.5–1 s window shows every frame of a 30 fps cut. Default 1, at speed with sound"),
 };
 /** How long a stretch plays for as a clip: its length, times how much slower it plays. */
 export const watchPlays = (v: { from: number; to: number; slow?: number }) => (v.to - v.from) * (v.slow ?? 1);

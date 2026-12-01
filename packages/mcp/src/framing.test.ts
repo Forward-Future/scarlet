@@ -345,6 +345,95 @@ describe("framingOps", () => {
     expect(mid.frames[1]!.sourceTime).toBeCloseTo(sourceAt(revRamped, 5), 4);
     expect(mid.frames[1]!.sourceTime).toBe(14);
   });
+
+  it("snaps rounded framing timestamps onto clip cuts instead of leaving a 1-frame hold flash or wrong-clip lookup", () => {
+    const tl = emptyTimeline(createProject("RoundedCuts").id);
+    const upper = makeTrack("video", "Camera", "v2");
+    // 29.97 fps clip boundaries: 45.8791 (rounded UP to 45.88) and 156.7231 (rounded DOWN to 156.72).
+    const segments = [
+      { id: "s0", cam: "c0", start: 0, end: 17.7844, src: 100, full: false },
+      { id: "s1", cam: "c1", start: 17.7844, end: 45.8791418, src: 132, full: true },
+      { id: "s2", cam: "c2", start: 45.8791418, end: 79.446, src: 228, full: false },
+      { id: "s3", cam: "c3", start: 79.446, end: 156.7231, src: 300, full: true },
+      { id: "s4", cam: "c4", start: 156.7231, end: 170.637, src: 450, full: false },
+    ];
+    for (const s of segments) {
+      const dur = s.end - s.start;
+      tl.tracks[0]!.clips.push(makeMediaClip("screen", s.src, s.src + dur, s.start, { id: s.id, volume: 0 }));
+      upper.clips.push(makeMediaClip("camera", s.src, s.src + dur, s.start, { id: s.cam, ...(s.full ? {} : { transform: inset }) }));
+    }
+    tl.tracks.splice(1, 0, upper);
+
+    const { ops, frames, snappedEdges } = framingOps(tl, media, { ...canvas, fps: 29.97 }, [
+      { at: 0, show: [0.28, 0.2, 0.61, 0.44], over: 0 },
+      { at: 45.88, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
+      { at: 156.72, show: [0.285, 0.21, 0.605, 0.695], over: 0 },
+    ], { mediaId: "screen" });
+    const made = applyOps(tl, ops);
+
+    // Every snapped cut is reported so the caller can inspect the exact before/at-cut frames.
+    expect(snappedEdges).toEqual([
+      { what: 1, asked: 45.88, snappedTo: 45.8791, edge: "clip" },
+      { what: 2, asked: 156.72, snappedTo: 156.7231, edge: "clip" },
+    ]);
+
+    // Rounded-up 45.88 snaps back onto s2's exact start: static transform, no 0.0009s hold keyframe flash on frame 0.
+    expect(clip(made, "s2").keyframes).toEqual([]);
+    expect(close(frameShown(clip(made, "s2"), 0, source, canvas)!, frames[1]!.frame, 4e-3)).toBe(true);
+    expect(close(frameShown(clip(made, "s2"), 0, source, canvas)!, shownAt(made, 46.5)!, 4e-3)).toBe(true);
+
+    // Rounded-down 156.72 snaps forward onto s4's exact start: targets s4 (not s3 under full-screen camera) and leaves s3 static.
+    expect(frames[2]!.clipId).toBe("s4");
+    expect(frames[2]!.sourceTime).toBeCloseTo(450, 3);
+    expect(frames[2]!.notOnPicture).toBeUndefined();
+    expect(clip(made, "s3").keyframes).toEqual([]);
+    expect(clip(made, "s4").keyframes).toEqual([]);
+  });
+
+  it("snaps rounded from/to bounds onto clip boundaries instead of splitting sub-frame slivers", () => {
+    const tl = emptyTimeline(createProject("NoSlivers").id);
+    tl.tracks[0]!.clips.push(
+      makeMediaClip("screen", 200, 279.446, 0, { id: "before", volume: 0 }),
+      makeMediaClip("screen", 292.6195, 312.8063, 79.446, { id: "target", volume: 0 }),
+      makeMediaClip("screen", 314.141, 330, 99.6328, { id: "after", volume: 0 }),
+    );
+    const { ops, frames, snappedEdges } = framingOps(tl, media, { ...canvas, fps: 29.97 }, [
+      { at: 79.45, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
+    ], { mediaId: "screen", to: 99.63 });
+    expect(snappedEdges).toEqual([
+      { what: 0, asked: 79.45, snappedTo: 79.446, edge: "clip" },
+      { what: "to", asked: 99.63, snappedTo: 99.6328, edge: "clip" },
+    ]);
+    expect(ops.filter(op => op.op === "splitClip")).toEqual([]);
+    const made = applyOps(tl, ops);
+    expect(made.tracks[0]!.clips).toHaveLength(3);
+    expect(clip(made, "target").keyframes).toEqual([]);
+    expect(frames[0]!.clipId).toBe("target");
+    expect(close(frameShown(clip(made, "target"), 0, source, canvas)!, frames[0]!.frame, 4e-3)).toBe(true);
+  });
+
+  it("snaps a straight framing cut on an unsplit recording onto a covering layer's cut without rounding past frame 0", () => {
+    const tl = emptyTimeline(createProject("CoverEdge").id);
+    const upper = makeTrack("video", "Camera", "v2");
+    // Unsplit screen recording 0..100; camera switches from full-screen to inset at 45.87916183 (whose 4-decimal round rounds UP to 45.8792).
+    tl.tracks[0]!.clips.push(makeMediaClip("screen", 0, 100, 0, { id: "screen_all", volume: 0 }));
+    upper.clips.push(
+      makeMediaClip("camera", 0, 45.87916183, 0, { id: "cam_full" }),
+      makeMediaClip("camera", 45.87916183, 65, 45.87916183, { id: "cam_inset", transform: inset }),
+    );
+    tl.tracks.splice(1, 0, upper);
+
+    const { ops, frames, snappedEdges } = framingOps(tl, media, { ...canvas, fps: 29.97 }, [
+      { at: 0, show: [0.28, 0.2, 0.61, 0.44], over: 0 },
+      { at: 45.88, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
+    ], { mediaId: "screen" });
+    expect(snappedEdges).toEqual([{ what: 1, asked: 45.88, snappedTo: 45.8792, edge: "cover" }]);
+    const made = applyOps(tl, ops);
+    const kfs = clip(made, "screen_all").keyframes ?? [];
+    // The hold keyframe lands at or before 45.87916183 (never rounded UP to 45.8792) so frame 0 of the inset already shows the new framing.
+    expect(kfs[1]!.time).toBeLessThanOrEqual(45.87916183);
+    expect(close(shownAt(made, 45.87916183)!, frames[1]!.frame, 4e-3)).toBe(true);
+  });
 });
 
 describe("moveSize", () => {

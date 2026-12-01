@@ -13,6 +13,7 @@ import {
   SourceAudioOptions,
   toolWait,
   WATCH_SECONDS,
+  WATCH_SLOWEST,
   WATCH_TOKENS_A_SECOND,
   WatchOptions,
   watchPlays,
@@ -392,7 +393,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       "Watch a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest and costs least, and several can be watched in turn. Play the whole edit through only when the editor asks to see all of it. " +
       "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
       `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second with its sound, ${watchCost}, and what you watch stays in your context. ` +
-      "Something on screen for under a second can fall between two pictures: `slow` plays a short stretch that many times slower, without sound, for that many pictures of each second. For one exact frame, or small text, use media_frame or frame_contact_sheet.",
+      `Something on screen for under a second can fall between two pictures: \`slow\` (up to ${WATCH_SLOWEST}×) plays a short stretch that many times slower, without sound, for that many pictures of each second (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut). For one exact frame, or small text, use media_frame or frame_contact_sheet.`,
     WatchOptions,
     async ({ mediaId, version, from, to, slow }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
@@ -431,7 +432,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. "
         : "You can't see pictures or watch video, so ask it whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. ") +
-      "Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: `slow` has it watch a short stretch that many times slower, without sound." +
+      `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).` +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
       "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch.",
     { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words"),

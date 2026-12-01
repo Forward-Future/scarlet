@@ -338,7 +338,37 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;
     let framing: Promise<Awaited<ReturnType<typeof framedOn>> | undefined> = Promise.resolve(undefined);
-    const [{ bare, beneath }, briefNow, framedNow, insetNow, eyesNow] = await together(
+    /** Exact frame before and first frame at each cut Scarlet snapped automatically (metCut / metRecordingCut), so the agent checks that the snap makes sense. */
+    async function snapLooks(version: string, tl: Timeline): Promise<ToolResult["content"]> {
+      const snaps = [
+        ...metCut.map(m => ({ at: m.to, kind: "cut", from: m.from })),
+        ...metRecordingCut.map(m => ({ at: m.to, kind: "recording cut", from: m.from })),
+      ];
+      if (!snaps.length) return [];
+      const { project } = await readProject();
+      const fps = project.settings.fps > 0 ? project.settings.fps : 30;
+      const frameSec = 1 / fps;
+      const totalDur = timelineDuration(tl);
+      const seen = new Set<number>();
+      const slots: Array<{ time: number; label: string }> = [];
+      for (const s of snaps) {
+        const key = Math.round(s.at * 1000);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (seen.size > 6) break;
+        if (s.at >= frameSec) slots.push({ time: +Math.max(0, s.at - frameSec * 0.5).toFixed(4), label: `snapped ${s.kind} (${s.from} s -> ${s.at} s) — frame before cut:` });
+        if (s.at < totalDur - 1e-3) slots.push({ time: +Math.min(totalDur - 1e-4, s.at + frameSec * 0.25).toFixed(4), label: `snapped ${s.kind} — first frame at cut (${s.at} s):` });
+      }
+      if (!slots.length) return [];
+      const got = await client.timelinePictures(projectId, { version, times: slots.map(s => s.time) })
+        .catch(withoutOnce("pictures at the snapped cut", undefined));
+      if (!got) return [];
+      return got.pictures.flatMap((picture, n) => [
+        { type: "text" as const, text: slots[n]!.label },
+        { type: "image" as const, mimeType: "image/jpeg", data: picture.jpeg },
+      ]);
+    }
+    const [{ bare, beneath }, briefNow, framedNow, insetNow, eyesNow, snapNow] = await together(
       async () => checked ? await readProject().then(({ project }) => ({ bare: backgroundShows(before, checked, project.media, project.settings), beneath: pictureBeneathShows(before, checked, project.media, project.settings) }))
         .catch(withoutOnce("failed to check what this edit shows with nothing behind it", { bare: [], beneath: [] })) : { bare: [], beneath: [] },
       async () => checked ? await briefOn(before, checked, early, readProject).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined,
@@ -346,6 +376,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       async () => caps.images && checked ? await insetLooks(before, checked, readProject).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined,
       // The speaker's pictures follow from the framing, as soon as it is known.
       async () => { const framed = await framing; return caps.images && framed ? await eyeLooks(framed.framed) : []; },
+      async () => caps.images && checked && (metCut.length || metRecordingCut.length) ? await snapLooks(change.toVersion, checked) : [],
       () => postEvent({
         type: "change",
         text: `${action} change ${change.id}: ${change.description}`,
@@ -382,7 +413,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         crop: i.crop.map(pct1), at: i.at })), insetLookNext: INSET_LOOK_NEXT }),
     };
     const saved = json(result);
-    const pictures = [...insetNow?.content ?? [], ...eyesNow];
+    const pictures = [...insetNow?.content ?? [], ...eyesNow, ...snapNow];
     return pictures.length ? { ...saved, content: [...saved.content, ...pictures] } : saved;
   }
 

@@ -419,11 +419,43 @@ describe("timeline_framing", () => {
       const camera = (id: string, from: number, to: number, at: number, transform?: object) =>
         ({ op: "addClip", trackId: "v3", clip: { id, kind: "media", mediaId: "m1", sourceIn: from, sourceOut: to, timelineIn: at, volume: 0, ...(transform && { transform }) } });
       // Three frames short: the screen and inset would show through for 0.1 s.
-      const result = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "addTrack", track: { id: "v3", kind: "video", name: "Full camera", clips: [] } },
-        camera("wide", 0, 9.9, 0), camera("punch", 10, 30, 10, tight)], description: "Punched in on the camera", reason: "He makes the main point here." })).split("\n")[0]!);
+      const res = await ok(c, "timeline_propose", { ops: [{ op: "addTrack", track: { id: "v3", kind: "video", name: "Full camera", clips: [] } },
+        camera("wide", 0, 9.9, 0), camera("punch", 10, 30, 10, tight)], description: "Punched in on the camera", reason: "He makes the main point here." });
+      const result = JSON.parse(textOf(res).split("\n")[0]!);
       expect(result.briefPictures).toBeUndefined();
       expect(result.metCut).toEqual([{ from: 9.9, to: 10, seconds: 0.1, clips: ["wide"] }]);
       expect(result.metCutNext).toContain("onto the cut beside it");
+      // Scarlet automatically renders the frame before and first frame at the snapped cut so the model verifies the snap.
+      const snapReq = sent("/projects/prj_test/timeline-pictures").at(-1)?.body as { times: number[] } | undefined;
+      expect(snapReq?.times).toEqual([9.9833, 10.0083]);
+      expect(res.content.filter(part => part.type === "image")).toHaveLength(2);
+      expect(textOf(res)).toContain("snapped cut (9.9 s -> 10 s) — frame before cut:");
+      expect(textOf(res)).toContain("snapped cut — first frame at cut (10 s):");
+    } finally { await c.close(); }
+  });
+
+  it("reports snapped framing cuts and attaches exact before/at-cut pictures to verify the snap", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      // Clip s1 starts at exact 10 s; asking at 10.01 s snaps back onto 10 s and renders both boundary frames.
+      const res = await ok(c, "timeline_framing", {
+        mediaId: "scr",
+        framings: [
+          { at: 0, show: [25, 20, 70, 70], over: 0 },
+          { at: 10.01, show: [30, 28, 52, 40], over: 0 },
+        ],
+        preview: true,
+      });
+      const report = JSON.parse(textOf(res).split("\n")[0]!);
+      expect(report.snappedEdges).toEqual([{ what: 1, asked: 10.01, snappedTo: 10, edge: "clip" }]);
+      expect(report.snappedEdgesNext).toContain("watch_video or watch");
+      // 2 framing previews + 2 snapped-cut verification frames (frame before cut + first frame at cut).
+      expect(res.content.filter(part => part.type === "image")).toHaveLength(4);
+      const pictureCalls = sent("/projects/prj_test/timeline-pictures").map(r => (r.body as { times: number[] }).times);
+      expect(pictureCalls).toContainEqual([9.9833, 10.0083]);
+      expect(textOf(res)).toContain("snapped framings[1] (asked 10.01 s -> clip cut 10 s) — frame before cut:");
+      expect(textOf(res)).toContain("snapped framings[1] — first frame at clip cut (10 s):");
     } finally { await c.close(); }
   });
 

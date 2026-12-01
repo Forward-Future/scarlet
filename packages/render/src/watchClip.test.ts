@@ -27,6 +27,12 @@ it("makes a small MP4 of a window for a model to watch: 360 high, five frames a 
     const slow = await probeMedia(clip);
     expect(slow.hasAudio).toBe(false);
     expect(slow.duration).toBeCloseTo(8, 0);
+    // Slowed 30x over a short cut window: every single frame of a 30 fps clip gets a full second of playback (no sound).
+    const frameByFrame = await watchClip(source, { start: 2, end: 2.2 }, { origin: 2, clock: "source", slow: 30, tempDir: dir });
+    await writeFile(clip, frameByFrame.mp4);
+    const slow30 = await probeMedia(clip);
+    expect(slow30.hasAudio).toBe(false);
+    expect(slow30.duration).toBeCloseTo(6, 0);
     // The picture drawn from a smaller copy whose clock starts later, the sound from the file itself.
     const small = join(dir, "copy.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-ss", "1", "-i", source, "-an", "-vf", "scale=-2:360", "-c:v", "libx264", "-pix_fmt", "yuv420p", small]);

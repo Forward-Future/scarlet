@@ -160,7 +160,7 @@ export function placeFrame(show: Box, within: Box | undefined, covers: readonly 
   return { ...placed, insideWithin: { frame: inside.map(r4) as Box, hidden: r4(clamp(1 - (area(seen) - covered) / area(show), 0, 1)) } };
 }
 
-interface Size { width: number; height: number }
+interface Size { width: number; height: number; fps?: number }
 
 /**
  * A clip's transform with its defaults filled in, read once per transform: brief pictures read every clip at each edge
@@ -232,9 +232,13 @@ function motionFor(frame: Box, crop: Box, source: Size, canvas: Size) {
 interface PathPoint { time: number; frame: Box; ease: TransformKeyframe["ease"] }
 
 const sameFrame = (a: Box, b: Box) => a.every((n, i) => Math.abs(n - b[i]!) < 1e-4);
+/** Floor a hold-cut keyframe time to 4 decimals so rounding up by 0.00004 s never puts `lt(T, t)` past the target frame. */
+const floor4 = (n: number) => Math.floor(n * 1e4 + 1e-9) / 1e4;
 
 /** The points of a path a clip from `start` to `end` plays: those inside it, with the one before and the one after, which carry a move across its edges. */
-function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>(path: readonly P[], start: number, end: number, same: (a: P, b: P) => boolean): P[] {
+function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>(
+  path: readonly P[], start: number, end: number, same: (a: P, b: P) => boolean, subFrame = 0,
+): P[] {
   let first = 0, last = path.length - 1;
   for (let i = 0; i < path.length; i++) {
     if (path[i]!.time <= start + 1e-6) first = i;
@@ -242,6 +246,9 @@ function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>
   }
   // Before a cut, the point ahead holds: nothing of what comes next shows on this side of it.
   const points = path.slice(first, last + 1).filter((p, i, all) => !(i === all.length - 1 && i > 0 && all[i - 1]!.ease === "hold" && p.time >= end - 1e-6));
+  // A hold step within a frame of a clip edge would flash the previous framing on frame 0 (or the next framing on the last frame).
+  while (points.length > 1 && points[0]!.ease === "hold" && points[1]!.time <= start + subFrame + 1e-6) points.shift();
+  while (points.length > 1 && points.at(-2)!.ease === "hold" && points.at(-1)!.time >= end - subFrame - 1e-6) points.pop();
   // A point that only repeats the one beside it at an end says nothing the renderer doesn't already hold.
   while (points.length > 1 && same(points[0]!, points[1]!)) points.shift();
   while (points.length > 1 && same(points.at(-1)!, points.at(-2)!)) points.pop();
@@ -249,8 +256,8 @@ function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>
 }
 
 /** The transform and keyframes that play `path`, in timeline seconds, on a clip from `start` to `end`. */
-function clipMotion(path: readonly PathPoint[], start: number, end: number, source: Size, canvas: Size, keep: Pick<Transform, "cornerRadius">) {
-  const points = pointsOver(path, start, end, (a, b) => sameFrame(a.frame, b.frame));
+function clipMotion(path: readonly PathPoint[], start: number, end: number, source: Size, canvas: Size, keep: Pick<Transform, "cornerRadius">, subFrame = 0) {
+  const points = pointsOver(path, start, end, (a, b) => sameFrame(a.frame, b.frame), subFrame);
   const frames = points.map(p => p.frame);
   const crop: Box = [Math.min(...frames.map(f => f[0])), Math.min(...frames.map(f => f[1])), Math.max(...frames.map(f => f[2])), Math.max(...frames.map(f => f[3]))];
   const cropped = { cropLeft: r4(crop[0]), cropTop: r4(crop[1]), cropRight: r4(Math.max(0, 1 - crop[2])), cropBottom: r4(Math.max(0, 1 - crop[3])) };
@@ -260,8 +267,21 @@ function clipMotion(path: readonly PathPoint[], start: number, end: number, sour
   if (frames.every(f => sameFrame(f, frames[0]!))) {
     return { transform: Transform.parse({ ...motionFor(frames[0]!, saved, source, canvas), rotation: 0, ...cropped, ...corner }), keyframes: [] as TransformKeyframe[] };
   }
-  const keyframes = points.map(p => ({ time: r4(p.time - start), transform: motionFor(p.frame, saved, source, canvas), ease: p.ease }));
+  const keyframes = points.map((p, i) => ({
+    time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - start) : r4(p.time - start),
+    transform: motionFor(p.frame, saved, source, canvas),
+    ease: p.ease,
+  }));
   return { transform: Transform.parse({ ...keyframes[0]!.transform, rotation: 0, ...cropped, ...corner }), keyframes };
+}
+
+export interface SnappedEdge {
+  /** Which framing index snapped, or `"to"` for the stretch's end. */
+  what: number | "to";
+  asked: number;
+  snappedTo: number;
+  /** `"clip"` when snapped onto the recording's own clip cut, `"cover"` when onto a covering layer's cut (such as the camera inset). */
+  edge: "clip" | "cover";
 }
 
 export interface FramingResult {
@@ -289,6 +309,8 @@ export interface FramingResult {
   clips: number;
   /** Clips of the picture laid over the recording that the framings moved to another corner. */
   insetClips: number;
+  /** Rounded framing times or `to` that snapped onto a nearby clip or cover cut. */
+  snappedEdges: SnappedEdge[];
 }
 
 interface VideoLayer { clip: MediaClip; track: number }
@@ -320,41 +342,84 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   });
   const mine = (layer: VideoLayer, on: Timeline) => layer.clip.mediaId === opts.mediaId && (!opts.trackId || on.tracks[layer.track]!.id === opts.trackId);
   const playing = (on: Timeline, time: number) => videoLayers(on).find(l => mine(l, on) && l.clip.timelineIn <= time + 1e-6 && time < clipEnd(l.clip) - 1e-6);
-  const from = framings[0]!.at;
-  const lastClipEnd = Math.max(0, ...videoLayers(timeline).filter(l => mine(l, timeline)).map(l => clipEnd(l.clip)));
-  const to = Math.min(opts.to ?? Infinity, lastClipEnd);
+  const fps = canvas.fps && canvas.fps > 0 ? canvas.fps : 30;
+  const frameSec = 1 / fps;
+  // Rounded timestamps (2-decimal seconds or frame timecodes) within this of a clip boundary snap onto it
+  // instead of flashing 1 frame of the previous framing or splitting off a sub-frame sliver clip.
+  const edgeSnap = Math.max(frameSec * 1.5, 0.05);
+  // A graphic or a picture with transparency is laid over the whole canvas and hides little of it: nothing to keep clear of.
+  const seeThrough = new Set(media.filter(m => m.kind === "graphic" || m.hasAlpha).map(m => m.id));
+  const allVideo = videoLayers(timeline);
+  const ownEdges = [...new Set(allVideo.filter(l => mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))];
+  const coverEdges = [...new Set(allVideo.filter(l => !seeThrough.has(l.clip.mediaId) && !mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))];
+  const snapTo = (t: number, allow: (e: number) => boolean): { at: number; edge?: "clip" | "cover" } => {
+    const pick = (edges: readonly number[]) => {
+      let best: number | undefined, bestDist = edgeSnap + 1e-9;
+      for (const e of edges) {
+        const d = Math.abs(e - t);
+        if (d <= bestDist && allow(e)) { best = e; bestDist = d; }
+      }
+      return best;
+    };
+    const own = pick(ownEdges);
+    if (own !== undefined) return { at: own, edge: "clip" };
+    const cov = pick(coverEdges);
+    if (cov !== undefined) return { at: cov, edge: "cover" };
+    return { at: t };
+  };
+  const snapped: Framing[] = [];
+  const snappedEdges: SnappedEdge[] = [];
+  for (let i = 0; i < framings.length; i++) {
+    const f = framings[i]!;
+    const prevAt = i ? snapped[i - 1]!.at : -Infinity;
+    const nextRaw = i + 1 < framings.length ? framings[i + 1]!.at : Infinity;
+    const hit = snapTo(f.at, e => Boolean(playing(timeline, e)) && e > prevAt + 1e-6 && e < nextRaw - 1e-6);
+    if (hit.edge && Math.abs(hit.at - f.at) > 1e-6) {
+      snappedEdges.push({ what: i, asked: r4(f.at), snappedTo: r4(hit.at), edge: hit.edge });
+    }
+    snapped.push({ ...f, at: hit.at });
+  }
+  const from = snapped[0]!.at;
+  const lastClipEnd = Math.max(0, ...allVideo.filter(l => mine(l, timeline)).map(l => clipEnd(l.clip)));
   if (opts.to !== undefined && opts.to <= framings.at(-1)!.at) problems.push(`to ${opts.to} s is not after the last framing's at ${framings.at(-1)!.at} s`);
-  framings.forEach((f, i) => {
-    if (!playing(timeline, f.at)) problems.push(`framings[${i}].at ${f.at} s: ${opts.mediaId} doesn't play there${opts.trackId ? ` on ${opts.trackId}` : ""}`);
+  const rawTo = Math.min(opts.to ?? Infinity, lastClipEnd);
+  let to = lastClipEnd;
+  if (opts.to !== undefined) {
+    const hit = snapTo(rawTo, e => e > snapped.at(-1)!.at + 1e-6 && e <= lastClipEnd + 1e-6);
+    if (hit.edge && Math.abs(hit.at - rawTo) > 1e-6) {
+      snappedEdges.push({ what: "to", asked: r4(rawTo), snappedTo: r4(hit.at), edge: hit.edge });
+    }
+    to = hit.at;
+  }
+  snapped.forEach((f, i) => {
+    if (!playing(timeline, f.at)) problems.push(`framings[${i}].at ${framings[i]!.at} s: ${opts.mediaId} doesn't play there${opts.trackId ? ` on ${opts.trackId}` : ""}`);
   });
   if (problems.length) throw new Error(`${problems.join("; ")}. Nothing was saved. timeline_at maps a time to the clips under it.`);
 
   // The frame in place where the path begins, to move from: only footage that plays on from before it has one.
   const startsIn = playing(timeline, from)!;
-  const startsInside = from > startsIn.clip.timelineIn + 1e-3;
+  const startsInside = from > startsIn.clip.timelineIn + frameSec;
   const before = startsInside ? frameShown(startsIn.clip, from - startsIn.clip.timelineIn, source, canvas) : null;
 
-  // A graphic or a picture with transparency is laid over the whole canvas and hides little of it: nothing to keep clear of.
-  const seeThrough = new Set(media.filter(m => m.kind === "graphic" || m.hasAlpha).map(m => m.id));
-  const baseTrack = Math.min(...videoLayers(timeline).filter(l => mine(l, timeline)).map(l => l.track));
+  const baseTrack = Math.min(...allVideo.filter(l => mine(l, timeline)).map(l => l.track));
   const boxOf = (clip: MediaClip, local = 0) => pictureBox(clip, local, sizes.get(clip.mediaId) ?? canvas, canvas);
   /** A picture laid over part of the recording: an inset. */
   const isInset = (l: VideoLayer) => l.track > baseTrack && !seeThrough.has(l.clip.mediaId) && area(meet(boxOf(l.clip), WHOLE)) < COVERS_ALL && area(meet(boxOf(l.clip), WHOLE)) > 0.001;
-  const movesInset = framings.some(f => f.inset);
+  const movesInset = snapped.some(f => f.inset);
 
   const splits: TimelineOp[] = [];
   let made = timeline;
   for (const at of [from, to]) {
     const under = [playing(made, at), ...(movesInset ? videoLayers(made).filter(l => isInset(l) && l.clip.timelineIn <= at && at < clipEnd(l.clip)) : [])];
     for (const layer of under) {
-      if (!layer || at <= layer.clip.timelineIn + 1e-3 || at >= clipEnd(layer.clip) - 1e-3) continue;
+      if (!layer || at <= layer.clip.timelineIn + frameSec || at >= clipEnd(layer.clip) - frameSec) continue;
       const op: TimelineOp = { op: "splitClip", clipId: layer.clip.id, at, newClipId: newId("clip") };
       splits.push(op);
       made = applyOps(made, [op]);
     }
   }
 
-  const inRange = videoLayers(made).filter(l => mine(l, made) && l.clip.timelineIn >= from - 1e-3 && clipEnd(l.clip) <= to + 1e-3)
+  const inRange = videoLayers(made).filter(l => mine(l, made) && l.clip.timelineIn >= from - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 && clipEnd(l.clip) > from + 1e-3 && l.clip.timelineIn < to - 1e-3)
     .sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
   const layers = videoLayers(made).filter(l => !seeThrough.has(l.clip.mediaId));
   const coversOver = (track: number, start: number, end: number, corner?: Corner) => layers
@@ -372,8 +437,8 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   // Where the inset sits over time: null is where each of its clips already is.
   const insetPath: Array<{ time: number; corner: Corner | null; ease: TransformKeyframe["ease"] }> = [{ time: from, corner: null, ease: "linear" }];
   let corner: Corner | undefined;
-  framings.forEach((f, i) => {
-    const next = framings[i + 1]?.at ?? to;
+  snapped.forEach((f, i) => {
+    const next = snapped[i + 1]?.at ?? to;
     const previous = i ? frames[i - 1]!.frame : before;
     const over = previous ? Math.min(Math.max(0, f.over), Math.max(0, next - f.at)) : 0;
     const settles = f.at + over;
@@ -394,7 +459,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       path.push({ time: f.at, frame: placed.frame, ease: "linear" });
     }
     frames.push({
-      ...placed, at: f.at, settles: r4(settles), holds: r4(Math.max(0, next - settles)), arrives: over > 0 && previous ? "move" : "cut",
+      ...placed, at: r4(f.at), settles: r4(settles), holds: r4(Math.max(0, next - settles)), arrives: over > 0 && previous ? "move" : "cut",
       zoom: r4(1 / w(placed.frame)), sourcePixels: r4(w(placed.frame) * source.width / canvas.width),
       clipId: under.clip.id, sourceTime: r4(sourceAt(under.clip, clamp(settles, under.clip.timelineIn, clipEnd(under.clip)))),
       covers: covers.map(c => c.map(r4) as Box), ...(whole && { notOnPicture: true as const }),
@@ -402,13 +467,13 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   });
 
   const updates: TimelineOp[] = inRange.map(({ clip }) => {
-    const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}));
+    const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}), frameSec);
     return { op: "updateClip", clipId: clip.id, patch: { transform: motion.transform, keyframes: motion.keyframes } };
   });
   // The inset's clips through the stretch follow it from corner to corner, each from where it already sits.
-  const insets = !movesInset ? [] : videoLayers(made).filter(l => isInset(l) && !l.clip.keyframes?.length && l.clip.timelineIn >= from - 1e-3 && clipEnd(l.clip) <= to + 1e-3);
+  const insets = !movesInset ? [] : videoLayers(made).filter(l => isInset(l) && !l.clip.keyframes?.length && l.clip.timelineIn >= from - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 && clipEnd(l.clip) > from + 1e-3 && l.clip.timelineIn < to - 1e-3);
   const moved: TimelineOp[] = insets.flatMap(({ clip }) => {
-    const points = pointsOver(insetPath, clip.timelineIn, clipEnd(clip), (a, b) => a.corner === b.corner);
+    const points = pointsOver(insetPath, clip.timelineIn, clipEnd(clip), (a, b) => a.corner === b.corner, frameSec);
     if (points.every(p => p.corner === null)) return [];
     const own = Transform.parse(clip.transform ?? {}), placed = boxOf(clip);
     const at = (c: Corner | null) => {
@@ -416,8 +481,10 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       const box = boxInCorner(placed, c);
       return { x: r4((box[0] + box[2]) / 2 - 0.5), y: r4((box[1] + box[3]) / 2 - 0.5) };
     };
-    const keyframes = points.length > 1 ? points.map(p => ({ time: r4(p.time - clip.timelineIn), transform: at(p.corner), ease: p.ease })) : [];
+    const keyframes = points.length > 1
+      ? points.map((p, i) => ({ time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - clip.timelineIn) : r4(p.time - clip.timelineIn), transform: at(p.corner), ease: p.ease }))
+      : [];
     return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform: { ...own, ...at(points[0]!.corner) }, keyframes } }];
   });
-  return { ops: [...splits, ...updates, ...moved], frames, clips: inRange.length, insetClips: moved.length };
+  return { ops: [...splits, ...updates, ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
 }
