@@ -5,6 +5,17 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function isRetryableStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
+  const seconds = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.round(seconds * 1000), 30_000);
+  return Math.min(baseDelayMs * 2 ** (attempt - 1), 30_000);
+}
 
 function releaseNotes(repository, sha, updaterSignedOnly) {
   const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64."];
@@ -54,11 +65,23 @@ function github(repository, token, fetchImpl) {
     const host = upload ? "uploads.github.com" : "api.github.com";
     const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
     if (body !== undefined) headers["Content-Type"] = upload ? "application/octet-stream" : "application/json";
-    const response = await fetchImpl(`https://${host}/repos/${repository}${path}`, {
-      method, headers, body: upload ? body : JSON.stringify(body), redirect: "error",
-    });
+    let response;
+    try {
+      response = await fetchImpl(`https://${host}/repos/${repository}${path}`, {
+        method, headers, body: upload ? body : JSON.stringify(body), redirect: "error",
+      });
+    } catch (cause) {
+      const error = new Error(`GitHub ${method} ${path} failed: ${cause?.message ?? cause}`, { cause });
+      error.retryable = true;
+      throw error;
+    }
     if (optional && response.status === 404) return null;
-    if (!response.ok) throw new Error(`GitHub ${method} ${path} returned ${response.status}: ${await response.text()}`);
+    if (!response.ok) {
+      const error = new Error(`GitHub ${method} ${path} returned ${response.status}: ${await response.text()}`);
+      error.retryable = isRetryableStatus(response.status);
+      error.retryAfter = response.headers?.get?.("retry-after") ?? null;
+      throw error;
+    }
     return response.status === 204 ? null : response.json();
   };
 }
@@ -103,16 +126,7 @@ async function inspectRelease(request, release, files) {
   return { missing, interrupted };
 }
 
-export async function publishDesktopRelease({ version, directory, repository, sha, token, updaterSignedOnly = false, fetchImpl = fetch }) {
-  if (!stableVersion.test(version) || !directory || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
-      !/^[a-f0-9]{40}$/.test(sha) || !token) {
-    throw new Error("Expected a stable major.minor.patch, installer directory, GITHUB_REPOSITORY, full GITHUB_SHA and GH_TOKEN");
-  }
-  const files = await localInstallers(version, directory);
-  const request = github(repository, token, fetchImpl);
-  const tag = `v${version}`;
-  const notes = releaseNotes(repository, sha, updaterSignedOnly);
-  const name = `Scarlet ${version}`;
+async function publishOnce({ files, request, tag, name, notes, sha }) {
   const original = await taggedCommit(request, tag);
   if (original && original !== sha) throw new Error(`Tag ${tag} points to ${original}, expected ${sha}`);
   let release = await releaseForTag(request, tag);
@@ -136,8 +150,8 @@ export async function publishDesktopRelease({ version, directory, repository, sh
       await request(`/releases/assets/${asset.id}`, { method: "DELETE" });
       missing.push(asset.name);
     }
-    for (const name of missing) {
-      await request(`/releases/${release.id}/assets?name=${encodeURIComponent(name)}`, { method: "POST", body: files.get(name).blob });
+    for (const assetName of missing) {
+      await request(`/releases/${release.id}/assets?name=${encodeURIComponent(assetName)}`, { method: "POST", body: files.get(assetName).blob });
     }
     const checked = await inspectRelease(request, release, files);
     if (checked.missing.length || checked.interrupted.length) throw new Error(`Incomplete uploads for ${tag}`);
@@ -149,6 +163,42 @@ export async function publishDesktopRelease({ version, directory, repository, sh
   }
   if (release.draft || release.prerelease || release.tag_name !== tag) throw new Error(`Failed to publish stable release ${tag}`);
   return release.html_url;
+}
+
+export async function publishDesktopRelease({
+  version,
+  directory,
+  repository,
+  sha,
+  token,
+  updaterSignedOnly = false,
+  fetchImpl = fetch,
+  maxAttempts = 4,
+  retryDelayMs: baseDelayMs = 1500,
+  sleep = defaultSleep,
+  log = console.warn,
+}) {
+  if (!stableVersion.test(version) || !directory || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
+      !/^[a-f0-9]{40}$/.test(sha) || !token) {
+    throw new Error("Expected a stable major.minor.patch, installer directory, GITHUB_REPOSITORY, full GITHUB_SHA and GH_TOKEN");
+  }
+  const files = await localInstallers(version, directory);
+  const request = github(repository, token, fetchImpl);
+  const tag = `v${version}`;
+  const notes = releaseNotes(repository, sha, updaterSignedOnly);
+  const name = `Scarlet ${version}`;
+  // Re-running the full idempotent state check recovers cleanly from transient GitHub 5xx/429/network errors,
+  // including deleting empty "starter" placeholders left behind by an interrupted upload.
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await publishOnce({ files, request, tag, name, notes, sha });
+    } catch (error) {
+      if (!error?.retryable || attempt === maxAttempts) throw error;
+      const delay = retryDelayMs(attempt, baseDelayMs, error.retryAfter);
+      log(`[publish] attempt ${attempt}/${maxAttempts} failed (${error.message.split("\n")[0]}); retrying in ${delay}ms`);
+      await sleep(delay);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
