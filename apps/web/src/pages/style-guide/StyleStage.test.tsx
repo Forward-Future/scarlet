@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StyleGuideColorAdjustments, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
+import { StyleGuideColorAdjustments, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { StyleStage } from "./StyleStage";
@@ -21,9 +21,9 @@ const colorLook = {
 const base: StyleGuideRecord = {
   id: "sg_main", name: "channel-brand", description: "Dark editorial kit", instructions: "", isDefault: false,
   assets: [{ id: "ast_hit", name: "big_hit.wav", size: 1024, mime: "audio/wav", createdAt: now }],
-  transitions: [push, fade], sounds: [pop, hit], colorLook, createdAt: now, updatedAt: now,
+  transitions: [push, fade], graphics: [], sounds: [pop, hit], colorLook, createdAt: now, updatedAt: now,
 };
-const empty: StyleGuideRecord = { ...base, description: "", transitions: [], sounds: [], colorLook: undefined };
+const empty: StyleGuideRecord = { ...base, description: "", transitions: [], graphics: [], sounds: [], colorLook: undefined };
 
 let player: StyleSoundPlayer;
 type Props = Parameters<typeof StyleStage>[0];
@@ -105,7 +105,7 @@ it("says where a style's transitions, sounds and color look come from when it ha
   await show({ guide: empty });
   expect(container.querySelector(".sg-item-list")).toBeNull();
   expect(container.querySelector(".style-guide-preview-caption")).toBeNull();
-  expect(hint()).toBe("Transitions, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
+  expect(hint()).toBe("Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
   await show({ guide: null });
   expect(picture().querySelector(".graphics")).not.toBeNull();
   expect(container.querySelector(".sg-item-list")).toBeNull();
@@ -294,4 +294,102 @@ it("asks before it removes a transition or deletes an uploaded sound's file, and
   // A starter sound comes back from the chat in a moment, so it goes at once.
   await act(async () => byLabel("Remove Subtle pop").click());
   expect([dialog(), onSave.mock.calls.length]).toEqual([null, 1]);
+});
+
+it("shows the Graphics group with thumbnails, sting transition chips, stage previews, search, and remove confirmation naming affected transitions", async () => {
+  const sting: StyleGuideGraphic = {
+    id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: "ast_sting", editableText: false,
+    duration: 0.8, hasAlpha: true, hasAudio: true, volumeDb: -12, usageRule: "Covers the join on Topic change",
+  };
+  const lowerThird: StyleGuideGraphic = {
+    id: "gfx_lt", name: "Lower third", kind: "graphic", html: "<div>Name</div>", editableText: true,
+    duration: 4, usageRule: "A speaker's first appearance",
+  };
+  const bug: StyleGuideGraphic = {
+    id: "gfx_bug", name: "Corner bug", kind: "overlay", assetId: "ast_bug", editableText: false,
+    placement: "top right", hasAlpha: true, usageRule: "The logo, top right",
+  };
+  const intro: StyleGuideGraphic = {
+    id: "gfx_intro", name: "Intro", kind: "intro", assetId: "ast_intro", editableText: false,
+    duration: 3.2, hasAlpha: false, hasAudio: true, volumeDb: -14, usageRule: "After the cold open",
+  };
+  const topicChange: StyleGuideTransition = {
+    id: "tr_topic", name: "Topic change", type: "sting", duration: 0.8, direction: "left",
+    graphicId: "gfx_sting", usageRule: "Between sections", isDefault: true,
+  };
+  const withGraphics: StyleGuideRecord = {
+    ...base,
+    assets: [
+      ...base.assets,
+      { id: "ast_sting", name: "ff-sting.mov", size: 2048, mime: "video/quicktime", createdAt: now },
+      { id: "ast_bug", name: "ff-bug.png", size: 512, mime: "image/png", createdAt: now },
+      { id: "ast_intro", name: "intro.mp4", size: 4096, mime: "video/mp4", createdAt: now },
+    ],
+    transitions: [topicChange, { ...fade, isDefault: false }],
+    graphics: [sting, lowerThird, bug, intro],
+  };
+
+  await show({ guide: withGraphics });
+  expect(groups()).toEqual([
+    ["Transitions", "Topic change", "Soft fade"],
+    ["Graphics", "Logo sting", "Lower third", "Corner bug", "Intro"],
+    ["Sounds", "Subtle pop", "Big hit"],
+    ["Color look", "Warm studio"],
+  ]);
+  expect(chips("Topic change")).toEqual(["Default", "Sting · Logo sting · 0.80s", "own sound"]);
+  expect(chips("Logo sting")).toEqual(["Sting · 0.80s · alpha", "−12 dB"]);
+  expect(chips("Lower third")).toEqual(["Graphic · 4.00s", "Words change each time"]);
+  expect(chips("Corner bug")).toEqual(["Overlay · top right · alpha"]);
+  expect(chips("Intro")).toEqual(["Intro · 3.20s", "−14 dB"]);
+  expect(row("Logo sting").querySelector(".sg-item-thumb.is-alpha")).not.toBeNull();
+  expect(row("Intro").querySelector(".sg-item-thumb.is-alpha")).toBeNull();
+
+  // Clicking a graphic previews it in the stage picture and toggles back on the second press.
+  await press("Lower third");
+  expect(picture().querySelector(".sg-graphic-stage")).not.toBeNull();
+  expect(picture().querySelector(".graphics")).toBeNull();
+  expect(row("Lower third").classList.contains("is-active")).toBe(true);
+  await press("Lower third");
+  expect(picture().querySelector(".sg-graphic-stage")).toBeNull();
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+
+  // Clicking a sting transition plays it over clip A -> B with the sting overlay.
+  await press("Topic change");
+  expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
+  expect(picture().querySelector(".sg-sting-overlay")).not.toBeNull();
+  await advance(250 + 800 + 700 + 100);
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+
+  // Search matches Graphics rows AND sting transitions referencing the matching graphic.
+  const box = container.querySelector<HTMLInputElement>('input[aria-label="Search this style"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "logo");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(groups()).toEqual([
+    ["Transitions", "Topic change"],
+    ["Graphics", "Logo sting", "Corner bug"],
+  ]);
+  await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+
+  // Removing a file-backed sting warns about Topic change and deletes its asset file.
+  const del = vi.spyOn(api, "deleteStyleGuideAsset").mockResolvedValueOnce({
+    styleGuide: { ...withGraphics, graphics: [lowerThird, bug], transitions: [{ ...fade, isDefault: true }] },
+  });
+  await act(async () => byLabel("Remove Logo sting").click());
+  expect(dialog()!.querySelector(".text-muted")?.textContent).toBe(
+    "Scarlet deletes the style guide's copy of this file. Topic change goes back to a plain cut. Videos already edited keep it. This cannot be undone.",
+  );
+  await act(async () => inDialog("Remove").click());
+  expect(del).toHaveBeenCalledWith("sg_main", "ast_sting");
+  expect(onGuideUpdated).toHaveBeenCalled();
+
+  // Removing an HTML-only graphic saves via onSave without deleting an asset.
+  onSave.mockClear();
+  await act(async () => byLabel("Remove Lower third").click());
+  expect(dialog()!.querySelector(".text-muted")?.textContent).toBe(
+    "Scarlet takes this graphic out of the style guide. Videos already edited keep it. This cannot be undone.",
+  );
+  await act(async () => inDialog("Remove").click());
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ graphics: [sting, bug, intro] });
 });

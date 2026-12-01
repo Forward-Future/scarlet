@@ -441,7 +441,7 @@ describe("style guide authoring tools", () => {
     });
     expect(firstJson(r)).toEqual({
       styleGuideId: "sg_studio", name: "studio-look", description: "Warm cream",
-      captionStyle: { fontFamily: "Inter", uppercase: true }, transitionsCount: 0, soundsCount: 0, hasColorLook: false,
+      captionStyle: { fontFamily: "Inter", uppercase: true }, transitionsCount: 0, graphicsCount: 0, soundsCount: 0, hasColorLook: false,
     });
   });
 

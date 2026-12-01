@@ -128,7 +128,7 @@ describe("style guide MCP tools and prompts", () => {
 
     // How each field is filled and what a missing font asks of the run are the tools' to say, not the prompt's (2026-11-30).
     const described = Object.fromEntries((await mcp.listTools()).tools.map(t => [t.name, t.description ?? ""]));
-    expect(described.style_guide_update).toContain("transitions and sounds each replace the whole list: include the items to keep");
+    expect(described.style_guide_update).toContain("transitions, graphics and sounds each replace the whole list: include the items to keep");
     expect(described.style_guide_update).toContain("A look file attached to this guide goes in colorLook as lutAssetId");
     expect(described.style_guide_preview_render).toContain("Use an installed font, or, when the editor asked for the font, ask them with task_question");
 
@@ -189,5 +189,113 @@ describe("style guide MCP tools and prompts", () => {
     expect(authorPrompt).toContain("soft-whoosh");
     expect(authorPrompt).toContain("Color look");
     expect(authorPrompt).not.toContain("lutAssetId");
+  });
+
+  it("supports reusable graphics and sting transitions across style_guide_get, style_guide_media_import, style_guide_update, and prompts", async () => {
+    const guide = StyleGuideRecord.parse({
+      id: "sg_brand",
+      name: "matt-brand",
+      description: "Clean titles and stings",
+      instructions: "Red accent rule.",
+      isDefault: true,
+      assets: [{ id: "sga_sting", name: "ff-sting.mov", size: 2_000_000, mime: "video/quicktime", duration: 0.8, width: 1920, height: 1080, hasAlpha: true, hasAudio: true }],
+      graphics: [
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: "sga_sting", duration: 0.8, hasAlpha: true, hasAudio: true, volumeDb: -12, usageRule: "Covers the join" },
+        { id: "gfx_lt", name: "Lower third", kind: "graphic", html: "<div>Name</div>", editableText: true, duration: 4, usageRule: "First appearance" },
+      ],
+      transitions: [
+        { id: "tr_topic", name: "Topic change", type: "sting", duration: 0.8, direction: "left", graphicId: "gfx_sting", isDefault: true, usageRule: "Between topics" },
+      ],
+    });
+
+    const mediaBodies: unknown[] = [];
+    const client = makeClient({
+      "GET /style-guides": () => ({ styleGuides: [guide] }),
+      "GET /style-guides/sg_brand": () => ({ styleGuide: guide, edits: [] }),
+      "POST /projects/prj_1/media/from-style-media": (init) => {
+        mediaBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return {
+          media: { id: "med_sting", kind: "graphic", name: "Logo sting.mov", path: "med_sting.mov", duration: 0.8, width: 1920, height: 1080, hasAlpha: true, hasAudio: true },
+          name: "Logo sting",
+          graphicKind: "sting",
+          duration: 0.8,
+          width: 1920,
+          height: 1080,
+          hasAlpha: true,
+          hasAudio: true,
+          volumeDb: -12,
+          volume: 0.2512,
+          usageRule: "Covers the join",
+        };
+      },
+    });
+
+    const server = createScarletMcpServer(client, {
+      projectId: "prj_1",
+      author: { type: "agent", id: "claude", name: "Claude" },
+    });
+    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTr);
+    const mcp = new Client({ name: "test", version: "1.0.0" });
+    await mcp.connect(cTr);
+
+    const listData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: {} })).content as Array<{ text: string }>)[0]!.text);
+    expect(listData.styleGuides[0]).toMatchObject({ name: "matt-brand", transitionsCount: 1, graphicsCount: 2 });
+
+    const detailData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: { styleGuideId: "sg_brand" } })).content as Array<{ text: string }>)[0]!.text);
+    expect(detailData.styleGuide.graphics[0]).toMatchObject({ id: "gfx_sting", volumeDb: -12 });
+    expect(detailData.styleGuide.graphics[0].volume).toBeCloseTo(0.2512, 3);
+
+    const impRes = await mcp.callTool({ name: "style_guide_media_import", arguments: { styleGuideId: "sg_brand", graphicId: "gfx_sting" } });
+    const impData = JSON.parse((impRes.content as Array<{ text: string }>)[0]!.text);
+    expect(impData).toMatchObject({ mediaId: "med_sting", mediaKind: "graphic", graphicKind: "sting", duration: 0.8, hasAlpha: true, hasAudio: true, volumeDb: -12 });
+    expect(mediaBodies[0]).toEqual({ styleGuideId: "sg_brand", graphicId: "gfx_sting" });
+
+    // Refuses empty args without hitting server.
+    const badRes = await mcp.callTool({ name: "style_guide_media_import", arguments: { styleGuideId: "sg_brand" } });
+    expect(badRes.isError).toBe(true);
+    expect(mediaBodies).toHaveLength(1);
+
+    await mcp.close();
+    await server.close();
+
+    // Prompt injection includes Graphics and sting transitions without naming MCP tools.
+    const project = createProject("Demo");
+    const editPrompt = buildSystemPrompt({
+      project: { project, timeline: null },
+      task: { instruction: "Add our sting between topics", kind: "edit", agent: "claude", context: {} },
+      skills: [],
+      libraryStyleGuides: [{
+        id: guide.id,
+        name: guide.name,
+        description: guide.description,
+        instructions: guide.instructions,
+        reason: "default",
+        assets: [],
+        transitions: guide.transitions,
+        graphics: guide.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: 0.2512 }) })),
+        sounds: [],
+      }],
+    });
+    expect(editPrompt).toContain("### Preferred transitions");
+    expect(editPrompt).toContain(`Topic change [Default]: sting (Logo sting, graphicId="gfx_sting"), 0.8 s · own sound (-12 dB / volume 0.2512) · when: Between topics`);
+    expect(editPrompt).toContain("### Graphics");
+    expect(editPrompt).toContain(`- "Logo sting" (graphicId="gfx_sting", sting, 0.80 s, alpha, audio -12 dB / volume 0.2512 · when: Covers the join)`);
+    expect(editPrompt).toContain(`- "Lower third" (graphicId="gfx_lt", graphic, 4.00 s, words change each time, HTML graphic · when: First appearance)`);
+    expect(editPrompt).not.toContain("style_guide_media_import");
+
+    const authorPrompt = buildSystemPrompt({
+      project: { project, timeline: null },
+      task: { instruction: "Add sting", kind: "style_guide_edit", agent: "claude", context: { styleGuideId: guide.id } },
+      skills: [],
+      editStyleGuide: {
+        guide,
+        assets: [{ ...guide.assets[0]!, path: "/tmp/ff-sting.mov" }],
+        hasPreview: false,
+      },
+    });
+    expect(authorPrompt).toContain("Current reusable graphics:");
+    expect(authorPrompt).toContain(`"Logo sting": sting, asset:sga_sting, 0.80s, alpha, audio -12 dB`);
+    expect(authorPrompt).toContain("1920×1080, alpha, audio");
   });
 });

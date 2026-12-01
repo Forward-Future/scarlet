@@ -1,0 +1,139 @@
+import { useEffect, useRef, useState } from "react";
+import { dbToLinearGain, type StyleGuideGraphic, type StyleGuideGraphicKind, type StyleGuideRecord } from "@scarlet/shared";
+import { api } from "../../lib/client";
+
+const VIDEO_EXT = /\.(?:mp4|mov|webm|mkv|m4v|avi|mts|mxf)$/i;
+
+export const GRAPHIC_KIND_LABEL: Record<StyleGuideGraphicKind, string> = {
+  graphic: "Graphic",
+  overlay: "Overlay",
+  sting: "Sting",
+  intro: "Intro",
+  outro: "Outro",
+};
+
+export function isVideoGraphic(guide: StyleGuideRecord | null, graphic: StyleGuideGraphic): boolean {
+  if (!guide || !graphic.assetId) return false;
+  const asset = guide.assets.find(a => a.id === graphic.assetId);
+  if (!asset) return false;
+  return Boolean(asset.mime?.startsWith("video/") || VIDEO_EXT.test(asset.name));
+}
+
+function cornerClass(graphic: StyleGuideGraphic): string {
+  if (graphic.kind !== "overlay" || !graphic.placement) return "";
+  // Full-frame 16:9 overlays already bake their placement into the canvas; only small logos/bugs need corner anchoring.
+  if (graphic.width && graphic.height && graphic.width >= 640 && graphic.width / graphic.height >= 1.5) return "";
+  const p = graphic.placement.toLowerCase();
+  const top = p.includes("top") || p.includes("upper");
+  const bottom = p.includes("bottom") || p.includes("lower");
+  const left = p.includes("left");
+  const right = p.includes("right");
+  if (top && right) return "is-tr";
+  if (top && left) return "is-tl";
+  if (bottom && right) return "is-br";
+  if (bottom && left) return "is-bl";
+  return "";
+}
+
+/** Shows a saved style guide graphic, overlay, sting, intro or outro in the 16:9 stage picture. */
+export function GraphicPreview({
+  guide,
+  graphic,
+  onEnded,
+}: {
+  guide: StyleGuideRecord;
+  graphic: StyleGuideGraphic;
+  onEnded(): void;
+}) {
+  const isVideo = isVideoGraphic(guide, graphic);
+  const mediaUrl = graphic.assetId ? api.styleGuideAssetUrl(guide.id, graphic.assetId) : undefined;
+  const thumbUrl = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    setVideoFailed(false);
+    setThumbFailed(false);
+    setProgress(0);
+  }, [guide.id, graphic.id, graphic.assetId, graphic.html]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !isVideo || videoFailed) return;
+    const db = graphic.volumeDb ?? -14;
+    el.volume = Math.min(1, Math.max(0, dbToLinearGain(db)));
+    el.muted = !graphic.hasAudio;
+    let raf: number | null = null;
+    const tick = () => {
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (graphic.duration ?? 0);
+      if (dur > 0) setProgress(Math.min(1, Math.max(0, el.currentTime / dur)));
+      if (!el.paused && !el.ended) raf = requestAnimationFrame(tick);
+    };
+    const start = () => {
+      if (raf === null) raf = requestAnimationFrame(tick);
+    };
+    el.addEventListener("play", start);
+    const p = el.play?.();
+    if (p && typeof p.catch === "function") p.catch(() => undefined);
+    if (!el.paused) start();
+    return () => {
+      el.removeEventListener("play", start);
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, [isVideo, videoFailed, graphic.hasAudio, graphic.volumeDb, graphic.duration, mediaUrl]);
+
+  const opaqueBackdrop = graphic.hasAlpha === false || graphic.kind === "intro" || graphic.kind === "outro";
+  const corner = cornerClass(graphic);
+
+  return (
+    <div
+      className={`sg-graphic-stage ${opaqueBackdrop ? "is-opaque" : ""}`}
+      role="img"
+      aria-label={`${graphic.name} preview`}
+    >
+      {!opaqueBackdrop && (
+        <div className="sg-ab-scene-a" aria-hidden="true">
+          <div className="sg-ab-silhouette" />
+          <div className="sg-ab-desk" />
+        </div>
+      )}
+      {isVideo && mediaUrl && !videoFailed ? (
+        <video
+          ref={videoRef}
+          className="sg-graphic-media"
+          src={mediaUrl}
+          playsInline
+          autoPlay
+          muted={!graphic.hasAudio}
+          onEnded={onEnded}
+          onError={() => setVideoFailed(true)}
+        />
+      ) : !thumbFailed ? (
+        <img
+          className={`sg-graphic-media ${corner ? `sg-graphic-corner ${corner}` : ""}`}
+          src={thumbUrl}
+          alt={graphic.name}
+          onError={() => setThumbFailed(true)}
+        />
+      ) : (
+        <div className="sg-graphic-fallback">
+          <span className="sg-graphic-fallback-name">{graphic.name}</span>
+          <span className="sg-graphic-fallback-meta">
+            {[
+              GRAPHIC_KIND_LABEL[graphic.kind],
+              graphic.placement,
+              graphic.editableText ? "Words change each time" : undefined,
+            ].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+      )}
+      {isVideo && !videoFailed && (
+        <div className="sg-ab-progress" aria-hidden="true">
+          <div className="sg-ab-progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}

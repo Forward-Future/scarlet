@@ -129,6 +129,7 @@ export type ScarletApi = Pick<
   | "builtInStyleSounds"
   | "builtInStyleSoundUrl"
   | "styleGuideAssetUrl"
+  | "styleGuideGraphicThumbnailUrl"
   | "styleGuidePreviewUrl"
   | "learnings"
   | "approveLearning"

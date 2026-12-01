@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -89,7 +89,7 @@ export interface PromptContext {
   /** The style guide a style_guide_edit task designs or updates. Edits no video. */
   editStyleGuide?: {
     guide: StyleGuideRecord;
-    assets: Array<{ id: string; name: string; size: number; mime?: string; path: string }>;
+    assets: Array<StyleGuideAsset & { path: string }>;
     attachedIds?: string[];
     hasPreview: boolean;
     earlier?: Array<{ asked: string; replied?: string }>;
@@ -124,8 +124,9 @@ export interface PromptContext {
     instructions: string;
     captionStyle?: Partial<CaptionStyle>;
     reason: "mentioned" | "default";
-    assets: Array<{ id: string; name: string; size: number; mime?: string; path: string }>;
+    assets: Array<StyleGuideAsset & { path: string }>;
     transitions?: StyleGuideTransition[];
+    graphics?: Array<StyleGuideGraphic & { volumeLinear?: number }>;
     sounds?: Array<StyleGuideSound & { volumeLinear: number }>;
     colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
   }>;
@@ -207,13 +208,42 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
         ...g.transitions.map(t => {
           const dir = (t.type === "push" || t.type === "slide" || t.type === "whip") ? ` ${t.direction}` : "";
           const col = t.type === "dip" && t.color ? ` through ${t.color}` : "";
+          const stingGraphic = t.type === "sting" && t.graphicId ? g.graphics?.find(gr => gr.id === t.graphicId) : undefined;
+          const kindText = t.type === "sting"
+            ? `sting${stingGraphic ? ` (${stingGraphic.name}, graphicId="${stingGraphic.id}")` : t.graphicId ? ` (graphicId="${t.graphicId}")` : ""}`
+            : `${t.type}${dir}${col}`;
           const paired = soundName(t.soundId);
+          const audioBit = paired
+            ? `paired sound: ${paired}`
+            : stingGraphic?.hasAudio
+              ? `own sound${stingGraphic.volumeDb !== undefined ? ` (${stingGraphic.volumeDb} dB${stingGraphic.volumeLinear !== undefined ? ` / volume ${stingGraphic.volumeLinear}` : ""})` : ""}`
+              : undefined;
           const bits = [
-            `${t.name}${t.isDefault ? " [Default]" : ""}: ${t.type}${dir}${col}, ${t.duration} s`,
-            ...(paired ? [`paired sound: ${paired}`] : []),
+            `${t.name}${t.isDefault ? " [Default]" : ""}: ${kindText}, ${t.duration} s`,
+            ...(audioBit ? [audioBit] : []),
             ...(t.usageRule ? [`when: ${t.usageRule}`] : []),
           ];
           return `- ${bits.join(" · ")}`;
+        }),
+      );
+    }
+    if (g.graphics?.length) {
+      lines.push(
+        "",
+        "### Graphics",
+        ...g.graphics.map(gr => {
+          const details = [
+            `graphicId="${gr.id}"`,
+            gr.kind,
+            ...(gr.placement ? [gr.placement] : []),
+            ...(gr.duration !== undefined ? [`${gr.duration.toFixed(2)} s`] : []),
+            ...(gr.hasAlpha ? ["alpha"] : []),
+            ...(gr.hasAudio ? [`audio${gr.volumeDb !== undefined ? ` ${gr.volumeDb} dB${gr.volumeLinear !== undefined ? ` / volume ${gr.volumeLinear}` : ""}` : ""}`] : []),
+            ...(gr.editableText ? ["words change each time"] : []),
+            ...(!gr.assetId && gr.html ? ["HTML graphic"] : []),
+          ];
+          const rule = gr.usageRule ? ` · when: ${gr.usageRule}` : "";
+          return `- "${gr.name}" (${details.join(", ")}${rule})`;
         }),
       );
     }
@@ -257,17 +287,41 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
   const attachedSet = new Set(attachedIds ?? []);
   const newFiles = assets.filter(a => attachedSet.has(a.id));
   const existingFiles = assets.filter(a => !attachedSet.has(a.id));
-  const formatAsset = (a: (typeof assets)[number]) =>
-    `- "${a.name}" (${fileKind(a.mime, a.name)}, ${fileSize(a.size)}), styleGuideId="${guide.id}", assetId="${a.id}", at ${a.path}`;
+  const formatAsset = (a: (typeof assets)[number]) => {
+    const meta = [
+      fileKind(a.mime, a.name),
+      fileSize(a.size),
+      ...(a.duration !== undefined ? [`${a.duration.toFixed(2)} s`] : []),
+      ...(a.width && a.height ? [`${a.width}×${a.height}`] : []),
+      ...(a.hasAlpha ? ["alpha"] : []),
+      ...(a.hasAudio ? ["audio"] : []),
+    ];
+    return `- "${a.name}" (${meta.join(", ")}), styleGuideId="${guide.id}", assetId="${a.id}", at ${a.path}`;
+  };
 
   const starterSfxList = BUILT_IN_STYLE_SOUNDS
     .map(s => `  - \`${s.id}\` ("${s.name}", ${s.duration} s, default ${s.defaultVolumeDb} dB — ${s.defaultUsageRule})`)
     .join("\n");
 
   const transitions = guide.transitions ?? [];
+  const graphics = guide.graphics ?? [];
   const sounds = guide.sounds ?? [];
   const currentTransitions = transitions.length
-    ? transitions.map(t => `- id="${t.id}" "${t.name}": ${t.type} ${t.duration}s ${t.direction}${t.color ? ` ${t.color}` : ""}${t.soundId ? ` sound=${t.soundId}` : ""}${t.isDefault ? " [default]" : ""}${t.usageRule ? ` — ${t.usageRule}` : ""}`).join("\n")
+    ? transitions.map(t => `- id="${t.id}" "${t.name}": ${t.type} ${t.duration}s${t.type === "sting" ? (t.graphicId ? ` graphic=${t.graphicId}` : "") : ` ${t.direction}`}${t.color ? ` ${t.color}` : ""}${t.soundId ? ` sound=${t.soundId}` : ""}${t.isDefault ? " [default]" : ""}${t.usageRule ? ` — ${t.usageRule}` : ""}`).join("\n")
+    : "(none yet)";
+  const currentGraphics = graphics.length
+    ? graphics.map(g => {
+      const bits = [
+        g.kind,
+        g.assetId ? `asset:${g.assetId}` : "html",
+        ...(g.placement ? [g.placement] : []),
+        ...(g.duration !== undefined ? [`${g.duration.toFixed(2)}s`] : []),
+        ...(g.hasAlpha ? ["alpha"] : []),
+        ...(g.hasAudio ? [`audio${g.volumeDb !== undefined ? ` ${g.volumeDb} dB` : ""}`] : []),
+        ...(g.editableText ? ["words change each time"] : []),
+      ];
+      return `- id="${g.id}" "${g.name}": ${bits.join(", ")}${g.usageRule ? ` — ${g.usageRule}` : ""}`;
+    }).join("\n")
     : "(none yet)";
   const currentSounds = sounds.length
     ? sounds.map(s => `- id="${s.id}" "${s.name}": ${s.source === "builtin" ? `builtin:${s.builtInId}` : `asset:${s.assetId}`}, ${s.volumeDb} dB${s.duration ? `, ${s.duration.toFixed(2)}s` : ""}${s.usageRule ? ` — ${s.usageRule}` : ""}`).join("\n")
@@ -284,15 +338,15 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
   const sections: string[] = [
     `# You are designing a reusable style guide in Scarlet
 
-The editor is building a unified look-and-feel style guide named \`@${guide.name}\` with four parts, shown beside this chat as the Graphics preview over one list of the rest:
-1. **Graphics** — captions, lower thirds, callout boxes, and motion graphics (chapter titles, stat callouts, end cards) shown as a live 16:9 preview sheet.
-2. **Transitions** — the editor's preferred transitions: what kind, how long, which way, when each is used, and any sound paired with it.
+The editor is building a unified look-and-feel style guide named \`@${guide.name}\` shown beside this chat as the Graphics preview over one list of what the style holds:
+1. **Graphics & rules** — visual rules for captions, lower thirds, callout boxes, and motion graphics shown in the live 16:9 preview sheet, plus reusable graphics listed under **Graphics** (stings, overlays/corner bugs, intros, outros, and HTML motion graphics whose words can change per video).
+2. **Transitions** — the editor's preferred transitions: built-in kinds or a sting from Graphics, how long, which way, when each is used, and any sound paired with it.
 3. **Sounds** — built-in starter sound effects or the editor's own audio files, each with its level and when it is used.
 4. **Color look** — a camera color look: color adjustments, an attached .cube or .3dl LUT file, or both.
 
 ## What to do
 
-Make the guide say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts) and which are references or settings to apply. A document that defines several parts of a guide gives every part it defines. Whenever the guide's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This guide has a Graphics preview already, which the editor may like as it is." : "This guide has no Graphics preview yet."}
+Make the guide say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts), which are reusable graphics, stings, overlays, intros, outros or sounds to save in the list, and which are references or settings to apply. A document that defines several parts of a guide gives every part it defines. Whenever the guide's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This guide has a Graphics preview already, which the editor may like as it is." : "This guide has no Graphics preview yet."}
 
 Built-in starter sound effects a guide can use or pair with a transition:
 ${starterSfxList}
@@ -304,6 +358,7 @@ End with one or two short, plain sentences telling the editor what you created o
       `Current graphics rules:\n${guide.instructions.trim() || "(none yet)"}`,
       ...(guide.captionStyle && Object.keys(guide.captionStyle).length ? [`Current caption style:\n${JSON.stringify(guide.captionStyle, null, 2)}`] : []),
       `Current transitions:\n${currentTransitions}`,
+      `Current reusable graphics:\n${currentGraphics}`,
       `Current sounds:\n${currentSounds}`,
       `Current color look:\n${currentColorLook}`,
       ...(newFiles.length ? ["Files attached to this message:\n" + newFiles.map(formatAsset).join("\n")] : []),

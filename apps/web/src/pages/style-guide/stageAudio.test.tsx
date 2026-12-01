@@ -10,7 +10,7 @@ const now = "2026-11-24T12:00:00.000Z";
 const sound = (s: Partial<StyleGuideSound> & Pick<StyleGuideSound, "id" | "source">): StyleGuideSound =>
   ({ name: s.id, volumeDb: -10, usageRule: "", ...s });
 const guide: StyleGuideRecord = {
-  id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [],
+  id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [],
   sounds: [
     sound({ id: "sfx_pop", source: "builtin", builtInId: "subtle-pop", volumeDb: -6 }),
     sound({ id: "sfx_chime", source: "builtin", builtInId: "clean-chime", volumeDb: -8, duration: 2 }),

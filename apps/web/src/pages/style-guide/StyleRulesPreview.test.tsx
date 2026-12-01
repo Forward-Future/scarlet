@@ -13,6 +13,7 @@ const baseGuide = (overrides: Partial<StyleGuideRecord> = {}): StyleGuideRecord 
   isDefault: false,
   assets: [],
   transitions: [],
+  graphics: [],
   sounds: [],
   createdAt: "2026-11-30T16:00:00.000Z",
   updatedAt: "2026-11-30T16:00:00.000Z",

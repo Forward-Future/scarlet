@@ -20,6 +20,7 @@ import {
   exportStyleGuideDefinition,
   findStyleGuideAsset,
   importStyleGuideDefinition,
+  importStyleGuideMediaToProject,
   importStyleGuideSoundToProject,
   listStyleGuides,
   readStyleGuideAssetDocument,
@@ -28,6 +29,7 @@ import {
   resolvePromptStyleGuides,
   saveStyleGuideAsset,
   styleGuideAssetPaths,
+  styleGuideGraphicThumbnail,
   styleGuidePreviewImagePath,
   styleGuidePreviewSource,
   updateStyleGuide,
@@ -654,5 +656,152 @@ describe("importing a style definition file", () => {
     const imported = res.imported ? res.styleGuide : undefined;
     expect(imported!.preview).toBeUndefined();
     expect(existsSync(styleGuidePreviewImagePath(ctx(), imported!.id))).toBe(false);
+  });
+});
+
+describe("reusable style guide graphics, sting transitions, and media import", () => {
+  it("probes video/image uploads, backfills graphic metadata, imports/deduplicates media, and refuses HTML/SVG/non-media", async () => {
+    const g = createStyleGuide(ctx(), editor, { name: "brand-media" });
+
+    probe.mockResolvedValueOnce({
+      kind: "video", duration: 0.804, fps: 30, width: 1920, height: 1080,
+      hasAudio: true, hasAlpha: true,
+    });
+    const { asset: stingAsset } = await addAsset(g.id, "ff-sting.mov", Buffer.from("STING-MOV-BYTES"));
+    expect(stingAsset).toMatchObject({ duration: 0.804, width: 1920, height: 1080, hasAlpha: true, hasAudio: true });
+
+    probe.mockResolvedValueOnce({
+      kind: "image", duration: 0, width: 240, height: 80,
+      hasAudio: false, hasAlpha: true,
+    });
+    const { asset: bugAsset } = await addAsset(g.id, "ff-bug.png", PNG);
+    const { asset: introAsset } = await addAsset(g.id, "intro.mp4", Buffer.from("INTRO-MP4-BYTES"));
+    const { asset: svgAsset } = await addAsset(g.id, "logo.svg", "<svg/>");
+    const { asset: lutAsset } = await addAsset(g.id, "look.cube", "TITLE Look");
+
+    const updated = updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(g.id)!, {
+      graphics: [
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: stingAsset.id, editableText: false, volumeDb: -12, usageRule: "Between topics" },
+        { id: "gfx_bug", name: "Corner bug", kind: "overlay", assetId: bugAsset.id, editableText: false, placement: "top right", usageRule: "Whole video" },
+        { id: "gfx_intro", name: "Intro", kind: "intro", assetId: introAsset.id, editableText: false, usageRule: "After cold open" },
+        { id: "gfx_lt", name: "Lower third", kind: "graphic", html: "<div>Name</div>", editableText: true, duration: 4, usageRule: "First appearance" },
+        { id: "gfx_svg", name: "Vector logo", kind: "overlay", assetId: svgAsset.id, editableText: false, usageRule: "" },
+      ],
+    });
+    // Backfilled from probed upload metadata.
+    expect(updated.graphics[0]).toMatchObject({ duration: 0.804, width: 1920, height: 1080, hasAlpha: true, hasAudio: true });
+    expect(updated.graphics[1]).toMatchObject({ width: 240, height: 80, hasAlpha: true });
+
+    // Importing a sting brings it in as kind "graphic" and deduplicates on the second call.
+    probe.mockResolvedValueOnce({
+      kind: "video", duration: 0.804, fps: 30, width: 1920, height: 1080,
+      hasAudio: true, hasAlpha: true,
+    });
+    const imp1 = await importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_sting" });
+    expect(imp1.media.kind).toBe("graphic");
+    expect(imp1).toMatchObject({ name: "Logo sting", graphicKind: "sting", volumeDb: -12, hasAlpha: true, hasAudio: true, usageRule: "Between topics" });
+    const imp2 = await importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_sting" });
+    expect(imp2.media.id).toBe(imp1.media.id);
+
+    // Importing an intro video brings it in as kind "video".
+    probe.mockResolvedValueOnce({
+      kind: "video", duration: 3.2, fps: 30, width: 1920, height: 1080,
+      hasAudio: true, hasAlpha: false,
+    });
+    const introImp = await importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_intro" });
+    expect(introImp.media.kind).toBe("video");
+
+    // Importing an overlay PNG keeps its placement and kind "graphic".
+    probe.mockResolvedValueOnce({
+      kind: "image", duration: 0, width: 240, height: 80,
+      hasAudio: false, hasAlpha: true,
+    });
+    const bugImp = await importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_bug" });
+    expect(bugImp.media.kind).toBe("graphic");
+    expect(bugImp.placement).toBe("top right");
+
+    // Importing a built-in sound delegates cleanly.
+    const sfxImp = await importStyleGuideMediaToProject(ctx(), project.id, editor, { builtInId: "soft-whoosh" });
+    expect(sfxImp.media.kind).toBe("audio");
+    expect(sfxImp.hasAudio).toBe(true);
+
+    // Refusals for HTML-only graphics, SVGs, and non-media assets.
+    expect(await status(importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_lt" }))).toBe(400);
+    expect(await status(importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, graphicId: "gfx_svg" }))).toBe(400);
+    expect(await status(importStyleGuideMediaToProject(ctx(), project.id, editor, { styleGuideId: g.id, assetId: lutAsset.id }))).toBe(400);
+  });
+
+  it("cascades sting removal and default promotion when a graphic's asset is deleted, and preserves HTML graphics", async () => {
+    const g = createStyleGuide(ctx(), editor, { name: "cascade-kit" });
+    const { asset: stingAsset } = await addAsset(g.id, "sting.mov", Buffer.from("MOV"));
+    const { asset: hybridAsset } = await addAsset(g.id, "ref.png", PNG);
+    updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(g.id)!, {
+      graphics: [
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: stingAsset.id, editableText: false, usageRule: "" },
+        { id: "gfx_hybrid", name: "Hybrid", kind: "graphic", assetId: hybridAsset.id, html: "<div>Hi</div>", editableText: true, usageRule: "" },
+      ],
+      transitions: [
+        { id: "tr_sting", name: "Topic change", type: "sting", duration: 0.8, direction: "left", graphicId: "gfx_sting", isDefault: true, usageRule: "" },
+        { id: "tr_whip", name: "Cut to screen", type: "whip", duration: 0.3, direction: "left", isDefault: false, usageRule: "" },
+      ],
+    });
+
+    const afterStingDel = deleteStyleGuideAsset(ctx(), editor, g.id, stingAsset.id);
+    expect(afterStingDel.graphics.map(x => x.id)).toEqual(["gfx_hybrid"]);
+    expect(afterStingDel.transitions).toEqual([expect.objectContaining({ id: "tr_whip", isDefault: true })]);
+
+    const afterHybridAssetDel = deleteStyleGuideAsset(ctx(), editor, g.id, hybridAsset.id);
+    expect(afterHybridAssetDel.graphics).toEqual([expect.objectContaining({ id: "gfx_hybrid", assetId: undefined, html: "<div>Hi</div>" })]);
+  });
+
+  it("serves PNG, cached video frame, and rendered HTML thumbnails for graphics and round-trips graphics in export/import", async () => {
+    const g = createStyleGuide(ctx(), editor, { name: "thumb-kit" });
+    const { asset: bugAsset } = await addAsset(g.id, "bug.png", PNG);
+    const { asset: stingAsset } = await addAsset(g.id, "sting.mov", Buffer.from("MOV-DATA"));
+    updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(g.id)!, {
+      graphics: [
+        { id: "gfx_bug", name: "Corner bug", kind: "overlay", assetId: bugAsset.id, editableText: false, hasAlpha: true, placement: "top right", usageRule: "" },
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: stingAsset.id, editableText: false, duration: 0.8, hasAlpha: true, hasAudio: true, volumeDb: -12, usageRule: "" },
+        { id: "gfx_lt", name: "Lower third", kind: "graphic", html: "<div>Speaker</div>", editableText: true, duration: 4, usageRule: "" },
+      ],
+      transitions: [
+        { id: "tr_sting", name: "Topic change", type: "sting", duration: 0.8, direction: "left", graphicId: "gfx_sting", isDefault: true, usageRule: "" },
+      ],
+    });
+
+    // PNG served directly preserving alpha.
+    const pngThumb = await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_bug");
+    expect(pngThumb.contentType).toBe("image/png");
+    expect(readFileSync(pngThumb.path)).toEqual(PNG);
+
+    // Video frame extracted once and cached.
+    frames.mockResolvedValueOnce(Buffer.from("JPEG-FRAME"));
+    const vidThumb1 = await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_sting");
+    expect(vidThumb1.contentType).toBe("image/jpeg");
+    expect(readFileSync(vidThumb1.path).toString()).toBe("JPEG-FRAME");
+    const vidThumb2 = await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_sting");
+    expect(vidThumb2.path).toBe(vidThumb1.path);
+    expect(frames).toHaveBeenCalledTimes(1);
+
+    // HTML graphic rendered once and cached.
+    still.fn.mockResolvedValueOnce(drawn());
+    const htmlThumb1 = await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_lt");
+    expect(htmlThumb1.contentType).toBe("image/png");
+    expect(readFileSync(htmlThumb1.path)).toEqual(PNG);
+    const htmlThumb2 = await styleGuideGraphicThumbnail(ctx(), g.id, "gfx_lt");
+    expect(htmlThumb2.path).toBe(htmlThumb1.path);
+    expect(still.fn).toHaveBeenCalledTimes(1);
+
+    // Export and re-import remaps graphic asset IDs and keeps sting transition + HTML graphic intact.
+    const exported = await exportStyleGuideDefinition(ctx(), g.id);
+    const reimported = await importStyleGuideDefinition(ctx(), editor, JSON.stringify(exported), "thumb-kit.style.json");
+    expect(reimported.imported).toBe(true);
+    const copy = reimported.imported ? reimported.styleGuide : undefined;
+    expect(copy!.graphics).toHaveLength(3);
+    const copySting = copy!.graphics.find(x => x.id === "gfx_sting")!;
+    expect(copySting.assetId).toBe(copy!.assets.find(a => a.name === "sting.mov")!.id);
+    expect(copySting.assetId).not.toBe(stingAsset.id);
+    expect(copy!.graphics.find(x => x.id === "gfx_lt")?.html).toBe("<div>Speaker</div>");
+    expect(copy!.transitions).toEqual([expect.objectContaining({ type: "sting", graphicId: "gfx_sting", isDefault: true })]);
   });
 });

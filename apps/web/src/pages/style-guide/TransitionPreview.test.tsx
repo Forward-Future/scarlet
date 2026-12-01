@@ -15,6 +15,7 @@ const dip: StyleGuideTransition = { id: "tr_dip", name: "Dip", type: "dip", dura
 const guide: StyleGuideRecord = {
   id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [],
   transitions: [push, fade, whip, dip],
+  graphics: [],
   sounds: [{ id: "sfx_swoosh", name: "Brand swoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -10, usageRule: "On pushes" }],
   createdAt: now, updatedAt: now,
 };
@@ -176,4 +177,22 @@ it("names a transition's sound by the style's own name for it, a starter's name,
   expect(soundLabelFor(null, "soft-whoosh")).toBe("Soft whoosh");
   expect(soundLabelFor(guide, "mystery-sound")).toBe("mystery-sound");
   expect(soundLabelFor(guide)).toBeUndefined();
+});
+
+it("labels sting transitions with their graphic name and cuts cleanly at the midpoint under the sting overlay", async () => {
+  const stingGuide: StyleGuideRecord = {
+    ...guide,
+    assets: [{ id: "ast_sting", name: "ff-sting.png", size: 512, mime: "image/png", createdAt: now }],
+    graphics: [{ id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: "ast_sting", editableText: false, duration: 0.8, hasAlpha: true, usageRule: "" }],
+  };
+  const stingTr: StyleGuideTransition = {
+    id: "tr_sting", name: "Topic change", type: "sting", duration: 0.8, direction: "left",
+    graphicId: "gfx_sting", usageRule: "Between sections", isDefault: false,
+  };
+  expect(transitionKind(stingTr, stingGuide)).toBe("Sting · Logo sting");
+  expect(transitionKind(stingTr, null)).toBe("Sting");
+  expect(transitionStyles(stingTr, 0.2)).toEqual({ a: { opacity: 1 }, b: { opacity: 0 } });
+  expect(transitionStyles(stingTr, 0.6)).toEqual({ a: { opacity: 0 }, b: { opacity: 1 } });
+  await act(async () => root.render(<TransitionPreview transition={stingTr} phase={0.5} guide={stingGuide} />));
+  expect(container.querySelector(".sg-sting-overlay img")).not.toBeNull();
 });

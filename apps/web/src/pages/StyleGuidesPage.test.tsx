@@ -30,6 +30,7 @@ function sampleGuide(overrides: Partial<StyleGuideRecord> = {}): StyleGuideRecor
     isDefault: true,
     assets: [],
     transitions: [],
+    graphics: [],
     sounds: [],
     preview: {
       width: 1280,
