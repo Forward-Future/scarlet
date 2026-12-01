@@ -33,6 +33,7 @@ import { graphicRoutes } from "./routes/graphics.js";
 import { historyRoutes } from "./routes/history.js";
 import { evalExportRoutes } from "./routes/evalExport.js";
 import { scheduleTrashPurge } from "./services/trash.js";
+import { scheduleCachePrune } from "./services/storage.js";
 import { scanAheadOfPasses } from "./services/dialoguePrefetch.js";
 import { migrateDialogueOperations, settleClosingChecks } from "./services/tasks.js";
 import { taskRoutes } from "./routes/tasks.js";
@@ -189,11 +190,13 @@ export function createApp(options: ServerOptions): ScarletApp {
   }, 30_000);
   taskRecovery.unref();
   const stopPurge = scheduleTrashPurge(ctx);
+  const stopCachePrune = scheduleCachePrune(ctx);
   resumeImportsInBackground(ctx);
   recoverSourcePreviews(ctx);
   const close = ctx.close.bind(ctx);
   ctx.close = async () => {
     stopPurge();
+    stopCachePrune();
     clearInterval(taskRecovery);
     clearInterval(peerChanges);
     await close();

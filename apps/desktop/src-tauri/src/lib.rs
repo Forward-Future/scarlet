@@ -37,20 +37,35 @@ pub struct AppState {
     pub login: Arc<LoginManager>,
 }
 
-fn resolve_paths(app: &tauri::AppHandle) -> anyhow::Result<Paths> {
+fn resolve_paths(app: &tauri::AppHandle) -> anyhow::Result<(Paths, AppConfig)> {
     let p = app.path();
     let data_root = p.app_data_dir()?;
     let config_root = p.app_config_dir()?;
     let log_dir = p.app_log_dir().unwrap_or_else(|_| data_root.join("logs"));
     let resource_dir = p.resource_dir().ok();
-    Ok(Paths {
-        config_file: config_root.join("desktop.json"),
-        data_dir: data_root.join("data"),
-        work_dir: data_root.join("work"),
-        log_dir,
-        resource_dir,
-        home: util::home_dir(),
-    })
+    let config_file = config_root.join("desktop.json");
+    let config = AppConfig::load(&config_file);
+    let default_data_dir = data_root.join("data");
+    let active_data_dir = config
+        .data_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| default_data_dir.clone());
+    Ok((
+        Paths::new(
+            config_file,
+            default_data_dir,
+            active_data_dir,
+            data_root.join("work"),
+            log_dir,
+            resource_dir,
+            util::home_dir(),
+        ),
+        config,
+    ))
 }
 
 /// The isolated native demo: a development build under the demo's own identifier.
@@ -181,6 +196,7 @@ pub fn run() {
             commands::finish_text_export,
             commands::reveal_path,
             commands::pick_files,
+            commands::pick_folder,
             commands::desktop_log,
             commands::desktop_info,
             commands::save_editor_model,
@@ -189,6 +205,8 @@ pub fn run() {
             logs::send::send_problem_report,
             logs::send::send_problem_details,
             storage::measure_project_storage,
+            storage::inspect_library_target,
+            storage::change_library_location,
             storage::developer_storage,
             updates::update_status,
             updates::latest_update_revision,
@@ -224,24 +242,25 @@ pub fn run() {
             if let Some(window) = handle.get_webview_window("main") {
                 linux::enable_voice_input(&window)?;
             }
-            let paths = resolve_paths(&handle)?;
+            let (paths, loaded_config) = resolve_paths(&handle)?;
             if let Ok(root) = handle.path().app_data_dir() {
                 handle.state::<commands::ExportDestinations>().load(root.join("export-destinations.json"));
             }
-            let config = Arc::new(Mutex::new(AppConfig::load(&paths.config_file)));
+            let config = Arc::new(Mutex::new(loaded_config));
             // Which copy of Scarlet this is: the regular app, a review or test build, the demo or a development build
             // each run under their own identifier, data and log, and a report starts from knowing which one was used.
             let identifier = handle.config().identifier.clone();
             let kind = if is_demo(&handle) { "demo" } else if cfg!(debug_assertions) { "debug" } else { "release" };
+            let active_data_dir = paths.data_dir();
             log::info!(
                 "Scarlet desktop {} starting; copy {identifier} ({kind} build, pid {}); data {}; config {}; log {}",
                 env!("CARGO_PKG_VERSION"),
                 std::process::id(),
-                paths.data_dir.display(),
+                active_data_dir.display(),
                 paths.config_file.display(),
                 paths.log_dir.display()
             );
-            copies::started(&identifier, &paths.log_dir, &paths.data_dir, env!("CARGO_PKG_VERSION"), kind);
+            copies::started(&identifier, &paths.log_dir, &active_data_dir, env!("CARGO_PKG_VERSION"), kind);
 
             let mcp = match engine::resolve_engine_launch(&paths.home, paths.resource_dir.as_deref()) {
                 Ok(l) => {

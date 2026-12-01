@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Drawn graphics now save static frames as lossless PNGs and full-screen opaque animations as full-quality MP4s instead of huge ProRes files, Settings › Usage › Storage now shows drive free space, clears finished renders, playback proxies, and unused graphic drafts (even while Scarlet is waiting on an answer), trims stale caches automatically when space gets low, and lets you move Scarlet’s library folder to another drive.
 - The timeline waveform now draws a single loudness curve with clean headroom instead of a second peak outline behind it, and highlights only bars that genuinely clip in red.
 - Running out of disk space while drawing motion graphics, fetching web videos, or saving changes now reports a clear out-of-space message right away instead of stalling or failing mid-edit, and Scarlet keeps its background database checkpoints running once space is freed.
 - Motion graphics now render one at a time instead of piling up in parallel, and picture-cut scans stay responsive so Scarlet stays smooth while working through many requests.

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -136,6 +137,9 @@ pub struct AppConfig {
     /// Tasks each agent runtime may run at once (default 4, max 8): a request about the whole video and three revisions beside it.
     #[serde(default)]
     pub max_parallel: Option<usize>,
+    /// Custom library folder chosen by the editor (SQLite, media, renders). Unset uses the default app data folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
 }
 
 impl AppConfig {
@@ -178,8 +182,10 @@ impl AppConfig {
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub config_file: PathBuf,
-    /// Engine data (SQLite, media, renders).
-    pub data_dir: PathBuf,
+    /// Default engine data directory (`<app_data_dir>/data`), used unless the editor picks another drive/folder.
+    pub default_data_dir: PathBuf,
+    /// Active engine data directory (SQLite, media, renders). Shared so changing location updates every consumer live.
+    data_dir: Arc<RwLock<PathBuf>>,
     /// Per-task workspaces for the agent CLIs.
     pub work_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -214,6 +220,41 @@ enum EditorAgent {
 }
 
 impl Paths {
+    pub fn new(
+        config_file: PathBuf,
+        default_data_dir: PathBuf,
+        active_data_dir: PathBuf,
+        work_dir: PathBuf,
+        log_dir: PathBuf,
+        resource_dir: Option<PathBuf>,
+        home: PathBuf,
+    ) -> Self {
+        Self {
+            config_file,
+            default_data_dir,
+            data_dir: Arc::new(RwLock::new(active_data_dir)),
+            work_dir,
+            log_dir,
+            resource_dir,
+            home,
+        }
+    }
+
+    /// Current library directory (SQLite, media, renders).
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.read().unwrap().clone()
+    }
+
+    /// Update the active library directory in place across all clones of `Paths`.
+    pub fn set_data_dir(&self, path: PathBuf) {
+        *self.data_dir.write().unwrap() = path;
+    }
+
+    /// True when the editor is using a library location other than Scarlet's default folder.
+    pub fn is_custom_data_dir(&self) -> bool {
+        self.data_dir() != self.default_data_dir
+    }
+
     fn editor_model_file(&self) -> PathBuf {
         self.config_file.with_file_name("editor-model.json")
     }
@@ -304,7 +345,36 @@ impl Paths {
     pub fn ensure(&self) -> Result<()> {
         // This also protects runner configs left by older versions.
         private_directory(&self.work_dir)?;
-        for d in [&self.data_dir, &self.log_dir] {
+        let data_dir = self.data_dir();
+        if self.is_custom_data_dir() {
+            match std::fs::symlink_metadata(&data_dir) {
+                Ok(meta) => {
+                    anyhow::ensure!(
+                        meta.is_dir() && !meta.file_type().is_symlink(),
+                        "Custom library folder unavailable: {} is not a folder.",
+                        data_dir.display()
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // Never create a phantom mount point if an external drive is unplugged.
+                    let parent_ready = data_dir.parent().is_some_and(|p| p.is_dir());
+                    anyhow::ensure!(
+                        parent_ready,
+                        "Custom library folder unavailable: {} (its drive may be disconnected). Reconnect the drive or switch back to the default library.",
+                        data_dir.display()
+                    );
+                }
+                Err(e) => {
+                    return Err(anyhow::Error::new(e)).with_context(|| {
+                        format!(
+                            "Custom library folder unavailable: {} (its drive may be disconnected)",
+                            data_dir.display()
+                        )
+                    });
+                }
+            }
+        }
+        for d in [&data_dir, &self.log_dir] {
             std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
         }
         if let Some(p) = self.config_file.parent() {
@@ -395,14 +465,15 @@ mod tests {
     }
 
     fn paths(root: &Path) -> Paths {
-        Paths {
-            config_file: root.join("config").join("desktop.json"),
-            data_dir: root.join("data"),
-            work_dir: root.join("work"),
-            log_dir: root.join("logs"),
-            resource_dir: None,
-            home: root.join("home"),
-        }
+        Paths::new(
+            root.join("config").join("desktop.json"),
+            root.join("data"),
+            root.join("data"),
+            root.join("work"),
+            root.join("logs"),
+            None,
+            root.join("home"),
+        )
     }
 
     #[test]
@@ -516,7 +587,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         paths.ensure().unwrap();
-        for made in [&paths.work_dir, &paths.data_dir, &paths.log_dir, &dir.path().join("config")] {
+        let data_dir = paths.data_dir();
+        for made in [&paths.work_dir, &data_dir, &paths.log_dir, &dir.path().join("config")] {
             assert!(made.is_dir(), "{}", made.display());
         }
         #[cfg(unix)]
@@ -579,5 +651,28 @@ mod tests {
         calls.clear();
         assert_eq!(apply_owner_then_dacl_only(|with_owner| { calls.push(with_owner); 32 }), Err(32));
         assert_eq!(calls, [true]);
+    }
+
+    #[test]
+    fn custom_data_dir_persists_and_fails_cleanly_when_volume_is_unplugged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop.json");
+        let cfg = AppConfig { data_dir: Some("/Volumes/MissingDrive/Scarlet Library".into()), ..Default::default() };
+        cfg.save(&file).unwrap();
+        assert_eq!(AppConfig::load(&file).data_dir.as_deref(), Some("/Volumes/MissingDrive/Scarlet Library"));
+
+        let missing_volume = dir.path().join("unplugged-drive").join("Scarlet Library");
+        let p = Paths::new(
+            file,
+            dir.path().join("data"),
+            missing_volume,
+            dir.path().join("work"),
+            dir.path().join("logs"),
+            None,
+            dir.path().join("home"),
+        );
+        assert!(p.is_custom_data_dir());
+        let err = p.ensure().unwrap_err().to_string();
+        assert!(err.contains("Custom library folder unavailable"), "{err}");
     }
 }
