@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Rows in Working now keep their timestamps and progress labels visible, and the Stop and Remove buttons on hover no longer overlap the edit title.
 - Dragging a cut's edge now marks on the timeline where it will stop and says why once it gets there ("Up to the cut before", "Up to the start of the video"), and a cut whose edge you drag onto the cut beside it stays open on the card as the one cut they make, instead of vanishing.
 - The welcome glow around the message box no longer leaves a faint rectangular smear as it moves.
 - Drawn graphics now save static frames as lossless PNGs and full-screen opaque animations as full-quality MP4s instead of huge ProRes files, Settings › Usage › Storage now shows drive free space, clears finished renders, playback proxies, and unused graphic drafts (even while Scarlet is waiting on an answer), trims stale caches automatically when space gets low, and lets you move Scarlet’s library folder to another drive.

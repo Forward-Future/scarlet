@@ -263,7 +263,7 @@
 [data-new-layout] .review-rail .subunit { margin-left: 8px; }
 
 /* One-row in-line revision style everywhere inside the beta layout. */
-[data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)), [data-working="busy"]):not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }
+[data-new-layout] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)), [data-working="busy"]):not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li[data-lingering="working"]:is(:hover, :focus-within):has(> .subunit .unit-actions) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { opacity: 0; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)) > .subunit { position: relative; margin-top: 0; margin-bottom: 6px; border-left-color: transparent; }
 [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg > p {
@@ -293,18 +293,18 @@
 /* In beta layout the leading time slot becomes the 15px spinning ring while working, so hide the inline title spinner. */
 [data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button .simple-pass-spin,
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button .simple-pass-spin { display: none; }
-[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time) {
+[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time) {
   position: relative; margin: 0; padding: 0; background: none; color: transparent; }
-[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after { content: ""; position: absolute; left: 0; top: 50%;
+[data-new-layout] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after { content: ""; position: absolute; left: 0; top: 50%;
   width: 15px; height: 15px; margin-top: -7.5px; border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { content: ""; width: 15px; height: 15px;
   border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
+  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: req-mark-turn 1s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
+  [data-new-layout] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-new-layout] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
 
@@ -359,10 +359,15 @@
   flex: none; width: 11px; height: 11px; border-radius: 50%;
   border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
 }
-/* Hovering or focusing a Working row reveals Stop / Remove in place of the trailing status on the row's right edge. */
+/* Hovering or focusing a Working row reveals Stop / Remove in place of the trailing status in the row's right column.
+   Placing .simple-row-stop in the trailing subgrid track reserves its width so it never overlaps the row title. */
 [data-new-layout] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop { position: relative; }
+[data-new-layout] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop > button { grid-row: 1; }
+[data-new-layout] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop > .simple-row-stop {
+  grid-column: -2 / -1; grid-row: 1; justify-self: end; align-self: center;
+}
 [data-new-layout] .simple-row-stop {
-  position: absolute; top: 4px; right: 6px; z-index: 2;
+  margin-right: 6px; z-index: 2;
   display: inline-flex; align-items: center;
   opacity: 0; pointer-events: none; transition: opacity .12s ease;
 }
