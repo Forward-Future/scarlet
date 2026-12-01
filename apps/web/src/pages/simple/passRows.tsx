@@ -5,7 +5,7 @@
  * its column of edits.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { continuousBrollSections, matchesEdit, REVISED_CHECK, type EditRef, type ThreadEdit } from "@scarlet/shared";
+import { continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { asksEditor, editGroups, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
@@ -257,7 +257,7 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
       const displayAt = (!seen && !sent ? e.reviewRange?.start : undefined) ?? at;
       const unkeepable = decided && !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(key));
       const label = (e.reason && e.summary) || e.label;
-      const version = e.previous.length ? e.previous.length + 1 : 0;
+      const version = editVersion(e);
       const editChange = rail ? changeForEdit(thread, e.changeId) : undefined;
       const removed = rail && (!!e.beforeCut || e.kind === "cut") ? cutRemovedSeconds(e, editChange) : undefined;
       const tip = rail ? editRowTooltip(e, { change: editChange, ...rail, version, status: word ?? decision, by: modelAt(sent) }) : undefined;

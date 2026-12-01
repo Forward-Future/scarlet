@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { historyLineage } from "@scarlet/timeline";
 import { AimRow } from "./AimRow";
-import { continuousBrollSections, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
+import { continuousBrollSections, editVersion, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { api, errorMessage } from "../../lib/client";
@@ -285,7 +285,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
     const relevant = only ? members.filter(m => only(m.edit)) : members;
     const shown = members.find(m => m.i === open) ?? members.find(asking) ?? members.find(waiting) ?? relevant[0] ?? members[0]!;
     return { ...shown, first: members[0]!.i, places: members.length, continuousBroll, stretch,
-      maxVersion: Math.max(0, ...members.map(m => m.edit.previous.length ? m.edit.previous.length + 1 : 0)),
+      maxVersion: Math.max(0, ...members.map(m => editVersion(m.edit))),
       needs: members.filter(waiting).length, allKept: relevant.every(m => reviewed(m.edit)),
       unkeepRefs: relevant.filter(m => canUnkeep(m.edit)).map(m => m.edit),
       nested: under ? members.flatMap(m => under(m.edit)) : [], took: spent ? members.flatMap(m => spent(m.edit) ?? [])[0] : undefined };
@@ -348,7 +348,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
       const statusWord = revisionWord(revisingNow, { rejecting: rejecting(edit), adding: adding(edit), nextQueuedId });
       // Scarlet stopped to ask the editor something about it: the row waits on them again, amber, and doesn't shimmer.
       const asks = asksEditor(revisingNow);
-      const version = continuousBroll ? maxVersion : (edit.previous.length ? edit.previous.length + 1 : 0);
+      const version = continuousBroll ? maxVersion : editVersion(edit);
       const decided = isKept && !isRevising;
       // In Needs review, a handled edit says how it was decided (Kept, or Done for a marker).
       // Otherwise every edit ends on a consistent word for what it did (Cut, Audio, B-roll, Edit…).
