@@ -794,6 +794,9 @@ export class ScarletClient extends ClientTransport {
   styleGuide(styleGuideId: string) {
     return this.get<{ styleGuide: StyleGuideRecord; edits?: Task[] }>(`/style-guides/${apiPathId(styleGuideId)}`);
   }
+  exportStyleGuide(styleGuideId: string) {
+    return this.get<{ definition: Record<string, unknown> }>(`/style-guides/${apiPathId(styleGuideId)}/export`);
+  }
   createStyleGuide(body: CreateStyleGuideRequest) {
     return this.post<{ styleGuide: StyleGuideRecord }>("/style-guides", body);
   }

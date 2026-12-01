@@ -51,7 +51,9 @@ export function StyleGuidesPage() {
           const res = await api.importStyleGuideFile(only, { name });
           if (res.imported) {
             useStyleGuidesStore.getState().apply(res.styleGuide);
-            navigate(`/settings/style-guides/${res.styleGuide.id}`);
+            navigate(`/settings/style-guides/${res.styleGuide.id}`, {
+              state: { importedFrom: name },
+            });
             return;
           }
         } catch (e) {

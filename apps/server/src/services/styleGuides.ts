@@ -10,6 +10,7 @@ import {
   dbToLinearGain,
   findBuiltInStyleSound,
   parseStyleGuideDefinitionJson,
+  serializeStyleGuideDefinition,
   slugifyStyleGuideName,
   StyleGuideRecord,
   synthesizeBuiltInSfxWav,
@@ -870,18 +871,155 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
   }];
 }
 
+const MAX_STYLE_GUIDE_EXPORT_BYTES = 4_500_000;
+const MAX_IMPORTED_BINARY_BYTES = 4 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function decodeBase64Strict(raw: string, maxBytes: number): Buffer | null {
+  const cleaned = raw.replace(/\s+/g, "");
+  if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) return null;
+  const estimated = (cleaned.length / 4) * 3;
+  if (estimated > maxBytes + 3) return null;
+  const buf = Buffer.from(cleaned, "base64");
+  if (buf.byteLength === 0 || buf.byteLength > maxBytes) return null;
+  return buf;
+}
+
+function isPngBuffer(buf: Buffer): boolean {
+  return buf.byteLength >= PNG_SIGNATURE.byteLength && buf.subarray(0, PNG_SIGNATURE.byteLength).equals(PNG_SIGNATURE);
+}
+
+function pngDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (buf.byteLength < 24 || !isPngBuffer(buf)) return null;
+  if (buf.toString("ascii", 12, 16) !== "IHDR") return null;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width <= 0 || height <= 0 || width > 3840 || height > 2160) return null;
+  return { width, height };
+}
+
+function safeLinkedFilename(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 255) return null;
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..") || trimmed.startsWith(".") || /[\u0000-\u001f]/.test(trimmed)) {
+    return null;
+  }
+  return basename(trimmed) === trimmed ? trimmed : null;
+}
+
+/**
+ * Build a portable `.style.json` export of a Style Guide including its settings, saved 16:9 preview
+ * (PNG + source HTML + linked preview files), and attached assets (within the portable import size budget).
+ */
+export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Promise<Record<string, unknown>> {
+  const guide = ctx.repos.styleGuides.get(guideId);
+  if (!guide) throw notFound(`style guide ${guideId}`);
+
+  const def = serializeStyleGuideDefinition(guide);
+  let remaining = Math.max(0, MAX_STYLE_GUIDE_EXPORT_BYTES - Buffer.byteLength(JSON.stringify(def, null, 2), "utf8"));
+  const take = (bytes: number): boolean => {
+    if (bytes > remaining) return false;
+    remaining -= bytes;
+    return true;
+  };
+
+  // 1. Bundle saved preview PNG, HTML, and linked preview files so re-import restores the visual preview immediately.
+  const previewDir = ctx.paths.styleGuidePreview(guide.id);
+  const pngBuf = await readFile(join(previewDir, "preview.png")).catch(() => null);
+  let pngBase64: string | undefined;
+  if (pngBuf && pngBuf.byteLength > 0) {
+    const encoded = pngBuf.toString("base64");
+    if (take(encoded.length + 64)) pngBase64 = encoded;
+  }
+  const rawHtml = await readFile(join(previewDir, "index.html"), "utf8").catch(() => null);
+  let html: string | undefined;
+  if (rawHtml && rawHtml.trim().length > 0 && take(Buffer.byteLength(rawHtml, "utf8") + 64)) {
+    html = rawHtml;
+  }
+  const linked: Array<{ path: string; dataBase64: string }> = [];
+  if (html) {
+    const linkedDir = join(previewDir, "linked");
+    const entries = await readdir(linkedDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith(".")) continue;
+      const safeName = safeLinkedFilename(entry.name);
+      if (!safeName) continue;
+      const fileBuf = await readFile(join(linkedDir, safeName)).catch(() => null);
+      if (!fileBuf || fileBuf.byteLength === 0) continue;
+      const encoded = fileBuf.toString("base64");
+      if (!take(encoded.length + safeName.length + 64)) continue;
+      linked.push({ path: safeName, dataBase64: encoded });
+    }
+  }
+  if (pngBase64 || html) {
+    const dims = pngBuf ? pngDimensions(pngBuf) : null;
+    def.preview = {
+      width: guide.preview?.width ?? dims?.width ?? PREVIEW_WIDTH,
+      height: guide.preview?.height ?? dims?.height ?? PREVIEW_HEIGHT,
+      ...(html && { html }),
+      ...(pngBase64 && { pngBase64 }),
+      ...(linked.length ? { linked } : {}),
+    };
+  }
+
+  // 2. Bundle attached assets (prioritizing LUTs and custom audio SFX referenced by settings) within budget.
+  if (guide.assets.length > 0 && remaining > 256) {
+    const referencedIds = new Set<string>();
+    if (guide.colorLook?.lutAssetId) referencedIds.add(guide.colorLook.lutAssetId);
+    for (const s of guide.sounds) {
+      if (s.source === "asset" && s.assetId) referencedIds.add(s.assetId);
+    }
+    const orderedAssets = [
+      ...guide.assets.filter(a => referencedIds.has(a.id)),
+      ...guide.assets.filter(a => !referencedIds.has(a.id)),
+    ];
+    const bundledAssets: Array<{ id: string; name: string; mime?: string; dataBase64: string }> = [];
+    const bundledIds = new Set<string>();
+    for (const asset of orderedAssets) {
+      const found = await findStyleGuideAsset(ctx, guide.id, asset.id);
+      if (!found) continue;
+      const buf = await readFile(found.path).catch(() => null);
+      if (!buf || buf.byteLength === 0) continue;
+      const encoded = buf.toString("base64");
+      const mime = asset.mime ?? found.asset.mime;
+      if (!take(encoded.length + asset.name.length + (mime?.length ?? 0) + 128)) continue;
+      bundledAssets.push({
+        id: asset.id,
+        name: asset.name,
+        ...(mime && { mime }),
+        dataBase64: encoded,
+      });
+      bundledIds.add(asset.id);
+    }
+    if (bundledAssets.length) {
+      def.assets = bundledAssets;
+      if (
+        guide.colorLook?.lutAssetId &&
+        bundledIds.has(guide.colorLook.lutAssetId) &&
+        def.colorLook &&
+        typeof def.colorLook === "object"
+      ) {
+        (def.colorLook as Record<string, unknown>).lutAssetId = guide.colorLook.lutAssetId;
+      }
+    }
+  }
+
+  return def;
+}
+
 /**
  * Import a portable JSON file defining a Style Guide's settings (graphics rules, caption style,
- * transitions, sound effects, and camera color look). Returns `{ imported: false }` if the file isn't a
- * structured Style Guide definition, so callers can pass it to Scarlet in chat instead.
+ * transitions, sound effects, camera color look, and optional bundled preview/assets).
+ * Returns `{ imported: false }` if the file isn't a structured Style Guide definition, so callers
+ * can pass it to Scarlet in chat instead.
  */
-export function importStyleGuideDefinition(
+export async function importStyleGuideDefinition(
   ctx: Ctx,
   user: User | null,
   rawText: string,
   fileName: string,
-  opts: { styleGuideId?: string } = {},
-): { imported: true; styleGuide: StyleGuideRecord } | { imported: false } {
+  opts: { styleGuideId?: string; signal?: AbortSignal } = {},
+): Promise<{ imported: true; styleGuide: StyleGuideRecord } | { imported: false }> {
   const existing = opts.styleGuideId ? ctx.repos.styleGuides.get(opts.styleGuideId) : undefined;
   if (opts.styleGuideId && !existing) throw notFound(`style guide ${opts.styleGuideId}`);
 
@@ -893,18 +1031,185 @@ export function importStyleGuideDefinition(
     return { imported: false };
   }
 
-  const styleGuide = ctx.db.transaction(() => {
-    if (existing) {
-      return updateStyleGuide(ctx, user, existing, {
-        ...(parsed.description !== undefined && { description: parsed.description }),
-        ...(parsed.instructions !== undefined && { instructions: parsed.instructions }),
-        ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
-        ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
-        ...(parsed.transitions !== undefined && { transitions: parsed.transitions }),
-        ...(parsed.sounds !== undefined && { sounds: parsed.sounds }),
-        ...(parsed.colorLook !== undefined && { colorLook: parsed.colorLook }),
+  // Decode any bundled assets and remap old asset IDs to fresh local IDs.
+  const decodedAssets: Array<{ oldId?: string; newId: string; name: string; mime?: string; data: Buffer }> = [];
+  const assetIdMap = new Map<string, string>();
+  if (parsed.assets?.length) {
+    for (const item of parsed.assets) {
+      // On an in-place re-import into the same guide, keep its existing asset instead of duplicating it.
+      if (item.id && existingAssetIds.has(item.id)) continue;
+      const data = decodeBase64Strict(item.dataBase64, MAX_IMPORTED_BINARY_BYTES);
+      if (!data) continue;
+      const safeName = attachmentName(item.name);
+      const id = newId("sga");
+      const mime = item.mime && item.mime !== "application/octet-stream" ? item.mime.slice(0, 200) : mimeFor(safeName);
+      decodedAssets.push({ oldId: item.id, newId: id, name: safeName, ...(mime && { mime }), data });
+      if (item.id && !assetIdMap.has(item.id)) assetIdMap.set(item.id, id);
+    }
+  }
+
+  // Remap sound and LUT asset references to the newly minted local asset IDs; drop refs whose bundled asset was invalid.
+  let sounds = parsed.sounds;
+  let transitions = parsed.transitions;
+  if (sounds) {
+    const keptSoundIds = new Set<string>();
+    const remapped: StyleGuideSound[] = [];
+    for (const sound of sounds) {
+      if (sound.source === "asset") {
+        if (!sound.assetId) continue;
+        const mapped = assetIdMap.get(sound.assetId);
+        if (mapped) {
+          remapped.push({ ...sound, assetId: mapped });
+          keptSoundIds.add(sound.id);
+        } else if (existingAssetIds.has(sound.assetId)) {
+          remapped.push(sound);
+          keptSoundIds.add(sound.id);
+        }
+      } else {
+        remapped.push(sound);
+        keptSoundIds.add(sound.id);
+      }
+    }
+    sounds = remapped;
+    if (transitions) {
+      transitions = transitions.map(t =>
+        t.soundId && !t.soundId.startsWith("builtin:") && !keptSoundIds.has(t.soundId)
+          ? { ...t, soundId: undefined }
+          : t,
+      );
+    }
+  }
+
+  let colorLook = parsed.colorLook;
+  if (colorLook && colorLook.lutAssetId) {
+    const mapped = assetIdMap.get(colorLook.lutAssetId);
+    if (mapped) {
+      colorLook = { ...colorLook, lutAssetId: mapped };
+    } else if (!existingAssetIds.has(colorLook.lutAssetId)) {
+      colorLook = { ...colorLook, lutAssetId: undefined, lutName: undefined };
+    }
+  }
+
+  // Validate any bundled preview PNG + HTML + linked files.
+  const rawPreviewPng = parsed.preview?.pngBase64
+    ? decodeBase64Strict(parsed.preview.pngBase64, MAX_IMPORTED_BINARY_BYTES)
+    : null;
+  const previewPng = rawPreviewPng && isPngBuffer(rawPreviewPng) ? rawPreviewPng : null;
+  const pngDims = previewPng ? pngDimensions(previewPng) : null;
+  const previewHtml = parsed.preview?.html?.trim() ? parsed.preview.html : undefined;
+  const previewWidth = parsed.preview?.width ?? pngDims?.width ?? PREVIEW_WIDTH;
+  const previewHeight = parsed.preview?.height ?? pngDims?.height ?? PREVIEW_HEIGHT;
+  const previewLinked: Array<{ path: string; data: Buffer }> = [];
+  if (parsed.preview?.linked?.length) {
+    for (const entry of parsed.preview.linked) {
+      const safeName = safeLinkedFilename(entry.path);
+      if (!safeName) continue;
+      const data = decodeBase64Strict(entry.dataBase64, MAX_IMPORTED_BINARY_BYTES);
+      if (!data) continue;
+      previewLinked.push({ path: safeName, data });
+    }
+  }
+
+  const writeBundledAssets = async (guideId: string): Promise<{ records: StyleGuideAsset[]; folders: string[] }> => {
+    const records: StyleGuideAsset[] = [];
+    const folders: string[] = [];
+    const ts = now();
+    for (const item of decodedAssets) {
+      const folder = join(ctx.paths.styleGuideAssets(guideId), item.newId);
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      folders.push(folder);
+      await writeFile(join(folder, item.name), item.data, { flag: "wx", mode: 0o600, signal: opts.signal });
+      records.push({
+        id: item.newId,
+        name: item.name,
+        size: item.data.byteLength,
+        ...(item.mime && { mime: item.mime }),
+        createdAt: ts,
       });
     }
+    return { records, folders };
+  };
+
+  const writeBundledPreview = async (guideId: string): Promise<StyleGuideRecord["preview"] | undefined> => {
+    if (!previewPng) return undefined;
+    const previewDir = ctx.paths.styleGuidePreview(guideId);
+    const staging = `${previewDir}.${randomUUID()}`;
+    await mkdir(staging, { recursive: true, mode: 0o700 });
+    let swapped = false;
+    try {
+      await writeFile(join(staging, "preview.png"), previewPng, { mode: 0o600, signal: opts.signal });
+      if (previewHtml) {
+        await writeFile(join(staging, "index.html"), previewHtml, "utf8");
+      }
+      if (previewLinked.length) {
+        await mkdir(join(staging, "linked"), { recursive: true, mode: 0o700 });
+        for (const item of previewLinked) {
+          await writeFile(join(staging, "linked", item.path), item.data, { mode: 0o600, signal: opts.signal });
+        }
+      }
+      await mkdir(dirname(previewDir), { recursive: true, mode: 0o700 });
+      await swapInFolder(staging, previewDir, line => ctx.log(`[style-guides] ${guideId} preview: ${line}`));
+      swapped = true;
+      return { updatedAt: now(), width: previewWidth, height: previewHeight };
+    } finally {
+      if (!swapped) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    }
+  };
+
+  const renderPreviewHtmlFallback = async (guideId: string): Promise<StyleGuideRecord | undefined> => {
+    if (!previewHtml) return undefined;
+    try {
+      if (previewLinked.length) {
+        const linkedDir = join(ctx.paths.styleGuidePreview(guideId), "linked");
+        await mkdir(linkedDir, { recursive: true, mode: 0o700 });
+        for (const item of previewLinked) {
+          await writeFile(join(linkedDir, item.path), item.data, { mode: 0o600, signal: opts.signal });
+        }
+      }
+      const rendered = await renderStyleGuidePreview(ctx, guideId, { html: previewHtml, width: previewWidth, height: previewHeight }, opts.signal);
+      return rendered.styleGuide;
+    } catch (error) {
+      if (!(error instanceof ChromeNotFound)) {
+        ctx.log(`[style-guides] imported preview render skipped for ${guideId}: ${clip(errorMessage(error))}`);
+      }
+      return undefined;
+    }
+  };
+
+  if (existing) {
+    const writtenFolders: string[] = [];
+    try {
+      const { records: addedAssets, folders } = await writeBundledAssets(existing.id);
+      writtenFolders.push(...folders);
+      const previewMeta = await writeBundledPreview(existing.id);
+      let styleGuide = ctx.db.transaction(() => {
+        const current = ctx.repos.styleGuides.get(existing.id);
+        if (!current) throw notFound(`style guide ${existing.id}`);
+        return updateStyleGuide(ctx, user, current, {
+          ...(parsed.description !== undefined && { description: parsed.description }),
+          ...(parsed.instructions !== undefined && { instructions: parsed.instructions }),
+          ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
+          ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
+          ...(transitions !== undefined && { transitions }),
+          ...(sounds !== undefined && { sounds }),
+          ...(colorLook !== undefined && { colorLook }),
+          ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
+          ...(previewMeta && { preview: previewMeta }),
+        });
+      }, "immediate")();
+
+      if (!previewMeta && previewHtml) {
+        styleGuide = (await renderPreviewHtmlFallback(styleGuide.id)) ?? styleGuide;
+      }
+      ctx.log(`[style-guides] definition imported into ${styleGuide.id}`);
+      return { imported: true, styleGuide };
+    } catch (error) {
+      for (const folder of writtenFolders) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  const created = ctx.db.transaction(() => {
     const baseSlug = parsed.name || slugifyStyleGuideName(baseName) || "imported-style";
     let uniqueName = baseSlug;
     let suffix = 2;
@@ -920,14 +1225,44 @@ export function importStyleGuideDefinition(
         instructions: parsed.instructions,
         ...(parsed.captionStyle ? { captionStyle: parsed.captionStyle } : {}),
         isDefault: parsed.isDefault,
-        transitions: parsed.transitions,
-        sounds: parsed.sounds,
-        ...(parsed.colorLook ? { colorLook: parsed.colorLook } : {}),
+        ...(decodedAssets.length === 0 && transitions !== undefined ? { transitions } : {}),
+        ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
+        ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
       { source: "import" },
     );
   }, "immediate")();
 
-  ctx.log(`[style-guides] definition imported ${existing ? "into" : "as a new guide,"} ${styleGuide.id}`);
+  let styleGuide = created;
+  if (decodedAssets.length > 0 || previewPng || previewHtml) {
+    try {
+      const { records: addedAssets } = await writeBundledAssets(created.id);
+      const previewMeta = await writeBundledPreview(created.id);
+      if (addedAssets.length > 0 || previewMeta) {
+        styleGuide = ctx.db.transaction(() => {
+          const current = ctx.repos.styleGuides.get(created.id);
+          if (!current) throw notFound(`style guide ${created.id}`);
+          return updateStyleGuide(ctx, null, current, {
+            ...(addedAssets.length > 0 && { assets: addedAssets }),
+            ...(decodedAssets.length > 0 && transitions !== undefined && { transitions }),
+            ...(decodedAssets.length > 0 && sounds !== undefined && { sounds }),
+            ...(decodedAssets.length > 0 && colorLook !== undefined && { colorLook }),
+            ...(previewMeta && { preview: previewMeta }),
+          });
+        }, "immediate")();
+      }
+      if (!previewMeta && previewHtml) {
+        styleGuide = (await renderPreviewHtmlFallback(created.id)) ?? styleGuide;
+      }
+    } catch (error) {
+      ctx.db.transaction(() => {
+        const current = ctx.repos.styleGuides.get(created.id);
+        if (current) deleteStyleGuide(ctx, current, null);
+      }, "immediate")();
+      throw error;
+    }
+  }
+
+  ctx.log(`[style-guides] definition imported as a new guide, ${styleGuide.id}`);
   return { imported: true, styleGuide };
 }

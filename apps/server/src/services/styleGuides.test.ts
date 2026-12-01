@@ -17,6 +17,7 @@ import {
   createStyleGuideFromGraphic,
   deleteStyleGuide,
   deleteStyleGuideAsset,
+  exportStyleGuideDefinition,
   findStyleGuideAsset,
   importStyleGuideDefinition,
   importStyleGuideSoundToProject,
@@ -548,18 +549,18 @@ describe("which style guides a request uses", () => {
 });
 
 describe("importing a style definition file", () => {
-  it("refuses a guide that doesn't exist and leaves files that aren't definitions to Scarlet", () => {
-    expect(status(() => importStyleGuideDefinition(ctx(), null, "{}", "x.json", { styleGuideId: "sg_missing" }))).toBe(404);
-    expect(importStyleGuideDefinition(ctx(), null, JSON.stringify({ colors: ["#fff"] }), "tokens.json")).toEqual({ imported: false });
+  it("refuses a guide that doesn't exist and leaves files that aren't definitions to Scarlet", async () => {
+    expect(await status(importStyleGuideDefinition(ctx(), null, "{}", "x.json", { styleGuideId: "sg_missing" }))).toBe(404);
+    expect(await importStyleGuideDefinition(ctx(), null, JSON.stringify({ colors: ["#fff"] }), "tokens.json")).toEqual({ imported: false });
     expect(listStyleGuides(ctx())).toEqual([]);
   });
 
-  it("names a new guide after the file, numbering it past names in use, or calls it imported-style", () => {
+  it("names a new guide after the file, numbering it past names in use, or calls it imported-style", async () => {
     const file = JSON.stringify({ description: "From a file", captionStyle: { fontFamily: "Inter" }, colorLook: null, isDefault: true });
-    const first = importStyleGuideDefinition(ctx(), editor, file, "Brand Kit.style.json");
-    const second = importStyleGuideDefinition(ctx(), editor, file, "brand kit.json");
-    const third = importStyleGuideDefinition(ctx(), null, file, "brand-kit.JSON");
-    const unnamed = importStyleGuideDefinition(ctx(), null, JSON.stringify({ description: "x" }), "!!!.json");
+    const first = await importStyleGuideDefinition(ctx(), editor, file, "Brand Kit.style.json");
+    const second = await importStyleGuideDefinition(ctx(), editor, file, "brand kit.json");
+    const third = await importStyleGuideDefinition(ctx(), null, file, "brand-kit.JSON");
+    const unnamed = await importStyleGuideDefinition(ctx(), null, JSON.stringify({ description: "x" }), "!!!.json");
     const names = [first, second, third, unnamed].map(r => r.imported && r.styleGuide.name);
     expect(names).toEqual(["brand-kit", "brand-kit-2", "brand-kit-3", "imported-style"]);
     const saved = first.imported && first.styleGuide;
@@ -581,7 +582,7 @@ describe("importing a style definition file", () => {
       colorLook: { name: "Look", lutAssetId: lut.id, lutName: "Look.cube" },
       isDefault: true,
     });
-    const result = importStyleGuideDefinition(ctx(), editor, file, "update.json", { styleGuideId: g.id });
+    const result = await importStyleGuideDefinition(ctx(), editor, file, "update.json", { styleGuideId: g.id });
     expect(result.imported).toBe(true);
     const updated = result.imported ? result.styleGuide : undefined;
     expect(updated).toMatchObject({ id: g.id, name: "in-place", instructions: "KEEP", isDefault: true });
@@ -589,5 +590,69 @@ describe("importing a style definition file", () => {
     expect(updated!.sounds).toEqual([expect.objectContaining({ name: "Hit", source: "asset", assetId: audio.id })]);
     expect(updated!.transitions[0]!.soundId).toBe(updated!.sounds[0]!.id);
     expect(updated!.colorLook).toMatchObject({ lutAssetId: lut.id, lutName: "Look.cube" });
+  });
+
+  it("exports and re-imports a style guide with its rendered preview, linked preview files, and attached assets", async () => {
+    const original = guide("ff-style", {
+      description: "Bold orange and charcoal.",
+      instructions: "# Forward Future\nUse #FF5033.",
+    });
+    const { asset: logo } = await addAsset(original.id, "logo.png", PNG);
+    const { asset: audio } = await addAsset(original.id, "whoosh.wav", "RIFFDATA");
+    const { asset: lut } = await addAsset(original.id, "Warm.cube", "TITLE Warm");
+    updateStyleGuide(ctx(), editor, ctx().repos.styleGuides.get(original.id)!, {
+      sounds: [{ id: "sfx_custom", name: "Whoosh", source: "asset", assetId: audio.id, volumeDb: -12, usageRule: "Openers" }],
+      transitions: [{ id: "tr_1", name: "Push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_custom", usageRule: "Chapters", isDefault: true }],
+      colorLook: { name: "Warm", notes: "Film warmth", lutAssetId: lut.id, lutName: "Warm.cube", adjustments: { exposure: 0, contrast: 1, saturation: 1, warmth: 0.2, tint: 0, shadows: 0, highlights: 0, blacks: 0, whites: 0, gamma: 1 } },
+    });
+    const logoPath = (await findStyleGuideAsset(ctx(), original.id, logo.id))!.path;
+    still.fn.mockResolvedValueOnce(drawn());
+    await renderStyleGuidePreview(ctx(), original.id, { html: `<img src="${logoPath}"><h1>FF</h1>`, width: 1280, height: 720 });
+
+    const exported = await exportStyleGuideDefinition(ctx(), original.id);
+    expect(exported.preview).toMatchObject({ width: 1280, height: 720, pngBase64: PNG.toString("base64") });
+    expect((exported.preview as { html?: string }).html).toContain("<h1>FF</h1>");
+    expect((exported.preview as { linked?: Array<{ path: string }> }).linked).toHaveLength(1);
+    expect((exported.assets as Array<{ name: string }>).map(a => a.name).sort()).toEqual(["Warm.cube", "logo.png", "whoosh.wav"]);
+
+    const reimported = await importStyleGuideDefinition(ctx(), editor, JSON.stringify(exported), "ff-style.style.json");
+    expect(reimported.imported).toBe(true);
+    const copy = reimported.imported ? reimported.styleGuide : undefined;
+    expect(copy).toBeDefined();
+    expect(copy!.name).toBe("ff-style-2");
+    expect(copy!.preview).toMatchObject({ width: 1280, height: 720 });
+    expect(readFileSync(styleGuidePreviewImagePath(ctx(), copy!.id))).toEqual(PNG);
+    const copySource = await styleGuidePreviewSource(ctx(), copy!.id);
+    expect(copySource.html).toContain("<h1>FF</h1>");
+    expect(readdirSync(join(ctx().paths.styleGuidePreview(copy!.id), "linked"))).toHaveLength(1);
+
+    // Bundled assets are copied with fresh IDs and remapped in sounds and colorLook.
+    expect(copy!.assets).toHaveLength(3);
+    expect(copy!.assets.some(a => a.id === audio.id || a.id === lut.id || a.id === logo.id)).toBe(false);
+    expect(copy!.sounds[0]!.assetId).toBe(copy!.assets.find(a => a.name === "whoosh.wav")!.id);
+    expect(copy!.colorLook?.lutAssetId).toBe(copy!.assets.find(a => a.name === "Warm.cube")!.id);
+    expect(copy!.transitions[0]!.soundId).toBe("sfx_custom");
+
+    // Re-importing the exported file back into the original guide in place keeps its existing assets without duplicating them.
+    const inPlace = await importStyleGuideDefinition(ctx(), editor, JSON.stringify(exported), "ff-style.style.json", { styleGuideId: original.id });
+    expect(inPlace.imported).toBe(true);
+    expect(inPlace.imported && inPlace.styleGuide.assets).toHaveLength(3);
+  });
+
+  it("ignores corrupt PNG bytes and unsafe linked paths during import without failing the import", async () => {
+    const file = JSON.stringify({
+      name: "safe-import",
+      description: "Valid metadata with bad preview bytes",
+      instructions: "# Safe",
+      preview: {
+        pngBase64: Buffer.from("not a png").toString("base64"),
+        linked: [{ path: "../escape.png", dataBase64: PNG.toString("base64") }],
+      },
+    });
+    const res = await importStyleGuideDefinition(ctx(), editor, file, "safe-import.style.json");
+    expect(res.imported).toBe(true);
+    const imported = res.imported ? res.styleGuide : undefined;
+    expect(imported!.preview).toBeUndefined();
+    expect(existsSync(styleGuidePreviewImagePath(ctx(), imported!.id))).toBe(false);
   });
 });

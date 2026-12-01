@@ -117,6 +117,7 @@ export type ScarletApi = Pick<
   | "editSkill"
   | "styleGuides"
   | "styleGuide"
+  | "exportStyleGuide"
   | "createStyleGuide"
   | "createStyleGuideFromGraphic"
   | "importStyleGuideFile"

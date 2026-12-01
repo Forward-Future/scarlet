@@ -12,6 +12,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { StyleGuideEditorPage } from "./StyleGuideEditorPage";
+import { StyleGuidesPage } from "./StyleGuidesPage";
 
 it("leaves Enter to an input method that is composing the style guide's name", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -533,4 +534,152 @@ it("downloads an exported style guide outside the desktop app", async () => {
     await press();
     expect([saved, choose.mock.calls.length]).toEqual([["studio-kit.style.json"], 0]);
   });
+});
+
+it("fetches the full server export (with preview and assets) when exporting a style guide that has a preview", async () => {
+  const now = "2026-11-30T10:00:00.000Z";
+  const guide: StyleGuideRecord = {
+    id: "sg_prev",
+    name: "ff-style",
+    description: "Bold orange and charcoal.",
+    instructions: "# Forward Future\nUse #FF5033.",
+    isDefault: false,
+    assets: [],
+    transitions: [],
+    sounds: [],
+    preview: { updatedAt: now, width: 1280, height: 720 },
+    createdAt: now,
+    updatedAt: now,
+  };
+  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
+  vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: guide, edits: [] });
+  const exportDef = {
+    version: 1,
+    name: "ff-style",
+    description: guide.description,
+    instructions: guide.instructions,
+    transitions: [],
+    sounds: [],
+    preview: { width: 1280, height: 720, pngBase64: "iVBORw0KGgo=" },
+  };
+  const exportSpy = vi.spyOn(api, "exportStyleGuide").mockResolvedValue({ definition: exportDef });
+  const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 9, path: "/Users/me/Desktop/ff-style.style.json" });
+  const finish = vi.spyOn(desktop, "finishTextExport").mockResolvedValue("/Users/me/Desktop/ff-style.style.json");
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  try {
+    await showEditor(`/settings/style-guides/${guide.id}`, async el => {
+      const btn = [...el.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Export")!;
+      await act(async () => btn.click());
+      await act(async () => {});
+      expect(exportSpy).toHaveBeenCalledExactlyOnceWith("sg_prev");
+      expect(choose).toHaveBeenCalledExactlyOnceWith("ff-style.style.json");
+      const [ticket, text] = finish.mock.calls[0]!;
+      expect(ticket).toBe(9);
+      expect(JSON.parse(text)).toMatchObject({ name: "ff-style", preview: { width: 1280, height: 720, pngBase64: "iVBORw0KGgo=" } });
+    });
+  } finally {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  }
+});
+
+it("shows import confirmation, parsed rules preview, full rules modal, and Render preview when importing a preview-less .style.json from Style guides", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const now = "2026-11-30T16:00:00.000Z";
+  const imported: StyleGuideRecord = {
+    id: "sg_ff",
+    name: "ff-style",
+    description: "Bold orange and charcoal with stepped geometry.",
+    instructions: [
+      "# Forward Future motion graphics",
+      "",
+      "## Art direction",
+      "Create clear, optimistic editorial graphics for technology and AI coverage.",
+      "",
+      "## Color and contrast",
+      "- Core palette: FF Orange #FF5033, FF Charcoal #101010, FF Light #FAF8F7, FF Violet #CCA5FF.",
+      "",
+      "## Typography",
+      "- Primary display family is Object Sans Bold.",
+    ].join("\n"),
+    isDefault: false,
+    assets: [],
+    transitions: [],
+    sounds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  const task = {
+    ...buildDb().tasks[0]!,
+    id: "tsk_render_preview",
+    kind: "style_guide_edit" as const,
+    state: "queued" as const,
+    instruction: "Render a 16:9 visual preview sheet from this style guide's rules.",
+    context: { styleGuideId: imported.id },
+    summary: null,
+    question: null,
+  };
+  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
+  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
+  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+  vi.spyOn(api, "importStyleGuideFile").mockResolvedValue({ imported: true, styleGuide: imported });
+  vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: imported, edits: [] });
+  const editGuide = vi.spyOn(api, "editStyleGuide").mockResolvedValue({ task });
+
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/style-guides", element: <StyleGuidesPage /> },
+    { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
+  ], { initialEntries: ["/settings/style-guides"] });
+
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File([JSON.stringify({ version: 1, name: "ff-style", description: imported.description, instructions: imported.instructions, transitions: [], sounds: [] })], "ff-style.style.json", { type: "application/json" });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {});
+
+    expect(router.state.location.pathname).toBe("/settings/style-guides/sg_ff");
+    expect(el.textContent).toContain("Imported settings from ff-style.style.json.");
+    expect(el.querySelector<HTMLInputElement>("#sg-name")?.value).toBe("ff-style");
+
+    // Preview pane shows the imported style rules, extracted swatches, and sections instead of an empty placeholder.
+    const stage = el.querySelector(".style-guide-preview-pane")!;
+    expect(stage.textContent).toContain("Forward Future motion graphics");
+    expect(stage.textContent).toContain("#FF5033");
+    expect(stage.textContent).toContain("#101010");
+    expect(stage.textContent).toContain("#FAF8F7");
+    expect(stage.textContent).toContain("#CCA5FF");
+    expect(stage.textContent).toContain("Art direction");
+    expect(stage.textContent).toContain("Typography");
+    expect(stage.textContent).not.toContain("Describe the look you want or drop a logo");
+    expect(stage.querySelectorAll("input, select, textarea")).toHaveLength(0);
+    expect(stage.querySelector('[role="status"]')).toBeNull();
+
+    // Clicking "View full rules" opens the modal with the complete imported instructions.
+    const viewRules = [...stage.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("View full rules"))!;
+    await act(async () => viewRules.click());
+    expect(el.querySelector(".style-guide-rules-modal")?.textContent).toContain("Primary display family is Object Sans Bold.");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+
+    // Clicking "Render preview" sends a request to Scarlet to draw the 16:9 visual preview sheet.
+    const renderBtn = [...stage.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Render preview"))!;
+    await act(async () => renderBtn.click());
+    expect(editGuide).toHaveBeenCalledWith("sg_ff", expect.objectContaining({
+      prompt: "Render a 16:9 visual preview sheet from this style guide's rules.",
+    }));
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    useHostsStore.setState(useHostsStore.getInitialState());
+    useUiStore.setState(useUiStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

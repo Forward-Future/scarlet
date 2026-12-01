@@ -24,10 +24,16 @@ import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
 import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
+import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
 import { StyleStage } from "./style-guide/StyleStage";
 import { useStyleSoundPlayer } from "./style-guide/stageAudio";
 import "../simple.css";
+
+interface EditorLocationState {
+  initialFiles?: Array<File | { path: string }>;
+  importedFrom?: string;
+}
 
 interface StagedFile {
   key: string;
@@ -75,12 +81,13 @@ export function StyleGuideEditorPage() {
     return storeGuide ?? loaded;
   }, [isNew, storeGuide, loaded]);
 
-  const [name, setName] = useState("");
+  const [name, setName] = useState(() => storeGuide?.name ?? "");
   const [nameErr, setNameErr] = useState<string | null>(null);
-  const [isDefault, setIsDefault] = useState(false);
+  const [isDefault, setIsDefault] = useState(() => storeGuide?.isDefault ?? false);
   const [savingMeta, setSavingMeta] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const player = useStyleSoundPlayer(guide);
 
   const [edits, setEdits] = useState<Task[]>([]);
@@ -94,6 +101,7 @@ export function StyleGuideEditorPage() {
   const [importNote, setImportNote] = useState<string | null>(null);
   const [importingFile, setImportingFile] = useState(false);
   const consumedInitialFiles = useRef(false);
+  const consumedImportKey = useRef<string | null>(null);
   const [sending, setSending] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
 
@@ -114,6 +122,8 @@ export function StyleGuideEditorPage() {
 
   useEffect(() => {
     setLoadError(null);
+    setRulesOpen(false);
+    const importedFrom = (location.state as EditorLocationState | null)?.importedFrom;
     if (isNew) {
       createdHere.current = undefined;
       setLoaded(null);
@@ -123,13 +133,23 @@ export function StyleGuideEditorPage() {
       setIsDefault(false);
       setNameErr(null);
       setAskErr(null);
+      setImportNote(null);
       return;
     }
+    const cached = useStyleGuidesStore.getState().styleGuides.find(g => g.id === styleGuideId);
     setLoaded(null);
     setEdits([]);
     setActiveEvents([]);
+    setName(cached?.name ?? "");
+    setIsDefault(cached?.isDefault ?? false);
     setNameErr(null);
     setAskErr(null);
+    if (importedFrom && consumedImportKey.current !== location.key) {
+      consumedImportKey.current = location.key;
+      setImportNote(`Imported settings from ${importedFrom}.`);
+    } else if (!importedFrom && createdHere.current !== styleGuideId) {
+      setImportNote(null);
+    }
     let stale = false;
     api.styleGuide(styleGuideId)
       .then(res => {
@@ -192,12 +212,13 @@ export function StyleGuideEditorPage() {
   };
   useEscapeToLeave(() => {
     if (lightboxOpen) { setLightboxOpen(false); return; }
+    if (rulesOpen) { setRulesOpen(false); return; }
     if (ask.trim() || stagedFiles.length > 0) { land(sendButton.current ?? boxRef.current); return; }
     navigate("/settings/style-guides");
   }, 'dialog[open], [role="menu"], [data-shortcut-overlay]');
 
-  const stageItems = (items: Array<File | { path: string }>) => {
-    setImportNote(null);
+  const stageItems = (items: Array<File | { path: string }>, opts: { keepImportNote?: boolean } = {}) => {
+    if (!opts.keepImportNote) setImportNote(null);
     setStagedFiles(prev => [
       ...prev,
       ...items.map(source => ({
@@ -249,7 +270,7 @@ export function StyleGuideEditorPage() {
       }
     }
     if (toStage.length) {
-      stageItems(toStage);
+      stageItems(toStage, { keepImportNote: Boolean(latestImported) });
       boxRef.current?.focus();
     }
   };
@@ -257,7 +278,7 @@ export function StyleGuideEditorPage() {
   // Pick up any style file dropped on the Style Guides gallery page before navigating to /new.
   useEffect(() => {
     if (consumedInitialFiles.current) return;
-    const incoming = (location.state as { initialFiles?: Array<File | { path: string }> } | null)?.initialFiles;
+    const incoming = (location.state as EditorLocationState | null)?.initialFiles;
     if (!incoming?.length) return;
     consumedInitialFiles.current = true;
     void handleIncomingFiles(incoming);
@@ -271,12 +292,24 @@ export function StyleGuideEditorPage() {
 
   const exportStyleGuide = async () => {
     if (!guide) return;
-    const payload = JSON.stringify(serializeStyleGuideDefinition(guide), null, 2);
+    setAskErr(null);
+    let definition: Record<string, unknown>;
+    if (guide.preview || guide.assets.length > 0) {
+      try {
+        const res = await api.exportStyleGuide(guide.id);
+        definition = res.definition;
+      } catch (e) {
+        setAskErr(errorMessage(e));
+        return;
+      }
+    } else {
+      definition = serializeStyleGuideDefinition(guide);
+    }
+    const payload = JSON.stringify(definition, null, 2);
     const fileName = `${guide.name}.style.json`;
     // The desktop window keeps no downloads: the file goes where a native Save dialog says, as an exported video does.
     // A dialog that was cancelled says nothing, and a save that failed says why.
     if (isDesktop()) {
-      setAskErr(null);
       try {
         const choice = await desktop.chooseVideoExport(fileName);
         if (choice) await desktop.finishTextExport(choice.ticket, payload);
@@ -463,6 +496,16 @@ export function StyleGuideEditorPage() {
 
   const previewUrl = guide?.preview ? api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
   const fallbackPreset = !previewUrl && guide ? builtinStyleGuideByName(guide.name) : undefined;
+  const hasVisualRules = Boolean(
+    guide && (guide.instructions.trim() || (guide.captionStyle && Object.keys(guide.captionStyle).length > 0)),
+  );
+  const hasGuideContent = Boolean(
+    hasVisualRules ||
+    guide?.preview ||
+    guide?.transitions.length ||
+    guide?.sounds.length ||
+    guide?.colorLook,
+  );
   const canSend = Boolean(ask.trim() || stagedFiles.length > 0);
 
   return (
@@ -526,7 +569,11 @@ export function StyleGuideEditorPage() {
           <div className="simple-chat" ref={threadRef}>
             {edits.length === 0 && (
               <div className="style-guide-chat-empty">
-                <p>Describe the look you want for captions, graphics, transitions, sounds or color, or drop a style file, logo, font, audio clip or .cube file anywhere. Scarlet shows it in the preview beside you and uses this style across your projects.</p>
+                <p>
+                  {hasGuideContent
+                    ? "This style guide is ready to use across your projects. Ask Scarlet to adjust anything or render a visual preview, or drop a file anywhere."
+                    : "Describe the look you want for captions, graphics, transitions, sounds or color, or drop a style file, logo, font, audio clip or .cube file anywhere. Scarlet shows it in the preview beside you and uses this style across your projects."}
+                </p>
               </div>
             )}
             {edits.map(e => {
@@ -722,6 +769,15 @@ export function StyleGuideEditorPage() {
               <div className="style-guide-preview-frame">
                 <StyleSpecimen preset={fallbackPreset} />
               </div>
+            ) : hasVisualRules && guide ? (
+              <StyleRulesPreview
+                guide={guide}
+                working={working || sending}
+                canRender={Boolean(effective) && !boxOff}
+                renderDisabledReason={unavailableReason}
+                onRenderPreview={() => void send("Render a 16:9 visual preview sheet from this style guide's rules.")}
+                onViewRules={() => setRulesOpen(true)}
+              />
             ) : (
               <div className="style-guide-preview-frame is-empty">
                 <span className="style-guide-preview-placeholder-title">Live preview</span>
@@ -743,6 +799,14 @@ export function StyleGuideEditorPage() {
         {previewUrl && (
           <div className="style-guide-lightbox">
             <img src={previewUrl} alt={`Full size preview of @${guide?.name}`} />
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={rulesOpen && Boolean(guide?.instructions.trim())} onClose={() => setRulesOpen(false)} title={`@${guide?.name ?? ""} rules`} width={760}>
+        {guide?.instructions.trim() && (
+          <div className="style-guide-rules-modal">
+            <pre>{guide.instructions.trim()}</pre>
           </div>
         )}
       </Modal>
