@@ -2402,6 +2402,20 @@
 .usage-row-action { min-height: 28px; padding: 4px 10px; font-size: 12px; }
 .usage-clean-note { margin-top: 8px; font-size: 12px; color: var(--color-dim); }
 .usage-trash-note { margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--color-muted); }
+.usage-disk-line { margin-top: 6px; font-size: 12px; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.usage-disk-warn {
+  margin-top: 12px; padding: 8px 11px; border-radius: 7px;
+  background: color-mix(in srgb, var(--color-warn) 8%, var(--color-bg));
+  border: 1px solid color-mix(in srgb, var(--color-warn) 32%, transparent);
+  font-size: 12px; line-height: 1.45; color: var(--color-fg);
+}
+.usage-lib-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
+.usage-lib-path {
+  display: block; margin-top: 8px;
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--color-fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.usage-lib-note { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--color-muted); }
 .usage-dev { overflow: hidden; }
 .usage-dev-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

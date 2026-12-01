@@ -156,7 +156,7 @@ async fn send(state: &AppState, to: &Destination, words: ReportWords) -> Result<
     let at = crate::util::now_iso();
     let (system, token) = system_report(state, &at).await;
     let system = serde_json::from_str(&redact(&system.to_string(), token.as_deref())).unwrap_or(serde_json::Value::Null);
-    let (log_dir, data_dir) = (state.paths.log_dir.clone(), state.paths.data_dir.clone());
+    let (log_dir, data_dir) = (state.paths.log_dir.clone(), state.paths.data_dir());
     let read_token = token.clone();
     let (recent, log, install) = tauri::async_runtime::spawn_blocking(move || {
         let logs = cleaned_logs(&log_dir, read_token.as_deref());
@@ -214,7 +214,7 @@ pub async fn send_problem_details(state: State<'_, AppState>, details: ReportDet
         return Err("Write what happened first.".into());
     }
     let token = state.engine.status().token;
-    let install = install_id(&state.paths.data_dir);
+    let install = install_id(&state.paths.data_dir());
     let reference = reference(&report);
     log::info!("sending details for problem report {reference} ({} characters written)", details.description.trim().chars().count());
     let sent = deliver(&to, &details_payload(&to, &report, &details.description, install, token.as_deref())).await;

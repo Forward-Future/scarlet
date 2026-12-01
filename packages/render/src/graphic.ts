@@ -11,8 +11,10 @@
  * Chrome is driven over the DevTools protocol on a pipe (`--remote-debugging-pipe`): no port, no extra dependency.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
+import path from "node:path";
+import { inflateSync } from "node:zlib";
 import {
   ChromeNotFound,
   chromeCandidates,
@@ -29,18 +31,119 @@ import {
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
+import { isImagePath } from "./probe.js";
 
 export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, type GraphicPageOptions };
 
 /**
- * The codec a graphic is written in: ProRes 4444 keeps the alpha, and every ffmpeg Scarlet runs reads it. The page's
- * RGB becomes video with the BT.709 matrix the footage uses, and says so, so it is laid over the picture unshifted.
+ * The codec a transparent animated graphic is written in: ProRes 4444 keeps the alpha, and every ffmpeg Scarlet runs
+ * reads it. The page's RGB becomes video with the BT.709 matrix the footage uses, and says so, so it is laid over the
+ * picture unshifted.
  */
 export const GRAPHIC_CODEC_ARGS = [
   "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
   "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0",
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
+
+/**
+ * The codec a full-screen opaque animated graphic is written in: visually lossless H.264 (`-crf 10`, matching
+ * Scarlet's Original-quality delivery encoder) in BT.709. Cuts 4K storage 10–60× compared to ProRes 4444 with zero
+ * visible quality loss, while staying natively readable in Scarlet and every major NLE.
+ */
+export const GRAPHIC_OPAQUE_CODEC_ARGS = [
+  "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+  "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-pix_fmt", "yuv420p", "-profile:v", "high",
+  "-movflags", "+faststart",
+  "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+];
+
+export type GraphicFormat = "png" | "mp4" | "mov";
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function paeth(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/**
+ * True only when every single pixel in `png` has full opacity (alpha === 255). Returns false on any transparent pixel
+ * or any PNG variant it doesn't decode directly, so alpha-bearing graphics always keep their alpha channel.
+ */
+export function pngIsFullyOpaque(png: Buffer): boolean {
+  try {
+    if (png.length < 33 || !png.subarray(0, 8).equals(PNG_SIG)) return false;
+    let width = 0, height = 0, bitDepth = 0, colorType = -1, interlace = 0;
+    let hasTrns = false;
+    const idats: Buffer[] = [];
+    let offset = 8;
+    while (offset + 12 <= png.length) {
+      const length = png.readUInt32BE(offset);
+      const type = png.toString("ascii", offset + 4, offset + 8);
+      const start = offset + 8;
+      const end = start + length;
+      if (end + 4 > png.length) return false;
+      if (type === "IHDR") {
+        if (length < 13) return false;
+        width = png.readUInt32BE(start);
+        height = png.readUInt32BE(start + 4);
+        bitDepth = png[start + 8]!;
+        colorType = png[start + 9]!;
+        interlace = png[start + 12]!;
+      } else if (type === "tRNS") {
+        hasTrns = true;
+      } else if (type === "IDAT") {
+        idats.push(png.subarray(start, end));
+      } else if (type === "IEND") {
+        break;
+      }
+      offset = end + 4;
+    }
+    if (!width || !height) return false;
+    if (colorType === 0 || colorType === 2) return !hasTrns;
+    if (colorType !== 6 || bitDepth !== 8 || interlace !== 0 || !idats.length) return false;
+    const raw = inflateSync(Buffer.concat(idats));
+    const stride = width * 4;
+    if (raw.length < height * (stride + 1)) return false;
+    let prev = new Uint8Array(stride);
+    let curr = new Uint8Array(stride);
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * (stride + 1);
+      const filter = raw[rowStart]!;
+      const src = rowStart + 1;
+      if (filter === 0) {
+        curr.set(raw.subarray(src, src + stride));
+      } else if (filter === 1) {
+        for (let i = 0; i < stride; i++) curr[i] = (raw[src + i]! + (i >= 4 ? curr[i - 4]! : 0)) & 0xff;
+      } else if (filter === 2) {
+        for (let i = 0; i < stride; i++) curr[i] = (raw[src + i]! + prev[i]!) & 0xff;
+      } else if (filter === 3) {
+        for (let i = 0; i < stride; i++) {
+          const left = i >= 4 ? curr[i - 4]! : 0;
+          curr[i] = (raw[src + i]! + ((left + prev[i]!) >> 1)) & 0xff;
+        }
+      } else if (filter === 4) {
+        for (let i = 0; i < stride; i++) {
+          const a = i >= 4 ? curr[i - 4]! : 0;
+          const b = prev[i]!;
+          const c = i >= 4 ? prev[i - 4]! : 0;
+          curr[i] = (raw[src + i]! + paeth(a, b, c)) & 0xff;
+        }
+      } else {
+        return false;
+      }
+      for (let i = 3; i < stride; i += 4) {
+        if (curr[i] !== 255) return false;
+      }
+      const swap = prev; prev = curr; curr = swap;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Runs in the page once it has loaded: waits for its fonts and pictures, pauses its clock, and finds fonts it asked for and didn't get. */
 const PREPARE = String.raw`(async () => {
@@ -102,6 +205,42 @@ const STILL = String.raw`(() => {
   return true;
 })()`;
 
+/**
+ * Whether the page's root canvas is guaranteed fully opaque at the current frame, with no root animations that could
+ * introduce transparency or clip the viewport. Always paired with pixel-level alpha verification on rendered frames.
+ */
+const OPAQUE_ROOT = String.raw`(() => {
+  const html = document.documentElement;
+  const body = document.body;
+  if (!html) return false;
+  for (const a of document.getAnimations()) {
+    const t = a.effect && a.effect.target;
+    if (t === html || t === body) return false;
+  }
+  const solidBg = (bg) => {
+    if (!bg || bg === "transparent") return false;
+    const m = /^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)$/.exec(bg);
+    if (!m) return false;
+    return m[1] === undefined ? true : parseFloat(m[1]) >= 1;
+  };
+  const cleanBox = (el) => {
+    const s = getComputedStyle(el);
+    if (parseFloat(s.opacity) < 1) return false;
+    if (s.clipPath !== "none" || s.maskImage !== "none" || (s.webkitMaskImage && s.webkitMaskImage !== "none")) return false;
+    if (s.transform !== "none" || s.filter !== "none" || s.mixBlendMode !== "normal") return false;
+    if (s.borderRadius !== "0px") return false;
+    return s;
+  };
+  const hs = cleanBox(html);
+  if (!hs) return false;
+  if (solidBg(hs.backgroundColor)) return true;
+  if (!body) return false;
+  const bs = cleanBox(body);
+  if (!bs || !solidBg(bs.backgroundColor)) return false;
+  const r = body.getBoundingClientRect();
+  return r.left <= 0 && r.top <= 0 && r.right >= window.innerWidth && r.bottom >= window.innerHeight;
+})()`;
+
 async function prepare(browser: Browser, page: CdpPage) {
   return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, PREPARE);
 }
@@ -112,12 +251,23 @@ async function frameAt(browser: Browser, page: CdpPage, ms: number): Promise<Buf
   return Buffer.from(data, "base64");
 }
 
+function replaceExt(file: string, ext: string): string {
+  const current = path.extname(file);
+  return (current ? file.slice(0, -current.length) : file) + ext;
+}
+
 export interface GraphicRenderOptions extends GraphicPageOptions {
   /** Seconds. */
   duration: number;
   fps: number;
-  /** The `.mov` to write. */
+  /** Output path (`.mov` by default; with `autoFormat`, its extension may become `.png` or `.mp4`). */
   output: string;
+  /**
+   * Choose the smallest zero-quality-loss representation for the page: lossless `.png` for static graphics,
+   * visually lossless BT.709 H.264 `.mp4` (`-crf 10`) for full-screen opaque animations, and ProRes 4444 `.mov`
+   * for animations that use transparency. Default false (always writes ProRes 4444 to `output`).
+   */
+  autoFormat?: boolean;
   ffmpegPath?: string;
   /** Pages drawing at once; default from the CPU count, at most 4. */
   pages?: number;
@@ -126,6 +276,7 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
 
 export interface GraphicRenderResult {
   output: string;
+  format: GraphicFormat;
   frames: number;
   missingFonts: MissingFont[];
   /** With a font missing, the common families that are installed here. */
@@ -155,11 +306,12 @@ class OrderedFramePipe {
     private readonly total: number,
     private readonly window: number,
     private readonly opts: Pick<GraphicRenderOptions, "fps" | "output" | "ffmpegPath" | "signal" | "onProgress">,
+    codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS,
   ) {
     this.ffmpeg = spawn(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, "-y",
       "-f", "image2pipe", "-c:v", "png", "-framerate", fnum(opts.fps), "-i", "pipe:0",
-      ...GRAPHIC_CODEC_ARGS, "-r", fnum(opts.fps), "-an", opts.output,
+      ...codecArgs, "-r", fnum(opts.fps), "-an", opts.output,
     ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
     let ffmpegError = "";
     this.ffmpeg.stderr!.on("data", (c: Buffer) => { ffmpegError = (ffmpegError + c.toString("utf8")).slice(-4000); });
@@ -242,8 +394,9 @@ class OrderedFramePipe {
 }
 
 /**
- * Draw the page at every frame of `duration` and write a ProRes 4444 movie with alpha. Frames are drawn by a few pages
- * at once and written in order.
+ * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
+ * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
+ * and ProRes 4444 for animations with transparency.
  */
 export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
   const started = performance.now();
@@ -258,34 +411,94 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // Its first and last frames are drawn and compared, so a page that does change is drawn in full whatever it is made of.
     let held: Buffer | undefined;
     let drawn = 0;
-    if (total > 2 && await evaluate<boolean>(browser, pages[0]!, STILL).catch(() => false)) {
+    const prefetched = new Map<number, Buffer>();
+    const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
+      await evaluate<boolean>(browser, pages[0]!, STILL).catch(() => false);
+    if (maybeStill) {
       const first = await frameAt(browser, pages[0]!, 0);
-      const last = await frameAt(browser, pages[0]!, ((total - 1) / opts.fps) * 1000);
-      drawn = 2;
-      if (first.equals(last)) held = first;
+      drawn = 1;
+      if (total === 1) {
+        held = first;
+      } else {
+        const last = await frameAt(browser, pages[0]!, ((total - 1) / opts.fps) * 1000);
+        drawn = 2;
+        if (first.equals(last)) held = first;
+        else {
+          prefetched.set(0, first);
+          prefetched.set(total - 1, last);
+        }
+      }
     }
+
+    if (held && opts.autoFormat) {
+      const pngOutput = replaceExt(opts.output, ".png");
+      await writeFile(pngOutput, held, { signal: opts.signal });
+      opts.onProgress?.(1);
+      const problems = [...new Set(pages.flatMap(p => p.problems))].slice(0, 10);
+      logRender(() => `[graphics] drew ${opts.width}x${opts.height} still PNG in ${logElapsed(performance.now() - started)} (${(held!.length / 1024).toFixed(0)} KB)` +
+        `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
+      return {
+        output: pngOutput, format: "png", frames: total, missingFonts, installedFonts,
+        problems, drawn, elapsedMs: Math.round(performance.now() - started),
+      };
+    }
+
+    let format: GraphicFormat = "mov";
+    let targetOutput = opts.output;
+    let codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS;
+    if (!held && opts.autoFormat && opts.width % 2 === 0 && opts.height % 2 === 0) {
+      let rootOpaque = true;
+      for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+        const ms = ((total - 1) * frac / opts.fps) * 1000;
+        const ok = await evaluate<boolean>(browser, pages[0]!, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
+        if (!ok) { rootOpaque = false; break; }
+      }
+      if (rootOpaque) {
+        if (!prefetched.has(0)) {
+          prefetched.set(0, await frameAt(browser, pages[0]!, 0));
+          drawn++;
+        }
+        const lastIdx = total - 1;
+        if (lastIdx > 0 && !prefetched.has(lastIdx)) {
+          prefetched.set(lastIdx, await frameAt(browser, pages[0]!, (lastIdx / opts.fps) * 1000));
+          drawn++;
+        }
+        if (pngIsFullyOpaque(prefetched.get(0)!) && (lastIdx === 0 || pngIsFullyOpaque(prefetched.get(lastIdx)!))) {
+          format = "mp4";
+          targetOutput = replaceExt(opts.output, ".mp4");
+          codecArgs = GRAPHIC_OPAQUE_CODEC_ARGS;
+        }
+      }
+    }
+
     if (!held && workers > 1) {
       const more = await Promise.all(Array.from({ length: workers - 1 }, () => openPage(browser, url, size, opts.signal)));
       await Promise.all(more.map(page => prepare(browser, page)));
       pages.push(...more);
     }
 
-    const pipe = new OrderedFramePipe(total, workers * 3, opts);
+    const pipe = new OrderedFramePipe(total, workers * 3, { ...opts, output: targetOutput }, codecArgs);
     const draw = async (page: CdpPage, first: number) => {
       for (let i = first; i < total; i += workers) {
         await pipe.waitForSlot(i);
         opts.signal?.throwIfAborted();
-        pipe.enqueue(i, await frameAt(browser, page, (i / opts.fps) * 1000));
-        drawn++;
+        const cached = prefetched.get(i);
+        if (cached) {
+          prefetched.delete(i);
+          pipe.enqueue(i, cached);
+        } else {
+          pipe.enqueue(i, await frameAt(browser, page, (i / opts.fps) * 1000));
+          drawn++;
+        }
       }
     };
     await pipe.run(() => held ? pipe.writeSequential(held) : Promise.all(pages.map((page, w) => draw(page, w))).then(() => undefined));
     const problems = [...new Set(pages.flatMap(p => p.problems))].slice(0, 10);
-    logRender(() => `[graphics] drew ${opts.width}x${opts.height} at ${fnum(opts.fps, 3)} fps: ${total} frames in ${logElapsed(performance.now() - started)}, ` +
+    logRender(() => `[graphics] drew ${opts.width}x${opts.height} at ${fnum(opts.fps, 3)} fps (${format}): ${total} frames in ${logElapsed(performance.now() - started)}, ` +
       `${held ? "one still picture held" : `${drawn} drawn on ${pages.length} page${pages.length === 1 ? "" : "s"}`}` +
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {
-      output: opts.output, frames: total, missingFonts, installedFonts,
+      output: targetOutput, format, frames: total, missingFonts, installedFonts,
       problems,
       drawn, elapsedMs: Math.round(performance.now() - started),
     };
@@ -369,14 +582,15 @@ export interface GraphicCoverage {
   opaqueShare?: number;
 }
 
-/** The box each sampled moment of a graphic with alpha covers, measured from its alpha at a quarter of its size. */
+/** The box each sampled moment of a graphic covers, measured from its alpha at a quarter of its size. */
 export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: { ffmpegPath?: string; signal?: AbortSignal } = {}): Promise<GraphicCoverage[]> {
   const w = Math.max(2, Math.round(size.width / 4)), h = Math.max(2, Math.round(size.height / 4));
   const round = (n: number) => Math.round(n * 1000) / 1000;
-  return Promise.all(times.map(async time => {
+  const still = isImagePath(file);
+  const measure = async (time?: number) => {
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, "-ss", fnum(time), "-i", file, "-frames:v", "1",
-      "-vf", `alphaextract,scale=${w}:${h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1",
+      ...FFMPEG_BASE_ARGS, ...(time !== undefined ? ["-ss", fnum(time)] : []), "-i", file, "-frames:v", "1",
+      "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1",
     ], { signal: opts.signal });
     let left = w, right = -1, top = h, bottom = -1, opaque = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -389,9 +603,14 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
       if (y > bottom) bottom = y;
     }
     return right < 0
-      ? { time, box: null }
-      : { time, box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) }, opaqueShare: round(opaque / (w * h)) };
-  }));
+      ? { box: null }
+      : { box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) }, opaqueShare: round(opaque / (w * h)) };
+  };
+  if (still) {
+    const once = await measure();
+    return times.map(time => ({ time, ...once }));
+  }
+  return Promise.all(times.map(async time => ({ time, ...(await measure(time)) })));
 }
 
 /**
@@ -401,11 +620,14 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
 export async function graphicOver(movie: string, time: number, background: Buffer | null, size: { width: number; height: number },
   opts: { ffmpegPath?: string; signal?: AbortSignal } = {}): Promise<Buffer> {
   const w = even(size.width), h = even(size.height);
+  const still = isImagePath(movie);
   const base = background ? ["-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0"] : ["-f", "lavfi", "-i", `color=c=0x5a5a5a:s=${w}x${h}:d=1`];
+  const graphicInput = still ? ["-i", movie] : ["-ss", fnum(time), "-i", movie];
+  // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
+  const graphicScale = still ? `[1:v]scale=${w}:${h},format=rgba[g]` : `[1:v]scale=${w}:${h}:in_color_matrix=bt709:in_range=tv,format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-    ...FFMPEG_BASE_ARGS, ...base, "-ss", fnum(time), "-i", movie,
-    // The graphic is BT.709 video, as written: read it back as such, so the check shows its colours as they play.
-    "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];[1:v]scale=${w}:${h}:in_color_matrix=bt709:in_range=tv,format=rgba[g];[b][g]overlay=format=auto,format=yuvj420p`,
+    ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,
+    "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=format=auto,format=yuvj420p`,
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1",
   ], { stdin: background ?? undefined, signal: opts.signal, maxStdout: 8 * 1024 * 1024 });
   if (!stdout.length) throw new Error(`No frame of the graphic at ${time}s`);

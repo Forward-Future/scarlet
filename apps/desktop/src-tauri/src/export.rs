@@ -516,7 +516,7 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
 
 pub(crate) async fn finish_folder_export(app: &AppHandle, state: &AppState, destinations: &ExportDestinations, ticket: u64, files: Vec<HandoffFile>) -> Result<String, String> {
     let path = destinations.path_for(ticket)?;
-    let (dest, library, demo) = (path.clone(), state.paths.data_dir.clone(), crate::is_demo(app));
+    let (dest, library, demo) = (path.clone(), state.paths.data_dir(), crate::is_demo(app));
     let (count, started) = (files.len(), std::time::Instant::now());
     let saved = tauri::async_runtime::spawn_blocking(move || write_handoff_folder(&dest, &files, &library, demo)).await.map_err(|e| e.to_string())?;
     let took = crate::util::human_duration(started.elapsed());

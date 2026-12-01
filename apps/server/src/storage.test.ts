@@ -113,26 +113,113 @@ it("says when a trashed project goes for good on the storage list, as the Trash'
   await api("POST", `/projects/${id}/restore`);
   expect((await (await api("GET", "/storage")).json()).projects[0]).not.toHaveProperty("purgeAt");
 });
-it("clears only reusable segments and refuses active projects", async () => {
+it("clears reusable segments, finished renders, proxies, and unused graphics while protecting active work", async () => {
   const ctx = workspace.ctx, paths = ctx.paths;
   const hash = "a".repeat(64);
-  const generated = [hash+".mp4", "mix-"+hash+".m4a","program-"+hash+".m4a"];
-  const protectedFiles = [join(paths.media(id),"source.mp4"),join(paths.renders(id),hash+".mp4"),join(paths.segments(id),"export.mp4"),join(paths.segments(id),hash+".part.mp4")];
-  for (const file of [...generated.map(f=>join(paths.segments(id),f)),...protectedFiles]) writeFileSync(file,"data");
-  const snapshot = await (await api("GET","/storage")).json();
+  const generated = [hash + ".mp4", "mix-" + hash + ".m4a", "program-" + hash + ".m4a"];
+  const clearableRender = "rnd_done001.mp4";
+  const ownedRender = "rnd_saving001.mp4";
+  const clearableProxy = "med_cam1.mp4";
+  const clearableProxyDir = "source-" + hash;
+  const protectedFiles = [
+    join(paths.media(id), "source.mp4"),
+    join(paths.renders(id), ownedRender),
+    join(paths.renders(id), "custom.mp4"),
+    join(paths.segments(id), "export.mp4"),
+    join(paths.segments(id), hash + ".part.mp4"),
+    join(paths.proxies(id), "cached-" + hash + ".mp4.part.mp4"),
+  ];
+  for (const file of [
+    ...generated.map(f => join(paths.segments(id), f)),
+    join(paths.renders(id), clearableRender),
+    join(paths.proxies(id), clearableProxy),
+    ...protectedFiles,
+  ]) writeFileSync(file, "data");
+  mkdirSync(join(paths.proxies(id), clearableProxyDir), { recursive: true });
+  writeFileSync(join(paths.proxies(id), clearableProxyDir, "0.mp4"), "chunk");
+  // Owned export waiting to be saved to disk stays protected.
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_saving001", id, "k_save", "v1", "export", "done", JSON.stringify({ id: "rnd_saving001", path: ownedRender, export: { owner: "win1", ticket: "t1" } }), "now");
+  // Finished unowned render is clearable.
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_done001", id, "k_done", "v1", "export", "done", JSON.stringify({ id: "rnd_done001", path: clearableRender }), "now");
+
+  // Unreferenced agent graphic draft vs referenced agent graphic.
+  writeFileSync(join(paths.media(id), "med_draft.mov"), "draft");
+  mkdirSync(join(paths.graphics(id), "gfx_draft"), { recursive: true });
+  writeFileSync(join(paths.graphics(id), "gfx_draft", "index.html"), "<html></html>");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_draft", id, "ready", JSON.stringify({ id: "med_draft", kind: "graphic", name: "Draft.mov", path: "med_draft.mov", graphic: { source: "graphics/gfx_draft/index.html" } }), "now");
+
+  writeFileSync(join(paths.media(id), "med_used.mov"), "used");
+  mkdirSync(join(paths.graphics(id), "gfx_used"), { recursive: true });
+  writeFileSync(join(paths.graphics(id), "gfx_used", "index.html"), "<html></html>");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_used", id, "ready", JSON.stringify({ id: "med_used", kind: "graphic", name: "Used.mov", path: "med_used.mov", graphic: { source: "graphics/gfx_used/index.html" } }), "now");
+  ctx.db.prepare("INSERT INTO timeline_versions (version,project_id,json,created_at) VALUES (?,?,?,?)")
+    .run("v1", id, JSON.stringify({ tracks: [{ clips: [{ kind: "media", mediaId: "med_used" }] }] }), "now");
+
+  const snapshot = await (await api("GET", "/storage")).json();
+  expect(snapshot.disk?.totalBytes).toBeGreaterThan(0);
   expect(snapshot.projects[0].segments.sort()).toEqual(generated.sort());
-  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("render",id,"key","version","full","running","{}","now");
+  expect(snapshot.projects[0].renders).toEqual([clearableRender]);
+  expect(snapshot.projects[0].proxies.sort()).toEqual([clearableProxy, clearableProxyDir].sort());
+  expect(snapshot.projects[0].unusedGraphics).toEqual([{ mediaId: "med_draft", mediaFile: "med_draft.mov", graphicDir: "gfx_draft" }]);
+
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("render", id, "key", "version", "full", "running", "{}", "now");
   expect((await clear()).status).toBe(409);
-  expect(generated.every(f=>existsSync(join(paths.segments(id),f)))).toBe(true);
-  ctx.db.exec("DELETE FROM renders");
+  expect(generated.every(f => existsSync(join(paths.segments(id), f)))).toBe(true);
+  ctx.db.prepare("DELETE FROM renders WHERE id='render'").run();
+
   ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
     .run("offline", id, "ready", JSON.stringify({ path: "offline.mov" }), "now");
   expect((await clear()).status).toBe(409);
-  expect(generated.every(f => existsSync(join(paths.segments(id),f)))).toBe(true);
-  writeFileSync(join(paths.media(id),"offline.mov"), "source");
+  expect(generated.every(f => existsSync(join(paths.segments(id), f)))).toBe(true);
+  writeFileSync(join(paths.media(id), "offline.mov"), "source");
+
   expect((await clear()).status).toBe(200);
-  expect(generated.some(f=>existsSync(join(paths.segments(id),f)))).toBe(false);
-  expect(protectedFiles.every(f=>existsSync(f))).toBe(true);
+  expect(generated.some(f => existsSync(join(paths.segments(id), f)))).toBe(false);
+  expect(existsSync(join(paths.renders(id), clearableRender))).toBe(false);
+  expect(existsSync(join(paths.proxies(id), clearableProxy))).toBe(false);
+  expect(existsSync(join(paths.proxies(id), clearableProxyDir))).toBe(false);
+  expect(existsSync(join(paths.media(id), "med_draft.mov"))).toBe(false);
+  expect(existsSync(join(paths.graphics(id), "gfx_draft"))).toBe(false);
+  expect(ctx.repos.projects.getMedia("med_draft")).toBeNull();
+  expect(existsSync(join(paths.media(id), "med_used.mov"))).toBe(true);
+  expect(existsSync(join(paths.graphics(id), "gfx_used"))).toBe(true);
+  expect(protectedFiles.every(f => existsSync(f))).toBe(true);
+});
+
+it("allows clearing cache while a task is paused waiting for the editor to answer", async () => {
+  const ctx = workspace.ctx, paths = ctx.paths;
+  const seg = "e".repeat(64) + ".mp4";
+  writeFileSync(join(paths.segments(id), seg), "data");
+  // Graphic drawn by the waiting task stays protected until the task finishes.
+  writeFileSync(join(paths.media(id), "med_pending_gfx.mov"), "pending");
+  ctx.repos.tasks.put({
+    id: "tsk_waiting",
+    projectId: id,
+    kind: "edit",
+    state: "waiting_for_user",
+    agent: "claude",
+    instruction: "Draw a 4K scroll graphic",
+    context: {},
+    createdBy: { type: "human", id: "usr_1", name: "Editor" },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_pending_gfx", id, "ready", JSON.stringify({
+      id: "med_pending_gfx", kind: "graphic", name: "Pending.mov", path: "med_pending_gfx.mov",
+      graphic: { source: "graphics/gfx_p/index.html" }, provenance: { by: "agent", taskId: "tsk_waiting" },
+    }), "now");
+
+  const { projects: [project] } = await (await api("GET", "/storage")).json();
+  expect(project.busy).toBe(false);
+  expect(project.unusedGraphics).toEqual([]);
+  expect((await clear()).status).toBe(200);
+  expect(existsSync(join(paths.segments(id), seg))).toBe(false);
+  expect(existsSync(join(paths.media(id), "med_pending_gfx.mov"))).toBe(true);
 });
 it("rejects stale Trash selections and retries interrupted file removal",async()=>{
   const ctx = workspace.ctx;

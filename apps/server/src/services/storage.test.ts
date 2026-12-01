@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { clearSegments, segmentFiles, storageProjects } from "./storage.js";
+import { clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -64,4 +64,92 @@ it("counts and clears a section's own sound, the copy made with it, and the loud
   expect(listed.segments.sort()).toEqual([...names].sort());
   await clearSegments(workspace.ctx, id, segmentFiles(workspace.ctx, id));
   expect(readdirSync(dir)).toEqual([]);
+});
+
+it("auto-prunes stale previews, old exports, and old unused graphics while keeping the current head preview and active exports", async () => {
+  const ctx = workspace.ctx;
+  const nowMs = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+  ctx.db.prepare("UPDATE projects SET head = 'v2' WHERE id = ?").run(id);
+
+  // Latest head full preview (even if >3d old) stays warm.
+  const headFile = join(ctx.paths.renders(id), "rnd_head.mp4");
+  writeFileSync(headFile, "head-preview");
+  utimesSync(headFile, new Date(nowMs - 10 * DAY), new Date(nowMs - 10 * DAY));
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_head", id, "k_head", "v2", "full", "done", JSON.stringify({ id: "rnd_head", quality: "preview", path: "rnd_head.mp4" }), new Date(nowMs - 10 * DAY).toISOString());
+
+  // Older preview (5d old) is pruned.
+  const oldPreview = join(ctx.paths.renders(id), "rnd_oldprev.mp4");
+  writeFileSync(oldPreview, "old-preview");
+  utimesSync(oldPreview, new Date(nowMs - 5 * DAY), new Date(nowMs - 5 * DAY));
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_oldprev", id, "k_oldprev", "v1", "full", "done", JSON.stringify({ id: "rnd_oldprev", quality: "preview", path: "rnd_oldprev.mp4" }), new Date(nowMs - 5 * DAY).toISOString());
+
+  // Recent preview (1d old) stays.
+  const freshPreview = join(ctx.paths.renders(id), "rnd_fresh.mp4");
+  writeFileSync(freshPreview, "fresh");
+  utimesSync(freshPreview, new Date(nowMs - 1 * DAY), new Date(nowMs - 1 * DAY));
+
+  // Pending export with owner stays even if >7d old.
+  const ownedExport = join(ctx.paths.renders(id), "rnd_owned.mp4");
+  writeFileSync(ownedExport, "owned-export");
+  utimesSync(ownedExport, new Date(nowMs - 10 * DAY), new Date(nowMs - 10 * DAY));
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_owned", id, "k_owned", "v2", "export", "done", JSON.stringify({ id: "rnd_owned", quality: "delivery", path: "rnd_owned.mp4", export: { owner: "w1", ticket: "t1" } }), new Date(nowMs - 10 * DAY).toISOString());
+
+  // Superseded saved export (2d old) is pruned, while newest saved export (2d old) stays until 7d.
+  const newerExport = join(ctx.paths.renders(id), "rnd_expnew.mp4");
+  const olderExport = join(ctx.paths.renders(id), "rnd_expold.mp4");
+  writeFileSync(newerExport, "new-export");
+  writeFileSync(olderExport, "old-export");
+  utimesSync(newerExport, new Date(nowMs - 2 * DAY), new Date(nowMs - 2 * DAY));
+  utimesSync(olderExport, new Date(nowMs - 2 * DAY), new Date(nowMs - 2 * DAY));
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_expnew", id, "k_en", "v2", "export", "done", JSON.stringify({ id: "rnd_expnew", quality: "delivery", path: "rnd_expnew.mp4" }), new Date(nowMs - 2 * DAY).toISOString());
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_expold", id, "k_eo", "v1", "export", "done", JSON.stringify({ id: "rnd_expold", quality: "delivery", path: "rnd_expold.mp4" }), new Date(nowMs - 3 * DAY).toISOString());
+
+  // Unreferenced graphic draft > 1h old is pruned; one created 10m ago stays.
+  writeFileSync(join(ctx.paths.media(id), "med_old_gfx.mov"), "old-draft");
+  mkdirSync(join(ctx.paths.graphics(id), "gfx_old1"), { recursive: true });
+  writeFileSync(join(ctx.paths.graphics(id), "gfx_old1", "index.html"), "<html></html>");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_old_gfx", id, "ready", JSON.stringify({ id: "med_old_gfx", kind: "graphic", name: "Old.mov", path: "med_old_gfx.mov", graphic: { source: "graphics/gfx_old1/index.html" } }), new Date(nowMs - 2 * 3600_000).toISOString());
+
+  writeFileSync(join(ctx.paths.media(id), "med_new_gfx.mov"), "new-draft");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_new_gfx", id, "ready", JSON.stringify({ id: "med_new_gfx", kind: "graphic", name: "New.mov", path: "med_new_gfx.mov", graphic: { source: "graphics/gfx_new1/index.html" } }), new Date(nowMs - 10 * 60_000).toISOString());
+
+  const res = await pruneCaches(ctx, { nowMs, freeBytes: 50 * 1024 ** 3 });
+  expect(res.removed).toBeGreaterThanOrEqual(4);
+  expect(existsSync(headFile)).toBe(true);
+  expect(existsSync(freshPreview)).toBe(true);
+  expect(existsSync(ownedExport)).toBe(true);
+  expect(existsSync(newerExport)).toBe(true);
+  expect(existsSync(oldPreview)).toBe(false);
+  expect(existsSync(olderExport)).toBe(false);
+  expect(existsSync(join(ctx.paths.media(id), "med_old_gfx.mov"))).toBe(false);
+  expect(existsSync(join(ctx.paths.graphics(id), "gfx_old1"))).toBe(false);
+  expect(existsSync(join(ctx.paths.media(id), "med_new_gfx.mov"))).toBe(true);
+});
+
+it("evicts least-recently-used idle project caches when disk space is critically low", async () => {
+  const ctx = workspace.ctx;
+  const oldProj = ctx.repos.projects.insert(createProject("Old idle project")).id;
+  ctx.paths.ensureProject(oldProj);
+  ctx.db.prepare("UPDATE projects SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = ?").run(oldProj);
+  const oldSeg = join(ctx.paths.segments(oldProj), "a".repeat(64) + ".mp4");
+  const oldProxy = join(ctx.paths.proxies(oldProj), "med_old1.mp4");
+  const activeProxy = join(ctx.paths.proxies(id), "med_active1.mp4");
+  writeFileSync(oldSeg, Buffer.alloc(1024, 1));
+  writeFileSync(oldProxy, Buffer.alloc(2048, 2));
+  writeFileSync(activeProxy, Buffer.alloc(2048, 3));
+
+  // Low disk: 100 bytes free, target 2000 bytes free. Old idle project segments + proxies should be evicted, active proxy preserved.
+  const res = await pruneCaches(ctx, { activeProjectId: id, freeBytes: 100, minFreeBytes: 2000, reason: "low_disk" });
+  expect(res.reclaimedBytes).toBeGreaterThanOrEqual(3072);
+  expect(existsSync(oldSeg)).toBe(false);
+  expect(existsSync(oldProxy)).toBe(false);
+  expect(existsSync(activeProxy)).toBe(true);
 });
