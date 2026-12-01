@@ -95,6 +95,16 @@ it("takes off the marker a to-do left, wherever later edits moved it, and leaves
   expect(putBackMarkers({ ...head, markers: [] }, before, after, { start: 4, end: 6 }, FPS)).toBeUndefined();
 });
 
+it("takes off only the rejected ranged to-do when two ranged markers sit back to back", () => {
+  const { faded: before } = cutTwice();
+  const after = applyOps(before, [
+    { op: "addMarker", marker: { id: "sudoku_check", time: 10, end: 22, kind: "todo", text: "Show checking a solved Sudoku grid." } },
+    { op: "addMarker", marker: { id: "sudoku_solve", time: 22, end: 38, kind: "todo", text: "Animate brute-forcing a blank Sudoku grid." } },
+  ]);
+  expect(putBackMarkers(after, before, after, { start: 10, end: 22 }, FPS)!.markers.map(m => m.id)).toEqual(["sudoku_solve"]);
+  expect(putBackMarkers(after, before, after, { start: 22, end: 38 }, FPS)!.markers.map(m => m.id)).toEqual(["sudoku_check"]);
+});
+
 it("adjusts an applied cut's left and right edges locally, preserves crossfades, and refuses spanned joins", () => {
   const { faded } = cutTwice();
   const bounds = cutAdjustBounds(faded, 10, 2, FPS)!;

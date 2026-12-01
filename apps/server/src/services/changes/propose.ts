@@ -253,13 +253,32 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     op.op === "addMarker" && op.marker.kind === "todo" && !op.marker.resolved && op.marker.text.trim() ? [op.marker] : []) : [];
   if (todos.length && todos.length === body.ops?.length) {
     const named = body.timelineEdits ?? [];
-    const holds = (edit: (typeof named)[number], time: number) => edit.range.start - 1e-6 <= time && time <= edit.range.end + 1e-6;
+    const spanOf = (marker: (typeof todos)[number]) => {
+      const end = marker.end !== undefined && marker.end > marker.time ? Math.min(marker.end, ends) : marker.time;
+      return { start: marker.time, end };
+    };
+    const matches = (edit: (typeof named)[number], marker: (typeof todos)[number]) => {
+      const m = spanOf(marker);
+      // Two ranged to-dos sitting back to back meet at a single edge; match ranged spans by interior overlap so they stay distinct.
+      if (m.end > m.start && edit.range.end > edit.range.start) {
+        return Math.min(edit.range.end, m.end) - Math.max(edit.range.start, m.start) > 1e-6;
+      }
+      return edit.range.start - 1e-6 <= m.start && m.start <= edit.range.end + 1e-6;
+    };
     const own = todos.map(marker => {
-      const on = named.filter(edit => holds(edit, marker.time));
-      return on.length === 1 && todos.filter(other => holds(on[0]!, other.time)).length === 1 ? on[0] : undefined;
+      const on = named.filter(edit => matches(edit, marker));
+      return on.length === 1 && todos.filter(other => matches(on[0]!, other)).length === 1 ? on[0] : undefined;
     });
-    if (named.length !== todos.length || own.some(edit => !edit)) {
-      body = { ...body, timelineEdits: todos.map((marker, i) => own[i] ?? { label: rowWords(marker.text), range: { start: marker.time, end: marker.time } }) };
+    const normalized = todos.map((marker, i) => {
+      const m = spanOf(marker);
+      const edit = own[i];
+      if (!edit) return { label: rowWords(marker.text), range: m };
+      // Preserve a marker's explicit range when the named edit only pinned its start point.
+      if (m.end > m.start && edit.range.end <= edit.range.start + 1e-6) return { ...edit, range: m };
+      return edit;
+    });
+    if (named.length !== todos.length || own.some(edit => !edit) || normalized.some((edit, i) => edit !== own[i])) {
+      body = { ...body, timelineEdits: normalized };
     }
   }
   // A save that only put pictures in time with their own sound is one edit, however the model named its places: every
@@ -444,10 +463,11 @@ function touchedRanges(base: Timeline, stored: Timeline, ops: ProposeChangeReque
       } else if (op.op === "addMarker" && op.marker && typeof op.marker === "object") {
         const saved = stored.markers.find(m => m.id === (op.marker as { id?: unknown }).id);
         const time = saved?.time ?? (typeof (op.marker as { time?: unknown }).time === "number" ? (op.marker as { time: number }).time : undefined);
-        if (time !== undefined) raw.push({ start: time, end: time });
+        const rawEnd = saved?.end ?? (typeof (op.marker as { end?: unknown }).end === "number" ? (op.marker as { end: number }).end : undefined);
+        if (time !== undefined) raw.push({ start: time, end: rawEnd !== undefined && rawEnd > time ? rawEnd : time });
       } else if (op.op === "updateMarker") {
         const saved = stored.markers.find(m => m.id === op.markerId) ?? base.markers.find(m => m.id === op.markerId);
-        if (saved) raw.push({ start: saved.time, end: saved.time });
+        if (saved) raw.push({ start: saved.time, end: saved.end !== undefined && saved.end > saved.time ? saved.end : saved.time });
       }
     }
   }
