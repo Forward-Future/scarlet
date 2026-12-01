@@ -38,6 +38,7 @@ import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
 import { anchorOriginal, authorFor, editorAskedSince, putAway, saveChange, threadOf } from "./common.js";
 import { fadeJoins, proposalJoins } from "./joinCrossfades.js";
 import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecycle.js";
+import { fillTodo } from "./todoFill.js";
 import { scheduleSpotCheck, spotWindows } from "./spotChecks.js";
 import { assertStagedCallsStand, requireUnscopedEdit } from "./stagedCutLineage.js";
 
@@ -218,6 +219,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch);
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
+  if (!fold && !cutReasons) body = fillTodo(ctx, sourceTask, body, base);
   let next: Timeline;
 
   if (body.ops && body.ops.length) {

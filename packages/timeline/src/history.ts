@@ -35,6 +35,20 @@ function layout(t: Timeline) {
   return t.tracks.map(track => [track.id, track.kind, track.clips.map(layoutClip)]);
 }
 
+/**
+ * Whether an edit put a marker somewhere: added one, or moved one's time or end. Such a marker is placed on footage, so
+ * it has to be replayed onto a cut that moved. One whose other fields changed (a to-do ticked off, its words) merges
+ * by its id. Six B-roll to-dos filled at once each added a graphic and ticked off its own to-do, and every save that
+ * landed after another was refused as depending on its timing: four of them were made again (2026-11-30).
+ */
+function markersPlaced(base: Timeline, next: Timeline) {
+  const before = new Map(base.markers.map(m => [m.id, m]));
+  return next.markers.some(m => {
+    const was = before.get(m.id);
+    return !was || was.time !== m.time || was.end !== m.end;
+  });
+}
+
 function conflict(field: string): never {
   throw new HistoryConflict(`a later edit also depends on ${field}`);
 }
@@ -134,8 +148,7 @@ export function replayHistoryEdit(base: Timeline, next: Timeline, onto: Timeline
     // clips retain their exact geometry. A ripple or trim needs source mapping.
     const positions = new Map(onto.tracks.flatMap(t => t.clips.map(c => [c.id, layoutClip(c)] as const)));
     const retimed = base.tracks.some(t => t.clips.some(c => positions.has(c.id) && !equal(layoutClip(c), positions.get(c.id))));
-    needsReplay ||= retimed || !!rangesOverlapWithin(removed, added, 0)
-      || !equal(base.markers, next.markers);
+    needsReplay ||= retimed || !!rangesOverlapWithin(removed, added, 0) || markersPlaced(base, next);
   }
   if (needsReplay) {
     const ops = TimelineOp.array().safeParse(change?.ops);
