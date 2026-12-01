@@ -89,10 +89,24 @@ struct Inner {
 
 /// Log what a periodic check found when it differs from what the last one said.
 fn note(inner: &mut Inner, line: String) {
-    if inner.noted.as_deref() != Some(line.as_str()) {
-        log::info!("{line}");
-        inner.noted = Some(line);
+    if remember_note(inner, line) {
+        log::info!("{}", inner.noted.as_deref().unwrap_or_default());
     }
+}
+
+/// Log a periodic check error only when it differs from what the last check logged, so transient network outages don't spam every 5 minutes.
+fn note_warn(inner: &mut Inner, line: String) {
+    if remember_note(inner, line) {
+        log::warn!("{}", inner.noted.as_deref().unwrap_or_default());
+    }
+}
+
+fn remember_note(inner: &mut Inner, line: String) -> bool {
+    if inner.noted.as_deref() == Some(line.as_str()) {
+        return false;
+    }
+    inner.noted = Some(line);
+    true
 }
 
 #[derive(Default)]
@@ -139,7 +153,7 @@ pub fn start(app: AppHandle) {
         tokio::select! { _ = tokio::time::sleep(FIRST_CHECK) => {}, _ = updates.wake.notified() => {} }
         loop {
             if let Err(error) = check(&app).await {
-                log::warn!("release update: {error}");
+                note_warn(&mut updates.inner.lock().unwrap(), format!("release update: {error}"));
             }
             tokio::select! { _ = tokio::time::sleep(CHECK_EVERY) => {}, _ = updates.wake.notified() => {} }
         }
@@ -549,5 +563,14 @@ mod tests {
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-desktop.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet Review\scarlet-engine.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Windows\System32\cmd.exe")));
+    }
+
+    #[test]
+    fn repeated_periodic_update_messages_are_deduplicated_until_status_changes() {
+        let mut inner = Inner::default();
+        assert!(remember_note(&mut inner, "release update: check failed: timeout".into()));
+        assert!(!remember_note(&mut inner, "release update: check failed: timeout".into()));
+        assert!(remember_note(&mut inner, "release update: none newer than 0.1.797".into()));
+        assert!(remember_note(&mut inner, "release update: check failed: timeout".into()));
     }
 }

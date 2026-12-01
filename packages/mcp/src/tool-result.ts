@@ -74,7 +74,10 @@ export function describeError(err: unknown): string {
     const issues = err.code === "validation_error" ? z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), message: z.string() }))
       .safeParse(err.details) : undefined;
     const detail = issues?.success && issues.data.length ? `\n${formatIssues(issues.data)}` : "";
-    return `Scarlet server error ${err.status} (${err.code}): ${err.message}${detail}`;
+    const diskHint = (err.status === 507 || err.code === "insufficient_space" || err.code === "out_of_disk")
+      ? "\nThe machine is out of disk space. Do not retry this tool or finish silently without making the edit — stop and tell the editor their drive is full so they can free space and try again."
+      : "";
+    return `Scarlet server error ${err.status} (${err.code}): ${err.message}${detail}${diskHint}`;
   }
   if (err instanceof z.ZodError) return `Validation failed:\n${formatZodError(err)}`;
   if (err instanceof Error) return `${err.name}: ${err.message}${errorCause(err)}`;

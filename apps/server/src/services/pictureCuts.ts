@@ -72,6 +72,55 @@ export function cutsIn(greys: readonly Float32Array[], times: readonly number[],
     .map(f => ({ at: r3(times[f.k]!), share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") }));
 }
 
+const YIELD_EVERY_FRAMES = 60;
+const yieldEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+
+/** Async version of `cutsIn` that yields periodically so long 60 s windows don't stall the server event loop. */
+export async function cutsInAsync(
+  greys: readonly Float32Array[],
+  times: readonly number[],
+  cols = CUT_COLS,
+  rows = CUT_ROWS,
+  signal?: AbortSignal,
+): Promise<PictureCut[]> {
+  const cells = cols * rows;
+  const changed: Uint8Array[] = new Array(greys.length);
+  for (let k = 0; k < greys.length; k++) {
+    const out = new Uint8Array(cells);
+    if (k > 0) {
+      const g = greys[k]!;
+      const prev = greys[k - 1]!;
+      for (let i = 0; i < cells; i++) if (Math.abs(g[i]! - prev[i]!) > CHANGED) out[i] = 1;
+    }
+    changed[k] = out;
+    if ((k + 1) % YIELD_EVERY_FRAMES === 0) {
+      signal?.throwIfAborted();
+      await yieldEventLoop();
+    }
+  }
+  const found: Array<{ k: number; bits: Uint8Array; count: number }> = [];
+  for (let k = HOLD + 1; k + 1 + HOLD < greys.length; k++) {
+    const prev = found.at(-1);
+    const last = prev?.k === k - 1 && prev.count >= LEAST * cells ? prev : undefined;
+    const into = last ?? { k, bits: new Uint8Array(Math.ceil(cells / 8)), count: 0 };
+    for (let i = 0; i < cells; i++) {
+      if (!changed[k]![i] || (into.bits[i >> 3]! >> (i & 7)) & 1) continue;
+      let still = true;
+      for (let d = 1; d <= HOLD && still; d++) if (changed[k - d]![i] || changed[k + 1 + d]![i]) still = false;
+      if (!still) continue;
+      into.bits[i >> 3]! |= 1 << (i & 7);
+      into.count++;
+    }
+    if (!last && into.count) found.push(into);
+    if ((k + 1) % YIELD_EVERY_FRAMES === 0) {
+      signal?.throwIfAborted();
+      await yieldEventLoop();
+    }
+  }
+  return found.filter(f => f.count >= LEAST * cells)
+    .map(f => ({ at: r3(times[f.k]!), share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") }));
+}
+
 function identity(media: MediaAsset) {
   return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW);
 }
@@ -89,7 +138,7 @@ async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, en
     times.push(at);
     return false;
   }, async () => undefined);
-  return cutsIn(greys, times).filter(c => c.at >= start && c.at < end);
+  return (await cutsInAsync(greys, times, CUT_COLS, CUT_ROWS, signal)).filter(c => c.at >= start && c.at < end);
 }
 
 const reading = pictureReader<PictureCut[]>({ name: "picture-cuts", window: CUTS_WINDOW, identity, read: readWindow });

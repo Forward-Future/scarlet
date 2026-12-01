@@ -122,7 +122,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       failure = reason;
       proc.kill();
     };
-    const proc = spawnLines(file, args[agent], { cwd, env, timeoutMs: 8000, interactive: true, onLine(line) {
+    const proc = spawnLines(file, args[agent], { cwd, env, timeoutMs: 8000, killAfterMs: 1000, drainAfterMs: 1000, interactive: true, onLine(line) {
       if (complete || failure) return;
       let msg: unknown;
       try { msg = JSON.parse(line); } catch { return; }

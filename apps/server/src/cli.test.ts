@@ -219,6 +219,10 @@ it("runs speaker analysis on the GPU unless told to stay on the CPU, and writes 
   await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "cpu");
   await vi.waitFor(() => expect(written).toHaveLength(2));
   expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), true);
+  vi.resetModules();
+  await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "--min-duration-on=0.5");
+  await vi.waitFor(() => expect(written).toHaveLength(3));
+  expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), false, 0.5);
   expect(exits).toEqual([]);
 
   vi.resetModules();

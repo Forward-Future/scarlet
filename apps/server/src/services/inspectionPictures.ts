@@ -1,5 +1,5 @@
 import {
-  activityFilter, buildFilterGraph, contactSheet, fileInDirectory, packSheet, timelinePreviewDecoder, renderTimelineFrame,
+  activityFilter, buildFilterGraph, contactSheet, fileInDirectoryAsync, packSheet, timelinePreviewDecoder, renderTimelineFrame,
   resolveFfmpeg, runCapture, sampleTimes, sheetScale, snapRange, type GraphOptions,
 } from "@scarlet/render";
 import type { InspectionWindow } from "@scarlet/shared";
@@ -89,7 +89,7 @@ export function inspectionPictures(ctx: Ctx) {
       const signal = AbortSignal.any([projectSignal, demand]);
       const cached = await ctx.renders.withSources(project.id, timeline.version, () =>
         ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180)));
-      const file = cached?.path && fileInDirectory(ctx.paths.renders(project.id), cached.path);
+      const file = cached?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), cached.path);
       if (file) {
         try {
           const origin = cached.range?.start ?? 0;

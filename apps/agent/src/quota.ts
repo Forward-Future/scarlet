@@ -10,7 +10,10 @@ import type { CliAgent } from "./modelCatalog.js";
 import { humanDuration, stderrTail } from "./logText.js";
 import { asRecord, jsonLine, spawnLines, type SpawnOutcome } from "./runners/spawn.js";
 
-const PROBE_TIMEOUT_MS = 15_000;
+// Keep total probe + kill + drain time (12 s + 1 s + 1 s = 14 s) well below the desktop host's 18 s watchdog.
+const PROBE_TIMEOUT_MS = 12_000;
+const PROBE_KILL_AFTER_MS = 1_000;
+const PROBE_DRAIN_AFTER_MS = 1_000;
 
 /** Subscriptions only: omit quota when a provider is signed in via API key or not signed in. */
 export function isQuotaEligible(agent: Pick<AgentAvailability, "id" | "installed" | "loggedIn" | "auth">): boolean {
@@ -334,6 +337,8 @@ export async function probeSubscriptionQuota(
         cwd,
         env,
         timeoutMs: PROBE_TIMEOUT_MS,
+        killAfterMs: PROBE_KILL_AFTER_MS,
+        drainAfterMs: PROBE_DRAIN_AFTER_MS,
         onLine(line) {
           stdout += line + "\n";
         },
@@ -374,6 +379,8 @@ export async function probeSubscriptionQuota(
           cwd,
           env,
           timeoutMs: PROBE_TIMEOUT_MS,
+          killAfterMs: PROBE_KILL_AFTER_MS,
+          drainAfterMs: PROBE_DRAIN_AFTER_MS,
           interactive: true,
           onLine(line) {
             if (done) return;
@@ -415,6 +422,8 @@ export async function probeSubscriptionQuota(
       cwd,
       env,
       timeoutMs: PROBE_TIMEOUT_MS,
+      killAfterMs: PROBE_KILL_AFTER_MS,
+      drainAfterMs: PROBE_DRAIN_AFTER_MS,
       interactive: true,
       onLine(line) {
         if (done) return;

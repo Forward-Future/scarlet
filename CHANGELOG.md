@@ -6,6 +6,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Running out of disk space while drawing motion graphics, fetching web videos, or saving changes now reports a clear out-of-space message right away instead of stalling or failing mid-edit, and Scarlet keeps its background database checkpoints running once space is freed.
+- Motion graphics now render one at a time instead of piling up in parallel, and picture-cut scans stay responsive so Scarlet stays smooth while working through many requests.
+- Speaker detection now recovers automatically from very short speech clips that previously crashed it, and waits longer between retries instead of retrying every five minutes.
+- Edits that reference a missing LUT file are now caught before saving instead of breaking playback frames and renders.
+- Note cleanup with Gemini now uses a current Flash model (with automatic fallback) instead of the retired Gemini 2.5 Flash model.
 - Captions Scarlet makes now default to the lengths the captions skill asks for: up to two lines a caption, on screen long enough to read, and ending with their sentence.
 - When Scarlet evens out a video's loudness without a target, it now aims for about -14 LUFS, the level for online video, as the levels skill says, instead of -16.
 - Models that can't see pictures can now crop, punch in or place a camera inset: the edit is saved and says where nobody could check what the picture shows.
