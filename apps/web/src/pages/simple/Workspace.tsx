@@ -86,7 +86,7 @@ import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } f
 import { useCallListen } from "./useCallListen";
 import { nextQuestionQueue, type QuestionQueueState } from "./questionQueue";
 import { useStableChatActions } from "./stableChatActions";
-import { useAppliedCut, type AppliedCutSide, type StagedCall } from "./useAppliedCut";
+import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
 import { useCutAdjust } from "./useCutAdjust";
 import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useDraftTimeline, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
 import "../../simple.css";
@@ -1425,12 +1425,35 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return { removed: { start: Number(start), end: Number(end) },
       open: () => { if (call) actions.listen(pass, call); } };
   }), [stagedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Every request's edits on the video as it runs now, as the column of edits (or the classic layout's dock) lists them:
+  // a cut's grey gap round an open edit is named by the edit that made it and opens it, whichever request that was.
+  // They're read while a cut or call is open, the only time gaps are drawn.
+  const gapsShown = !!reviewingEdit || !!listening;
+  const everyEdit = useMemo((): ThreadEditOf[] => {
+    if (!gapsShown) return [];
+    const byId = new Map(ordered.map(thread => [thread.id, thread]));
+    const seen = new Set<string>();
+    const out: ThreadEditOf[] = [];
+    const add = (threadId: string, edits: readonly Omit<ThreadEdit, "at">[] | undefined) => {
+      const thread = byId.get(threadId);
+      if (thread) for (const edit of edits ?? []) {
+        const key = `${threadId}:${editKey(edit)}`;
+        if (!seen.has(key)) { seen.add(key); out.push({ thread, edit: edit as ThreadEdit }); }
+      }
+    };
+    if (beta) for (const thread of ordered) add(thread.id, rail.info(thread.id)?.edits);
+    else for (const entry of dock.allEntries(threadIds)) for (const row of [entry.row, ...entry.members ?? []]) {
+      add(row.threadId, row.edits ?? (row.edit ? [row.edit] : undefined));
+      for (const extra of row.extraThreadEdits ?? []) add(extra.threadId, extra.edits);
+    }
+    return out;
+  }, [gapsShown, beta, ordered, rail, railVersion, dock, threadIds, reviewingEdit, listening]); // eslint-disable-line react-hooks/exhaustive-deps
   const {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration,
     cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   } = useAppliedCut({ current, reviewingEdit, focusThread, threadTimeline, threadEdits, head, timeline, fps, cutSide, setCutSide,
-    preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls });
+    preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls, everyEdit });
   // The player for After: the version with the join in its media, once it's known how it plays.
   const joinedListen = appliedCut ? appliedJoined : callView ? viewJoined : listenJoined;
   const joinedFile = appliedCut ? appliedCache : listenCache;
@@ -1444,10 +1467,10 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // so the hover note only says how much it took and Scarlet's words for it. On Before they play, so they're only
   // outlined. Either way a click opens that cut's edit instead of scrubbing (the editor asked for it on 2026-11-30); one
   // with no edit known plays in Before from that point.
-  const gaps: TimelineGap[] = otherEdits.map(({ at, label, removed, edit }) => ({ start: removed.start, end: removed.end,
+  const gaps: TimelineGap[] = otherEdits.map(({ at, label, removed, edit, thread }) => ({ start: removed.start, end: removed.end,
     title: `Cut at ${at} · ${lengthLabel(removed.end - removed.start)}`, summary: label, label: `Cut at ${at}`, shortLabel: at,
     skipped: appliedSide === "after",
-    open: edit && focusThread ? () => actions.openEdit(focusThread, edit, undefined, true) : undefined }));
+    open: edit && thread ? () => actions.openEdit(thread, edit, undefined, true) : undefined }));
   // A waiting call's cut round the open edit, played as staged: grey as a cut, edged in amber, named by its time.
   // A press opens the call, on either side.
   const stagedGap = (c: StagedCall, skipped: boolean): TimelineGap => ({ start: c.removed.start, end: c.removed.end,
@@ -1459,7 +1482,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // working cut and with Scarlet's words for the one that made each.
   const callGaps: TimelineGap[] | undefined = callView?.shown.map(({ at, removed }) => {
     const made = [...(locatedPassEdits ?? []).map(edit => ({ edit, thread: passThread })),
-      ...threadEdits.map(edit => ({ edit, thread: focusThread }))]
+      ...threadEdits.map(edit => ({ edit, thread: focusThread })), ...everyEdit]
       .find(({ edit }) => edit.beforeCut && edit.at !== undefined && Math.abs(edit.at - at) < 1.5 / fps);
     return { start: removed.start, end: removed.end, title: `Cut at ${clockLabel(at)} · ${lengthLabel(removed.end - removed.start)}`, summary: made?.edit.label,
       label: `Cut at ${clockLabel(at)}`, shortLabel: clockLabel(at), skipped: listening?.side === "after",
