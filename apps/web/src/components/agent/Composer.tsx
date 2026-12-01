@@ -28,6 +28,7 @@ import { SkillCommandInput } from "./SkillCommandInput";
 import { MicButton } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { AttachedFiles, NO_FILES, sendMarks } from "./ComposerAttachments";
+import { ComposerHintGlow } from "./ComposerHintGlow";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
 const lowerFirst = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
@@ -720,9 +721,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
           attach(project.id, files);
         }}>
         {/* The welcome glow: a soft light that drifts round the box's edge until the editor starts here. */}
-        {firstEditHint && <span className="composer-hint-orbit" aria-hidden="true">
-          <svg className="composer-hint-glow" focusable="false"><rect x="0.5" y="0.5" width="100%" height="100%" rx="9.5" pathLength={100} /></svg>
-        </span>}
+        {firstEditHint && <ComposerHintGlow />}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
         <div className="composer-row">
           {wordTag && <span className="composer-tag" title={tagAct}>

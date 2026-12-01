@@ -170,24 +170,17 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 }
 .composer-box.first-edit-hint {
   position: relative;
+  isolation: isolate;
   border-color: color-mix(in srgb, var(--color-accent-soft) 35%, var(--color-line));
   box-shadow: 0 0 10px 1px rgba(165, 122, 214, .12);
 }
 /* A faint, soft haze drifts round the box's edge, one slow lap every few seconds: one even glow, with no brighter
-   line inside it. The svg is blurred as a whole layer (a CSS filter the compositor draws), not with an SVG filter, which
-   would redraw in software every frame. The rect sits on the 1px border (the svg covers the border box less half a
-   pixel each side), so it follows the round corners. */
+   line inside it. Drawn on a padded canvas cleared each frame (no CSS blur filter or overflowing layer), so macOS
+   WebKit never leaves faint rectangular redraw smears behind it and the glow stays inside the dock's 12px margin. */
 .composer-hint-orbit {
-  position: absolute; top: -1px; left: -1px; width: calc(100% + 1px); height: calc(100% + 1px);
-  pointer-events: none;
+  position: absolute; inset: -13px; overflow: hidden; pointer-events: none; z-index: -1;
 }
-.composer-hint-orbit svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; will-change: transform; }
-.composer-hint-glow { filter: blur(10px); opacity: .32; }
-.composer-hint-glow rect {
-  fill: none; stroke: rgb(168, 124, 226); stroke-width: 10; stroke-linecap: round; stroke-dasharray: 40 60;
-  animation: composer-hint-orbit 8s linear infinite;
-}
-@keyframes composer-hint-orbit { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+.composer-hint-glow { display: block; width: 100%; height: 100%; }
 /* Under a tag, a question or files the box's top corners are square, so the light would leave its edge: the soft glow stays. */
 :is(.queue-tray, .composer-files, .composer-aim-line, .composer-ask) + .composer-box .composer-hint-orbit { display: none; }
 /* With motion reduced there's no light going round: the box holds a still, soft glow instead. */
