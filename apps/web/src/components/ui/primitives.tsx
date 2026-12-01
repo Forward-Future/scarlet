@@ -144,21 +144,39 @@ export function DialogSurface({ children, onDismiss, focusSelf, ...props }: Comp
   );
 }
 
-export function Modal({ open, onClose, title, children, width = 440, footer, focusSelf }: { open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; footer?: ReactNode; focusSelf?: boolean }) {
+export function Modal({ open, onClose, title, children, width = 440, footer, focusSelf, headerBottom }: {
+  open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; footer?: ReactNode; focusSelf?: boolean; headerBottom?: ReactNode;
+}) {
   const id = useId();
   if (!open) return null;
   return (
     <DialogSurface onDismiss={onClose} focusSelf={focusSelf} aria-labelledby={id} className="studio-dialog fixed inset-0 m-auto card text-fg shadow-2xl w-[calc(100%-2rem)] max-h-[90dvh] flex flex-col backdrop:bg-black/60" style={{ maxWidth: width }}>
-        <div className="flex items-center justify-between px-4 py-3 border-b border-line">
-          <h2 id={id} className="font-semibold text-[14px]">
-            {title}
-          </h2>
-          <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-            <CloseIcon />
-          </button>
+        <div className={headerBottom ? "border-b border-line" : "flex items-center justify-between px-4 py-3 border-b border-line"}>
+          {headerBottom ? (
+            <>
+              <div className="flex items-center justify-between pt-3 pb-1.5">
+                <h2 id={id} className="font-semibold text-[14px]">
+                  {title}
+                </h2>
+                <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+                  <CloseIcon />
+                </button>
+              </div>
+              {headerBottom}
+            </>
+          ) : (
+            <>
+              <h2 id={id} className="font-semibold text-[14px]">
+                {title}
+              </h2>
+              <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+                <CloseIcon />
+              </button>
+            </>
+          )}
         </div>
         <div className="p-4 overflow-y-auto">{children}</div>
-        {footer && <div className="px-4 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
+        {footer && <div className="px-4 py-3 border-t border-line flex items-center justify-end gap-2">{footer}</div>}
     </DialogSurface>
   );
 }

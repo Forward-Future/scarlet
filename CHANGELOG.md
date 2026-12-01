@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Export now puts Video, Captions, Timeline and YouTube in one set of tabs, brings quality, resolution and range up front with live output details in the footer, and switches to a focused progress view while an export runs.
 - Switching to a mix for the first time now starts the playhead at 0:00, and returning to a mix you already opened picks up where you left off.
 - Creating a new clip or mix now reports it as building in Mixes instead of claiming it is ready while Scarlet is still editing it in the background.
 - Settings › Style guides now shows Built-in styles right under its compact header instead of an empty "No style guides yet" box with a second New style guide button.

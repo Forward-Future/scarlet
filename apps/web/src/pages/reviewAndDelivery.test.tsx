@@ -1154,7 +1154,7 @@ it("shows an export again after a reload or restart, saves it to the destination
   await show(<ExportSheet hasCut onClose={() => {}} />);
   expect(container.textContent).toContain("Exporting · 42%");
   expect(container.querySelector("progress")!.getAttribute("aria-label")).toBe("Export progress for Interview final.mp4");
-  expect(container.querySelector("#export-resolution")!.textContent).toMatch(/ × 480$/);
+  expect(container.querySelector(".export-progress-meta")!.textContent).toMatch(/ × 480 · .*Compressed/);
   expect(button("Cancel export")).toBeDefined();
   // The engine restarting mid-export is not a failure.
   state = { ...kept, state: "queued" };
@@ -1286,7 +1286,7 @@ it("labels a saved file from an earlier edit and still exports the current video
   expect(reveal).toHaveBeenCalledWith("/chosen/cut.mp4");
   expect(button("Close")).toBeUndefined();
   expect(button("Cancel")).toBeDefined();
-  expect(button("For Resolve, Final Cut or Premiere…")).toBeDefined();
+  expect(button("Timeline")).toBeDefined();
   expect(container.querySelector('[role="alert"]')?.textContent ?? "").toBe("");
   // Cancelling the chooser leaves the last successful file available.
   choose.mockResolvedValueOnce(null);
@@ -1297,9 +1297,9 @@ it("labels a saved file from an earlier edit and still exports the current video
   await show(<ExportSheet hasCut onClose={() => {}} />);
   expect(earlierEdit()).toBe(true);
   // A range picked from here starts as the whole of the video as it is now.
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-range")!, "Custom range");
+  await click(buttonByText("Custom")!);
   expect(Number(container.querySelector<HTMLInputElement>("#export-end")!.value.split(":")[1])).toBeCloseTo(timelineDuration(earlier), 1);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-range")!, /^Whole/);
+  await click(buttonByText("Whole video")!);
   // Export is live and takes the newest version.
   expect(exportButton()!.disabled).toBe(false);
   await click(exportButton()!);
@@ -1322,14 +1322,11 @@ it("asks for the file's name once, in the system's Save dialog, which opens on t
   const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
   vi.spyOn(desktop, "finishVideoExport").mockRejectedValue(new Error("Disk full"));
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  // The sheet has no box for the name and no row for the folder, and nothing to set before Export: every option is
-  // folded behind More options, which says what Export saves as it stands (the editor's decision, 2026-11-28).
-  expect([...container.querySelectorAll("form label")].filter(label => !label.closest("details")).map(label => label.textContent)).toEqual([]);
-  expect([...container.querySelectorAll("form details label")].map(label => label.textContent)).toEqual(["Format", "Range", "Resolution", "Quality"]);
-  expect(container.querySelector<HTMLDetailsElement>("form details")!.open).toBe(false);
-  expect(container.querySelector("form details summary")!.textContent).toMatch(/^More optionsVideo \(\.mp4\) · Whole video · Project size · [\d.]+ fps · High$/);
+  // The sheet has no box for the name and no row for the folder: destination tabs, direct video controls, and live footer specs.
+  expect([...container.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Video", "Captions", "Timeline", "YouTube"]);
   // The range starts on the whole video, by that name.
-  expect(container.querySelector("#export-range")!.textContent).toBe("Whole video");
+  expect(container.querySelector('#export-range button[aria-pressed="true"]')!.textContent).toBe("Whole video");
+  expect(container.querySelector(".export-footer-meta")!.textContent).toMatch(/^\d+ × \d+ · [\d.]+ fps · /);
   expect(container.querySelector("form input, #export-folder")).toBeNull();
   expect(exportButton()!.textContent).toBe("Export");
   await click(exportButton()!);
@@ -1341,8 +1338,9 @@ it("asks for the file's name once, in the system's Save dialog, which opens on t
   expect(container.textContent).toContain("Disk full");
   expect(exportButton()!.textContent).toBe("Retry");
   expect(exportButton()!.disabled).toBe(false);
-  // For Resolve, Final Cut or Premiere saves a folder, named for the project, for finishing the edit in another app.
-  await click(buttonByText("For Resolve, Final Cut or Premiere…")!);
+  // Timeline saves a folder, named for the project, for finishing the video in another app.
+  await click(buttonByText("Timeline")!);
+  expect(exportButton()!.textContent).toBe("Export");
   await click(exportButton()!);
   expect(choose).toHaveBeenLastCalledWith(data.project.name);
 });
@@ -1374,26 +1372,23 @@ it("offers standard export resolutions from the short side for vertical, square 
   await setSize(2160, 3840);
   await show(<ExportSheet hasCut onClose={() => {}} />);
   await selectOption(container.querySelector<HTMLButtonElement>("#export-resolution")!, "1080 × 1920");
-  expect(container.querySelector("details summary")?.textContent).toContain("1080 × 1920");
+  expect(container.querySelector(".export-footer-meta")?.textContent).toContain("1080 × 1920");
   await click(exportButton()!);
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ exportOptions: { height: 1920 } }));
 });
 
-it("offers a folder for another app under For Resolve, Final Cut or Premiere, saying what it holds and what doesn't carry over", async () => {
+it("offers a folder for another app under Timeline, saying what it holds and what doesn't carry over", async () => {
   const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Users/me/Exports/Interview" });
   const handoff = vi.spyOn(api, "handoff").mockResolvedValue({ files: [{ path: "Interview.fcpxml", text: "<fcpxml/>" }], mediaBytes: 0 });
   const save = vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Users/me/Exports/Interview");
   vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await click(buttonByText("For Resolve, Final Cut or Premiere…")!);
-  // The sheet is named for the apps it is for.
-  expect(container.textContent).toContain("Export for Resolve, Final Cut or Premiere");
+  await click(buttonByText("Timeline")!);
   // The video's own settings go; the folder's contents come instead.
   expect(container.querySelector("#export-range")).toBeNull();
-  expect(container.querySelector("details")).toBeNull();
+  expect(container.querySelector("#export-resolution")).toBeNull();
   expect(container.textContent).toContain("A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.");
   expect(container.textContent).toContain("A copy of the footage");
-  expect(buttonByText("Back")).toBeTruthy();
   await click(exportButton()!);
   expect(choose).toHaveBeenCalledExactlyOnceWith(data.project.name);
   expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Users/me/Exports/Interview");
@@ -1419,7 +1414,7 @@ it("closes Export automatically when a folder, video, or caption export finishes
   // 1. Resolve / Final Cut / Premiere folder export closes the dialog and shows the completion notice.
   choose.mockResolvedValueOnce({ ticket: 7, path: "/Users/me/Exports/Interview" });
   await draw();
-  await click(buttonByText("For Resolve, Final Cut or Premiere…")!);
+  await click(buttonByText("Timeline")!);
   await click(exportButton()!);
   expect(handoff).toHaveBeenCalledTimes(1);
   expect(saveFolder).toHaveBeenCalledTimes(1);
@@ -1436,16 +1431,16 @@ it("closes Export automatically when a folder, video, or caption export finishes
   await click(labeled("Dismiss export notice"));
   expect(notices()).toHaveLength(0);
 
-  // Re-opening Export later keeps it open and still shows the last exported folder (and Earlier edit after changes).
+  // Re-opening Export later keeps it open and still shows the last exported folder (and Earlier version after changes).
   open = true;
   onClose.mockClear();
   await draw();
   expect(onClose).not.toHaveBeenCalled();
   expect(container.querySelector("dialog[open]")?.textContent).toContain("Interview");
   expect(buttonByText("Show in folder")).toBeTruthy();
-  // The folder for another app is still offered once this version is exported, and Back from it.
-  await click(buttonByText("For Resolve, Final Cut or Premiere…")!);
-  await click(buttonByText("Back")!);
+  // Switching between Timeline and Video stays available once this version is exported.
+  await click(buttonByText("Timeline")!);
+  await click(buttonByText("Video")!);
   expect(container.querySelector("#export-range")).not.toBeNull();
 
   // 2. MP4 export closes the dialog and combines completion + Star on GitHub into a single notice strip.
@@ -1472,7 +1467,7 @@ it("closes Export automatically when a folder, video, or caption export finishes
   await draw();
   choose.mockResolvedValueOnce({ ticket: 9, path: "/Users/me/Captions/Interview.srt" });
   saveFile.mockResolvedValueOnce("/Users/me/Captions/Interview.srt");
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
+  await click(buttonByText("Captions")!);
   await click(exportButton()!);
   expect(onClose).toHaveBeenCalledTimes(1);
   await draw();
@@ -1529,12 +1524,17 @@ it("keeps Export open when an export fails, the save dialog is cancelled, or a r
   expect(discard).toHaveBeenCalled();
 });
 
-it("goes back from the folder for Resolve, Final Cut or Premiere to the video's settings", async () => {
+it("switches between Video, Captions, Timeline, and YouTube tabs with click or arrow keys", async () => {
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await click(buttonByText("For Resolve, Final Cut or Premiere…")!);
-  await click(buttonByText("Back")!);
+  const tab = (name: string) => container.querySelector<HTMLButtonElement>(`#export-tab-${name}`)!;
+  expect(tab("video").getAttribute("aria-selected")).toBe("true");
+  await act(() => { tab("video").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(tab("captions").getAttribute("aria-selected")).toBe("true");
+  await act(() => { tab("captions").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(tab("timeline").getAttribute("aria-selected")).toBe("true");
+  await click(tab("video"));
+  expect(tab("video").getAttribute("aria-selected")).toBe("true");
   expect(container.querySelector("#export-range")).not.toBeNull();
-  expect(buttonByText("For Resolve, Final Cut or Premiere…")).toBeTruthy();
 });
 
 it("exports captions as a sidecar, keeps the range, and does not start a video render", async () => {
@@ -1543,13 +1543,12 @@ it("exports captions as a sidecar, keeps the range, and does not start a video r
   const save = vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/chosen/Interview.srt");
   vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  const formats = await openOptions(container.querySelector<HTMLButtonElement>("#export-format")!);
-  expect(formats.map(o => o.textContent)).toEqual(expect.arrayContaining(["Captions (.srt)", "Captions (.vtt)"]));
-  await act(() => formats.find(o => o.textContent?.includes("Captions (.srt)"))!.click());
-  expect(container.querySelector("#export-range")!.hasAttribute("disabled") || container.querySelector("#export-range")!.getAttribute("aria-disabled")).toBeFalsy();
+  await click(buttonByText("Captions")!);
+  expect([...container.querySelectorAll("#export-caption-format button")].map(b => b.textContent)).toEqual(["SubRip (.srt)", "WebVTT (.vtt)"]);
+  expect(container.querySelector("#export-range")).not.toBeNull();
   expect(container.querySelector("#export-resolution")).toBeNull();
   expect(container.textContent).not.toContain("The timeline links to the original media");
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-range")!, "Custom range");
+  await click(buttonByText("Custom")!);
   await click(exportButton()!);
   expect(choose).toHaveBeenCalledWith(`${data.project.name}.srt`);
   expect(request).not.toHaveBeenCalled();
@@ -1561,7 +1560,7 @@ it("disables caption export when the video has no caption track", async () => {
   const timeline = { ...data.timeline!, tracks: data.timeline!.tracks.filter(t => t.kind !== "caption") };
   await act(async () => useProjectStore.setState({ current: { ...data, timeline } }));
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
+  await click(buttonByText("Captions")!);
   expect(exportButton()!.disabled).toBe(true);
   expect(container.textContent).toContain(NO_CAPTION_TRACK);
 });
@@ -1571,7 +1570,7 @@ it("tells a new project with no cut to add captions when captions are chosen", a
   await act(async () => useProjectStore.setState({ current: { ...data, timeline } }));
   await show(<ExportSheet hasCut={false} onClose={() => {}} />);
   expect(container.textContent).toContain("There’s no video to export yet.");
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
+  await click(buttonByText("Captions")!);
   expect(exportButton()!.disabled).toBe(true);
   expect(container.textContent).toContain(NO_CAPTION_TRACK);
   expect(container.textContent).not.toContain("There’s no video to export yet.");
@@ -1579,8 +1578,8 @@ it("tells a new project with no cut to add captions when captions are chosen", a
 
 it("disables caption export when the range has no cues", async () => {
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-range")!, "Custom range");
+  await click(buttonByText("Captions")!);
+  await click(buttonByText("Custom")!);
   await act(() => {
     const set = (id: string, value: string) => {
       const field = container.querySelector<HTMLInputElement>(id)!;
@@ -1601,7 +1600,7 @@ it("does not throw when the chosen caption track is removed while Export is open
   const timeline = { ...data.timeline!, tracks: [...data.timeline!.tracks, extra] };
   await act(async () => useProjectStore.setState({ current: { ...data, timeline } }));
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
+  await click(buttonByText("Captions")!);
   await selectOption(container.querySelector<HTMLButtonElement>("#export-track")!, "Titles");
   const withoutTitles = { ...data.timeline!, tracks: data.timeline!.tracks };
   await act(async () => useProjectStore.setState({ current: { ...data, timeline: withoutTitles } }));
@@ -1611,7 +1610,7 @@ it("does not throw when the chosen caption track is removed while Export is open
 
 it("waits for the timeline of a new head before it exports captions", async () => {
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.srt\)/);
+  await click(buttonByText("Captions")!);
   expect(exportButton()!.disabled).toBe(false);
   // An edit lands while the sheet is open: the head moves before its timeline is loaded.
   expect(container.textContent).not.toContain(LOADING_LATEST_EDIT);
@@ -1633,7 +1632,8 @@ it("offers a caption track picker only when more than one caption track is visib
   vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
   await act(async () => useProjectStore.setState({ current: { ...data, timeline } }));
   await show(<ExportSheet hasCut onClose={() => {}} />);
-  await selectOption(container.querySelector<HTMLButtonElement>("#export-format")!, /Captions \(\.vtt\)/);
+  await click(buttonByText("Captions")!);
+  await click(buttonByText("WebVTT (.vtt)")!);
   expect(container.querySelector("#export-track")!.textContent).toBe("Captions");
   await selectOption(container.querySelector<HTMLButtonElement>("#export-track")!, "Titles");
   expect(exportButton()!.disabled).toBe(true);
