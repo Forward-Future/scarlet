@@ -137,8 +137,8 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 
 - **Direct MP4 export:** Export the full cut or a custom range at project size or standard smaller presets (including vertical, square, and 4:5 sizes) in **Compressed**, **High** (hardware-accelerated), or **Original quality**. Exports keep running in the background while you continue editing.
 - **Caption files:** Export captions on their own as SubRip (`.srt`) or WebVTT (`.vtt`) for the whole video or a custom range.
-- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Choose **For Resolve, Final Cut or Premiere…** in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
-- **Publish to YouTube:** Connect your channel in **Settings → General** (OAuth tokens stay encrypted locally on your machine), then open **Export → Publish to YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
+- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Open the **Timeline** tab in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
+- **Publish to YouTube:** Connect your channel in **Settings → General** (OAuth tokens stay encrypted locally on your machine), then open **Export → YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
 
 ---
 

@@ -2396,3 +2396,121 @@
   .shortcuts-row-where, .shortcuts-group-detail { display: none; }
   .shortcuts-row-keys { min-width: auto; }
 }
+
+/* Export modal: underline destination tabs, recessed segmented controls, aligned setting rows, and progress view. */
+.export-tabs { display: flex; gap: 20px; }
+.export-tabs button {
+  position: relative;
+  padding: 5px 0 10px;
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted);
+  transition: color .12s ease;
+}
+.export-tabs button:hover:not(:disabled),
+.export-tabs button[aria-selected="true"] { color: var(--color-fg); }
+.export-tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-fg);
+}
+.export-tabs button:disabled { color: var(--color-dim); cursor: not-allowed; }
+
+.export-mix-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 7px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-bg);
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.export-segment {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-bg);
+}
+.export-segment button {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  white-space: nowrap;
+  transition: color .12s ease, background .12s ease;
+}
+.export-segment button:hover:not(:disabled) { color: var(--color-fg); }
+.export-segment button[aria-pressed="true"] {
+  color: var(--color-fg);
+  background: var(--color-raised);
+  box-shadow: 0 1px 3px #0004;
+}
+.export-segment button:disabled { color: var(--color-dim); cursor: not-allowed; }
+
+.export-section { display: grid; gap: 14px; }
+.export-row { display: grid; grid-template-columns: minmax(0, 1fr) 252px; align-items: center; gap: 8px 16px; }
+.export-row-label { font-size: 13px; color: var(--color-muted); }
+.export-range-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; grid-column: 2; }
+.export-range-field { display: grid; gap: 4px; }
+.export-range-field label { font-size: 11px; color: var(--color-dim); }
+.export-range-field .field { min-height: 34px; padding: 6px 10px; border: 1px solid var(--color-line); }
+.export-range-field .field:focus-visible { border-color: var(--color-muted); }
+.export-divider { border-top: 1px solid var(--color-line); padding-top: 14px; }
+
+.export-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 7px 7px 7px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-bg);
+  font-size: 12.5px;
+}
+.export-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-bg);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+.export-empty > svg { flex: none; margin-top: 2px; color: var(--color-dim); }
+
+.export-progress-card { display: grid; gap: 14px; padding: 2px 0; }
+.export-progress-file { font-size: 14px; font-weight: 500; color: var(--color-fg); }
+.export-progress-meta { margin-top: 3px; font-size: 12px; color: var(--color-dim); }
+.export-footer-meta {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+@media (max-width: 460px) {
+  .export-row { grid-template-columns: minmax(0, 1fr); }
+  .export-range-inputs { grid-column: 1; }
+}

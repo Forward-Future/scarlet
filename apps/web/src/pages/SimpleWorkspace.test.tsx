@@ -8072,12 +8072,11 @@ it("continues editing during an export and reopens the original range, quality a
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
   const field = (id: string) => sheet().querySelector<HTMLButtonElement>(id)!;
   await openExport();
-  await selectOption(field("#export-range"), "Custom range");
-  await click(sheet().querySelector("summary")!);
+  await click(buttonIn(sheet(), "Custom")!);
   expect(field("#export-captions")).toBeNull();
-  await selectOption(field("#export-quality"), "Compressed");
+  await click(buttonIn(sheet(), "Compressed")!);
   await selectOption(field("#export-resolution"), / × 480$/);
-  const resolution = field("#export-resolution").textContent;
+  const resolution = field("#export-resolution").textContent!;
   const end = sheet().querySelector<HTMLInputElement>("#export-end")!.value;
   await click(buttonIn(sheet(), "Export")!);
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "export", quality: "preview",
@@ -8096,11 +8095,11 @@ it("continues editing during an export and reopens the original range, quality a
   await openExport();
   expect(sheet().textContent).toContain("Exporting an earlier version · 42%");
   expect(sheet().querySelector<HTMLProgressElement>("progress")?.position).toBe(0.42);
-  expect(field("#export-resolution").textContent).toBe(resolution);
-  expect(sheet().querySelector("summary")!.textContent).toContain(`${data.project.settings.fps} fps`);
-  expect(field("#export-quality").textContent).toBe("Compressed");
-  expect(field("#export-range").textContent).toBe("Custom range");
-  expect(sheet().querySelector<HTMLInputElement>("#export-end")!.value).toBe(end);
+  const meta = sheet().querySelector(".export-progress-meta")!.textContent!;
+  expect(meta).toContain(resolution);
+  expect(meta).toContain(`${data.project.settings.fps} fps`);
+  expect(meta).toContain("Compressed");
+  expect(meta).toContain(end);
   expect(sheet().querySelector('[role="alert"]')?.textContent ?? "").toBe("");
   expect(choose).toHaveBeenCalledTimes(1);
   // One export was asked for. The player may ask for its own playback render meanwhile, when the test runs slowly.
@@ -8108,6 +8107,9 @@ it("continues editing during an export and reopens the original range, quality a
   expect(exportRequests).toHaveLength(1);
   await click(buttonIn(sheet(), "Cancel export")!);
   expect(sheet().querySelector("progress")).toBeNull();
+  expect(sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent).toBe("Compressed");
+  expect(sheet().querySelector('#export-range button[aria-pressed="true"]')!.textContent).toBe("Custom");
+  expect(sheet().querySelector<HTMLInputElement>("#export-end")!.value).toBe(end);
   expect(release).toHaveBeenCalledWith("custom-export", exportRequests[0]![1].owner);
   expect(moreLine()).toBeNull();
 });
@@ -8123,21 +8125,18 @@ it("exports at Original quality as a software encode, and reopens on it", async 
   } }));
   await show();
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
-  const field = (id: string) => sheet().querySelector<HTMLButtonElement>(id)!;
   await openExport();
-  await click(sheet().querySelector("summary")!);
   // High is the default, and each level says what it trades.
-  expect(field("#export-quality").textContent).toBe("High");
+  expect(sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent).toBe("High");
   expect(sheet().textContent).toContain("Looks the same as the original, in a smaller file.");
-  await selectOption(field("#export-quality"), "Original quality");
+  await click(buttonIn(sheet(), "Original quality")!);
   expect(sheet().textContent).toContain("Matches the original footage, for re-editing or grading. About the size of the original.");
-  expect(sheet().querySelector("summary")!.textContent).toContain("Original quality");
   await click(buttonIn(sheet(), "Export")!);
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "export", quality: "delivery",
     exportOptions: { bestQuality: true } }));
   await click(buttonIn(sheet(), "Continue editing")!);
   await openExport();
-  expect(field("#export-quality").textContent).toBe("Original quality");
+  expect(sheet().querySelector(".export-progress-meta")!.textContent).toContain("Original quality");
 });
 
 it("updates ⋯ as an export job advances without drawing the player or chat again", async () => {

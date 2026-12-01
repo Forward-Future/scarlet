@@ -281,15 +281,15 @@ export function YouTubePublishView({
   return (
     <div className="space-y-3" data-testid="youtube-publish-view">
       {/* Account status bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg/60 px-3 py-2 text-[12px]">
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-bg/60 px-3 py-2 text-[12px]">
         {connected && status?.channel ? (
           <>
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <span className="size-2 rounded-full bg-ok shrink-0" aria-hidden />
               <span className="text-fg font-medium truncate">{status.channel.title}</span>
               {status.channel.handle && <span className="text-dim truncate">{status.channel.handle}</span>}
             </div>
-            <SettingsLinkButton className="btn-quiet text-[11.5px] py-0.5 px-2" onBeforeNavigate={onClose}>
+            <SettingsLinkButton className="btn-quiet text-[11.5px] py-0.5 px-2 shrink-0" onBeforeNavigate={onClose}>
               Switch account
             </SettingsLinkButton>
           </>
@@ -300,9 +300,9 @@ export function YouTubePublishView({
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-2 min-w-0 text-muted">
+            <div className="flex items-center gap-2 min-w-0 flex-1 text-muted">
               <span className={`size-2 rounded-full shrink-0 ${status?.needsReconnect ? "bg-warn" : "bg-dim"}`} aria-hidden />
-              <span className="truncate">
+              <span>
                 {status?.needsReconnect
                   ? "Your YouTube sign-in expired. Reconnect to upload."
                   : "Connect your YouTube channel to upload straight from Scarlet."}
