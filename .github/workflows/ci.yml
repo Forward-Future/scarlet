@@ -38,6 +38,16 @@ jobs:
           rust: ${{ env.RUST_TESTS }}
 
       # Test with the supported pinned FFmpeg builds on desktop platforms.
+      - name: Restore pinned FFmpeg
+        if: runner.os != 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/ffmpeg-*
+            apps/desktop/src-tauri/binaries/ffprobe-*
+            apps/desktop/src-tauri/binaries/.pinned-media-*.json
+          key: pinned-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-ffmpeg.mjs') }}
+
       - name: ffmpeg
         shell: bash
         run: |
@@ -51,6 +61,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           for t in ffmpeg ffprobe; do cp apps/desktop/src-tauri/binaries/$t-*$EXT "$RUNNER_TEMP/ffmpeg/$t$EXT"; done
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+
+      - name: Restore pinned headless browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/chrome-headless-shell
+            apps/desktop/src-tauri/binaries/.pinned-chrome.json
+          key: pinned-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
 
       - name: Use the packaged headless browser for graphics tests
         shell: bash

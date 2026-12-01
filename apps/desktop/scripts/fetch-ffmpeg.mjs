@@ -6,12 +6,11 @@
 //        (default target: this machine)
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, createReadStream, createWriteStream, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, createReadStream, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { hostTriple, option, unzip } from "./targets.mjs";
+import { downloadVerifiedFile, hostTriple, option, unzip } from "./targets.mjs";
 
 const RIEDL = "https://ffmpeg.martin-riedl.de/download/macos";
 const BUILDS = {
@@ -108,17 +107,7 @@ try {
   for (const [i, a] of build.archives.entries()) {
     const zip = join(work, `archive-${i}.zip`);
     console.log(`[ffmpeg] downloading ${a.url}`);
-    const res = await fetch(a.url, { redirect: "follow" });
-    if (!res.ok) throw new Error(`download failed (${res.status}): ${a.url}`);
-    const hash = createHash("sha256");
-    await pipeline(res.body, async function* (source) {
-      for await (const chunk of source) {
-        hash.update(chunk);
-        yield chunk;
-      }
-    }, createWriteStream(zip));
-    const sum = hash.digest("hex");
-    if (sum !== a.sha256) throw new Error(`checksum mismatch for ${a.url}\n  expected ${a.sha256}\n  got      ${sum}`);
+    await downloadVerifiedFile(a.url, zip, a.sha256, { label: "[ffmpeg]" });
     unzip(zip, join(work, `x${i}`));
   }
   const binaries = {};
