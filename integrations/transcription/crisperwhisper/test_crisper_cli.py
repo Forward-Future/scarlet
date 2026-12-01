@@ -538,6 +538,148 @@ cli.main()
                              {"result": {"language": "en"}, "transcription": []})
             self.assertFalse((home / "out4.json").exists())
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS model admission")
+    def test_serve_releases_asr_slot_between_requests_so_idle_worker_does_not_block_another(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            wav = home / "input.wav"
+            wav.touch()
+            adapter = Path(__file__).with_name("crisper_cli.py")
+            driver = """
+import sys
+import subprocess
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import crisper_cli as cli
+
+physical_gib = int(sys.argv[2])
+def system_memory(command, **kwargs):
+    if command[-1] == "hw.memsize":
+        return str(physical_gib * 1024**3)
+    if command[-1] == "kern.memorystatus_vm_pressure_level":
+        return "1"
+    if command == ["/usr/bin/vm_stat"]:
+        return "Anonymous pages: 200000.\\nPages wired down: 100000.\\nPages occupied by compressor: 0.\\n"
+    raise AssertionError(command)
+
+subprocess.check_output = system_memory
+torch = SimpleNamespace(backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+                        cuda=SimpleNamespace(is_available=lambda: False))
+cli.prepare_runtime = lambda model, threads: (model.parent.parent / "cache", torch, lambda path: [])
+sys.argv = sys.argv[3:]
+cli.main()
+"""
+
+            def read_reply(pipe):
+                self.assertTrue(select.select([pipe], [], [], 5)[0], "Timed out waiting for serve reply")
+                return json.loads(pipe.readline())
+
+            with ExitStack() as workers:
+                def start_serve(library, physical_gib=24):
+                    model = home / library / "model/model.safetensors"
+                    model.parent.mkdir(parents=True)
+                    model.touch()
+                    proc = workers.enter_context(subprocess.Popen(
+                        [sys.executable, "-I", "-B", "-c", driver, str(adapter.parent), str(physical_gib),
+                         str(adapter), "--serve", "-m", str(model)],
+                        env={**os.environ, "HOME": directory}, stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                    workers.callback(lambda: proc.kill() if proc.poll() is None else None)
+                    return proc
+
+                # On a 24 GiB Mac (slot_count = 1), worker A serves a request, goes idle, and must not block worker B.
+                first = start_serve("eval-library", physical_gib=24)
+                first.stdin.write(json.dumps({"id": 0, "wav": str(wav), "out": str(home / "a0"), "language": "en"}) + "\n")
+                first.stdin.flush()
+                self.assertEqual(read_reply(first.stdout), {"id": 0, "ok": True, "stderr_end": True})
+
+                second = start_serve("desktop-library", physical_gib=24)
+                second.stdin.write(json.dumps({"id": 0, "wav": str(wav), "out": str(home / "b0"), "language": "en"}) + "\n")
+                second.stdin.flush()
+                self.assertEqual(read_reply(second.stdout), {"id": 0, "ok": True, "stderr_end": True})
+
+                # Worker A can still serve subsequent requests cleanly after re-acquiring a slot.
+                first.stdin.write(json.dumps({"id": 1, "wav": str(wav), "out": str(home / "a1"), "language": "en"}) + "\n")
+                first.stdin.flush()
+                self.assertEqual(read_reply(first.stdout), {"id": 1, "ok": True, "stderr_end": True})
+
+                first.stdin.close()
+                second.stdin.close()
+                self.assertEqual(first.wait(timeout=5), 0)
+                self.assertEqual(second.wait(timeout=5), 0)
+                self.assertNotIn("waiting for memory", second.stderr.read())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS model admission")
+    def test_claim_local_asr_slot_avoids_double_counting_resident_footprint(self):
+        import fcntl
+
+        gib = crisper_cli.GIB
+        with TemporaryDirectory() as directory:
+            lock_dir = Path(directory)
+            # Simulate an active decoder holding slot 0 with 5 GiB already resident in vm_stat.
+            holder = os.open(lock_dir / "local-asr.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.write(holder, b"424242\n")
+                with patch.object(crisper_cli, "macos_asr_headroom", return_value=28 * gib), \
+                     patch.object(crisper_cli, "macos_process_footprint",
+                                  side_effect=lambda pid: 5 * gib if pid == 424242 else 0):
+                    # needed = reserve(8) + holder_remaining(12 - 5) + self_remaining(12) = 27 GiB <= 28 GiB -> admitted
+                    claimed, state = crisper_cli.claim_local_asr_slot(lock_dir, 2, 12 * gib, 8 * gib, 96 * gib)
+                    self.assertIsNotNone(claimed)
+                    self.assertEqual(state["occupied"], 1)
+                    self.assertEqual(state["needed"], 27 * gib)
+                    self.assertEqual((lock_dir / "local-asr-2.lock").read_text(encoding="ascii").strip(), str(os.getpid()))
+                    crisper_cli.release_local_asr_slot(claimed)
+                    # Releasing truncates the slot file so an older worker never sees a stale PID.
+                    self.assertEqual((lock_dir / "local-asr-2.lock").read_text(encoding="ascii"), "")
+
+                # An older unpatched holder leaves an empty lock file -> fall back conservatively to full worker_budget.
+                os.ftruncate(holder, 0)
+                with patch.object(crisper_cli, "macos_asr_headroom", return_value=28 * gib), \
+                     patch.object(crisper_cli, "macos_process_footprint", return_value=0):
+                    # needed = 8 + 12 + 12 = 32 GiB > 28 GiB -> refused
+                    claimed, state = crisper_cli.claim_local_asr_slot(lock_dir, 2, 12 * gib, 8 * gib, 96 * gib)
+                    self.assertIsNone(claimed)
+                    self.assertTrue(state["low_memory"])
+                    self.assertEqual(state["needed"], 32 * gib)
+            finally:
+                os.close(holder)
+
+            # A warm worker whose own 4 GiB weights are already in vm_stat only reserves its remaining 8 GiB growth.
+            with patch.object(crisper_cli, "macos_asr_headroom", return_value=17 * gib), \
+                 patch.object(crisper_cli, "macos_process_footprint", return_value=4 * gib):
+                claimed, state = crisper_cli.claim_local_asr_slot(lock_dir, 2, 12 * gib, 8 * gib, 96 * gib)
+                self.assertIsNotNone(claimed)
+                self.assertEqual(state["needed"], 16 * gib)
+                crisper_cli.release_local_asr_slot(claimed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS model admission")
+    def test_waiting_for_memory_drops_cached_recognizer_to_avoid_deadlock(self):
+        gib = crisper_cli.GIB
+        empty_cache = Mock()
+        fake_torch = SimpleNamespace(
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+            cuda=SimpleNamespace(is_available=lambda: False),
+            mps=SimpleNamespace(empty_cache=empty_cache),
+        )
+        crisper_cli._recognizer["mps"] = SimpleNamespace(_engine=None)
+        low = {"occupied": 1, "slots": 2, "headroom": 10 * gib, "needed": 16 * gib, "low_memory": True}
+        ok = {"occupied": 0, "slots": 2, "headroom": 20 * gib, "needed": 16 * gib, "low_memory": False}
+        try:
+            with TemporaryDirectory() as directory, \
+                 patch.dict(os.environ, {"HOME": directory}), \
+                 patch.dict(sys.modules, {"torch": fake_torch}), \
+                 patch("subprocess.check_output", return_value=str(96 * gib)), \
+                 patch.object(crisper_cli, "claim_local_asr_slot", side_effect=[(None, low), (999, ok)]) as claim:
+                fd = crisper_cli.wait_for_local_asr_slot()
+            self.assertEqual(fd, 999)
+            self.assertEqual(claim.call_count, 2)
+            self.assertEqual(crisper_cli._recognizer, {})
+            empty_cache.assert_called_once_with()
+        finally:
+            crisper_cli._recognizer.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

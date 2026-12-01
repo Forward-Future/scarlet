@@ -102,8 +102,8 @@ const CHUNK_SECONDS = 120;
  * an hour is 6 rather than 30, and a quit still keeps all but the window under way.
  */
 const CRISPER_CHUNK_SECONDS = 600;
-/** What the CrisperWhisper adapter says that goes to the log: the device it read on, a GPU it gave up, the quiet it left out. */
-const CRISPER_NOTE = /^crisperwhisper (?:device = (?:mps|cuda|cpu)|fallback = (?:mps|cuda)|quiet = [\d.]+ s of [\d.]+ s not read)$/;
+/** What the CrisperWhisper adapter says that goes to the log: the device it read on, a GPU it gave up, the quiet it left out, or a memory wait. */
+const CRISPER_NOTE = /^(?:crisperwhisper (?:device = (?:mps|cuda|cpu)|fallback = (?:mps|cuda)|quiet = [\d.]+ s of [\d.]+ s not read|waiting for memory(?: \([^)]+\))?|memory slot claimed after [\d.]+ s)|local transcription waiting for memory)$/;
 const SEARCH_SECONDS = 4;
 
 /** Where a window that starts at `start` ends: the quietest 200 ms within a few seconds of `seconds` later. */

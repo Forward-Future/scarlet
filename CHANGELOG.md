@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - A problem Scarlet notices in footage it put on screen, such as a recorded player's timer on a chart, now waits for you in For you on that edit instead of being mentioned only in its reply.
 - A first cut comes back sooner when Scarlet has several of its kept stretches to correct, since it now corrects them all in one go.
+- Local transcription with CrisperWhisper no longer stalls waiting for memory when another Scarlet session or background worker is idle.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
 - Freeing disk space now keeps the video Scarlet is uploading to YouTube.
 - Cancelling a motion graphic as it starts now lets the next graphic take its turn.
