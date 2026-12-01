@@ -110,6 +110,30 @@ describe("pictureBeneathShows", () => {
   });
 });
 
+describe("backgroundShows", () => {
+  const canvas = { width: 1920, height: 1080 };
+  const media = [
+    { id: "camera", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 60, width: 1920, height: 1080 },
+    { id: "chart", kind: "graphic", name: "chart.mov", path: "chart.mov", duration: 20, width: 1920, height: 1080, hasAlpha: true },
+  ] as MediaAsset[];
+
+  it("stays quiet when a shifted camera sits beneath a split-screen motion graphic, and still reports bare uncovered background", () => {
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+      { op: "addTrack", track: { id: "gfx", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "cam", clip: { id: "c", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+    ]);
+    const shifted = applyOps(before, [
+      { op: "updateClip", clipId: "c", patch: { transform: { x: 0.3333, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } } },
+    ]);
+    expect(backgroundShows(before, shifted, media, canvas)).toEqual([{ from: 0, to: 20, clipId: "c", clips: 1, share: 0.33 }]);
+    const withGraphic = applyOps(shifted, [
+      { op: "addClip", trackId: "gfx", clip: { id: "g", kind: "media", mediaId: "chart", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+    ]);
+    expect(backgroundShows(before, withGraphic, media, canvas)).toEqual([]);
+  });
+});
+
 describe("addedSounds", () => {
   const media = [
     { id: "camera", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 60, width: 1920, height: 1080, hasAudio: true },

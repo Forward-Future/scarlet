@@ -330,6 +330,55 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("frames into a split-screen canvas region and reports the region in percent", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const result = await ok(c, "timeline_framing", {
+        mediaId: "scr",
+        framings: [{ at: 0, show: [20, 10, 80, 90], region: [0, 0, 66.7, 100], over: 0 }],
+        preview: true,
+      });
+      const report = JSON.parse(textOf(result).split("\n")[0]!);
+      expect(report.framings[0].region).toEqual([0, 0, 66.7, 100]);
+      const pictures = sent("/projects/prj_test/timeline-pictures").at(-1)!.body as { ops: Array<{ patch: { mask?: { shape: string; width: number } } }> };
+      expect(pictures.ops[0]!.patch.mask?.shape).toBe("rect");
+      expect(pictures.ops[0]!.patch.mask?.width).toBeCloseTo(0.6672, 3);
+    } finally { await c.close(); }
+  });
+
+  it("shifts a subject smoothly to one half via align while keeping the frame edge-to-edge", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      // Align left on scr (clear of the bottom-right camera inset): crops from the right so subject sits in the left half.
+      const leftRes = await ok(c, "timeline_framing", {
+        mediaId: "scr",
+        framings: [{ at: 0, show: [35, 5, 65, 85], align: "left", over: 0 }],
+        preview: true,
+      });
+      const leftReport = JSON.parse(textOf(leftRes).split("\n")[0]!);
+      const [ll, lt, lr] = leftReport.framings[0].frame as [number, number, number, number];
+      expect(ll).toBeGreaterThan(15);
+      expect(lr).toBeGreaterThan(95);
+      expect(lt).toBeLessThanOrEqual(5.5);
+      expect((50 - ll) / (lr - ll)).toBeLessThan(0.4);
+
+      // Align right on cam (top track, no cover): crops from the left so subject sits in the right half.
+      const rightRes = await ok(c, "timeline_framing", {
+        mediaId: "m1",
+        framings: [{ at: 0, show: [35, 5, 65, 85], align: "right", over: 0 }],
+        preview: true,
+      });
+      const rightReport = JSON.parse(textOf(rightRes).split("\n")[0]!);
+      const [rl, rt, rr] = rightReport.framings[0].frame as [number, number, number, number];
+      expect(rl).toBeLessThan(5);
+      expect(rr).toBeLessThan(85);
+      expect(rt).toBeLessThanOrEqual(5.5);
+      expect((50 - rl) / (rr - rl)).toBeGreaterThan(0.6);
+    } finally { await c.close(); }
+  });
+
   it("skips video-only beside picture reads for still image overlays", async () => {
     mock.state.project.media.push({ id: "photo", kind: "image", name: "photo.jpg", path: "photo.jpg", width: 1200, height: 800, hasAudio: false });
     const others = mock.state.extra!;

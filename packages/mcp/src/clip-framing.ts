@@ -176,9 +176,16 @@ export function backgroundShows(before: Timeline | null, after: Timeline, media:
   const was = new Map(before?.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)) ?? []);
   const assets = new Map(media.map(m => [m.id, m]));
   const opaque = (c: MediaClip) => c.enabled !== false && c.opacity > 0 && !!assets.get(c.mediaId) && assets.get(c.mediaId)!.kind !== "graphic" && !assets.get(c.mediaId)!.hasAlpha;
-  const tracks = after.tracks.filter(track => track.kind === "video" && !track.hidden)
+  const visibleTracks = after.tracks.filter(track => track.kind === "video" && !track.hidden);
+  const tracks = visibleTracks
     .map(track => track.clips.filter((c): c is MediaClip => c.kind === "media" && opaque(c)).sort((a, b) => a.timelineIn - b.timelineIn));
   const layers = tracks.flat();
+  // Graphics, alpha overlays and colour cards can intentionally fill the rest of a split-screen frame.
+  const otherLayers = visibleTracks.flatMap(track => track.clips.filter(c =>
+    c.enabled !== false && (
+      (c.kind === "color" && (c.opacity ?? 1) > 0) ||
+      (c.kind === "media" && c.opacity > 0 && !!assets.get(c.mediaId) && (assets.get(c.mediaId)!.kind === "graphic" || Boolean(assets.get(c.mediaId)!.hasAlpha)))
+    )));
   const size = (clip: MediaClip) => ({ width: assets.get(clip.mediaId)!.width || canvas.width, height: assets.get(clip.mediaId)!.height || canvas.height });
   const found: BackgroundShown[] = [];
   for (const clips of tracks) {
@@ -187,6 +194,7 @@ export function backgroundShows(before: Timeline | null, after: Timeline, media:
       const old = was.get(clip.id);
       if (!isClipFramed(clip) || (old?.kind === "media" && clipFramingKey(old) === clipFramingKey(clip))) continue;
       const at = clip.timelineIn + Math.min(0.05, (clipEnd(clip) - clip.timelineIn) / 2);
+      if (otherLayers.some(o => o.timelineIn <= at && at < clipEnd(o))) continue;
       const playing = layers.filter(l => l.timelineIn <= at && at < clipEnd(l));
       if (playing.some(l => l.transform?.rotation || l.mask || l.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined))) continue;
       const boxes = playing.map(l => pictureBox(l, at - l.timelineIn, size(l), canvas))
