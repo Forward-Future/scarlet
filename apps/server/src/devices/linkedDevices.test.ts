@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { ScarletClient } from "@scarlet/shared";
 import { WebSocket } from "ws";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
@@ -114,15 +114,21 @@ async function paired() {
 }
 
 it("links computers signed in to one account, edits live, lists projects while offline, and removes a computer",async()=>{
+  // How long each step took, printed only if the test fails (Windows CI runs it many times slower than a Mac).
+  const t0=Date.now(), marks:string[]=[], mark=(step:string)=>marks.push(`${Date.now()-t0} ms  ${step}`);
+  onTestFailed(()=>{console.log("linked computers steps:\n"+marks.join("\n"));});
   const account=new Account();
   const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account), stranger=await machine("Neighbour",account,"someone-else");
+  mark("machines up");
   expect(await studio.links.view()).toMatchObject({state:"off",device:{name:"Mac Studio"},peers:[]});
   expect(await studio.links.signIn()).toMatchObject({state:"signingIn",authURL:expect.stringContaining("/a/")});
   account.approve=true;
   for (const c of account.computers.values()) if (c.asked) c.signedIn=true;
   expect(await studio.links.view()).toMatchObject({state:"on",account:"editor@example.com",peers:[]});
+  mark("studio signed in");
   await laptop.links.signIn(); await stranger.links.signIn();
   await linked(studio.links,laptop.links);
+  mark("linked");
   // Someone else's computer, though signed in, is never listed or let in.
   expect((await laptop.links.view()).peers.map(p=>p.name)).toEqual(["Mac Studio"]);
   expect(studio.links.peers().map(p=>p.name)).toEqual(["MacBook Pro"]);
@@ -130,8 +136,10 @@ it("links computers signed in to one account, edits live, lists projects while o
   const link=[...account.computers.values()].find(c=>c.options.hostname==="scarlet-mac-studio")!;
   const refused=await fetch("http://"+link.options.forward+"/api/projects",{headers:{"x-scarlet-computer":"node2","x-scarlet-net":"guess"}});
   expect(refused.status).toBe(403);
+  mark("refused a forged caller");
   const remote=laptop.remote(studio.links);
   const {project}=await remote.createProject({name:"Studio interview"});
+  mark("created a project remotely");
   const socket=new WebSocket(remote.wsUrl());
   await once(socket,"open");
   const updated= new Promise<void>((resolve,reject)=>{
@@ -140,14 +148,17 @@ it("links computers signed in to one account, edits live, lists projects while o
   });
   const subscribed=once(socket,"message"); socket.send(JSON.stringify({type:"subscribe",projectId:project.id})); await subscribed;
   await remote.updateProject(project.id,{name:"Revised cut"}); await updated; socket.close();
+  mark("live edit and event arrived");
   expect((await studio.client.projects()).projects[0]?.name).toBe("Revised cut");
   expect((await laptop.links.catalogs())[0]).toMatchObject({online:true,projects:[{id:project.id}]});
+  mark("listed projects");
   // Asleep: still listed, with its projects as they were.
   link.online=false;
   await laptop.links.refresh();
   expect((await laptop.links.catalogs())[0]).toMatchObject({online:false,projects:[{id:project.id}]});
   expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false,projects:1}]);
   await expect(remote.projects()).rejects.toThrow();
+  mark("offline listing");
   // Gone without Tailscale noticing yet (a lid just closed): offline as soon as it doesn't answer.
   link.online=true; await laptop.links.refresh();
   const answer=Computer.prototype.proxy; link.proxy=()=>Promise.reject(new Error("asleep"));
@@ -156,14 +167,17 @@ it("links computers signed in to one account, edits live, lists projects while o
   link.proxy=answer;
   (laptop.links as unknown as {unreachable:Map<string,number>}).unreachable.clear();
   await laptop.links.refresh();
+  mark("unreachable shown offline");
   await laptop.links.remove(studio.links.id);
   await expect(remote.projects()).rejects.toThrow();
   expect((await laptop.links.view()).peers).toEqual([]);
   expect((await studio.links.view()).peers).toEqual([]);
+  mark("removed");
   // Signing out leaves nothing reachable.
   await studio.links.signOut();
   expect(await studio.links.view()).toMatchObject({state:"off"});
-},20000);
+  mark("signed out");
+},60000);
 
 it("says when this build can't link computers",async()=>{
   const {ctx}=createApp({dataDir:await mkdtemp(join(tmpdir(),"scarlet-linked-")),log:()=>{},env:{}});
@@ -196,7 +210,7 @@ it("moves project records and linked footage, retains a recoverable original, an
   await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);
   expect(studio.ctx.repos.projects.listDeleted()).toHaveLength(1);
-},25000);
+},60000);
 
 it("syncs a custom skill, a style with its files, saved LUTs and transitions, including offline deletes",async()=>{
   const {studio,laptop}=await paired();
