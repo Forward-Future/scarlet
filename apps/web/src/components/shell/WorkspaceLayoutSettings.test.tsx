@@ -2568,4 +2568,146 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       useHostsStore.setState(prevHosts, true);
     }
   });
+
+  it("keeps card-triggered Add progress purely in the Edits column's auto-opened Working section with Stop all, handed-off models, and live hover steps", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
+    const brollChange = {
+      ...baseApproved, id: "chg_broll_opt2", state: "approved" as const, taskId: "task_broll_opt2", appliedVersion: project.head!,
+      appliedReview: undefined, approvedSpots: undefined, cutChoices: undefined, noteIds: [],
+      createdAt: "2026-11-30T10:00:00.000Z", description: "Left B-roll ideas on the timeline.", ops: [],
+    };
+    const rootTask = Task.parse({
+      id: "task_broll_opt2", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", instruction: "/b-roll", state: "done",
+      createdBy: { type: "human", name: "Editor" }, changeIds: [brollChange.id],
+      summary: "I left three B-roll ideas on the timeline for review.",
+      createdAt: "2026-11-30T10:00:00.000Z", startedAt: "2026-11-30T10:00:01.000Z", finishedAt: "2026-11-30T10:01:00.000Z",
+    });
+    const threadId = buildThreads({ changes: [brollChange], tasks: [rootTask], notes: [] })[0]!.id;
+    const add0 = Task.parse({
+      id: "task_broll_add_0", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "running",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 0, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:00.000Z", startedAt: "2026-11-30T10:02:01.000Z",
+    });
+    const add1 = Task.parse({
+      id: "task_broll_add_1", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "running",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 1, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:02.000Z", startedAt: "2026-11-30T10:02:03.000Z",
+    });
+    const add2 = Task.parse({
+      id: "task_broll_add_2", projectId: PRJ, kind: "edit", agent: "claude", model: "opus", state: "queued",
+      instruction: "Make or find what this to-do says to add.", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+      context: { threadId, changeId: brollChange.id, editIndex: 2, message: ADD_MESSAGE },
+      createdAt: "2026-11-30T10:02:04.000Z",
+    });
+    const handOff = Task.parse({
+      id: "task_broll_handoff_1", projectId: PRJ, kind: "hand_off", agent: "claude", model: "opus", state: "running",
+      instruction: "Build motion graphic", createdBy: { type: "agent", id: "claude", name: "Claude Code", model: "opus" }, changeIds: [],
+      context: { checksTaskId: add1.id, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief: "Build motion graphic" } },
+      createdAt: "2026-11-30T10:02:05.000Z", startedAt: "2026-11-30T10:02:06.000Z",
+    });
+    const cancelTask = vi.fn().mockResolvedValue(undefined);
+    let data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media,
+      changes: [brollChange], notes: [], renders: db.renders,
+      tasks: [rootTask, add0, add1, add2],
+      handOffs: [handOff],
+      taskEvents: {
+        [add0.id]: [{ id: "ev_add0", taskId: add0.id, at: "2026-11-30T10:02:05.000Z", type: "tool", text: "change_list" }],
+        [add1.id]: [{ id: "ev_add1", taskId: add1.id, at: "2026-11-30T10:02:06.000Z", type: "log", data: { kind: "editor_progress" }, text: "Handed motion graphics to Claude Opus 5.5." }],
+      },
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
+      version: project.head!,
+      edits: id === threadId ? [
+        { changeId: brollChange.id, spot: 0, label: "Online payment checkout", range: { start: 1.2, end: 3.4 }, previous: [], marker: true, check: "Add B-roll" },
+        { changeId: brollChange.id, spot: 1, label: "A plain message and its scrambled text", range: { start: 6.8, end: 8.9 }, previous: [], marker: true, check: "Add B-roll" },
+        { changeId: brollChange.id, spot: 2, label: "Public key exchange diagram", range: { start: 11.4, end: 13.4 }, previous: [], marker: true, check: "Add B-roll" },
+      ] : [],
+    }));
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      // Chat stays completely clean: only the /b-roll turn, zero "Add it" bubbles, zero "Adding to do" headers, zero queue pills.
+      const chat = container.querySelector<HTMLElement>(".simple-chat")!;
+      expect(chat.textContent).toContain("/b-roll");
+      expect(chat.textContent).not.toContain(ADD_MESSAGE);
+      expect(chat.textContent).not.toContain("Adding to do");
+      expect(chat.querySelector(".queue-chat")).toBeNull();
+      expect([...chat.querySelectorAll<HTMLElement>("[data-run]")].map(el => el.dataset.run)).toEqual(["task_broll_opt2"]);
+
+      // Working auto-opens in the Edits column with Stop all and all three rows (timestamps, spinners, Opus 5.5 handoff, live step detail).
+      const workingBody = container.querySelector<HTMLElement>('.review-sec-body[aria-label="Working"]')!;
+      expect(workingBody.hidden).toBe(false);
+      const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
+      expect(stopAll?.textContent).toBe("Stop all");
+      const workingRows = [...workingBody.querySelectorAll<HTMLLIElement>("ol > li")];
+      expect(workingRows.map(li => [
+        li.dataset.run,
+        li.querySelector(".simple-pass-time")?.textContent,
+        li.querySelector(".simple-pass-words")?.textContent,
+        li.querySelector(".simple-edit-check")?.textContent,
+        !!li.querySelector(".review-work-spin"),
+      ])).toEqual([
+        [add0.id, "0:01", "Online payment checkout", "Adding…", true],
+        [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true],
+        [add2.id, "0:11", "Public key exchange diagram", "Up next", false],
+      ]);
+      expect(workingRows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
+
+      // Clicking "Scarlet is editing" under the timeline highlights the active Working row inside the Edits column.
+      const timelineBtn = container.querySelector<HTMLButtonElement>(".timeline-working")!;
+      expect(timelineBtn).not.toBeNull();
+      await act(async () => timelineBtn.click());
+      expect(workingRows[0]!.hasAttribute("data-flash")).toBe(true);
+
+      // Stop all cancels every running and queued task in Working.
+      await act(async () => stopAll.click());
+      await act(async () => {});
+      expect(cancelTask).toHaveBeenCalledWith(add0.id, false);
+      expect(cancelTask).toHaveBeenCalledWith(add1.id, false);
+      expect(cancelTask).toHaveBeenCalledWith(add2.id, false);
+
+      // Manually collapsing Working stays collapsed and is respected until Working clears.
+      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+        .find(b => b.textContent?.startsWith("Working"))!;
+      await act(async () => workingToggle.click());
+      expect(workingBody.hidden).toBe(true);
+
+      // Once finished with an applied edit, Add it never pops back into chat.
+      const addedChange = { ...brollChange, id: "chg_broll_added", taskId: add0.id, threadId, createdAt: "2026-11-30T10:03:00.000Z" };
+      data = {
+        ...data,
+        changes: [...data.changes, addedChange],
+        tasks: [rootTask, Task.parse({ ...add0, state: "done", changeIds: [addedChange.id], finishedAt: "2026-11-30T10:03:00.000Z" }), add1, add2],
+      };
+      await act(async () => { useProjectStore.setState({ current: data }); });
+      await act(async () => {});
+      expect(chat.textContent).not.toContain(ADD_MESSAGE);
+      expect(workingBody.hidden).toBe(true);
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
 });

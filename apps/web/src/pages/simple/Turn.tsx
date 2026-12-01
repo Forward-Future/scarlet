@@ -124,7 +124,7 @@ export type TurnBeta = { PassSummary: typeof PassSummaryBeta; ThreadResult: type
  * `pinHost`, and takes its place in the chat when it's done. A request still waiting its turn isn't here at all; it's in
  * the tray on the message box.
  */
-export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, reportEvery, laterRequests = 0, askingRowKey, beta }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, reportEvery, laterRequests = 0, askingRowKey, cardActionsInRail = false, beta }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
   reportReviewMarkers?: ReportReviewMarkers;
   /** With no request picked the timeline marks every request's edits, so this one reports them all, not only the ones that wait. */
   reportEvery?: boolean;
@@ -134,6 +134,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   laterRequests?: number;
   /** The row key whose question is currently displayed over the message box, so it lights up (the new layout). */
   askingRowKey?: string;
+  /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
+  cardActionsInRail?: boolean;
   beta?: TurnBeta }) {
   // The new layout's column of edits: every request reports its rows there, and they are never in the chat. Read in
   // either layout, so the hooks are the same; there is no column without the new layout.
@@ -318,10 +320,15 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const savedEdits = useMemo(() => beta ? threadEditList(thread, media, projectChanges) : [], [beta, thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
-  // In the beta layout, human single-edit revisions stay visible in the chat (in chronological order) with a clear
-  // target header instead of hiding under rail rows or vanishing once done. Automatic rechecks and stopped-early
-  // revisions (which surface a Resume/Retry button under their rail row in Needs review) still nest under rows.
-  const isUserRevision = (run: Run) => !!beta && run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task);
+  // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
+  // When the Edits column is visible beside chat, their progress lives in Working instead of posting chat bubbles.
+  const isCardAction = (run: Run) => { const aim = aimOf(run); return isAddRequest(aim) || isRejectRequest(aim); };
+  // In the beta layout, typed human single-edit revisions stay visible in the chat (in chronological order) with a clear
+  // target header instead of hiding under rail rows or vanishing once done. Automatic rechecks, stopped-early
+  // revisions (which surface a Resume/Retry button under their rail row in Needs review), and card button clicks
+  // when the Edits column is visible stay out of chat bubbles.
+  const isUserRevision = (run: Run) => !!beta && run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
+    && !(cardActionsInRail && isCardAction(run));
 
   // The cut or edit a request is about, as its row's key, whether or not that row is listed now: an applied edit, or a
   // call of the pass that waits.
@@ -354,7 +361,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     if (run === owner || !aboutOne(run) || pinned === run.root || isUserRevision(run)) return false;
     if (run.task.state === "cancelled" || run.task.state === "failed") return overtaken(run);
     // One paused for its transcripts ended as done, and stopped early all the same: it stays, with its way to finish.
-    if (run.task.state !== "done" || !!runEnded(run.task) || (listLoaded && !targets.get(run.root))) return false;
+    const cardActionInRail = cardActionsInRail && isCardAction(run);
+    if (run.task.state !== "done" || !!runEnded(run.task) || (!cardActionInRail && listLoaded && !targets.get(run.root))) return false;
     const final = finalOf(run);
     // Done with no change and not a word from Scarlet: there is nothing for it to say by staying. That an attempt
     // stopped and was picked up again is no word of Scarlet's: of those lines only the last attempt's own reason reads.
@@ -375,8 +383,13 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       ?? (target?.call !== undefined && target.changeId === open?.change.id ? open?.calls.find(c => c.index === target.call) : undefined);
     return call && callRowKey(call);
   };
+  // Active or queued card actions with a row in the Edits column live directly on their Working row (never as chat bubbles
+  // or nested subunits). While the thread's edits list is still loading, hold them out of chat so they never flash.
+  const handledInRail = (run: Run) => !!cardActionsInRail && run !== owner && aboutOne(run) && isCardAction(run)
+    && (isWorking(run.task.state) || run.task.state === "queued")
+    && (hasRows ? !!rowOf(run) : !listLoaded);
   const nested = new Map(owner && hasRows ? runs.flatMap(run => {
-    if (isUserRevision(run)) return [];
+    if (isUserRevision(run) || handledInRail(run)) return [];
     const key = run !== owner && aboutOne(run) && !settled(run) ? rowOf(run) : undefined;
     return key ? [[run.root, key] as const] : [];
   }) : []);
@@ -780,7 +793,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     if (run) {
       if (placed.has(run.root)) return [];
       placed.add(run.root);
-      if (settled(run) || nested.has(run.root)) return [];
+      if (settled(run) || nested.has(run.root) || handledInRail(run)) return [];
       under = run;
       return [unit(run)];
     }
@@ -793,7 +806,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     return item.taskId || (!beta && under && actions.collapsed?.has(under.root)) ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
-  for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root)) nodes.push(unit(run));
+  for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>

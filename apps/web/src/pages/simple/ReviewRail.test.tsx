@@ -71,3 +71,51 @@ it("says what the empty column is for, and draws no arrow on a section with noth
   expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
   store.dispose();
 });
+
+it("shows Stop all and per-row Stop/Remove controls in an expanded Working section with timestamps and handed-off model labels", async () => {
+  const store = new RailStore();
+  const onStopWorking = vi.fn();
+  store.report("t1", {
+    you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+    rows: [
+      graphic(0, 80, "Online payment checkout", {
+        place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
+        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tipDetail: "Looking through your edits",
+      }),
+      graphic(1, 343, "A plain message and its scrambled text", {
+        place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Opus 5.5",
+        workingTaskIds: ["task_1"], workingRunId: "task_1", isCardAction: true,
+      }),
+      graphic(2, 661, "Public key exchange diagram", {
+        place: "working", pending: true, busy: false, word: "Up next", workingStatus: "Up next",
+        workingTaskIds: ["task_2"], workingRunId: "task_2", isCardAction: true,
+      }),
+    ],
+  });
+  await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
+
+  const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
+  expect(stopAll?.textContent).toBe("Stop all");
+  const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+  expect(rows.map(li => [
+    li.dataset.run,
+    li.querySelector(".simple-pass-time")?.textContent,
+    li.querySelector(".simple-pass-words")?.textContent,
+    li.querySelector(".simple-edit-check")?.textContent,
+    !!li.querySelector(".review-work-spin"),
+    li.querySelector(".simple-stop")?.textContent,
+  ])).toEqual([
+    ["task_0", "1:20", "Online payment checkout", "Adding…", true, "Stop"],
+    ["task_1", "5:43", "A plain message and its scrambled text", "Opus 5.5", true, "Stop"],
+    ["task_2", "11:01", "Public key exchange diagram", "Up next", false, "Remove"],
+  ]);
+  expect(rows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
+
+  await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_0"], false);
+  await act(async () => rows[2]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_2"], true);
+  await act(async () => stopAll.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_0", "task_1", "task_2"], false);
+  store.dispose();
+});
