@@ -120,6 +120,17 @@ it("crops the preset inset to the presenter's head and shoulders, in the canvas'
   expect(eyeLine).toBeLessThan(.5);
 });
 
+it("puts the preset inset in the corner asked, at the same size and margins, with the same crop", () => {
+  const base = presetInset(project4k(), camera, [{ spans: presenter() }]).framing;
+  const crop = { cropLeft: base.cropLeft, cropRight: base.cropRight, cropTop: base.cropTop, cropBottom: base.cropBottom };
+  expect(presetInset(project4k(), camera, [{ spans: presenter() }], { corner: "top-left" }).framing).toEqual({ ...base, x: -.35, y: -.35 });
+  expect(presetInset(project4k(), camera, [{ spans: presenter() }], { corner: "top-right" }).framing).toMatchObject({ ...crop, x: .35, y: -.35 });
+  expect(presetInset(project4k(), camera, [{ spans: presenter() }], { corner: "bottom-left" }).framing).toMatchObject({ ...crop, x: -.35, y: .35 });
+  expect(presetInset(project4k(), camera, [{ spans: presenter() }], { corner: "bottom-right" }).framing).toEqual(base);
+  // With no face to hold, the whole picture goes in that corner too.
+  expect(presetInset(project4k(), camera, [], { corner: "top-left" }).framing).toMatchObject({ x: -.35, y: -.35 });
+});
+
 it("frames the inset as the editor's skill asks: 20% larger, 1.5:1, down to the desk, corners rounded", () => {
   // matt-talking-head: “scale it up by 20% in both dimensions, then crop the sides … 1.5:1 … from clear room above
   // my hair down to the desk in front of me … Round all four corners of the inset.”

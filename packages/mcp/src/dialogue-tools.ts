@@ -4,6 +4,7 @@ import {
   cutScope,
   DEFAULT_RESULT_CHARS,
   JOIN_WORD_SECONDS,
+  QUIET_PHRASE_DROP_DB,
   selectedRange,
   RESTART_WITHIN_SECONDS,
   SHORT_PIECE_SECONDS,
@@ -47,7 +48,7 @@ import {
 } from "./dialogue-plan.js";
 import { audibleSourcePoints } from "./dialogue-reading.js";
 import { acousticRetakeJoin } from "./dialogue-retake-join.js";
-import { FIRST_CUT_BATCH_SIZE } from "./dialogue-scan-batch.js";
+import { FIRST_CUT_BATCH_SIZE, showsCutsAsItGoes } from "./dialogue-scan-batch.js";
 import type { GapSound } from "./gap-sound.js";
 import {
   createAudioOption,
@@ -116,8 +117,10 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
   const {
     getProject, peekTimeline, moveBase, cutAnchor, transcriptWords,
     gapSounds, measureAround, joinPages, measureTimeline,
-    refusalNext, planSources,
+    planSources,
   } = session;
+  // Each reason says what was found at that cut: what remains to do is the same for any of them.
+  const refusalNext = "Each reason says what was measured; check the edge it names with dialogue_check_join where it names one, and resubmit what you still mean to cut.";
   const { without, withoutOnce, together } = errors;
   const listen = listening(caps, !!writeArtifact);
   const defaultAudio = listen?.by === "file";
@@ -147,14 +150,14 @@ export function registerDialogueTools(deps: DialogueToolsDeps) {
   }
 
   tool("dialogue_scan",
-    "Read a dialogue recording in pages (60 s pages overlapping by 2 s, source seconds). Start at the beginning of the requested range, also when resuming; read the page and any restoredPages, then call again with nextFrom until it is null. On a first dialogue cut, save decided cuts when a page returns saveCheckpoint before reading the next section. During a task Scarlet scans the whole range in the background, so later pages often return at once; a page still analyzing says so, and you can collect it after reviewing other material. Times are source seconds to the hundredth. mediaId, detectors and voiceDetectionAvailable are given once a call: a restored page repeats one only where it differs. A list a page found nothing in is left out (fillers, fillerCandidates, repeatedTakes, unmatchedVoice, pauses, silences). Each page: passages (spoken text, with `words` = [first, last] transcript_get indices once the saved transcript's words are placed on the audio that far; timing segment where only the segment's time is known, otherwise each word is timed), repeatedTakes (attempts at the same line with the source times and continuation of each; evidence, not a decision), acousticRepeatedTakes (adjacent deliveries independently decoded from cached English speech, with approximate source times and continuation), fillers and fillerCandidates (each with the detectors that heard it: whisper = verbatim transcription, uhm = acoustic filler model; both agreeing is the strongest evidence), pauses (quiet stretches that could be removed: [start, end, before, after, airBefore, airAfter, maxPeakDb] for a quiet interior between the words before and after, with the air either side in seconds and its loudest peak in dBFS, or [start, end] for a quiet run found by low levels and no detected voice alone; a last item \"timing\" means the words' timing disagrees with the detected voice there: audition the boundary, or review the words before trimming), silences (every stretch of 1.5 s or more with no transcript word, whatever sounds in it: the words either side, voiceSeconds the voice detector fired inside it with no word, as typing or a breath does, and, where the current edit shows video through it, picture per video source (mediaId only on a video other than this recording): changedFrames of frames, the typical and the largest changed region in percent of the frame, and when the largest and the last change happen in this recording's seconds; `measuring` is ready on the next read of the page), unmatchedVoice ([start, end] of voice activity no transcript word explains: breaths, overlapping talk or missed words), speakerTurns (recording-local voice numbers; a number marks a distinct voice, and only confirmed input roles say which is the presenter; a page with one voice gives its number as speaker instead), otherVoiceTurns (on a recording with a mix and two isolated inputs: each stretch of sound on the input the dialogue is not on, such as a remote voice or a system sound, with the words heard only there and meAlsoActive when the dialogue input sounded too), roomToneDbfs, and quietPhrases (transcribed words much quieter than the speech on both sides, with source seconds, fromWord/toWord, and the phrase and neighboring levels in dBFS). detectorIssue names incomplete evidence.",
+    `Read a dialogue recording in pages (60 s pages overlapping by 2 s, source seconds). Start at the beginning of the requested range, also when resuming; read the page and any restoredPages, then call again with nextFrom until it is null. On a first dialogue cut, save decided cuts when a page returns saveCheckpoint before reading the next section. During a task Scarlet scans the whole range in the background, so later pages often return at once; a page still analyzing says so, and you can collect it after reviewing other material. Times are source seconds to the hundredth. mediaId, detectors and voiceDetectionAvailable are given once a call: a restored page repeats one only where it differs. A list a page found nothing in is left out (fillers, fillerCandidates, repeatedTakes, unmatchedVoice, pauses, silences). Each page: passages (spoken text, with \`words\` = [first, last] transcript_get indices once the saved transcript's words are placed on the audio that far; timing segment where only the segment's time is known, otherwise each word is timed), repeatedTakes (attempts at the same line with the source times and continuation of each; evidence, not a decision), acousticRepeatedTakes (adjacent deliveries independently decoded from cached English speech, with approximate source times and continuation), fillers and fillerCandidates (each with the detectors that heard it: whisper = verbatim transcription, uhm = acoustic filler model; both agreeing is the strongest evidence), pauses (quiet stretches that could be removed: [start, end, before, after, airBefore, airAfter, maxPeakDb] for a quiet interior between the words before and after, with the air either side in seconds and its loudest peak in dBFS, or [start, end] for a quiet run found by low levels and no detected voice alone; a last item "timing" means the words' timing disagrees with the detected voice there: audition the boundary, or review the words before trimming), silences (every stretch of ${SILENCE_LEFT_SECONDS} s or more with no transcript word, whatever sounds in it: the words either side, voiceSeconds the voice detector fired inside it with no word, as typing or a breath does, and, where the current edit shows video through it, picture per video source (mediaId only on a video other than this recording): changedFrames of frames, the typical and the largest changed region in percent of the frame, and when the largest and the last change happen in this recording's seconds; \`measuring\` is ready on the next read of the page), unmatchedVoice ([start, end] of voice activity no transcript word explains: breaths, overlapping talk or missed words), speakerTurns (recording-local voice numbers; a number marks a distinct voice, and only confirmed input roles say which is the presenter; a page with one voice gives its number as speaker instead), otherVoiceTurns (on a recording with a mix and two isolated inputs: each stretch of sound on the input the dialogue is not on, such as a remote voice or a system sound, with the words heard only there and meAlsoActive when the dialogue input sounded too), roomToneDbfs, and quietPhrases (transcribed words much quieter than the speech on both sides, with source seconds, fromWord/toWord, and the phrase and neighboring levels in dBFS). detectorIssue names incomplete evidence.`,
     { mediaId: z.string(), from: z.number().finite().nonnegative().default(0),
       until: z.number().finite().positive().optional().describe("Exclusive end of the requested source range. Defaults to the end of this recording."),
       noCutsReadyThrough: z.number().finite().nonnegative().optional().describe("The through value of a saveCheckpoint, only if this section has no settled cuts to save yet.") },
     args => scanReader.scan(args));
 
   tool("dialogue_check_repeats",
-    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`fragments\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
+    `Check what the audible dialogue plays across the current timeline, kept takes and joins included. Give its version. A check that keeps nothing reads the edit as it is now; when that isn't your version, \`readInsteadOf\` names yours: use the returned \`version\` for removeRepeat. A check that keeps repeats needs the version they were heard on. Repeats, \`silences\`, \`shortPieces\`, \`quietPhrases\`, \`fragments\`, \`readBack\` and \`pictures\` count in \`remaining\`; keep any of them by its id with a short reason (it plays on, and the editor isn't shown it), and kept decisions belong to this pass. offset pages through the outstanding pairs, \`fragments\`, \`readBack\` and \`pictures\`, 25 at a time or fewer when 25 wouldn't fit in one result, with nextOffset set while any has more.
 
 Repeats: an independent speech reading lists repeated phrases, both occurrences in timeline seconds, with the words around them. Remove either occurrence listed under removable with dialogue_apply_cuts removeRepeat (the save checks playback again), or leave it to the editor by staging it with removeRepeat and decision review, which settles it here. A pair marked \`restart\` is a phrase played again after other words, within ${RESTART_WITHIN_SECONDS} s: \`first\` is the whole first attempt, the phrase and what followed it (\`between\`) up to where it starts again, so removing \`first\` takes out the abandoned attempt. A restart, a retake left beside its replacement and a deliberate parallel all read this way: which it is depends on the sentence, and is your call.
 
@@ -162,15 +165,19 @@ Repeats: an independent speech reading lists repeated phrases, both occurrences 
 
 \`shortPieces\`: each stretch of one recording played for under piecesUnder seconds (${SHORT_PIECE_SECONDS} s when omitted) between two cuts in it: from and to in timeline seconds, \`plays\` its words, \`before\` and \`after\` the words either side, \`cutBefore\` and \`cutAfter\` the seconds each cut takes out. Take it out with the cuts either side, restore what one took so it plays on with the speech beside it, or keep it with why.
 
-\`fragments\`: each join that took words out of a sentence that dialogue_apply_cuts didn't place (timeline_propose or timeline_first_cut made it): \`before\` and \`after\`, the words played either side at \`at\` (timeline seconds); \`removedStart\` and \`removedEnd\`, the first and last \`removed\` words, between \`out\` and \`in\` in the recording; \`split\`, the side whose sentence the transcript says was divided (out = the words before began one, in = the words after finish one). Keep one that reads as a whole thought, with the sentence as it now reads. Repair one that leaves a stray word, a sentence without its end or a clause without what it depends on: remove the leftover words (mediaId with fromWord/toWord, counted from \`lastWord\` or \`firstWord\`, the indices of the last word before the join and the first after), or put back what the sentence needs.
+\`quietPhrases\`: each spoken phrase still playing that is at least ${QUIET_PHRASE_DROP_DB} dB quieter than the speech beside it: start, end and seconds in timeline seconds, mediaId and source range, \`text\`, \`before\` and \`after\`, and \`levelDbfs\` beside \`beforeDbfs\`/\`afterDbfs\`. Cut it, replace it with another take, stage it for the editor, or keep it with why.
 
-\`joins\`: the same reading hears each played join letter by letter from the sound: an edge that cuts through a kept word (issue clipped: heard is what plays, expected the transcript's word) or plays a sound outside the kept words (issue fragment: a leftover take, a sigh, a breath, with keptWord, which plays whole, and keptWordAt where it starts or ends), with the side (out = before the join, in = after) and where it starts in the recording. Move a clipped edge out to take the word in whole before you finish. Move past a fragment toward keptWordAt, or keep it as the skill says of breaths and sounds; a leftover take always goes. \`unheardJoins\` counts, per recording, joins with a side in a language this reading can't hear, between from and to (timeline seconds): measure them with timeline_join_audit.
+\`fragments\`: each join that took words out of a sentence that dialogue_apply_cuts didn't place (timeline_propose or timeline_first_cut made it), and each join between pieces that don't follow on in one recording (\`moved\`: footage moved ahead or brought back, or another recording) that leaves a sentence divided, read from the dialogue scan's words where it read the recording and the transcript's elsewhere: \`before\` and \`after\`, the words played either side at \`at\` (timeline seconds); \`removedStart\` and \`removedEnd\`, the first and last \`removed\` words, between \`out\` and \`in\` in the recording (\`inMediaId\` names the recording after a moved join when it is another); \`split\`, the side whose sentence was divided (out = the words before began one, in = the words after finish one); on a moved join, \`sentenceStart\` is how the sentence after it began and \`sentenceEnd\` how the one before it goes on, in their recordings. Keep one with the sentence as it now reads, or repair it: remove the leftover words (mediaId with fromWord/toWord, counted from \`lastWord\` or \`firstWord\` when present — omitted where the transcript lacks or mis-timed that word, in which case use timeline seconds or \`out\`/\`in\`), or put back what the sentence needs.
+
+\`readBack\`: each played join is also heard as the finished edit plays it, a few seconds either side transcribed afresh, and listed when that doesn't say what the readings above say it plays: \`heard\` and \`expected\` with ‖ at the join, \`missing\` the words beside the join the read-back didn't hear, \`extra\` those it heard there that the reading doesn't have. The transcript's word times can be wrong where the read-back's words are right: check the join, then repair it (put back or take out what the sentence needs) or keep it with what it plays. \`readBackUnread\` says why joins weren't read back.
+
+\`joins\`: the same reading hears each played join letter by letter from the sound: an edge that cuts through a kept word (issue clipped: heard is what plays, expected the transcript's word) or plays a sound outside the kept words (issue fragment: a leftover take, a sigh, a breath, with keptWord, which plays whole, and keptWordAt where it starts or ends), with the side (out = before the join, in = after) and where it starts in the recording. To take a clipped word in whole, move its edge out. To take a fragment out, move the edge past it toward keptWordAt; or keep it with why. \`unheardJoins\` counts, per recording, joins with a side in a language this reading can't hear, between from and to (timeline seconds): measure them with timeline_join_audit.
 
 \`unrecommended\`: cuts this pass staged for review with no recommendation saved yet, by changeId and index (\`held\` when Scarlet held the join for a closer look). Each goes to the editor as a call once the run ends; dialogue_review_inspect shows one, and dialogue_review_save records cut, keep or ask for it. \`openFlags\`: doubts this run raised with edit_flag that still hold their edits in Needs review; when a later save of yours settled one, take it back with edit_flag withdraw. Neither counts in \`remaining\`.
 
-\`sync\`, for recordings of one event that play together (a camera over a screen capture, a separate mic): \`outOfLine\` lists stretches placed at another offset than the rest, with differsBy in seconds, and \`heard\` compares their sound at a few spots (late = seconds the secondary sounds after the reference; a frame or more shows on lips and clicks). A stretch out of line on purpose, such as a cutaway to another moment of the screen, stays; put any other back in line. When one stays out of line or the sound is a frame or more off, tell the editor in your closing reply, with \`summary\` and why.
+\`sync\`, for recordings of one event that play together (a camera over a screen capture, a separate mic): \`outOfLine\` lists stretches placed at another offset than the rest, with differsBy in seconds, and \`heard\` compares their sound at a few spots (late = seconds the secondary sounds after the reference; a frame or more shows on lips and clicks). A stretch can be out of line on purpose, such as a cutaway to another moment of the screen. Put one back in line, or keep it with why; one the editor should check, flag with edit_flag.
 
-\`pictures\`, in timeline seconds: \`brief\`, a picture on screen briefly between two others (\`shows\`, \`before\`, \`after\`; an end in \`recordingCuts\` is a cut in the recording itself; \`throughFade\` means a graphic or overlay faded out to reveal the picture beneath and another faded back in — never dip briefly to A-roll between two graphics); \`offPicture\`, a recording laid over the main picture elsewhere that is off it here while it still shows what it showed beside it (\`showing\`, \`unchanged\`, \`said\`, \`reads\`); \`moveAcrossCut\`, a gliding zoom or pan across a switch to a new screen, page or demo (\`screenChangeAt\`, \`fromFrame\`, \`toFrame\`; cut straight with \`over: 0\` instead); \`clippedText\`, text sliced by the frame's edges (\`sides\`, \`lines\`) or read-aloud text left outside it (\`reads\`); \`underCover\`, text, read-aloud words or detail hidden under an inset such as the camera (\`lines\`, \`cornersClearOfText\`, \`coverHides\`, \`detailInCorners\`, \`reads\`, \`action\`); \`smallText\`, framed text whose usual line height is under smallTextUnder percent of the video's height (${SMALL_TEXT_PERCENT}% when omitted; \`heightPct\`, \`heightPx\`, \`videoHeight\`, \`sample\`, \`readSaid\`); \`playerControls\`, an embedded player's controls, such as a timer \`0:02 / 0:14\`, visible in the framed picture (\`showing\`, \`frame\`); \`blankScreen\`, a framed screen showing almost nothing, such as a loading screen (\`detailPct\`, \`showing\`). Change the picture there, or keep one with why, as the skill and the editor ask.`,
+\`pictures\`, in timeline seconds: \`brief\`, a picture on screen briefly between two others (\`shows\`, \`before\`, \`after\`; an end in \`recordingCuts\` is a cut in the recording itself; \`throughFade\` means a graphic or overlay faded out to reveal the picture beneath and another faded back in); \`offPicture\`, a recording laid over the main picture elsewhere that is off it here while it still shows what it showed beside it (\`showing\`, \`unchanged\`, \`said\`, \`reads\`); \`moveAcrossCut\`, a gliding zoom or pan across a switch to a new screen, page or demo (\`screenChangeAt\`, \`fromFrame\`, \`toFrame\`; \`over: 0\` makes such a move a straight cut); \`clippedText\`, text sliced by the frame's edges (\`sides\`, \`lines\`) or read-aloud text left outside it (\`reads\`); \`underCover\`, text, read-aloud words or detail hidden under an inset such as the camera (\`lines\`, \`cornersClearOfText\`, \`coverHides\`, \`detailInCorners\`, \`reads\`, \`action\`); \`smallText\`, framed text whose usual line height is under smallTextUnder percent of the video's height (${SMALL_TEXT_PERCENT}% when omitted; \`heightPct\`, \`heightPx\`, \`videoHeight\`, \`sample\`, \`readSaid\`); \`playerControls\`, an embedded player's controls, such as a timer \`0:02 / 0:14\`, visible in the framed picture (\`showing\`, \`frame\`); \`blankScreen\`, a framed screen showing almost nothing, such as a loading screen (\`detailPct\`, \`showing\`). Change the picture there, or keep one with why, as the skill and the editor ask.`,
     { version: z.string(), keep: z.array(z.object({ id: z.string(), reason: z.string().trim().min(1).max(300) })).max(100).optional(), offset: z.number().int().nonnegative().optional(),
       silencesFrom: z.number().finite().min(0.3).max(30).optional().describe("Shortest silence to list, in seconds, from the pace the skill asks for"),
       piecesUnder: z.number().finite().min(0.1).max(10).optional().describe("Longest short piece to list, in seconds, from the pace the skill asks for"),
@@ -278,14 +285,14 @@ With \`cuts\`, \`joins\` come back in order, and a range that can't be checked c
     });
 
   tool("dialogue_apply_cuts",
-    `Save your decisions on an assembled version: cut, review (staged for the editor) or keep ranges, sorted and nonoverlapping; cuts apply together, and a range left out stays, as does footage between removals. ${cutCoordinates} Save a long pass in parts, each on the last part's \`continueFrom\`; on a first dialogue pass, send at most ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions as soon as they are ready, with the keep or protected ranges they depend on.
+    `Save your decisions on an assembled version: cut, review (staged for the editor) or keep ranges, sorted and nonoverlapping; cuts apply together, and a range left out stays, as does footage between removals. ${cutCoordinates} Save a long pass in parts, each on the last part's \`continueFrom\`. While the editor sees a pass's cuts as it goes (their setting), a first dialogue pass saves at most ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions at a time, as soon as they are ready, with the keep or protected ranges they depend on.
 
-Scarlet measures every edge. One on sound moves a few frames onto silence, or onto the low point between two words said in one breath, and applies; between named words said straight through it goes where the transcript parts them. A larger move narrows the cut and stages it. An edge that can't leave sound is held; its reason says what the join plays and, for a range in seconds, the nearest quiet or low point either side. A retake with no quiet to start in, resuming on the word the first take broke off on, starts where that word's first delivery begins, matched on sound, and is staged; with unsureJoins cut it and a narrowed cut apply. If such a range leaves kept words playing twice, it is placed as given and the gate says from where a cut also takes them. A resumeWith quote the scan reads differently doesn't hold its cut: its gate line says what the scan reads. Left out with evidence in \`notSaved\`, while the rest saves: a coaching cut whose productionQuote doesn't verify; a cut whose join would play words twice or a kept word too quietly, or that removes a restart and runs on past it, taking edge words nothing either side of the join says again; a pause trim whose range holds speaking-level sound no word explains, or words the transcript doesn't have; a removeRepeat retake whose pair this version's check doesn't list.
+Scarlet measures every edge. One on sound moves a few frames onto silence, or onto the low point between two words said in one breath, and applies; between named words said straight through it goes where the transcript parts them. A larger move narrows the cut and stages it. An edge that can't leave sound is held; its reason says what the join plays and, for a range in seconds, the nearest quiet or low point either side. A retake with no quiet to start in, resuming on the word the first take broke off on, starts where that word's first delivery begins, matched on sound, and is staged; with unsureJoins cut it and a narrowed cut apply. If such a range leaves kept words playing twice, it is placed as given and the gate says from where a cut also takes them. A resumeWith or productionQuote the scan reads differently doesn't hold its cut: its gate line says what the scan reads. Saved as placed, with what was measured on the gate line: a join that plays words twice (repeatAtJoin, pickupRepeat, partialWordRepeat), a restart cut taking edge words nothing says again (takenWords, with joinPlays), and a pause trim beside words the transcript lacks. Left out with evidence in \`notSaved\`, while the rest saves: a pause trim whose own range holds speaking-level sound no word explains, or words; a removeRepeat retake whose pair this version's check doesn't list; a cut that would also take the delivery another cut's removeRepeat keeps.
 
-Returns \`gate\`: changes to the measured plan with evidence, ranges before rounding to frames, and each applied cut with an edge within ${SPEECH_BESIDE_EDGE} s of the sound it removes (the picture can show a word start before its sound; yours to judge). timelineEdits: each saved edit's summary and range, to the millisecond. removes and plays, per applied retake or coaching cut: the words taken out and the join as heard; a cut named by indices gives its words (the first and last six if over fourteen). quietKeptWord: a short piece between cuts whose word is at room-tone level, with nearby measured sound in source seconds. What Scarlet changed on its own comes back with why (stagedForEditor, onFrames (its why on the first save only), droppedFromReview, heldCutsStay, settledApplied), as does joinCrossfades for a requested crossfade. carriedForward counts your previous part's staged ranges joining this review; heldForReview lists cuts already with the editor, which keep their passage and note.
+Returns \`gate\`: changes to the measured plan with evidence, ranges before rounding to frames, and each applied cut with an edge within ${SPEECH_BESIDE_EDGE} s of the sound it removes (the picture can show a word start before its sound; yours to judge). timelineEdits: each saved edit's summary and range, to the millisecond. removes and plays, per applied retake or coaching cut: the words taken out and the join as heard; a cut named by indices gives its words (the first and last six if over fourteen). quietKeptWord: a short piece between cuts whose word measures at room tone, with the sound nearby in source seconds; the cuts save as placed. What Scarlet changed on its own comes back with why (stagedForEditor, onFrames (its why on the first save only), slivers, droppedFromReview, replacedHeldCuts, settledApplied), as does joinCrossfades for a requested crossfade. carriedForward counts your previous part's staged ranges joining this review; heldForReview lists cuts already with the editor, which keep their passage and note.
 
 Also what this part still plays, each once per pass, at \`at\` on continueFrom: keptSilences (undecided, wordless, from ${SILENCE_LEFT_SECONDS} s or your last silencesFrom) and keptPauses (the longest thirty from ${PAUSE_FLOOR_SECONDS} s or pausesFrom), each with the afterWord that trims it; repeatedWords (said twice in a row, with the pause between, atJoin when a cut made it; fromWord/toWord name the first); shortPieces (under ${SHORT_PIECE_SECONDS} s between two cuts of one recording, with plays, before, after, cutBefore and cutAfter); keptQuietPhrases (a faint line, with mediaId, fromWord/toWord, the phrase and levels beside it in dBFS); unexplainedSound (speaking-level sound with no transcript word, often a leftover take); heardNotInTranscript (words the scan read that the transcript lacks, such as a false start, with where they play and the words round them; cut them in timeline seconds). Evidence, not decisions: a pause can be a beat, a repeat emphasis, a sound a breath.`,
-    { version: z.string(), description: z.string().min(1).describe("Your one-sentence summary of this save for the editor"), batchTitle: z.string().trim().min(1).max(80).optional().describe("Short plain-English title for these cuts together in the edits list, such as 'Filler word cuts'"), crossfadeFrames, pace: paceInput, breath: breathInput("fromWord/toWord or removeRepeat", "The gate names any found, either way."), unsureJoins: unsureJoinsInput, noteIds: z.array(z.string()).optional(),
+    { version: z.string(), description: z.string().min(1).describe("Your one-sentence summary of this save for the editor"), crossfadeFrames, pace: paceInput, breath: breathInput("fromWord/toWord or removeRepeat", "The gate names any found, either way."), unsureJoins: unsureJoinsInput, noteIds: z.array(z.string()).optional(),
       range: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).optional().describe("Requested TIMELINE range if only part of the edit is in scope"),
       only: z.enum(["pause", "filler", "retake", "coaching"]).optional().describe("For a request limited to one kind of removal"),
       pausesFrom: z.number().finite().min(0.1).max(10).optional().describe(`Shortest pause, word to word in seconds, to list in keptPauses, from the pace the skill and the editor ask for; omitted, the longest from ${PAUSE_FLOOR_SECONDS} s`),
@@ -293,18 +300,19 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         removeRepeat: z.object({ id: z.string(), occurrence: z.enum(["first", "second"]) }).optional().describe("For a retake: the occurrence dialogue_check_repeats heard on this version; Scarlet places both edges."),
         kind: z.enum(["pause", "filler", "retake", "coaching"]), decision: z.enum(["cut", "review", "keep"]),
         resumeWith,
-        keepRepeat: z.union([repeatedPhrase, z.array(repeatedPhrase).min(1)]).optional().describe("Quote a word or phrase meant to repeat across the join or at either end of the kept take, or a list of them. A repeat not named here comes back to you unsaved."),
-        dropWords: z.union([repeatedPhrase, z.array(repeatedPhrase).min(1)]).optional().describe("Quote words at an edge of the removal you mean to take out though nothing either side of the join says them again, as a returned dispute names them, or a list of them."),
+        keepRepeat: z.union([repeatedPhrase, z.array(repeatedPhrase).min(1)]).optional().describe("Words meant to repeat across the join or at either end of the kept take, quoted: not reported."),
+        dropWords: z.union([repeatedPhrase, z.array(repeatedPhrase).min(1)]).optional().describe("Edge words meant to go though nothing either side of the join says them again, quoted: not reported as takenWords."),
         productionQuote: z.string().trim().min(1).optional().describe("For a coaching cut: the removed production aside's words, checked against the scan."),
         picture: z.enum(["safe", "uncertain", "protect"]).optional().describe("protect keeps this range; otherwise decision says whether it is cut or staged."),
         reason: z.string().trim().min(1).describe("One short sentence on why you chose to cut, stage or keep this passage, shown on its card"),
         summary: CutAssessment.shape.summary.describe(`Required for a cut or review. ${cutRow}`),
         check: z.string().trim().min(1).max(120).optional().describe("For a cut that applies: a few words naming a doubt the editor must settle by listening or looking, which holds it for them; omit when nothing is in doubt") })) },
-    async ({ version, description, batchTitle, cuts: requested, noteIds, range, only, crossfadeFrames, pausesFrom, pace, breath, unsureJoins }) => {
+    async ({ version, description, cuts: requested, noteIds, range, only, crossfadeFrames, pausesFrom, pace, breath, unsureJoins }) => {
       const unnamed = requested.flatMap((c, i) => c.decision !== "keep" && c.picture !== "protect" && !c.summary ? [i] : []);
       if (unnamed.length) throw new Error(`Give a summary for each cut and review: what it takes out and where, by the words beside it. Missing at cuts ${unnamed.join(", ")} (zero-based). Nothing was saved.`);
       const operation = await dialogueOperation();
-      if (taskId && operation === "first-cut" && requested.filter(c => c.decision !== "keep" && c.picture !== "protect").length > FIRST_CUT_BATCH_SIZE)
+      if (taskId && operation === "first-cut" && requested.filter(c => c.decision !== "keep" && c.picture !== "protect").length > FIRST_CUT_BATCH_SIZE
+        && await showsCutsAsItGoes(client))
         throw new Error(`Save up to ${FIRST_CUT_BATCH_SIZE} nearby cut or review decisions in each first-pass batch, with their keep and protected ranges. Send the first settled group now. For the next group use source word references or map its positions on continueFrom with timeline_at.`);
       const localPauses = operation === "local-pauses";
       const tl = await peekTimeline(version);
@@ -330,39 +338,51 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         throw new Error("Read dialogue_check_repeats on this version and select a removable occurrence for a retake.");
       const anchor = await cutAnchor(tl);
       const scope = range || localPauses || selectedRange(anchor) ? cutScope(tl, anchor, range, localPauses) : undefined;
-      const request = { tl, cuts, range: scope, only, localPauses, anchor, unsureJoins, ...(unpaired.size && { setAside: unpaired }) };
-      // A dispute sets aside only the cuts it names; the rest of the batch is saved (planDialogueBatch).
-      const batch = await planDialogueBatch(request, { ...planSources, crossfadeFrames, pace, breath });
-      const plan = batch.plan;
-      const unpairedNext = (restSaved: boolean) => unpaired.size ? `The repeat check of version ${tl.version} doesn't list the pair cuts ${[...unpaired].join(", ")} name, ` +
-        `so they were not saved${restSaved ? "; the rest of the batch was" : ""}. Read dialogue_check_repeats on ${restSaved ? "continueFrom" : "this version"} and resubmit them with a pair it lists.` : "";
-      const setAside = (batch.setAside || unpaired.size) ? {
-        cuts: [...new Set([...(batch.setAside?.cuts ?? []), ...unpaired])].sort((a, b) => a - b),
-        ...(batch.setAside && { disputedEdges: batch.setAside.disputedEdges.map(({ cuts: _cuts, ...edge }) => edge) }),
-        next: [batch.setAside && `These cuts were not saved; the rest of the batch was. ${refusalNext(batch.setAside.disputedEdges)} Resubmit only these on continueFrom.`, unpairedNext(true)].filter(Boolean).join(" "),
-      } : undefined;
-      const recordKept = (ranges: TimeRange[]) => ranges.length && taskId
-        ? postEvent({ type: "log", text: "", data: { kind: "dialogue_preserved", version: tl.version, ranges } }) : undefined;
-      if (plan.outcome === "preserved") {
-        await recordKept(plan.kept ?? []);
-        scanReader.batchesSaved(tl, plan.kept ?? []);
-        return text("All listed passages were preserved.");
-      }
-      if (plan.outcome === "needsRevision") return json({ needsRevision: true, disputedEdges: plan.disputedEdges,
-        next: [`Nothing was saved. ${refusalNext(plan.disputedEdges)}`, unpairedNext(false)].filter(Boolean).join(" ") });
+      const request = { tl, cuts, range: scope, only, localPauses, anchor, unsureJoins };
+      // A dispute sets aside only the cuts it names; the rest of the batch is saved (planDialogueBatch, rule 13).
+      const planWithout = (aside: ReadonlySet<number>) =>
+        planDialogueBatch({ ...request, ...(aside.size && { setAside: aside }) }, { ...planSources, crossfadeFrames, pace, breath });
+      let batch = await planWithout(unpaired);
       // A ripple affects every track. Check the whole batch, including any edge adjustment, against the sayings it must retain.
       // The pair each cut was placed from, as it was read then: a check of the repeats that ran meanwhile may have dropped it.
       const retainedRepeats = requested.flatMap((c, i) => {
         const pair = pairs.get(i);
         if (!c.removeRepeat || !pair || c.decision === "keep" || c.picture === "protect") return [];
         const kept = c.removeRepeat.occurrence === "first" ? pair.second : pair.first;
-        return [{ start: kept.start, end: kept.end, reason: `The planned cuts also reach the delivery of “${pair.phrase}” you chose to keep.` }];
+        return [{ start: kept.start, end: kept.end, reason: `The planned cut also reaches the delivery of “${pair.phrase}” cut ${i} keeps. Choose boundaries that preserve one complete occurrence.` }];
       });
-      const clipped = retainedRepeats.filter(kept => plan.decisions.some(d => {
-        const reach = d.originalRange ?? d;
-        return reach.start < kept.end && reach.end > kept.start;
-      }));
-      if (clipped.length) return json({ needsRevision: true, disputedEdges: clipped, next: "Both deliveries would be affected. Choose boundaries that preserve one complete occurrence." });
+      // A cut that would take both deliveries of a phrase is set aside with why, and the rest is planned without it.
+      const reachingKept = (plan: typeof batch.plan) => plan.outcome !== "ready" ? [] : plan.removals.flatMap((c, i) => {
+        const reach = plan.decisions[i]!.originalRange ?? plan.decisions[i]!;
+        const kept = retainedRepeats.find(k => reach.start < k.end && reach.end > k.start);
+        return kept ? [{ ...kept, cuts: [c.input] }] : [];
+      });
+      const reaching = reachingKept(batch.plan);
+      if (reaching.length) {
+        const first = batch.setAside;
+        batch = await planWithout(new Set([...unpaired, ...(first?.cuts ?? []), ...reaching.flatMap(r => r.cuts)]));
+        if (reachingKept(batch.plan).length) return json({ needsRevision: true, disputedEdges: reaching.map(({ cuts: _c, ...edge }) => edge),
+          next: "Nothing was saved. Both deliveries would be affected. Choose boundaries that preserve one complete occurrence." });
+        const cutsAside = [...new Set([...(first?.cuts ?? []), ...(batch.setAside?.cuts ?? []), ...reaching.flatMap(r => r.cuts)])].sort((a, b) => a - b);
+        batch = { ...batch, setAside: { cuts: cutsAside, disputedEdges: [...(first?.disputedEdges ?? []), ...reaching, ...(batch.setAside?.disputedEdges ?? [])] } };
+      }
+      const plan = batch.plan;
+      const unpairedNext = (restSaved: boolean) => unpaired.size ? `The repeat check of version ${tl.version} doesn't list the pair cuts ${[...unpaired].join(", ")} name, ` +
+        `so they were not saved${restSaved ? "; the rest of the batch was" : ""}. Read dialogue_check_repeats on ${restSaved ? "continueFrom" : "this version"} and resubmit them with a pair it lists.` : "";
+      const setAside = (batch.setAside?.cuts.length || unpaired.size) ? {
+        cuts: [...new Set([...(batch.setAside?.cuts ?? []), ...unpaired])].sort((a, b) => a - b),
+        ...(batch.setAside?.cuts.length && { disputedEdges: batch.setAside.disputedEdges.map(({ cuts: _cuts, ...edge }) => edge) }),
+        next: [batch.setAside?.cuts.length && `These cuts were not saved; the rest of the batch was. ${refusalNext} Resubmit only these on continueFrom.`, unpairedNext(true)].filter(Boolean).join(" "),
+      } : undefined;
+      const recordKept = (ranges: TimeRange[]) => ranges.length && taskId
+        ? postEvent({ type: "log", text: "", data: { kind: "dialogue_preserved", version: tl.version, ranges } }) : undefined;
+      if (plan.outcome === "preserved") {
+        await recordKept(plan.kept ?? []);
+        scanReader.batchesSaved(tl, plan.kept ?? []);
+        return setAside ? json({ preserved: plan.kept ?? [], notSaved: setAside }) : text("All listed passages were preserved.");
+      }
+      if (plan.outcome === "needsRevision") return json({ needsRevision: true, disputedEdges: plan.disputedEdges,
+        next: [`Nothing was saved. ${refusalNext}`, unpairedNext(false)].filter(Boolean).join(" ") });
       plan.kept.push(...retainedRepeats.map(({ start, end }) => ({ start, end })));
       const all = plan.decisions;
       await postEvent({ type: "log", text: "I’m applying the dialogue decisions to the timeline.", data: { kind: "editor_progress" } });
@@ -374,15 +394,12 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         () => passedLeftovers(tl, plan.kept, all, range, pausesFrom)
           .catch(without("failed to read what this part still plays", { pauses: [], repeats: [], gaps: [], transcripts: new Map<string, TranscriptWord[]>() })));
       // A save that fails still waits for them, so its result says what they went without.
-      const result = await client.submitDialogueCuts(projectId, { fromVersion: tl.version, description, ...(batchTitle && { batchTitle }), cuts: all, range: scope, kept: plan.kept, crossfadeFrames,
+      const result = await client.submitDialogueCuts(projectId, { fromVersion: tl.version, description, cuts: all, range: scope, kept: plan.kept, crossfadeFrames,
         taskId, author, noteIds }).finally(() => leftBehind);
       const [undecided, left] = await leftBehind;
       const suggestion = result.changes.find(c => c.intent === "suggestion");
-      if (result.changes.length) {
-        stagedState.stageWithoutAppliedCuts = suggestion && !result.changes.some(c => c.state === "approved") ? suggestion.id : undefined;
-        // Prepare the next review while the agent reads its save receipt.
-        stagedState.stagedReview = suggestion && prepareReview(suggestion.id);
-      }
+      // Prepare the next review while the agent reads its save receipt.
+      if (result.changes.length) stagedState.stagedReview = suggestion && prepareReview(suggestion.id);
       if (localPauses && !session.localRange && scope) session.localRange = { ...scope, version: tl.version };
       await recordKept(plan.kept);
       scanReader.batchesSaved(tl, [...all, ...plan.kept]);
@@ -407,6 +424,9 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       if (onFrames) framesExplained = true;
       const continueFrom = head ?? result.changes.find(c => c.intent !== "suggestion")?.toVersion ?? tl.version;
       const decided = [...all, ...plan.kept, ...(result.editorDecided ?? [])];
+      // Applied cuts are already absent on `continueFrom`; passing only kept/staged/editor-decided ranges lets
+      // keptQuietPhrases catch a muttered lead-in or tail that survived a partial cut of a longer quiet phrase.
+      const settledQuiet = continueFrom === tl.version ? decided : [...all.filter(d => d.review), ...plan.kept, ...(result.editorDecided ?? [])];
       // A stretch already listed as a kept silence is not listed again as a pause.
       const pauses = (only && only !== "pause" ? [] : left.pauses.filter(p => !undecided.some(u => u.mediaId === p.mediaId && u.source.start < p.source.end && u.source.end > p.source.start)))
         .filter(p => fresh("pause", p.mediaId, p.source.start, p.seconds));
@@ -414,7 +434,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
       // The lists read at once: each lists its own kind of thing once per pass (`listed`), and they share one read of the
       // version the pass continues on (`timelineAt`).
       const [quiet, { kept, keptPauses, repeatedWords, unexplainedSound }, [heardNotInTranscript, shortPieces, audioRecheck]] = await together(
-        async () => localPauses || only === "pause" || only === "filler" ? [] : await keptQuietPhrases(tl, continueFrom, decided, scope ?? spanOf(decided))
+        async () => localPauses || only === "pause" || only === "filler" ? [] : await keptQuietPhrases(tl, continueFrom, settledQuiet, scope ?? spanOf(decided))
           .catch(without("failed to place the quiet phrases the part still plays", [])),
         async () => {
           // One read of the version the pass continues on places all three lists.
@@ -519,7 +539,9 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
           ...(audioRecheck.repeats.length && { repeatsCount: audioRecheck.repeats.length }),
           ...(audioRecheck.silences?.length && { silencesCount: audioRecheck.silences.length }),
           ...(audioRecheck.shortPieces?.length && { shortPiecesCount: audioRecheck.shortPieces.length }),
+          ...(audioRecheck.quietPhrases?.length && { quietPhrasesCount: audioRecheck.quietPhrases.length }),
           ...(audioRecheck.fragments?.length && { fragmentsCount: audioRecheck.fragments.length }),
+          ...(audioRecheck.readBack?.length && { readBackCount: audioRecheck.readBack.length }),
           ...(audioRecheck.joins?.length && { joinsCount: audioRecheck.joins.length }),
           ...(picturesCount && { picturesCount }),
           ...(audioRecheck.sync && { syncSummary: audioRecheck.sync.summary }),

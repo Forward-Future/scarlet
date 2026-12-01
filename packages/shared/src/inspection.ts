@@ -58,6 +58,32 @@ export interface ShortPiece { id: string; from: number; to: number; seconds: num
  * cuts made apart, and the pass reads the recording, not the edit it leaves (benchmarks/dead-air-sol-2026-11-21).
  */
 export const SHORT_PIECE_SECONDS = 1;
+/**
+ * A spoken phrase this many dB quieter (85th-percentile RMS) than neighboring speech on both sides (or 3 dB quieter
+ * still at the start or end of a track with speech on only one side) is flagged as muttered or off-energy dialogue.
+ */
+export const QUIET_PHRASE_DROP_DB = 12;
+/** A spoken phrase still playing on the edit that is much quieter than the speech beside it (muttered dialogue or aside). */
+export interface QuietDialogue {
+  id: string;
+  start: number;
+  end: number;
+  seconds: number;
+  mediaId: string;
+  /** Where the phrase sits in its source recording. */
+  source: TimeRange;
+  text: string;
+  before: string;
+  after: string;
+  /** 85th-percentile RMS of this phrase as played (with clip volume), in dBFS. */
+  levelDbfs: number;
+  /** 85th-percentile RMS of neighboring speech just before this phrase, in dBFS. */
+  beforeDbfs?: number;
+  /** 85th-percentile RMS of neighboring speech just after this phrase, in dBFS. */
+  afterDbfs?: number;
+  /** True when the phrase borders a cut on either side. */
+  atJoin: boolean;
+}
 /** A join whose sound, read letter by letter, doesn't match the words the transcript says it plays. */
 export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; issue: "clipped" | "fragment"; heard: string;
   /** A clipped word: the transcript's word the cut goes through. */
@@ -68,11 +94,23 @@ export interface JoinHearing { at: number; mediaId: string; side: "out" | "in"; 
 /**
  * A join that took words out of a sentence, with what the edit plays either side of it (`FragmentEvidence`). `at` is the
  * join in timeline seconds, `out` and `in` where the removed stretch starts and ends in the recording, and `lastWord`
- * and `firstWord` the transcript's indices of the last word played before it and the first after it.
+ * and `firstWord` the transcript's indices of the last word played before it and the first after it when the transcript
+ * has a matching word there.
  */
-export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number }
+export interface JoinFragment extends FragmentEvidence { id: string; at: number; mediaId: string; out: number; in: number;
+  /** A moved join's recording after it, when that isn't `mediaId`'s. */
+  inMediaId?: string }
 /** How many played joins have a side in a recording whose language can't be read letter by letter, and the timeline seconds they span. */
 export interface UnheardJoins { mediaId: string; reason: string; joins: number; from: number; to: number }
+/**
+ * A join whose sound, transcribed afresh from the finished edit, doesn't say what the check's own reading says it plays.
+ * `at` is the join in timeline seconds, `out` and `in` its edges in the recordings (`inMediaId` the recording after it
+ * when that is another). `heard` is what the read-back heard either side of it and `expected` what the transcript and
+ * scan say plays, each with ‖ at the join; `missing` the words beside the join the read-back didn't hear, and `extra`
+ * the words it heard there that the reading doesn't have.
+ */
+export interface ReadBackJoin { id: string; at: number; mediaId: string; out: number; in: number; inMediaId?: string; heard: string; expected: string;
+  missing: string[]; extra: string[] }
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
@@ -84,6 +122,8 @@ export interface RepeatAuditResult {
   silences?: SilenceLeft[];
   /** Pieces between two cuts shorter than the length asked, that the pass has neither changed nor kept. They count in `remaining`. */
   shortPieces?: ShortPiece[];
+  /** Spoken phrases still playing that are much quieter than the speech beside them (muttered dialogue or aside), that the pass has neither cut nor kept. They count in `remaining`. */
+  quietPhrases?: QuietDialogue[];
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.
@@ -96,6 +136,13 @@ export interface RepeatAuditResult {
   joins?: JoinHearing[];
   /** Joins in scope with a side that wasn't heard, per recording. */
   unheardJoins?: UnheardJoins[];
+  /**
+   * Joins whose sound, read back from the finished edit, doesn't say what the check's reading says it plays, that the
+   * pass has neither changed nor kept, 25 from `offset`. They count in `remaining`.
+   */
+  readBack?: ReadBackJoin[];
+  /** Why some joins, or all of them, weren't read back. */
+  readBackUnread?: string;
   /**
    * What the picture does that the pass has neither changed nor kept: a brief picture, a recording off picture while
    * it still shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an

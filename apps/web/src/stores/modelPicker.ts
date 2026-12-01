@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import type { AgentEffort, AgentId, ModelOptions } from "@scarlet/shared";
+import { OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
 import type { OnlineAgent } from "./hosts";
 
 export interface ModelChoice {
@@ -71,22 +71,7 @@ interface ModelPreferences {
   setModelTuning(key: string, tuning: ModelTuning): void;
 }
 
-/**
- * Providers that offer hundreds of models: their models stay out of the selector until the editor shows the ones they
- * want in Settings › Models (or stars one).
- */
-export const OPT_IN_PROVIDERS: readonly AgentId[] = ["openrouter"];
-
-/**
- * Current frontier models recommended for editing, enabled out of the box for each CLI provider.
- * All other models from these providers stay disabled until turned on in Settings › Models (or starred),
- * unless a provider's catalog has none of these recommended models (e.g. an older CLI).
- */
-export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
-  claude: ["opus", "fable"],
-  codex: ["gpt-6.2-sol", "gpt-6.2-astra"],
-  gemini: ["gemini-4-neon"],
-};
+export { OPT_IN_PROVIDERS };
 
 const agentOfKey = (key: string) => key.slice(0, Math.max(0, key.indexOf(":"))) as AgentId;
 const modelOfKey = (key: string) => {

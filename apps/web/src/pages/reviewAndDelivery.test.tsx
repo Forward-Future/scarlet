@@ -847,7 +847,7 @@ it("keeps both prepared decoders when opening a historical cut before its live r
   const edited = container.querySelector('video[src="/after.mp4"]');
   expect(original).not.toBeNull();
   expect(edited).not.toBeNull();
-  // Parked layers hide with opacity instead of an opaque black cover, so mounting or swapping them never blocks the ambient glow behind the monitor.
+  // Parked layers hide with opacity instead of an opaque black cover, so mounting or swapping them never flashes a black box behind the monitor.
   const parkedLayer = original?.closest<HTMLElement>("[data-parked]")?.parentElement?.closest<HTMLElement>("[data-parked]");
   expect(parkedLayer?.style.opacity).toBe("0");
   expect(container.querySelector(".watch-monitor .bg-black")).toBeNull();

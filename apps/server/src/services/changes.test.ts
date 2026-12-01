@@ -507,4 +507,36 @@ it("closes a 2-frame sliver between a new cut and a carried staged cut without m
   ]);
 });
 
+it("leaves no sub-frame piece of a clip that starts or ends off the frame grid between it and a dialogue cut", () => {
+  // A first cut began a clip at 2130.305 s of the recording, off the frame grid; the cut of the word at its head went
+  // onto whole frames inward and began 9 ms into the clip, so a 9 ms scrap of "think" played between two cuts (2026-11-30).
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Clean up dialogue", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 100, hasAudio: true }, "ready");
+  // Joins at 10.02 s and 20.02 s, each 0.6 of a frame past a frame at 30 fps, where earlier cuts took footage out.
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "First cut", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "a", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 10.02 } },
+      { op: "addClip", trackId: "v1", clip: { id: "b", kind: "media", mediaId: "cam", timelineIn: 10.02, sourceIn: 50, sourceOut: 60 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c", kind: "media", mediaId: "cam", timelineIn: 20.02, sourceIn: 80, sourceOut: 100 } },
+    ],
+  }).change.toVersion;
+  // The words at the head and the tail of clip b go. Inward onto frames alone, the cuts would start at 10.0333 s and end
+  // at 20.0 s, and 13 ms and 20 ms of clip b would play beside the joins.
+  const pass = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "Pass",
+    cuts: [
+      { start: 10.02, end: 11, review: false, kind: "retake", reason: "Leftover of a restart." },
+      { start: 19, end: 20.02, review: false, kind: "retake", reason: "Leftover of a restart." },
+    ],
+  });
+  const applied = pass.changes.find(c => c.intent === "requested")!;
+  expect(applied.ops).toEqual([
+    { op: "rippleDelete", start: 19, end: 20.02 },
+    { op: "rippleDelete", start: 10.02, end: 11 },
+  ]);
+});
+
 

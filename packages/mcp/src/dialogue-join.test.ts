@@ -1070,3 +1070,146 @@ describe("stretched scan words across a room-tone dip", () => {
     expect(inSound).toMatchObject({ sound: "sound", transcriptSplitsWord: "and" });
   });
 });
+
+describe("unwritten spoken fillers beside word-addressed cuts", () => {
+  it("keeps exact 100 ms valleys at high source timestamps despite floating-point drift", () => {
+    // At 1508 s with 10 ms buckets, 1511.85 - 1511.75 evaluates to 0.09999999999990905 < 0.1 in IEEE 754.
+    // "Hawkinson," (1510.90-1511.64), 100 ms valley (1511.75-1511.85), unwritten "uh," (1511.88-1512.16),
+    // long pause (1512.20-1513.74), then removed "who's" (1513.74-1514.20) and kept "who" (1515.00-1515.40).
+    const from = 1508, to = 1518, step = 0.01;
+    const transcript = [
+      { start: 1510.90, end: 1511.64, text: "Hawkinson," },
+      { start: 1513.74, end: 1514.20, text: "who's" },
+      { start: 1515.00, end: 1515.40, text: "who" },
+    ];
+    const scanWords = [
+      { start: 1510.90, end: 1511.64, text: "Hawkinson," },
+      { start: 1511.64, end: 1512.30, text: "uh," },
+      { start: 1513.74, end: 1514.20, text: "who's" },
+      { start: 1515.00, end: 1515.40, text: "who" },
+    ];
+    const loud: Array<[number, number]> = [[1510.90, 1511.74], [1511.86, 1512.16], [1513.74, 1514.20], [1515.00, 1515.40]];
+    const rms = Array.from({ length: Math.round((to - from) / step) }, (_, i) => {
+      const t = from + i * step;
+      if (t >= 1511.75 - 1e-9 && t < 1511.85 - 1e-9) return 0.0008;
+      if (t >= 1511.74 - 1e-9 && t < 1511.75 - 1e-9) return 0.0022;
+      if (t >= 1511.85 - 1e-9 && t < 1511.86 - 1e-9) return 0.0022;
+      return loud.some(([a, b]) => t >= a - 1e-9 && t < b - 1e-9) ? 0.02 : 0.0008;
+    });
+    const edges = joinEvidence(scanWords, {
+      from, to, peaks: rms, rms,
+      speechActivity: [{ start: 1510.90, end: 1512.34 }, { start: 1513.74, end: 1514.24 }, { start: 1515.00, end: 1515.44 }],
+    })!;
+    const cut = wordCutRange(transcript, 1, 1, () => edges, 0.05, { after: 0.06, before: 0.03 });
+    expect(cut.start).toBeGreaterThanOrEqual(1511.75);
+    expect(cut.start).toBeLessThan(1511.86);
+    expect(cut.problems).toEqual([]);
+  });
+
+  it("cuts before an unwritten spoken filler even when the gap before it is shorter than silentValley", () => {
+    // Only a 60 ms room-tone dip (1.76-1.82) sits between "Hawkinson," and unwritten "uh," (1.84-2.16) while VAD bridges both.
+    const transcript = [
+      { start: 1.0, end: 1.68, text: "Hawkinson," },
+      { start: 3.4, end: 3.8, text: "who's" },
+      { start: 4.3, end: 4.7, text: "who" },
+    ];
+    const scanWords = [
+      { start: 1.0, end: 1.68, text: "Hawkinson," },
+      { start: 1.68, end: 2.24, text: "uh," },
+      { start: 3.4, end: 3.8, text: "who's" },
+      { start: 4.3, end: 4.7, text: "who" },
+    ];
+    const rms = Array.from({ length: 500 }, (_, i) => {
+      const t = i * 0.01;
+      if (t >= 1.76 - 1e-9 && t < 1.82 - 1e-9) return 0.0008;
+      if ((t >= 1.0 && t < 1.76) || (t >= 1.82 && t < 2.16) || (t >= 3.4 && t < 3.8) || (t >= 4.3 && t < 4.7)) return 0.025;
+      return 0.0008;
+    });
+    const edges = joinEvidence(scanWords, {
+      from: 0, to: 5, peaks: rms, rms,
+      speechActivity: [{ start: 1.0, end: 2.24 }, { start: 3.4, end: 3.84 }, { start: 4.3, end: 4.74 }],
+    })!;
+    const cut = wordCutRange(transcript, 1, 1, () => edges, 0.05, { after: 0.06, before: 0.03 });
+    expect(cut.start).toBeGreaterThanOrEqual(1.76);
+    expect(cut.start).toBeLessThanOrEqual(1.82);
+    expect(cut.problems).toEqual([]);
+  });
+
+  it("cuts after an unwritten spoken filler right before the resuming kept word", () => {
+    // Removed "engineering," (1.0-1.5), pause (1.5-2.6), unwritten "uh," (2.6-2.94), 60 ms dip (2.94-3.00), kept "who" (3.0-3.4).
+    const transcript = [
+      { start: 0.4, end: 0.8, text: "first" },
+      { start: 1.0, end: 1.5, text: "engineering," },
+      { start: 3.0, end: 3.4, text: "who" },
+    ];
+    const scanWords = [
+      { start: 0.4, end: 0.8, text: "first" },
+      { start: 1.0, end: 1.5, text: "engineering," },
+      { start: 2.6, end: 2.94, text: "uh," },
+      { start: 3.0, end: 3.4, text: "who" },
+    ];
+    const rms = Array.from({ length: 400 }, (_, i) => {
+      const t = i * 0.01;
+      if (t >= 2.94 - 1e-9 && t < 3.00 - 1e-9) return 0.0008;
+      if ((t >= 0.4 && t < 0.8) || (t >= 1.0 && t < 1.5) || (t >= 2.6 && t < 2.94) || (t >= 3.0 && t < 3.4)) return 0.025;
+      return 0.0008;
+    });
+    const edges = joinEvidence(scanWords, {
+      from: 0, to: 4, peaks: rms, rms,
+      speechActivity: [{ start: 0.4, end: 0.8 }, { start: 1.0, end: 1.5 }, { start: 2.6, end: 3.4 }],
+    })!;
+    const cut = wordCutRange(transcript, 1, 1, () => edges);
+    expect(cut.end).toBeGreaterThanOrEqual(2.94);
+    expect(cut.end).toBeLessThanOrEqual(3.00);
+    expect(cut.problems).toEqual([]);
+  });
+
+  it("does not pull a word-addressed cut across a non-filler unwritten word or a silent hallucinated filler", () => {
+    // Non-filler "he's" (2.80-3.00) sits right before kept "basically" (3.00-3.50) with a pause before "he's": must keep "he's".
+    const transcript = [
+      { start: 0.4, end: 0.8, text: "one" },
+      { start: 1.0, end: 1.4, text: "of" },
+      { start: 3.0, end: 3.5, text: "basically" },
+    ];
+    const scanWithContent = [
+      { start: 0.4, end: 0.8, text: "one" },
+      { start: 1.0, end: 1.4, text: "of" },
+      { start: 2.8, end: 3.0, text: "he's" },
+      { start: 3.0, end: 3.5, text: "basically" },
+    ];
+    const rms = Array.from({ length: 400 }, (_, i) => {
+      const t = i * 0.01;
+      return ((t >= 0.4 && t < 0.8) || (t >= 1.0 && t < 1.4) || (t >= 2.8 && t < 3.5)) ? 0.025 : 0.0008;
+    });
+    const edgesContent = joinEvidence(scanWithContent, {
+      from: 0, to: 4, peaks: rms, rms,
+      speechActivity: [{ start: 0.4, end: 0.8 }, { start: 1.0, end: 1.4 }, { start: 2.8, end: 3.5 }],
+    })!;
+    const cutContent = wordCutRange(transcript, 1, 1, () => edgesContent);
+    expect(cutContent.end).toBeLessThanOrEqual(2.8);
+
+    // Silent hallucinated "uh," right after "one" (0.82-0.90, pure room tone): ignored, normal padded quiet after "one".
+    const scanWithSilentUh = [
+      { start: 0.4, end: 0.8, text: "one" },
+      { start: 0.82, end: 0.90, text: "uh," },
+      { start: 1.4, end: 1.8, text: "two" },
+      { start: 2.6, end: 3.0, text: "three" },
+    ];
+    const transcript2 = [
+      { start: 0.4, end: 0.8, text: "one" },
+      { start: 1.4, end: 1.8, text: "two" },
+      { start: 2.6, end: 3.0, text: "three" },
+    ];
+    const rms2 = Array.from({ length: 400 }, (_, i) => {
+      const t = i * 0.01;
+      return ((t >= 0.4 && t < 0.8) || (t >= 1.4 && t < 1.8) || (t >= 2.6 && t < 3.0)) ? 0.025 : 0.0008;
+    });
+    const edgesSilent = joinEvidence(scanWithSilentUh, {
+      from: 0, to: 4, peaks: rms2, rms: rms2,
+      speechActivity: [{ start: 0.4, end: 0.8 }, { start: 1.4, end: 1.8 }, { start: 2.6, end: 3.0 }],
+    })!;
+    const cutSilent = wordCutRange(transcript2, 1, 1, () => edgesSilent);
+    expect(cutSilent.start).toBeCloseTo(0.8 + AIR_AFTER_SPEECH, 2);
+    expect(cutSilent.dips).toEqual([]);
+  });
+});

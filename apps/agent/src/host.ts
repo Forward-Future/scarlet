@@ -87,6 +87,8 @@ interface Prepared {
   refusedTool?: string;
   /** The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt). */
   workspace?: Workspace;
+  /** The same prompt for the run relaunched without its harness's shell. */
+  promptWithoutShell: () => Promise<{ systemPrompt: string; instruction: string }>;
   cwd: string;
   mcp: McpSpec;
 }
@@ -647,6 +649,7 @@ export class AgentHost {
       plan: p.plan,
       refusedTool: p.refusedTool,
       workspace: p.workspace,
+      promptWithoutShell: p.promptWithoutShell,
       cwd: p.cwd,
       mcp: p.mcp,
       signal,
@@ -816,7 +819,10 @@ export class AgentHost {
     const artifacts = join(cwd, "artifacts");
     await privateDirectory(artifacts);
     // The run is stopped at its time cap, so the prompt says so: the agent is told it will be cut off.
-    const prompt = await this.client.taskPrompt(task.id, { workDir: artifacts, fresh, timeLimitMinutes: promptTimeLimit(this.runTimeoutMs) });
+    const promptOptions = { workDir: artifacts, fresh, timeLimitMinutes: promptTimeLimit(this.runTimeoutMs) };
+    const prompt = await this.client.taskPrompt(task.id, promptOptions);
+    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, shell: false })
+      .then(({ systemPrompt, instruction }) => ({ systemPrompt, instruction }));
     const { systemPrompt, instruction, resumeSession, plan } = prompt;
     // Read with care: an engine from before it had the words leaves them out.
     const refused = (prompt as { refusedTool?: unknown }).refusedTool;
@@ -838,7 +844,7 @@ export class AgentHost {
         SCARLET_WORKDIR: artifacts,
       }),
     };
-    return { systemPrompt, instruction, resumeSession, plan, refusedTool, workspace, cwd, mcp };
+    return { systemPrompt, instruction, resumeSession, plan, refusedTool, workspace, promptWithoutShell, cwd, mcp };
   }
 }
 

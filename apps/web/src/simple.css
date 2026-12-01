@@ -177,16 +177,26 @@
 .timeline-cut-handle.is-held.is-meeting::after { box-shadow: 0 0 0 3px rgba(255, 160, 156, .75), 0 1px 6px rgb(0 0 0 / 65%); }
 .timeline-cut-handle:focus-visible { outline: none; }
 .timeline-cut-origin { position: absolute; z-index: 2; top: var(--ruler-height); bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--color-fg) 38%, transparent); pointer-events: none; }
+/* Where a dragged edge stops (the cut beside it, or the end of the footage it takes), faint on the way and firm once there.
+   It runs through the ruler too, so it still shows while the handle covers it. */
+.timeline-cut-stop { position: absolute; z-index: 5; top: 0; bottom: 0; width: 0; margin-left: -1px; pointer-events: none;
+  border-left: 2px solid color-mix(in srgb, var(--color-bad) 45%, transparent); }
+.timeline-cut-stop.is-call { border-left-color: color-mix(in srgb, var(--color-warn) 45%, transparent); }
+.timeline-cut-stop.is-edit { border-left-color: color-mix(in srgb, var(--color-fg) 45%, transparent); }
+.timeline-cut-stop.is-reached { border-left-color: var(--color-bad); }
+.timeline-cut-stop.is-call.is-reached { border-left-color: var(--color-warn); }
+.timeline-cut-stop.is-edit.is-reached { border-left-color: var(--color-fg); }
 .timeline-cut-readout { position: absolute; z-index: 12; bottom: calc(100% + 6px);
   display: inline-flex; align-items: center; gap: 7px; max-width: min(360px, 100%); padding: 4px 8px; border-radius: 6px;
   background: var(--color-panel); border: 1px solid var(--color-line); box-shadow: 0 6px 18px rgb(0 0 0 / 50%);
   font-size: 11.5px; line-height: 1.3; white-space: nowrap; pointer-events: none; }
 .timeline-cut-readout-time { flex: none; padding: 2px 5px; border-radius: 3px; background: var(--color-fg); color: var(--color-bg);
   font: 600 11px/1 var(--font-time); font-variant-numeric: tabular-nums; }
-.timeline-cut-readout-text { overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--color-fg); }
+.timeline-cut-readout-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--color-fg); }
 .timeline-cut-readout-text.is-put-back { color: var(--color-ok); }
 .timeline-cut-readout-text.is-take-out { color: var(--color-bad); }
-.timeline-cut-readout.is-call .timeline-cut-readout-text.is-take-out { color: var(--color-warn); }
+.timeline-cut-readout.is-call .timeline-cut-readout-text.is-take-out,
+.timeline-range-loupe.is-call .timeline-cut-readout-text.is-take-out { color: var(--color-warn); }
 .timeline-cut-readout-delta { flex: none; font: 500 10.5px/1 var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); }
 @media (prefers-reduced-motion: reduce) {
   .timeline-cut-handle::before, .timeline-cut-handle::after { transition: none; }
@@ -689,8 +699,8 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 2
 /* Over the note, one bright line says exactly what the edit did, and Scarlet's reason reads under it as a caption. */
 .edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 3px; }
 .edit-card-what { margin: 0; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration-color: var(--color-bad); }
-.edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); text-decoration-color: var(--color-warn); }
+.edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
+.edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }
 .edit-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }
 .edit-card-side { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--color-muted); }
 /* The card's controls are a row of their own under the note: Before/After and the transcript at the left, the
@@ -747,10 +757,10 @@ button.edit-source-url { display: block; text-align: left; }
 /* The passage leads: the words as they'll play, at reading size. */
 .edit-passage .review-spoken { margin: 0; font-size: 15px; line-height: 1.6; color: var(--color-fg); overflow-wrap: anywhere; }
 .edit-passage .review-kept { color: var(--color-fg); }
-.edit-passage .review-removed { padding: 1px 2px; border-radius: 3px; background: rgba(255, 160, 156, .12); color: var(--color-bad);
+.edit-passage .review-removed { padding: 1px 2px; border-radius: 3px; background: rgba(255, 160, 156, .12); color: var(--color-bad); text-decoration: none;
   -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-/* Words another edit removes from the same passage: struck, but quieter than this edit's. */
-.edit-passage .review-removed.is-other { padding: 0; background: none; color: var(--color-dim); text-decoration-color: color-mix(in srgb, var(--color-bad) 55%, transparent); }
+/* Words another edit removes from the same passage: quieter red than this edit's, with no highlight. */
+.edit-passage .review-removed.is-other { padding: 0; background: none; color: color-mix(in srgb, var(--color-bad) 60%, transparent); }
 /* Where the cut joins: ✂ and its length, or ✂ and the few words it took. A long one opens its words beside it. */
 .edit-passage-cut { display: inline-flex; align-items: center; gap: 5px; margin: 0 1px; padding: 0 7px; border: 0; border-radius: 6px;
   background: rgba(255, 160, 156, .12); color: var(--color-bad); font: inherit; font-size: 13px; font-weight: 500; line-height: 21px;
@@ -774,7 +784,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 /* A call hasn't come out yet, so its mark and words are amber, not red. */
 .thread-passage.is-call .edit-passage-cut { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call button.edit-passage-cut:hover, .thread-passage.is-call button.edit-passage-cut[aria-expanded="true"] { background: rgba(237, 194, 133, .2); }
-.thread-passage.is-call .edit-passage .review-removed { background: rgba(237, 194, 133, .12); color: var(--color-warn); text-decoration-color: var(--color-warn); }
+.thread-passage.is-call .edit-passage .review-removed { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call .edit-passage .edit-passage-cut .review-removed { background: none; }
 /* Where the decisions were, on a call that's with Scarlet. */
 .edit-card-status { margin-left: auto; padding: 0 4px; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; }
@@ -1043,14 +1053,14 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .req-mark[data-state="working"] { border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 .req-mark-gap { flex: none; width: 15px; }
 @media (prefers-reduced-motion: no-preference) {
-  .req-mark[data-state="working"] { animation: req-mark-turn 1s linear infinite; }
+  .req-mark[data-state="working"] { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 /* With motion reduced the ring doesn't turn. It fades in and out, so it still reads as work going on. !important gets
    it past the rule that stills every animation (studio.css). */
 @media (prefers-reduced-motion: reduce) {
   .req-mark[data-state="working"] { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
-@keyframes req-mark-turn { to { transform: rotate(360deg); } }
+@keyframes req-mark-turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .req-result { color: var(--color-muted); }
 .req-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; text-align: left; }
 /* A row that opens its edit on the timeline is a button across the row. */
@@ -1184,7 +1194,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
   border-radius: 50%; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .simple-pass-spin { animation: req-mark-turn 1s linear infinite; }
+  .simple-pass-spin { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 @media (prefers-reduced-motion: reduce) {
   .simple-pass-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }

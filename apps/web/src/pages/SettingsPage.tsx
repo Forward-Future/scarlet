@@ -1,6 +1,7 @@
 import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
+import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { WorkspaceLayoutSettings } from "../components/shell/WorkspaceLayoutSettings";
@@ -349,6 +350,7 @@ export function SettingsPage() {
             <YouTubeSettings />
             <ServerSettingsForm section="general" />
             <CheckInSettings />
+            <LearningSettings />
             <MediaStorageSettings />
             <TalkingToYouSettings />
             <WorkspaceLayoutSettings />

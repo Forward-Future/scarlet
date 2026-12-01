@@ -1,6 +1,7 @@
 import { clipEnd, makeTrack, newId, Transform, type MediaAsset, type Project, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { round4 } from "./analysis.js";
+import { CORNERS, type Corner } from "./framing.js";
 
 export const InsetFraming = z.object({
   scale: z.number().finite().positive(), x: z.number().finite(), y: z.number().finite(),
@@ -9,32 +10,34 @@ export const InsetFraming = z.object({
 
 /**
  * The presenter in an inset, in the terms an editor's skill uses. Scarlet places the crop on where `faces` finds them:
- * the model names how much of them to show and the inset's shape, never the arithmetic.
+ * the model names the corner, how much of them to show and the inset's shape, never the arithmetic. Each default is the
+ * stock skill's: the bottom right, a quarter of the video, head and shoulders.
  */
 export const InsetPresenter = z.object({
+  corner: z.enum(CORNERS).optional().describe("The corner of the video the inset sits in. bottom-right when omitted; your skill says which"),
   show: z.enum(["head", "shoulders", "chest", "desk"]).optional()
-    .describe("How far down the presenter the inset reaches, from clear room above their hair: head (to the chin), shoulders (the default), chest, or desk (as far as the camera shows, hands and desk in)"),
-  aspect: z.number().finite().min(.5).max(3).optional().describe("The inset's width over its height, e.g. 1.5 for 1.5:1. Default: the video's shape"),
-  size: z.number().finite().min(.4).max(2.5).optional().describe("The inset's size against the preset quarter-size inset: 1.2 is 20% larger in both dimensions. Default 1"),
-  cornerRadius: z.number().min(0).max(.5).optional().describe("Rounds the inset's four corners, as a fraction of its shorter side (about 0.06 reads as rounded). Default square"),
+    .describe("How far down the presenter the inset reaches, from clear room above their hair: head (to the chin), shoulders, chest, or desk (as far as the camera shows, hands and desk in). shoulders when omitted; your skill says which"),
+  aspect: z.number().finite().min(.5).max(3).optional().describe("The inset's width over its height, e.g. 1.5 for 1.5:1. The video's shape when omitted; your skill says which"),
+  size: z.number().finite().min(.4).max(2.5).optional().describe("The inset's size against the preset quarter-size inset: 1.2 is 20% larger in both dimensions. 1 when omitted; your skill says which"),
+  cornerRadius: z.number().min(0).max(.5).optional().describe("Rounds the inset's four corners, as a fraction of its shorter side (about 0.06 reads as rounded). Square when omitted; your skill says which"),
 });
 export type InsetPresenter = z.infer<typeof InsetPresenter>;
 
 type SyncPicture = "asPlaced" | { screenClipId: string; cameraClipId: string; framing?: z.infer<typeof InsetFraming> };
 
-/** The inset's place: `size` times a quarter of the canvas, fitted to a picture of `aspect`, in the bottom-right corner. */
-function insetPlace(project: Project, aspect: number, size = 1): Pick<Transform, "scale" | "x" | "y"> {
+/** The inset's place: `size` times a quarter of the canvas, fitted to a picture of `aspect`, in `corner` (the bottom right by default). */
+function insetPlace(project: Project, aspect: number, size = 1, corner: Corner = "bottom-right"): Pick<Transform, "scale" | "x" | "y"> {
   const canvas = project.settings.width / project.settings.height;
   const scale = 0.25 * size, margin = 0.025;
   const x = 0.5 - margin - scale * Math.min(1, aspect / canvas) / 2;
   const y = 0.5 - margin - scale * Math.min(1, canvas / aspect) / 2;
-  return { scale: round(scale), x: round(x), y: round(y) };
+  return { scale: round(scale), x: round(corner.endsWith("left") ? -x : x), y: round(corner.startsWith("top") ? -y : y) };
 }
 
-/** The preset inset: a quarter of the canvas, in its bottom-right corner. */
-function insetFraming(project: Project, asset: Pick<MediaAsset, "width" | "height">): Pick<Transform, "scale" | "x" | "y"> {
+/** The preset inset: a quarter of the canvas, in its bottom-right corner unless `corner` says another. */
+function insetFraming(project: Project, asset: Pick<MediaAsset, "width" | "height">, corner?: Corner): Pick<Transform, "scale" | "x" | "y"> {
   const canvas = project.settings.width / project.settings.height;
-  return insetPlace(project, asset.width && asset.height ? asset.width / asset.height : canvas);
+  return insetPlace(project, asset.width && asset.height ? asset.width / asset.height : canvas, 1, corner);
 }
 
 /** What `faces` found in a stretch of the camera: its spans, with the track each belongs to. */
@@ -91,17 +94,17 @@ function weighted(values: ReadonlyArray<[number, number]>, p: number): number {
 export function presetInset(project: Project, asset: Pick<MediaAsset, "width" | "height">, readings: readonly FaceReading[], want: InsetPresenter = {}): PresetInset {
   const canvas = project.settings.width / project.settings.height;
   const aspect = want.aspect ?? canvas;
-  const corner = want.cornerRadius ? { cornerRadius: want.cornerRadius } : {};
+  const rounded = want.cornerRadius ? { cornerRadius: want.cornerRadius } : {};
   const width = asset.width, height = asset.height;
   const crop = (left: number, top: number, w: number, h: number) => w >= WHOLE && h >= WHOLE ? {} :
     { cropLeft: round(left), cropRight: round(1 - left - w), cropTop: round(top), cropBottom: round(1 - top - h) };
   const whole = (why: string): PresetInset => {
-    if (!width || !height) return { framing: { ...insetFraming(project, asset), ...corner }, whole: why };
+    if (!width || !height) return { framing: { ...insetFraming(project, asset, want.corner), ...rounded }, whole: why };
     const source = width / height;
     // The camera's middle, cut to the shape asked.
     const w = Math.min(1, aspect / source), h = Math.min(1, source / aspect);
     const cut = crop((1 - w) / 2, (1 - h) / 2, w, h);
-    return { framing: { ...insetPlace(project, "cropLeft" in cut ? aspect : source, want.size), ...cut, ...corner }, whole: why };
+    return { framing: { ...insetPlace(project, "cropLeft" in cut ? aspect : source, want.size, want.corner), ...cut, ...rounded }, whole: why };
   };
   if (!width || !height) return whole("the camera's picture size isn't known yet");
   const spans = readings.flatMap(r => r.spans.map(s => ({ ...s, start: Math.max(s.start, r.from ?? s.start), end: Math.min(s.end, r.to ?? s.end) })))
@@ -132,7 +135,7 @@ export function presetInset(project: Project, asset: Pick<MediaAsset, "width" | 
   if (w > 1) { w = 1; h = source / aspect; }
   const cut = crop(clamp((held[0] + held[2]) / 2 - w / 2, w), clamp(top - Math.max(0, h - need) * .3, h), w, h);
   return {
-    framing: { ...insetPlace(project, "cropLeft" in cut ? aspect : source, want.size), ...cut, ...corner },
+    framing: { ...insetPlace(project, "cropLeft" in cut ? aspect : source, want.size, want.corner), ...cut, ...rounded },
     ...(!("cropLeft" in cut) && { whole: "the presenter already fills the camera's picture" }),
     presenter: { box: held, eyes, seconds: Math.round(mainSeconds) },
   };

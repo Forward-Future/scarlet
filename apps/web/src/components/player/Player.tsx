@@ -69,7 +69,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
     return <SourcePlayer key={chosenTrack ? `track-${source.audioTrack ?? 0}` : undefined} id={source.id} name={source.name} duration={source.duration}
       autoPlay={autoPlaySource && active && !hidden} hidden={hidden} original={chosenTrack ? api.mediaFileUrl(source.id, true) : undefined} />;
   }
-  // The monitor's own dark shows round the picture, so the ambient light behind it can glow through.
+  // The monitor stays transparent round the picture so it floats against the stage.
   if (!src && head && current && timeline) return <div hidden={hidden} className="absolute inset-0">
     <CutStream project={current.project} timeline={timeline} version={timeline.version} onStart={startStreaming} />
   </div>;

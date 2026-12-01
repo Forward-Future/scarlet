@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, modelDisplayName, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideColorLook, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -166,7 +166,7 @@ function formatColorAdjustments(a: StyleGuideColorLook["adjustments"]): string {
 
 /** The project's style guide, as the editor gave it. */
 function styleGuideSection(guide: NonNullable<PromptContext["styleGuide"]>): string {
-  const lines = [`# Style guide\n\nThe editor gave this project a style guide, "${guide.name}". Follow it closely for captions, title cards, lower thirds, callout boxes, and end cards; for custom or illustrative motion graphics (diagrams, visual explainers, animated concepts), treat it loosely as inspiration — echo its mood, typography feel, or accent touches without forcing rigid templates, fixed margins, or color ratios.`];
+  const lines = [`# Style guide\n\nThe editor gave this project a style guide, "${guide.name}".`];
   if (guide.path) lines.push(`It is in the ${fileKind(guide.mime, guide.path)} at ${guide.path}.`);
   if (guide.text?.trim()) lines.push(guide.path ? `What they wrote with it:\n\n${guide.text.trim()}` : guide.text.trim());
   return lines.join("\n\n");
@@ -178,14 +178,13 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
     const why = g.reason === "mentioned"
       ? `Explicitly chosen for this request (@${g.name}).`
       : `The editor's default style guide (@${g.name}), which applies automatically unless another @style is named.`;
-    const lines = [`## @${g.name}`, why];
+    const lines = [`## @${g.name}`, `${why} Its styleGuideId is "${g.id}".`];
     if (g.description.trim()) lines.push(`Summary: ${g.description.trim()}`);
     if (g.instructions.trim()) lines.push("", g.instructions.trim());
     if (g.captionStyle && Object.keys(g.captionStyle).length) {
       lines.push(
         "",
         "### Caption style",
-        "`captions_generate` applies these caption defaults automatically for this style guide; override individual fields in `style` only when this request asks for something different:",
         "```json",
         JSON.stringify(g.captionStyle, null, 2),
         "```",
@@ -203,7 +202,6 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
       lines.push(
         "",
         "### Preferred transitions",
-        "Apply these with `timeline_transition`. When a transition has a paired sound, import it with `style_guide_sound_import` and place it on an audio track centred on the join at the sound's configured level.",
         ...g.transitions.map(t => {
           const dir = (t.type === "push" || t.type === "slide" || t.type === "whip") ? ` ${t.direction}` : "";
           const col = t.type === "dip" && t.color ? ` through ${t.color}` : "";
@@ -221,7 +219,6 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
       lines.push(
         "",
         "### Sound effects (SFX)",
-        `Import a sound into this project with \`style_guide_sound_import(styleGuideId="${g.id}", soundId="...")\` and place the returned mediaId on an audio track with \`timeline_propose\` (\`addClip\`, using the returned linear \`volume\`).`,
         ...g.sounds.map(s => {
           const dur = s.duration ? `, ${s.duration.toFixed(2)} s` : "";
           const rule = s.usageRule ? ` · when: ${s.usageRule}` : "";
@@ -234,24 +231,22 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
       lines.push(
         "",
         "### Camera color look",
-        "Apply to camera clips via `timeline_propose` (`updateClip` with `effects`: `color` for adjustments and `lut` with `{file}` for an attached look file).",
       );
       if (cl.name) lines.push(`- Look name: ${cl.name}`);
       if (cl.notes) lines.push(`- Notes: ${cl.notes}`);
       lines.push(`- Adjustments: ${formatColorAdjustments(cl.adjustments)}`);
-      if (cl.lutFile) lines.push(`- LUT file: "${cl.lutName ?? cl.lutFile}" -> use effect \`{ "type": "lut", "params": { "file": "${cl.lutFile}" } }\``);
+      if (cl.lutFile) lines.push(`- LUT file: ${cl.lutFile}${cl.lutName ? ` ("${cl.lutName}")` : ""}`);
     }
     if (g.assets.length) {
       lines.push(
         "",
         "### Style guide files",
-        "Link fonts and images directly by their absolute path in `graphic_render` (Scarlet copies them into the graphic). Attached font files also resolve automatically when named in `captions_generate` / `CaptionStyle.fontFamily`. Inspect images, PDFs or text with `attachment_read(styleGuideId, assetId)`.",
         ...g.assets.map(a => `- "${a.name}" (${fileKind(a.mime, a.name)}, ${fileSize(a.size)}), styleGuideId="${g.id}", assetId="${a.id}", at ${a.path}`),
       );
     }
     return lines.join("\n");
   });
-  return `# Style guides\n\nFollow these rules closely for structured brand elements — captions, title cards, chapter titles, lower thirds, callout boxes, end cards, transitions, sound effects, and camera color grades. For custom or illustrative motion graphics (diagrams, visual explainers, animated concepts), treat the style guide loosely as inspiration rather than a strict spec: echo its overall mood, typography feel, or accent touches so the graphic belongs in the video, but let the concept drive the composition, colors, illustration, and motion instead of forcing rigid templates, fixed margins, color ratios, or opaque full-screen panels when a transparent overlay on A-cam fits better.\n\n${blocks.join("\n\n---\n\n")}`;
+  return `# Style guides\n\nThe editor's style guides for this request, as they saved them.\n\n${blocks.join("\n\n---\n\n")}`;
 }
 
 /** Prompt for designing or updating a library style guide in chat (with attached files and live Tabbed Stage). */
@@ -289,26 +284,16 @@ function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptC
 
 The editor is building a unified look-and-feel style guide named \`@${guide.name}\` with four parts, shown beside this chat as the Graphics preview over one list of the rest:
 1. **Graphics** — captions, lower thirds, callout boxes, and motion graphics (chapter titles, stat callouts, end cards) shown as a live 16:9 preview sheet.
-2. **Transitions** — preferred clip transitions (\`dissolve\`, \`dip\`, \`push\`, \`slide\`, \`whip\`), duration, direction, usage rule, and optional paired sound effect.
-3. **Sounds** — built-in starter SFX or custom uploaded audio files (\`.wav\`, \`.mp3\`, \`.m4a\`) with default dB level and usage rule.
-4. **Color look** — reusable camera color adjustments (\`exposure\`, \`contrast\`, \`saturation\`, \`warmth\`, \`tint\`, \`shadows\`, \`highlights\`, \`blacks\`, \`whites\`, \`gamma\`) and/or an attached \`.cube\`/\`.3dl\` LUT file.
+2. **Transitions** — the editor's preferred transitions: what kind, how long, which way, when each is used, and any sound paired with it.
+3. **Sounds** — built-in starter sound effects or the editor's own audio files, each with its level and when it is used.
+4. **Color look** — a camera color look: color adjustments, an attached .cube or .3dl LUT file, or both.
 
-## How to work
+## What to do
 
-- When the editor attached files to their message:
-  - Inspect images, SVGs, PDFs, or text/config files (\`.md\`, \`.txt\`, \`.json\`, \`.yaml\`, \`.yml\`, \`.toml\`) with \`attachment_read(styleGuideId="${guide.id}", assetId="...")\`. Use the editor's words to know which files are brand assets to embed (logos, fonts) vs visual references or settings documents to apply.
-  - When a dropped document defines multiple sections of the style guide (graphics rules, transitions, sound effects, and/or camera color/lighting look), extract EVERY section it defines and save them together via \`style_guide_update\` (mapping built-in starter SFX by slug/name where appropriate), and call \`style_guide_preview_render\` whenever graphics/visual rules are included.
-  - Custom audio files (\`.wav\`, \`.mp3\`, \`.m4a\`, \`.aac\`, \`.ogg\`, \`.flac\`) can be saved into \`sounds\` with \`source: "asset"\` and their \`assetId\`, a sensible \`volumeDb\` (e.g. \`-14\`), and a clear \`usageRule\`, and optionally paired to transitions via \`soundId\`.
-  - Look files (\`.cube\`, \`.3dl\`) can be saved into \`colorLook\` using \`lutAssetId\` and \`lutName\`.
-- Built-in starter sound effects available to add to \`sounds\` (\`source: "builtin"\`, \`builtInId\`) or pair directly on a transition (\`soundId: "builtin:<slug>"\` or a saved sound's \`id\`):
+Make the guide say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts) and which are references or settings to apply. A document that defines several parts of a guide gives every part it defines. Whenever the guide's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This guide has a Graphics preview already, which the editor may like as it is." : "This guide has no Graphics preview yet."}
+
+Built-in starter sound effects a guide can use or pair with a transition:
 ${starterSfxList}
-- Link attached fonts in \`@font-face\` and attached logos/images in \`<img>\` using their exact absolute disk \`path\` listed below.
-- ${hasPreview ? "This style guide already has a Graphics preview. Call `style_guide_preview_get` before changing the visual sheet so you preserve what the editor already likes." : "This style guide has no Graphics preview yet."}
-- Save updates with \`style_guide_update\`. You can update any combination of \`description\`, \`instructions\`, \`captionStyle\`, \`transitions\`, \`sounds\`, and \`colorLook\`; omitted sections stay as they are. When updating \`transitions\` or \`sounds\`, include existing items you want to keep alongside your changes (give each item a short stable \`id\` like \`tr_push\` or \`sfx_whoosh\`). When designing or updating graphics/captions, also populate \`captionStyle\` (fontFamily, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, highlightColor, highlightStyle, animation, y, align, maxWidth, uppercase) so \`captions_generate\` automatically matches this style guide.
-- Keep exact layout, sizing, color-ratio, and template rules scoped to recurring brand pieces (captions, title cards, chapter titles, lower thirds, callout boxes, end cards). Frame palette, typography, and art direction as loose inspiration for custom or illustrative motion graphics rather than rigid templates.
-- Call \`style_guide_preview_render\` whenever you create or change the Graphics visual look (or when there is no preview yet) to render a crisp 1920×1080 (16:9) visual style sheet showing the look in action (Chapter Title, Callout Box, Lower Third, and Caption sample). If the editor only asked to adjust transitions, sounds, or the camera color look, \`style_guide_update\` alone updates that list immediately.
-- If \`missingFonts\` is returned by \`style_guide_preview_render\`, switch to an installed font from \`installedFonts\` or ask the editor with \`task_question\` if they requested a custom font.
-- \`task_question\` pauses and asks the editor when a key creative decision truly needs their input.
 
 End with one or two short, plain sentences telling the editor what you created or updated — no jargon, no tool names, no raw dumps unless they asked.`,
     [
@@ -337,12 +322,11 @@ function talkingToYouSection(words: string): string {
   return `# How the editor wants you to write to them\n\nThe editor wrote this in Scarlet's settings for everything you write to them: what you say you will do, your updates, the reason on each edit, your questions and your closing sentences. It is about how you say things; where Scarlet shows your words and how long they can be, above, still holds.\n\n${words.trim()}`;
 }
 
-const modelName = modelDisplayName;
-
 /** The kinds of work the editor gave other models (Task models), for the request that hands them off. */
 function taskModelsSection(types: NonNullable<PromptContext["taskModels"]>): string {
-  const list = types.map(t => `- ${t.name}, to ${modelName(t.by)}${t.description ? `: ${t.description}` : ""}`).join("\n");
-  return `# Work the editor gives to other models\n\nIn Scarlet's settings the editor chose another model for these kinds of work, each with what counts as it:\n\n${list}\n\nWhen a part of this request is one of them, hand that part to its model with \`hand_off\` instead of doing it yourself, with a brief that says what to make or change and where. Its edits join this request. Do the rest yourself.`;
+  const names = types.map(t => t.name);
+  const kinds = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return `# Work the editor gives to other models\n\nIn Scarlet's settings the editor gave ${kinds} to other models. \`hand_off\` says what counts as each and hands a part of this request that is one of them to its model.`;
 }
 
 /** What a hand_off task is: one part of a request, for the model running it. */
@@ -360,7 +344,7 @@ In Scarlet's settings the editor gave ${handOff.name} to you${handOff.descriptio
  * Scarlet's contract with the agent: who decides, what context exists and how edits and messages
  * work. How each tool works belongs in its description; editorial taste belongs in skills.
  */
-export const SCARLET_INTRO = `# You are editing a video in Scarlet
+const EDITING_CONTRACT = `# You are editing a video in Scarlet
 
 The editor sets the brief. You decide what context to inspect, which tools to use, and what edits or questions the brief calls for. Work within the editor’s scope, preferences, and tool permissions. Scarlet runs the operations, stores versions, and provides playback and exports.
 
@@ -376,19 +360,33 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 - \`timeline_propose\` accepts typed operations or a replacement timeline. Specialized tools can assemble chosen source ranges, submit cut/keep/review decisions, crossfade specified joins, and build editable captions. Preserve the editor’s selected scope, protected material, and intended sync.
 - Save as you go. The editor reviews saved parts while you keep working, and a run stops at its time limit with only saved edits kept.
 - When the editor only asks a question (why something is there, what you did, where something is, whether something works), answer it in your closing sentences and change nothing: no edit, suggestion or alternative. When an edit would fix what they asked about, offer it with \`task_question\`, one short sentence on what you would do with choices such as "Yes, do it" and "Leave it", and make it as a requested edit only once they say yes. Words that ask for a change, even as a question ("can you tighten this?"), are a request: make it.
-- Use requested intent for authorized edits, suggestion for optional or preview-only changes, and alternative for competing options. Check the returned state when reporting what applied. When Scarlet adjusts a submitted edit, such as moving an edge onto measured silence, the result lists each adjustment with its evidence. Name each individual changed spot in \`timelineEdits\` with its exact range and a spot-specific label (each punch-in, zoom, or crop gets its own entry — never one umbrella range across untouched footage), and keep unrelated multi-spot passes in separate saves. When a save makes several related edits of the same kind (cuts, graphics, zooms, reframes, B-roll, audio fixes, transitions, etc.), pass \`batchTitle\` with a short plain-English title summarizing the group together (e.g. "3 model title cards", "4 zooms on demo screens", "2 cuts: false start & tangent"). A revision can link to its prior change and spot with \`replaces\` and to feedback with \`noteIds\`.
+- When Scarlet adjusts a submitted edit, such as moving an edge onto measured silence, the result lists each adjustment with its evidence: check the returned state when reporting what applied.
 - \`task_log\` can show the current activity, a finding, or both. Attach a saved change ID and spot to the exact phrase the editor can select to see the change. \`task_question\` hands a decision to the editor and pauses the task; the answer comes back as your next message.
 - Scarlet renders project media. \`render_request\` supports a short range or an explicitly requested full delivery.
-- A motion graphic is an HTML/CSS page Scarlet draws into a video with alpha (\`graphic_render\`). It goes over the picture on a track of its own with \`timeline_propose\`, as an edit like any other. Choose deliberately between a transparent overlay on A-cam (for lower thirds, key stats, short callouts, simple 2–3 item lists, or moments where seeing the speaker carries the line — keeping their face and silhouette clear, and smoothly reframing A-cam if it needs room beside them) and a full-screen opaque graphic (for chapter/title cards, end cards, or complex animated diagrams, simulations, and visual explainers that genuinely need the whole frame). A project has one style guide, saved with \`style_guide_save\` when the editor gives you one.
+- A motion graphic is an HTML/CSS page Scarlet draws into a video with alpha (\`graphic_render\`). It goes over the picture on a track of its own with \`timeline_propose\`, as an edit like any other. A project has one style guide, saved with \`style_guide_save\` when the editor gives you one.`;
+
+/** Why each edit was made, as the editor reads it on the edit's card: said to every run that saves edits. */
+const EDIT_REASONS = `- Always save why you made each edit, even when the editor asked for the exact change. Scarlet shows the short summary of what changed in the chat and the reason on the card above the timeline. For example, “Zoomed in on the score” in the chat and “So viewers can read the score as you say it” on the card. Ground the reason in the footage, the editorial goal or the editor’s request. For an exact request, a short reference to that request is enough. Write the reason as you would say it to the editor beside them: everyday words, “you” for them, what they will hear named by the words said (“your first try”, “the second time you say it”), never your own terms for the footage (delivery, take, start, surviving, edge, join). For a cut that waits on them, say in one or two short sentences what you chose and what might make them choose otherwise: “Your second try says the whole thing, so I took out the first. The first makes it clearer the model did the bug squash, so check the second still does.”, not “The second line gives the full task. Check who does the bug pass in the surviving delivery.” Add \`check\` only when a doubt is left for the editor to settle by listening or looking. Any doubt you leave about an edit goes on that edit: \`check\` as you save it, or \`edit_flag\` once it is in the video, an earlier request’s edit included. The flag holds the edit among those that need the editor until they keep it. A doubt about something you leave in, such as a restart that may not be meant, reaches the editor the same way, as an edit they can approve or skip: in a dialogue pass, a cut staged for review.`;
+
+export const SCARLET_INTRO = `${EDITING_CONTRACT}
 
 ## Writing for the editor
 
 - Before your first tool call, say in one sentence what the request will come to when you are done, such as “I’ll take the retakes, false starts and dead air out of the interview and bring you any cut I’m unsure of.” Scarlet keeps that sentence above your steps for as long as you work, so it is about the whole request, not your first step.
 - After that sentence, while you work, Scarlet shows your latest update whole as what you are doing, on two lines, until your next tool call: one sentence of at most 100 characters on what you are doing now. A longer update is cut off there. Updates leave the chat when you finish: afterwards the editor reads your closing sentences and the edits listed under the request, so what they asked for is never only in an update.
-- Always save why you made each edit, even when the editor asked for the exact change. Scarlet shows the short summary of what changed in the chat and the reason on the card above the timeline. For example, “Zoomed in on the score” in the chat and “So viewers can read the score as you say it” on the card. Ground the reason in the footage, the editorial goal or the editor’s request. For an exact request, a short reference to that request is enough. Write the reason as you would say it to the editor beside them: everyday words, “you” for them, what they will hear named by the words said (“your first try”, “the second time you say it”), never your own terms for the footage (delivery, take, start, surviving, edge, join). For a cut that waits on them, say in one or two short sentences what you chose and what might make them choose otherwise: “Your second try says the whole thing, so I took out the first. The first makes it clearer the model did the bug squash, so check the second still does.”, not “The second line gives the full task. Check who does the bug pass in the surviving delivery.” Add \`check\` only when a doubt is left for the editor to settle by listening or looking. Any doubt you leave about an edit goes on that edit: \`check\` as you save it, or \`edit_flag\` once it is in the video, an earlier request’s edit included. The flag holds the edit among those that need the editor until they keep it. A doubt about something you leave in, such as a restart that may not be meant, reaches the editor the same way, as an edit they can approve or skip: in a dialogue pass, a cut staged for review.
-- Keep every card short, simple and easy to read at a glance — one or two plain sentences as you would say them out loud, never a technical spec. Leave timestamps (\`2:26.0–2:57.0\`), durations (\`~31 s\`), \`Covers "..."\` prefixes, parenthetical tags (\`(with camera inset, ...)\`), arrow chains (\`→\`), beat-by-beat scripts, and production shorthand (\`3-stage\`, \`4-beat\`, \`archival/stock\`) off the card: the card already sits over that exact spot on the timeline. For a \`todo\` marker (\`addMarker\` with \`kind: "todo"\`), the marker’s text is what the card asks of the editor: write one short, plain sentence describing what to show or add, and keep the edit’s \`reason\` to one brief sentence on why without repeating the marker’s text.
+${EDIT_REASONS}
 - End with one or two short, plain sentences that sum up at the highest level what you did to the video, as you would tell the editor in person, such as “Tightened the talk to 10:29 and punched in on each demo.” Keep them to at most three lines (about 160 characters) so the reply stays brief in the chat; anything past what fits folds away until the editor clicks. Nothing you want the editor to look at, listen to or decide goes in them: they reach what needs them from Needs review, which lists edits only, so each doubt goes on its edit (\`check\` or \`edit_flag\`) and a decision you need goes to \`task_question\`. No times, edit numbers or lists, and no Markdown: Scarlet shows them as plain text. When the editor asks for ideas at places in the video and not yet for the work itself, a list of them included (B-roll to add and where, spots for a graphic), each idea is a \`todo\` marker at its place (\`addMarker\` in \`timeline_propose\`) that says what you would do there, so Needs review lists them and each opens on the timeline; the sentences only say you left them. What the editor asks you to find or check at places in the video is listed the same way, one edit a place, each opening on the timeline: where an edit or a marker is already at the place, what you found goes on it (a revision that \`replaces\` it, or \`edit_flag\` when nothing about it changes), and otherwise a \`todo\` marker there says it. A web address the editor needs is written out in full, on the edit at its place or, when it has no place in the video, in your closing sentences: Scarlet makes it a link. A request you finish without an edit says why in those sentences.
 - Give times as m:ss.t on the timeline the editor will watch. Don’t mention source seconds, clip IDs, version IDs, tool names or operations. Say “edit” for a change, and “cut” only for an edit that removes footage.`;
+
+/**
+ * A hand-off's closing words go to the model that handed it the work, with the change ids (`handOffSection`), so it
+ * isn't told how to write to the editor; the reasons on its edits are still the editor's to read.
+ */
+const HAND_OFF_INTRO = `${EDITING_CONTRACT}
+
+## Why you made each edit
+
+${EDIT_REASONS}`;
 
 /**
  * The chat before this request. Each message reached the model alone, so "tell me the timestamps", sent after Scarlet
@@ -425,7 +423,7 @@ function buildSkillEditPrompt(ctx: PromptContext, skill: Skill): string {
   return [
     `# You are revising a skill in Scarlet
 
-Scarlet is a video editor in which an AI agent edits for an editor. A skill is the editor’s standing brief to that agent for one kind of work: what they want kept, cut, changed and asked about. The agent reads it before it edits, after Scarlet’s own guide, which is at the end of this prompt so the skill needn’t repeat it.
+Scarlet is a video editor in which an AI agent edits for an editor. A skill is the editor’s standing brief to that agent for one kind of work: what they want kept, cut, changed and asked about. The agent reads it before it edits, after Scarlet’s own guide, which is at the end of this prompt. That guide is how Scarlet works whatever the editor’s taste, so the skill needn’t repeat it; the taste in the skill is said nowhere else, so keep it.
 
 ${learning
     ? "The editor approved a rule for the skill below. Scarlet worded the rule from a request they made while editing; your instruction gives it, with what they said and what in the skill they were shown it replaces. Read the whole skill and revise it so the rule is part of it rather than added on: put the approved wording where it belongs, and take out approved passages it contradicts or repeats, so the skill says one thing. Leave the rest of the skill as they have it. If the skill says otherwise somewhere they weren’t shown, or anything else needs their decision, save nothing and end by quoting what it says and asking: they read your closing words beside the rule, where they can reword it or approve it again. Your instruction says when they have read that and approved again."
@@ -495,7 +493,7 @@ function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, 
     "# You are watching one stretch of video for Scarlet, a video editor",
     "Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.",
     `It asked you to watch ${where} from ${check.from} s to ${check.to} s${slowed ? `, played ${check.slow} times slower for a closer look,` : ""} and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
-    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. If Scarlet says the clip is still being prepared, make the same call again. Use only that tool, and edit nothing.`,
+    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. Use only that tool, and edit nothing.`,
     `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
     "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the editing model gets.",
   ].join("\n\n");
@@ -522,7 +520,7 @@ It does in only these cases:
 
 Anything else is not a rule, so call nothing: a note about this video, this moment or this cut that hasn’t come up before, however general it could be made; a rule the skill or a rule listed below already says, in any wording; a rule the editor declined, in any wording; and a rule that only tells the agent to do its work well (check, play back, adjust as needed) without saying what the editor wants.
 
-When it is a rule, read the skill it belongs in, in full, with \`skills_list\`, then offer it with \`learning_suggest\`. Offer at most one rule for a request — or two only when it states two truly separate rules — and combine closely related preferences for the same skill into one concise sentence instead of splitting them into several offers. Never offer a rule from decisions that are already behind a rule listed below. The editor reviews what you offer beside what the skill says that it would change, and nothing changes in a skill unless they approve it.
+When it is a rule, read the skill it belongs in, in full, with \`skills_list\`, then offer it with \`learning_suggest\`. The editor reviews what you offer beside what the skill says that it would change, and nothing changes in a skill unless they approve it.
 
 A rule is for every video the skill edits, so write the principle behind what they said or decided, not its instances: no words, names, times or moments from this video or the requests, and a number they gave or that their decisions show stays a guide, not a fixed amount. If it can't be put that way, it isn't a rule.
 
@@ -575,11 +573,11 @@ function requestRange(task: PromptContext["task"]): { start: number; end: number
 
 export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.task?.kind === "skill_from_change") {
-    const { skillName, changeId, version } = ctx.task.context;
+    // The instruction names the skill, the change and its version (`POST /skills/from-change`): said once, there.
     return [
       "# You are writing a skill from an approved change in Scarlet",
-      `The editor requested the skill “${skillName}” from change ${changeId}, approved at version ${version}. Describe the editorial choices someone could reuse on another project. Base them on the approved edits. Scarlet supplies tool mechanics, project state and permissions when the skill runs.`,
       ctx.task.instruction,
+      "Scarlet supplies tool mechanics, project state and permissions when the skill runs, so the skill holds the editorial choices alone.",
       ...earlierAnswers(ctx.qa),
     ].join("\n\n");
   }
@@ -589,7 +587,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckPrompt(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
-  const parts: string[] = [SCARLET_INTRO];
+  const parts: string[] = [ctx.handOff ? HAND_OFF_INTRO : SCARLET_INTRO];
   // Only a caller that says the run has the tool is asked: a harness's default says what it can do, not how this run was launched.
   if (ctx.capabilities?.plan) parts.push(PLAN_STEPS);
 
@@ -639,7 +637,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       // here, to the run that does the work. Told only to check for repeats, once the closing check that sent passes back
       // was taken out, 3 of 20 Sol Medium passes finished with findings still listed and they left twice main's silences of
       // 2 s or more, 10 to 5 (benchmarks/safety-only-sol-2026-11-21, 2026-11-21).
-      ctxLines.push("- The editor chose a dialogue first cut. It is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, divided sentence and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
+      ctxLines.push("- The editor chose a dialogue first cut. It is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
       // A pass names no doubt of its own: asked how sure it was of each cut, one called all twelve certain, two of them
       // mistakes the editor had reported on that footage (2026-11-18). So the question is never how sure it is, and from
       // 2026-11-19 it ordered its word cuts by how likely each was wrong and flagged a share of them from the top. That
@@ -651,13 +649,17 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       // Every run of a pass is asked. Until 2026-11-21 the closing check the engine sent a finished pass back for wasn't:
       // in a fresh session with no memory of the order, asked again, it flagged a second share of the same cuts, 27-60%
       // of the word cuts on three passes at "about one in four" (2026-11-20). No pass is sent back now.
-      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there (source_audio or listen without a mediaId, at the join's timeline seconds) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. A cut you already flagged or staged for them needs no second flag.`);
-      ctxLines.push("- Before finishing, watch back the finished opening (the first 20–30 s of the edit) with an open question, or hear it when you can't watch (source_audio or listen without a mediaId), and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears.");
+      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. A cut you already flagged or staged for them needs no second flag.`);
+      // Said as this run checks it: by its own eyes or ears where its harness has them, else by a model that can.
+      const back = caps.videoFiles && caps.files ? "watch back the finished opening"
+        : caps.audio || (caps.audioFiles && caps.files) ? "hear the finished opening"
+        : "have a model that can watch or hear check the finished opening";
+      ctxLines.push(`- Before finishing, ${back} (the first 20–30 s of the edit) with an open question, and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears.`);
       // A repeat kept with dialogue_check_repeats plays on and is never shown to the editor. Across his ten edits of
       // 2026-11-20, 9 of 10 passes kept 7-30 listed repeats each, plain restarts among them ("Gemini four and | Gemini
       // four just came out", kept as "the first use names the model family"), while 1 of 166 phrases playing twice was
       // never listed. Each run orders only the repeats it keeps itself, so a later run doesn't stage a second share.
-      ctxLines.push(`- Order the repeats dialogue_check_repeats lists that you would keep, from the most likely to be a restart or a retake the editor would take out to the least. Stage ${CHECK_IN_SHARE[ctx.checkIn ?? "balanced"]} of them from the top with removeRepeat and decision review, so the editor decides them, and keep the rest with your reason.`);
+      ctxLines.push(`- Order the repeats dialogue_check_repeats lists that you would keep, from the most likely to be a restart or a retake the editor would take out to the least. Stage ${CHECK_IN_SHARE[ctx.checkIn ?? "balanced"]} of them from the top, so the editor decides them, and keep the rest with your reason.`);
     }
     if (c.version) ctxLines.push(`- Timeline version the editor was looking at: ${c.version}`);
     if (t.cutConflict) {
@@ -687,7 +689,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       ctxLines.push(`- Where the editor stopped the video as they wrote this: ${stopped.mediaId ? "source" : "timeline"} ${stopped.time.toFixed(2)} s (${formatTimecode(stopped.time, fps)})${stopped.version ? ` on version ${stopped.version}` : ""}`);
     }
     if (c.clipIds?.length) ctxLines.push(`- Clip ids under the playhead: ${c.clipIds.join(", ")}`);
-    if (c.noteIds?.length) ctxLines.push(`- Note ids to address: ${c.noteIds.join(", ")} (pass them as noteIds when proposing)`);
+    if (c.noteIds?.length) ctxLines.push(`- Note ids to address: ${c.noteIds.join(", ")}`);
     if (c.changeId) ctxLines.push(`- Change being revised: ${c.changeId}`);
     if (c.changeId && c.editIndex !== undefined) {
       // The editor sees what changed in the chat and why on the card, along with any review check.
@@ -702,19 +704,11 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       const others = c.momentEdits.map(e => `edit index ${e.spot} of ${e.changeId}${e.label?.trim() ? ` ("${e.label.trim()}")` : ""}`).join("; ");
       ctxLines.push(`- The editor's words are about the whole moment this edit is in, which plays as one change and also has: ${others}. Which of them the words mean is for you to work out.`);
     }
-    if (c.changeId && c.cutIndex !== undefined) ctxLines.push(`- Staged cut being revised: index ${c.cutIndex} of ${c.changeId}. \`dialogue_revise_cut\` saves its new range.`);
+    if (c.changeId && c.cutIndex !== undefined) ctxLines.push(`- Staged cut being revised: index ${c.cutIndex} of ${c.changeId}.`);
     if (c.changeId && c.cutIndex !== undefined && ctx.replacedPass) ctxLines.push(`- The request names this cut in ${ctx.replacedPass}, the pass as the editor saw it. A revision or a later part of the pass replaced that pass since with ${c.changeId}, where the cut is index ${c.cutIndex} and may have moved.`);
     if (c.reviewAllCuts) ctxLines.push("- The editor requested individual review of every cut.");
     for (const file of ctx.attachments ?? []) {
       ctxLines.push(`- File the editor attached: "${file.name}" (${fileKind(file.mime, file.name)}, ${fileSize(file.size)}), attachment ${file.id}, at ${file.path}`);
-    }
-    const importableAttachments = (ctx.attachments ?? []).filter(file => {
-      if (file.id === c.pictureMarks?.attachmentId) return false;
-      const kind = fileKind(file.mime, file.name);
-      return kind === "image" || kind === "audio file" || kind === "video file";
-    });
-    if (caps.files && importableAttachments.length) {
-      ctxLines.push("- To place an attached image, sound, or video clip onto the timeline, import it into project media with `asset_add` using its `attachmentId`, then place the returned `mediaId` with `timeline_propose`. Inspect attachments with `attachment_read`.");
     }
     // What the editor drew on the picture. What the marks are for is in their words, for the model to read.
     const drawn = c.pictureMarks;
@@ -783,7 +777,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       "",
       ctx.task?.context?.cutIndex !== undefined
         ? "The feedback is about one staged cut of this pending pass."
-        : "Revise it by proposing a NEW change against the current head that addresses the feedback (the original stays in history). Reference the note ids.",
+        : "The feedback is about this change.",
     );
     parts.push(`# Change being revised\n\n${lines.join("\n")}`);
   }

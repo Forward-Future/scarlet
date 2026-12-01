@@ -12,7 +12,6 @@ When nobody speaks and the screen shows work in progress, playing it fast keeps 
 - It starts once the speaker has stopped talking and ends just before the result appears or they speak again, so the result itself plays at normal speed.
 - Speech is never sped up. If the speaker talks during a wait, those words play at normal speed and the stretches either side speed up.
 - The sound of a sped-up stretch is muted: fast keyboard clatter and fan noise only distract.
-- Every synchronized track speeds up together, so the camera stays in sync with the screen.
 - Each sped-up wait is one edit.
 
 `dialogue_scan`, `screen_text`, `frame_contact_sheet` and `timeline_propose` cover what this needs.

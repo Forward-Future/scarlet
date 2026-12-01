@@ -176,7 +176,7 @@ export interface Ctx {
   render: RenderAdapter;
   renders: RenderQueue;
   settings(): ServerSettings;
-  env: { openaiKey?: string; anthropicKey?: string; geminiKey?: string; youtubeClientId?: string; youtubeClientSecret?: string };
+  env: { openaiKey?: string; youtubeClientId?: string; youtubeClientSecret?: string };
   options: ServerOptions;
   log(message: string): void;
   /** Anonymous usage reports. See docs/telemetry.md. */
@@ -263,8 +263,6 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     settings: () => repos.settings.get(),
     env: {
       openaiKey: env.OPENAI_API_KEY || undefined,
-      anthropicKey: env.ANTHROPIC_API_KEY || undefined,
-      geminiKey: env.GEMINI_API_KEY || undefined,
       youtubeClientId: env.SCARLET_YOUTUBE_CLIENT_ID || undefined,
       youtubeClientSecret: env.SCARLET_YOUTUBE_CLIENT_SECRET || undefined,
     },

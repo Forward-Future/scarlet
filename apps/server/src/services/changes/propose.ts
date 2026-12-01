@@ -356,6 +356,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   }
   // A save that only put pictures in time with their own sound is one edit, however the model named its places: every
   // clip of the recording moves, and a lip-sync fix listed clip by clip was 117 rows for the editor to keep (2026-11-28).
+  // The model's save result says its rows were replaced by this one (`oneEdit` in packages/mcp/src/propose-pipeline.ts).
   const inTime = pictureSyncOnly(base, stored, 0.5 / project.settings.fps);
   if (inTime) {
     const named = body.timelineEdits ?? [];

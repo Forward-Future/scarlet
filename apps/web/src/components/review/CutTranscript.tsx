@@ -31,8 +31,8 @@ function useCutPassage(timeline: Timeline, media: MediaAsset[], range: TimeRange
 const LINE_WORDS = 10;
 
 /**
- * The line at the top of a cut's card that says exactly what it takes out: its words, struck, or its length when it
- * took out no words (a pause) or they haven't arrived.
+ * The line at the top of a cut's card that says exactly what it takes out: its words, in red (amber on a call) without
+ * strikethrough, or its length when it took out no words (a pause) or they haven't arrived.
  */
 export function CutWordsLine({ timeline, media, range, length, verb }: {
   timeline: Timeline; media: MediaAsset[]; range: TimeRange; length: string; verb: string;
@@ -46,7 +46,7 @@ export function CutWordsLine({ timeline, media, range, length, verb }: {
 /** An edit card reads at least this many words either side of its cut, a whole sentence or more, and at most CONTEXT_MOST. */
 const CONTEXT_LEAST = 12;
 const CONTEXT_MOST = 32;
-/** Up to this many removed words show struck in the cut's mark. More fold into it, and the mark gives their length instead. */
+/** Up to this many removed words show inline in the cut's mark. More fold into it, and the mark gives their length instead. */
 const SHOW_REMOVED = 8;
 /** Seconds of transcript read either side of the cut, enough for a sentence or two. */
 const PASSAGE_HANDLES = 20;
@@ -76,7 +76,7 @@ export function sentencesAfter(words: MappedWord[]) {
 
 const midOf = ({ placements: [p] }: MappedWord) => (p!.start + p!.end) / 2;
 
-/** Kept words, with any that another edit removed struck more faintly. */
+/** Kept words, with any that another edit removed shown in quieter red. */
 function KeptRun({ items, others }: { items: MappedWord[]; others: TimeRange[] }) {
   const runs: { other: boolean; items: MappedWord[] }[] = [];
   for (const word of items) {
@@ -101,7 +101,7 @@ export function CutMark({ length }: { length: string }) {
 
 /**
  * What a cut takes out, read in full sentences: the sentence before it, a mark where it joins, and the sentence after, so
- * the join reads as it will sound. A few removed words show struck in the mark. More fold into it, and it opens them.
+ * the join reads as it will sound. A few removed words show in the mark. More fold into it, and it opens them.
  */
 export function EditPassage({ timeline, media, range, length, others = [], current = false }: {
   timeline: Timeline; media: MediaAsset[]; range: TimeRange; length: string; others?: TimeRange[]; current?: boolean;
@@ -110,17 +110,17 @@ export function EditPassage({ timeline, media, range, length, others = [], curre
   const [open, setOpen] = useState(false);
   const lead = sentencesBefore(pending ? [] : before), tail = sentencesAfter(pending ? [] : after);
   const folds = !current && removed.length > SHOW_REMOVED;
-  const struck = <del className="review-removed"><Words items={removed} /></del>;
+  const removedWords = <del className="review-removed"><Words items={removed} /></del>;
   const mark = current ? <Words items={removed} /> : folds
     ? <button type="button" className="edit-passage-cut" aria-expanded={open} onClick={() => setOpen(o => !o)}
       title={open ? "Hide the cut words" : `Show the ${removed.length} cut words`}><Icon name="scissors" size={12} />{length}</button>
-    : removed.length ? <span className="edit-passage-cut is-words" title={length}><Icon name="scissors" size={12} />{struck}</span>
+    : removed.length ? <span className="edit-passage-cut is-words" title={length}><Icon name="scissors" size={12} />{removedWords}</span>
     : <CutMark length={length} />;
   return <div className="edit-passage" role="group" aria-label={current ? "Words in the current passage" : "Words cut here"}>
     <p className="review-spoken">
       {lead.items.length > 0 && <>{lead.clipped && "… "}<KeptRun others={others} items={lead.items} />{" "}</>}
       {mark}
-      {folds && open && <>{" "}{struck}</>}
+      {folds && open && <>{" "}{removedWords}</>}
       {tail.items.length > 0 && <>{" "}<KeptRun others={others} items={tail.items} />{tail.clipped && " …"}</>}
       {/* Until the words arrive the passage says so: a lone mark reads as a cut with nothing said around it. */}
       {pending && <>{" "}<span className="edit-passage-wait working-text" role="status">Loading the words…</span></>}

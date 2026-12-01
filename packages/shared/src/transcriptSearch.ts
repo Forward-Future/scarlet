@@ -31,6 +31,13 @@ export function normalizeTranscriptToken(s: string): string {
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
+const VOCAL_FILLER = /^(?:u+h+m*|a+h+|u+m+|e+rm+|e+hm+)$/u;
+
+/** Spoken hesitation fillers ("uh", "um", "uhh", "umm", "ah", "erm", "ehm") that a non-verbatim transcript often strips. */
+export function isVocalFiller(text: string): boolean {
+  return VOCAL_FILLER.test(normalizeTranscriptToken(text));
+}
+
 export interface TranscriptMatch {
   start: number;
   end: number;

@@ -1,4 +1,4 @@
-import { clipEnd, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
+import { clipEnd, timelineToSource, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
 
@@ -61,7 +61,86 @@ export function addedSounds(before: Timeline | null, after: Timeline, media: rea
   return found.sort((a, b) => a.from - b.from).slice(0, 20);
 }
 
-export const ADDED_SOUND_NEXT = "Each clip in soundOverSound was added by this edit on a picture track and plays its own sound (volume) over sound already playing there, such as the dialogue. B-roll and screen pictures play silent in an edit: give each volume 0 with updateClip unless its sound is meant to be heard.";
+export const ADDED_SOUND_NEXT = "Each clip in soundOverSound was added by this edit on a picture track and plays its own sound at `volume` over sound already playing there, such as the dialogue, so both are heard. updateClip with volume 0 leaves its picture playing without its sound.";
+
+/** A stretch where two recordings that played in step before a save play at another offset after it. */
+export interface OutOfStep {
+  /** The two recordings, and a clip of each that plays the stretch. */
+  mediaIds: [string, string];
+  clips: [string, string];
+  /** Timeline seconds, over the clip pairs in a row at the same offset. */
+  from: number; to: number;
+  /** Seconds the first recording's source runs ahead of the second's: everywhere they overlapped before the save, and here now (at the stretch's start and end, which differ when one plays at another speed). */
+  inStep: number;
+  now: [number, number];
+}
+
+/**
+ * Where an edit throws recordings of one event out of step: two recordings (video or sound, not graphics) that played at
+ * one offset against each other wherever they overlapped before the save, across at least one cut, now play at another
+ * with no clip of either in step with the other there. A removal or a speed change on one track of a synced group and
+ * not the other does that; five skills restated "keep synced tracks together" for want of a report (2026-11-30). A J or
+ * L cut, whose moved sound plays beside its recording's picture still in step, isn't one. Whether it is meant (a
+ * cutaway to another moment) is the model's call: it is reported, never refused. `within` is how far apart two offsets
+ * may be and still be one, half a frame of the edit.
+ */
+export function outOfStep(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], within: number): OutOfStep[] {
+  if (!before) return [];
+  const recordings = new Set(media.filter(m => m.kind === "video" || m.kind === "audio").map(m => m.id));
+  type Placed = { clip: MediaClip; track: string };
+  type Pair = { a: Placed; b: Placed; from: number; to: number; start: number; end: number };
+  // Every two clips of different recordings on different tracks that play at once, the first by media id first, with
+  // how far the first's source runs ahead of the second's at each end of their overlap.
+  const pairsOf = (tl: Timeline): Pair[] => {
+    const placed = tl.tracks.filter(t => !t.hidden).flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && recordings.has(c.mediaId))
+      .map(clip => ({ clip, track: t.id }))).sort((x, y) => x.clip.timelineIn - y.clip.timelineIn);
+    const pairs: Pair[] = [], playing: Placed[] = [];
+    for (const x of placed) {
+      for (let i = playing.length - 1; i >= 0; i--) if (clipEnd(playing[i]!.clip) <= x.clip.timelineIn + 1e-6) playing.splice(i, 1);
+      for (const y of playing) {
+        if (y.clip.mediaId === x.clip.mediaId || y.track === x.track) continue;
+        const [a, b] = y.clip.mediaId < x.clip.mediaId ? [y, x] : [x, y];
+        const from = Math.max(a.clip.timelineIn, b.clip.timelineIn), to = Math.min(clipEnd(a.clip), clipEnd(b.clip));
+        if (to - from < 1e-3) continue;
+        const ahead = (t: number) => timelineToSource(a.clip, t) - timelineToSource(b.clip, t);
+        pairs.push({ a, b, from, to, start: ahead(from + 1e-4), end: ahead(to - 1e-4) });
+      }
+      playing.push(x);
+    }
+    return pairs;
+  };
+  const key = (p: Pair) => `${p.a.clip.mediaId}|${p.b.clip.mediaId}`;
+  const steady = (p: Pair, offset: number) => Math.abs(p.start - offset) <= within && Math.abs(p.end - offset) <= within;
+  // The recordings in step before: one offset wherever they overlapped, held across a cut (two clip pairs or more).
+  const was = new Map<string, Pair[]>();
+  for (const p of pairsOf(before)) was.set(key(p), [...was.get(key(p)) ?? [], p]);
+  const inStep = new Map<string, number>();
+  for (const [k, list] of was) if (list.length >= 2 && list.every(p => steady(p, list[0]!.start))) inStep.set(k, list[0]!.start);
+  if (!inStep.size) return [];
+  const old = new Map(before.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)));
+  const same = (c: MediaClip) => {
+    const o = old.get(c.id);
+    return o?.kind === "media" && o.mediaId === c.mediaId && o.timelineIn === c.timelineIn && o.sourceIn === c.sourceIn && o.sourceOut === c.sourceOut &&
+      (o.speed ?? 1) === (c.speed ?? 1) && JSON.stringify(o.speedKeyframes ?? null) === JSON.stringify(c.speedKeyframes ?? null) && !!o.reverse === !!c.reverse && !!o.freezeFrame === !!c.freezeFrame;
+  };
+  const now = pairsOf(after).filter(p => inStep.has(key(p))).sort((x, y) => x.from - y.from);
+  const found: OutOfStep[] = [];
+  for (const p of now) {
+    const offset = inStep.get(key(p))!;
+    if (steady(p, offset) || (same(p.a.clip) && same(p.b.clip))) continue;
+    // Another clip of the two recordings in step over this stretch: a J or L cut's sound, or a copy beside its picture.
+    if (now.some(o => o !== p && key(o) === key(p) && o.from < p.to - 1e-3 && o.to > p.from + 1e-3 && steady(o, offset))) continue;
+    const row: OutOfStep = { mediaIds: [p.a.clip.mediaId, p.b.clip.mediaId], clips: [p.a.clip.id, p.b.clip.id], from: round3(p.from), to: round3(p.to),
+      inStep: round3(offset), now: [round3(p.start), round3(p.end)] };
+    const last = found.findLast(f => f.mediaIds.join() === row.mediaIds.join());
+    if (last && Math.abs(last.to - row.from) < 0.05 && Math.abs(last.now[1] - row.now[0]) <= within) { last.to = row.to; last.now[1] = row.now[1]; }
+    else found.push(row);
+  }
+  return found.sort((x, y) => x.from - y.from).slice(0, 20);
+}
+
+export const OUT_OF_STEP_NEXT = "Each stretch in outOfStep plays two recordings that played in step everywhere they overlapped before this save (`inStep`: seconds the first's source runs ahead of the second's) at another offset now (`now`, at the stretch's start and end), with no clip of either in step with the other there. " +
+  "A removal or speed change on one of their tracks and not the other's does that. To keep them together, make the same change on both.";
 
 export const UNFRAMED_NEXT = "Each clip in unframedBeside was added by this edit and plays its recording full frame, while the clip beside it on its track, from the same recording, is framed as shown. If it should look the same, give it that transform (and keyframes) with updateClip.";
 

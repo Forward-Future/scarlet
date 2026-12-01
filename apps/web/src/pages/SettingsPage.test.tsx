@@ -117,7 +117,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
 it("shows only language and hardware acceleration on Advanced and saves each right away", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#advanced");
-  // No Save button, and internal knobs (preview quality, note cleanup, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
+  // No Save button, and internal knobs (preview quality, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
   expect(el.querySelector('button[type="submit"]')).toBeNull();
   expect(el.textContent).not.toMatch(/Preview quality|Preview height|Note cleanup|Handle seconds|Concurrency|OpenAI model|videotoolbox|nvenc/);
   expect(el.querySelector("#rd-height")).toBeNull();
@@ -232,6 +232,27 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
   expect(card.querySelector(".transcription-status")?.textContent).toContain("or that picked between takes on taste, and about half of the lines you said twice");
+});
+
+it("turns off saving a pass's cuts as it goes in Checking with you, and learning checks in Learnings, each saved as it is switched", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
+  await open();
+  const asItGoes = el.querySelector(".check-in-preferences")!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show a pass’s cuts as it goes"]')!;
+  // On until the editor says otherwise: a pass's first cuts reach them while it reads on.
+  expect(asItGoes.getAttribute("aria-checked")).toBe("true");
+  await act(async () => asItGoes.click());
+  expect(save).toHaveBeenLastCalledWith({ cutsAsItGoes: false });
+  expect(asItGoes.getAttribute("aria-checked")).toBe("false");
+  // Learnings sits right under Checking with you, and says what a read costs while it is on.
+  const learnings = el.querySelector(".learning-preferences")!;
+  expect(el.querySelector(".check-in-preferences")!.nextElementSibling).toBe(learnings);
+  expect(learnings.querySelector("h2")?.textContent).toBe("Learnings");
+  expect(learnings.querySelector(".transcription-status")?.textContent).toContain("Each read is a short model run.");
+  const offer = learnings.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Offer rules"]')!;
+  expect(offer.getAttribute("aria-checked")).toBe("true");
+  await act(async () => offer.click());
+  expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
+  expect(learnings.querySelector(".transcription-status")?.textContent).toBe("Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings.");
 });
 
 const typeInto = (field: HTMLInputElement, value: string) => act(async () => {

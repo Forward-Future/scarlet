@@ -40,12 +40,12 @@ it("reports whether an explicitly supplied production quote matches a shared mic
   ev.scans.push(page);
   const range = { start: .95, end: 2 };
   const check = (quote = "Cut that in post.", at = range) => ev.checkProductionQuote(at, quote, tl, project);
-  expect(check()).toBeUndefined();
-  expect(check("Cut that")).toMatch(/quote/i);
-  expect(check(undefined, { ...range, end: 2.8 })).toBeUndefined(); // the extra time contains no transcribed words
-  expect(check(undefined, { ...range, start: 1.08 })).toMatch(/complete timing/i);
+  expect(check()).toEqual({ result: "same" });
+  expect(check("Cut that")).toEqual({ result: "different", heard: "Cut that in post", why: expect.stringMatching(/quote/i) });
+  expect(check(undefined, { ...range, end: 2.8 })).toEqual({ result: "same" }); // the extra time contains no transcribed words
+  expect(check(undefined, { ...range, start: 1.08 })).toEqual({ result: "unverified", why: expect.stringMatching(/complete timing/i) });
   ev.scans[0] = { ...page, edges: undefined };
-  expect(check()).toBeUndefined();
+  expect(check()).toEqual({ result: "same" });
   ev.scans[0] = { ...page, segments: segments.map(s => ({ ...s, words: [] })) };
-  expect(check()).toMatch(/word timings/i);
+  expect(check()).toEqual({ result: "unverified", why: expect.stringMatching(/word timings/i) });
 });

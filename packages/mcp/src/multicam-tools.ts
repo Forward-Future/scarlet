@@ -568,12 +568,11 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       programTrackId: z.string().optional().describe("Video track to switch angles on. Defaults to the first visible video track (v1)."),
       fromVersion: z.string().optional().describe("Version the switches apply to. Defaults to the version you last read."),
       description: z.string().min(1).default("Switch camera angles").describe("One short sentence for the chat about what changed"),
-      batchTitle: z.string().trim().min(1).max(80).optional().describe("Short plain-English group title for the edits list when making multiple camera switches (e.g. '14 multi-cam angle switches')"),
       reason: editReasonInput,
       timelineEdits: timelineEditsInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, switches, programTrackId, fromVersion, description, batchTitle, reason, timelineEdits, noteIds }) => {
+    async ({ intent, switches, programTrackId, fromVersion, description, reason, timelineEdits, noteIds }) => {
       const { project } = await getProject();
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to switch cameras on yet. Sync cameras first with timeline_sync_multicam.");
@@ -582,7 +581,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       const names = new Map(project.media.map(m => [m.id, m.name]));
 
       // Auto-populate individual review spots for each switch when the caller didn't supply explicit `timelineEdits`
-      // and a reason is available, so the editor's list groups them cleanly under `batchTitle`.
+      // and a reason is available, so each switch is its own row in the editor's list.
       const autoEdits = !timelineEdits && switches.length <= 100 && switches.every(s => s.reason || reason)
         ? [...switches]
           .sort((a, b) => a.from - b.from)
@@ -593,15 +592,10 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
           }))
         : timelineEdits;
 
-      const defaultBatchTitle = !batchTitle && switches.length > 1
-        ? `${switches.length} camera angle switches`
-        : batchTitle;
-
       const saved = await propose({
         intent,
         ops,
         description,
-        ...(defaultBatchTitle && { batchTitle: defaultBatchTitle }),
         reason,
         timelineEdits: autoEdits,
         noteIds,

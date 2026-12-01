@@ -1,6 +1,5 @@
 import { agentTarget, type Task, type User } from "@scarlet/shared";
 import { clock, newId, type Note } from "@scarlet/timeline";
-import { cleanupNote } from "../cleanup.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -34,13 +33,10 @@ export function validateSourceNote(ctx: Ctx, projectId: string, { mediaId, assig
 }
 
 /** Create a review note; optionally dispatch it to an agent as a `note` task. Never touches the timeline. */
-export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput, signal?: AbortSignal): Promise<{ note: Note; task?: Task }> {
+export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput): Promise<{ note: Note; task?: Task }> {
   const project = ensureProjectHead(ctx, projectId);
-  let text = input.text;
-  if (input.voiceTranscript && !input.mediaId) {
-    const cleaned = await cleanupNote(ctx, input.voiceTranscript, { time: input.time, end: input.end, clipIds: input.clipIds }, signal);
-    if (cleaned) text = cleaned;
-  }
+  // What the editor said is sent as they said it: the model reads their own words, never a rewording of them.
+  const text = input.text;
   const ts = now();
   const target = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
   let note: Note = {
@@ -63,7 +59,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
   };
   // The task names the note, so a note that fails to save must not leave its task queued.
   return ctx.db.transaction(() => {
-    // Cleanup waits on a provider, and meanwhile the project may have gone to the Trash or been removed for good.
+    // A recording is read before its note is saved, and meanwhile the project may have gone to the Trash or been removed for good.
     if (!ctx.repos.projects.header(project.id)) throw notFound("project");
     validateSourceNote(ctx, project.id, input);
     let task: Task | undefined;

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { AGENT_LABEL, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type SubscriptionQuota } from "@scarlet/shared";
+import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type SubscriptionQuota } from "@scarlet/shared";
 import { api, errorMessage, IS_MOCK } from "../lib/client";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
@@ -156,6 +156,7 @@ export function onlineAgents(
   customGeminiModels: readonly string[] = [],
 ): OnlineAgent[] {
   // Every model a CLI offers is listed, including ones its own picker hides.
+  const customModels = { openai: customOpenaiModels, claude: customClaudeModels, gemini: customGeminiModels };
   const map = new Map<AgentId, OnlineAgent>();
   for (const h of hosts) {
     if (!h.online) continue;
@@ -164,16 +165,14 @@ export function onlineAgents(
       const cur: OnlineAgent = map.get(a.id) ?? { id: a.id, models: [], modelLabels: Object.create(null), modelOptions: Object.create(null), hostNames: [] };
       for (const id of a.models ?? []) {
         const label = a.modelLabels?.[id] ?? id;
-        const custom =
-          (a.id === "codex" && customOpenaiModels.includes(id))
-          || (a.id === "claude" && customClaudeModels.includes(id))
-          || (a.id === "gemini" && customGeminiModels.includes(id));
+        const custom = (Object.keys(CUSTOM_MODEL_HARNESS) as (keyof typeof CUSTOM_MODEL_HARNESS)[])
+          .some(maker => CUSTOM_MODEL_HARNESS[maker] === a.id && customModels[maker].includes(id));
         if (!cur.models.includes(id)) cur.models.push(id);
         cur.modelLabels[id] ??= { name: label, custom };
         (cur.modelOptions[id] ??= []).push(a.modelOptions?.[id]);
       }
       // Either the CLI advertised its default or the host confirmed sign-in without a named catalog.
-      if (a.id === "claude" && !a.models?.length && (a.loggedIn || a.modelOptions?.[""] || a.modelLabels?.[""])) {
+      if (agentCapabilities(a.id).unlistedDefault && !a.models?.length && (a.loggedIn || a.modelOptions?.[""] || a.modelLabels?.[""])) {
         // With no model in the request, the host uses its configured model or the CLI default.
         const model = a.model ?? "";
         const label = a.modelLabels?.[model];

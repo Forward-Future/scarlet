@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { Skill } from "@scarlet/shared";
+import type { AgentCapabilities, Skill } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
 import { buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
 
@@ -110,8 +110,10 @@ describe("the prompt for reading a request for a standing rule", () => {
     // It reads the skill a rule goes into before offering it, so the editor sees what the rule would change, and a
     // rule the skill already has isn't offered.
     expect(prompt).toContain("read the skill it belongs in, in full, with `skills_list`, then offer it with `learning_suggest`");
-    expect(prompt).toContain("Offer at most one rule for a request — or two only when it states two truly separate rules");
-    expect(prompt).toContain("Never offer a rule from decisions that are already behind a rule listed below.");
+    // How many rules to offer, and whether earlier rules cover the same decisions, are said once: by learning_suggest's
+    // description and what it reports, not here as rules the tool once enforced.
+    expect(prompt).not.toContain("Offer at most one rule");
+    expect(prompt).not.toContain("Never offer a rule from decisions");
     expect(prompt).toContain("beside what the skill says that it would change");
     expect(prompt).toContain("a rule the skill or a rule listed below already says, in any wording");
     // A rule is offered only when the editor said it as one, or when the same kind of fix keeps coming back: a single
@@ -183,9 +185,17 @@ describe("an editing prompt", () => {
     expect(more).toContain("a cut that chose between deliveries saying the same thing, on pace, emphasis or wording");
     expect(balanced).not.toContain("saying the same thing");
     // A doubt about how a cut sounds is the run's to settle by ear before it is the editor's.
-    expect(pass()).toContain("A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there (source_audio or listen without a mediaId, at the join's timeline seconds) and fix the cut, and flag it only if it still plays wrong or you couldn't hear it.");
-    // The pass watches back its finished opening with an open question when it can watch.
-    expect(pass()).toContain("watch back the finished opening (the first 20–30 s of the edit) with an open question, or hear it when you can't watch");
+    // How to hear it is the tools' to say: the line names no tool (2026-11-30).
+    expect(pass()).toContain("A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it.");
+    expect(pass()).not.toMatch(/source_audio or listen|without a mediaId/);
+    // The pass checks its finished opening with an open question, as this run can: by eye, by ear, or by a model that can.
+    const opening = (capabilities: Partial<AgentCapabilities>) => buildSystemPrompt({ ...base, capabilities: { images: true, audio: false, files: true, plan: false, ...capabilities },
+      task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } })
+      .match(/- Before finishing, (.*) \(the first 20–30 s of the edit\) with an open question, and fix anything that plays wrong/)?.[1];
+    expect(opening({ videoFiles: true, audioFiles: true })).toBe("watch back the finished opening");
+    expect(opening({ audio: true })).toBe("hear the finished opening");
+    expect(opening({ audioFiles: true })).toBe("hear the finished opening");
+    expect(opening({})).toBe("have a model that can watch or hear check the finished opening");
     // No run is a closing check the engine sent back (2026-11-21): one stored with that mark is asked as any pass is.
     expect(buildSystemPrompt({ ...base, task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude",
       context: { dialogueOperation: "first-cut" as const }, repeatAudit: { version: "v2", returns: 1 } } })).toContain("Before the pass is done");
@@ -193,14 +203,14 @@ describe("an editing prompt", () => {
     for (const context of [{ dialogueOperation: "first-cut", cutIndex: 0, changeId: "chg_1" }, { dialogueOperation: "first-cut", editIndex: 2 }, { dialogueOperation: "local-pauses" }, {}]) {
       const other = buildSystemPrompt({ ...base, checkIn: "more", task: task(context) });
       expect(other).not.toContain("Before the pass is done");
-      expect(other).not.toContain("watch back the finished opening");
+      expect(other).not.toContain("the finished opening");
     }
   });
 
   it("has a dialogue pass stage the repeats it would keep that are likeliest restarts, as many as the editor's setting asks", () => {
     const pass = (checkIn?: "less" | "balanced" | "more") => buildSystemPrompt({ ...base, checkIn,
       task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } });
-    const staged = (prompt: string) => prompt.match(/- Order the repeats dialogue_check_repeats lists that you would keep.* Stage (.*) of them from the top with removeRepeat and decision review/)?.[1];
+    const staged = (prompt: string) => prompt.match(/- Order the repeats dialogue_check_repeats lists that you would keep.* Stage (.*) of them from the top, so the editor decides them/)?.[1];
     expect([pass(), pass("balanced"), pass("less"), pass("more")].map(staged)).toEqual(["about one in four", "about one in four", "about one in ten", "about half"]);
     for (const context of [{ dialogueOperation: "first-cut", cutIndex: 0, changeId: "chg_1" }, { dialogueOperation: "local-pauses" }, {}])
       expect(buildSystemPrompt({ ...base, task: task(context) })).not.toContain("Order the repeats dialogue_check_repeats lists");
@@ -399,5 +409,74 @@ describe("the project's other mixes", () => {
 
   it("adds nothing when the project has one mix", () => {
     expect(buildSystemPrompt({ project: "", skills: [], task, otherVersions: { current: "main", count: 0 } })).toBe(buildSystemPrompt({ project: "", skills: [], task }));
+  });
+});
+
+// Each thing is said once (docs/AI-AGENTS.md rule 3): a tool's use in its description, taste in a skill, the editor's
+// request in the task context (2026-11-30).
+describe("saying each thing once", () => {
+  const task = { kind: "edit" as const, instruction: "Add a lower third for Ana", agent: "claude" as const, context: {} };
+
+  it("leaves graphics taste, save grouping and card wording to the skills and the tools' schemas", () => {
+    for (const said of ["Choose deliberately between a transparent overlay", "batchTitle", "Use requested intent", "Keep every card short", "loosely as inspiration"])
+      expect(SCARLET_INTRO).not.toContain(said);
+    expect(SCARLET_INTRO).toContain("the result lists each adjustment with its evidence");
+    expect(SCARLET_INTRO).toContain("## Writing for the editor");
+    expect(SCARLET_INTRO).toContain("Always save why you made each edit");
+    const motion = readFileSync(new URL("../../../skills/motion-graphics/SKILL.md", import.meta.url), "utf8");
+    expect(motion).toContain("treat it loosely as inspiration");
+    expect(motion).toContain("Choose deliberately between a **transparent overlay on the A-camera** and a **full-screen graphic**");
+  });
+
+  it("gives a hand-off the reasons the editor reads, not how to write its closing words to the editor", () => {
+    const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Tighten it and add a lower third" } });
+    expect(handOff).not.toContain("## Writing for the editor");
+    expect(handOff).not.toContain("Don’t mention source seconds, clip IDs");
+    expect(handOff).toContain("## Why you made each edit\n\n- Always save why you made each edit");
+    expect(handOff).toContain("say what you saved, with the change ids");
+  });
+
+  it("names the kinds of work given to other models and leaves the rest to hand_off", () => {
+    const prompt = buildSystemPrompt({ project: "", skills: [], task, taskModels: [
+      { name: "Motion graphics", description: "Titles, lower thirds", by: { agent: "gemini", model: "gemini-3-pro" } },
+      { name: "Cutting", by: { agent: "codex" } },
+    ] });
+    expect(prompt).toContain("# Work the editor gives to other models\n\nIn Scarlet's settings the editor gave Motion graphics and Cutting to other models. `hand_off` says what counts as each");
+    expect(prompt).not.toContain("Titles, lower thirds");
+    expect(prompt).not.toContain("instead of doing it yourself");
+  });
+
+  it("says which note, cut, change or file the request is about, without how to use the tool that acts on it", () => {
+    const project = createProject("Notes");
+    const change = { id: "chg_1", projectId: project.id, fromVersion: "v1", toVersion: "v2", description: "Punch in", author: { type: "agent", name: "claude" },
+      noteIds: [], ranges: [{ start: 1, end: 2 }], state: "applied", renders: [] } as unknown as Change;
+    const prompt = buildSystemPrompt({ project: { project, timeline: emptyTimeline(project.id) }, skills: [], change: { change },
+      capabilities: { images: true, audio: false, files: true, plan: false },
+      attachments: [{ id: "att_s", name: "whoosh.mp3", size: 42_000, mime: "audio/mpeg", path: "/a/whoosh.mp3" }],
+      task: { ...task, context: { noteIds: ["note_1"], changeId: "chg_1", cutIndex: 0 } } });
+    expect(prompt).toContain("- Note ids to address: note_1\n");
+    expect(prompt).toContain("- Staged cut being revised: index 0 of chg_1.\n");
+    expect(prompt).toContain(`- File the editor attached: "whoosh.mp3" (audio file, 41 KB), attachment att_s, at /a/whoosh.mp3`);
+    for (const howTo of ["pass them as noteIds", "dialogue_revise_cut", "import it into project media", "Revise it by proposing a NEW change"]) expect(prompt).not.toContain(howTo);
+    const whole = buildSystemPrompt({ project: { project, timeline: emptyTimeline(project.id) }, skills: [], change: { change }, task: { ...task, context: { changeId: "chg_1" } } });
+    expect(whole).toContain("The feedback is about this change.");
+  });
+
+  it("states a skill-from-change run's goal and scope once, in its instruction", () => {
+    const instruction = 'Write the skill "trim-ums" from change chg_1, approved at version v3: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.';
+    const prompt = buildSystemPrompt({ project: "", skills: [], task: { kind: "skill_from_change" as const, instruction, agent: "claude" as const, context: { changeId: "chg_1", version: "v3", skillName: "trim-ums" } } });
+    expect(prompt.split("chg_1")).toHaveLength(2);
+    expect(prompt).toContain(instruction);
+    expect(prompt).not.toMatch(/change_get|timeline_get|skill_save_from_change/);
+  });
+
+  it("leaves the watch tool's own result to say when to call again", () => {
+    const prompt = buildSystemPrompt({ project: "", skills: [], watchCheck: { version: "v2", from: 0, to: 20, question: "What happens?" } });
+    expect(prompt).not.toContain("make the same call again");
+  });
+
+  it("tells a skill's reviser the skill's taste is said nowhere else", () => {
+    const prompt = buildSystemPrompt({ project: "", skills: [], editSkill: skill(), task: { kind: "skill_edit" as const, instruction: "Never cut laughter.", agent: "claude" as const, context: {} } });
+    expect(prompt).toContain("the taste in the skill is said nowhere else, so keep it");
   });
 });

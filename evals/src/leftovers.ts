@@ -16,7 +16,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { closesSentence, joinFragment, type SaidWord } from "../../packages/shared/src/joinFragments.ts";
+import { closesSentence, joinFragment, movedJoinFragment, type SaidWord } from "../../packages/shared/src/joinFragments.ts";
 import { findRestarts } from "../../packages/shared/src/restarts.ts";
 import { normalizeTranscriptToken } from "../../packages/shared/src/transcriptSearch.ts";
 import { appSupportDir } from "./paths.ts";
@@ -28,7 +28,7 @@ export const FAMILIES = {
   lateCut: `a join that plays more than ${0.3} s after the last word before it (the cut starts too late)`,
   lateVoice: `a join that plays more than ${0.3} s before the first word after it (the voice comes in late)`,
   edgeInWord: `a join whose edge lands more than ${0.03} s inside a word, by the transcript's timing`,
-  brokenSentence: "a join that took words out of a sentence and leaves part of it playing (joinFragment)",
+  brokenSentence: "a join that took words out of a sentence and leaves part of it playing (joinFragment), or moved footage that begins or ends one mid-way (movedJoinFragment)",
   doubledAtJoin: "the same word either side of a join (“who ‖ who”)",
   shortNumber: `a number timed under ${0.1} s, too short to say: the transcript's timing, which cuts are placed by`,
 } as const;
@@ -56,12 +56,17 @@ function transcripts(db: DatabaseSync) {
   return best;
 }
 
+interface PlacedClip extends Clip { track: number; end: number; piece: number }
+
 /** The sounding dialogue pieces of an edit in playback order, and the words each plays (a word whose middle it plays). */
-function pieces(tracks: { kind?: string; clips: Clip[] }[], words: Map<string, Word[]>) {
-  const clips = tracks.filter(t => t.kind === "audio").flatMap(t => t.clips)
-    .filter(c => c.enabled !== false && c.volume !== 0 && c.mediaId && words.has(c.mediaId)).sort((a, b) => a.timelineIn - b.timelineIn);
+function pieces(tracks: { kind?: string; muted?: boolean; clips: Clip[] }[], words: Map<string, Word[]>) {
+  const clips: PlacedClip[] = tracks.filter(t => t.kind === "audio" && !t.muted)
+    .flatMap((t, track) => t.clips.filter(c => c.enabled !== false && c.volume !== 0 && c.mediaId && words.has(c.mediaId))
+      .map(c => ({ ...c, track, end: c.timelineIn + (c.sourceOut - c.sourceIn) / (c.speed ?? 1), piece: 0 })))
+    .sort((a, b) => a.timelineIn - b.timelineIn);
   const said: Played[] = [], seen = new Set<string>();
   clips.forEach((c, piece) => {
+    c.piece = piece;
     const speed = c.speed ?? 1;
     for (const w of words.get(c.mediaId!)!) {
       const middle = (w.start + w.end) / 2, key = `${c.mediaId}:${w.start}`;
@@ -72,6 +77,37 @@ function pieces(tracks: { kind?: string; clips: Clip[] }[], words: Map<string, W
     }
   });
   return { clips, said: said.sort((a, b) => a.start - b.start) };
+}
+
+/** Joins playback makes: same-track touching/crossfaded clips, plus cross-track hand-offs without a third speech track across them. */
+function clipJoins(clips: readonly PlacedClip[]): Array<[PlacedClip, PlacedClip]> {
+  const MEETS = 0.2;
+  const pairs: Array<[PlacedClip, PlacedClip]> = [];
+  const joinedIn = new Set<PlacedClip>(), joinedOut = new Set<PlacedClip>();
+  const byTrack = new Map<number, PlacedClip[]>();
+  for (const c of clips) byTrack.set(c.track, [...(byTrack.get(c.track) ?? []), c]);
+  for (const list of byTrack.values()) {
+    list.sort((a, b) => a.timelineIn - b.timelineIn);
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1]!, b = list[i]!;
+      if (Math.abs(b.timelineIn - a.end) > MEETS) continue;
+      pairs.push([a, b]);
+      joinedOut.add(a);
+      joinedIn.add(b);
+    }
+  }
+  for (const b of clips) {
+    if (joinedIn.has(b)) continue;
+    const from = clips.filter(a => a.track !== b.track && !joinedOut.has(a) && a.timelineIn < b.timelineIn && Math.abs(b.timelineIn - a.end) <= MEETS)
+      .sort((x, y) => Number(y.mediaId === b.mediaId) - Number(x.mediaId === b.mediaId) || Math.abs(b.timelineIn - x.end) - Math.abs(b.timelineIn - y.end))[0];
+    if (!from) continue;
+    const sameMedia = from.mediaId === b.mediaId;
+    if (!sameMedia && clips.some(c => c !== from && c !== b && c.timelineIn < b.timelineIn - MEETS && c.end > b.timelineIn + MEETS)) continue;
+    pairs.push([from, b]);
+    joinedOut.add(from);
+    joinedIn.add(b);
+  }
+  return pairs.sort(([a], [b]) => a.end - b.end);
 }
 
 /** The reasons the project's latest pass that ran the closing repeat check gave for the repeats it kept. */
@@ -112,13 +148,19 @@ export function flagsOf(tracks: { kind?: string; clips: Clip[] }[], words: Map<s
     if (/\d/.test(b.text) && b.sourceEnd - b.source < SHORT_NUMBER) flag("shortNumber", b, `“${b.text.trim()}” timed ${round(b.sourceEnd - b.source)} s in “${text(i - 3, i + 4)}”`);
   }
 
-  // Joins: one piece of a recording followed by a later piece of the same recording, as versionJoins reads them.
-  for (let p = 1; p < clips.length; p++) {
-    const a = clips[p - 1]!, b = clips[p]!;
-    const aEnd = a.timelineIn + (a.sourceOut - a.sourceIn) / (a.speed ?? 1);
-    if (a.mediaId !== b.mediaId || Math.abs(b.timelineIn - aEnd) > 0.2 || b.sourceIn - a.sourceOut < 1e-3) continue;
+  // Joins: one piece of a recording followed by a later piece of the same recording, or moved/cross-track hand-offs.
+  for (const [a, b] of clipJoins(clips)) {
+    const aEnd = a.end;
+    if (a.mediaId === b.mediaId && Math.abs(b.sourceIn - a.sourceOut) < 1e-3) continue;
+    if (a.mediaId !== b.mediaId || b.sourceIn < a.sourceOut) {
+      // Moved footage: the piece after the join is earlier in the recording, or from another one, as the closing check reads it.
+      const moved = movedJoinFragment(words.get(a.mediaId!)! as SaidWord[], a.sourceOut, words.get(b.mediaId!)! as SaidWord[], b.sourceIn, a.sourceIn, b.sourceOut);
+      if (moved) flag("brokenSentence", { start: aEnd, source: a.sourceOut, mediaId: a.mediaId! },
+        `moved: “${moved.before.split(" ").slice(-5).join(" ")} ‖ ${moved.after.split(" ").slice(0, 5).join(" ")}”${moved.sentenceStart ? ` (began “${moved.sentenceStart}”)` : ""}${moved.sentenceEnd ? ` (goes on “${moved.sentenceEnd}”)` : ""}`);
+      continue;
+    }
     const all = words.get(a.mediaId!)!;
-    const last = said.findLast(w => w.piece === p - 1), firstIndex = said.findIndex(w => w.piece === p), first = said[firstIndex];
+    const last = said.findLast(w => w.piece === a.piece), firstIndex = said.findIndex(w => w.piece === b.piece), first = said[firstIndex];
     if (!last || !first) continue;
     const at = { start: aEnd, source: a.sourceOut, mediaId: a.mediaId! };
     const join = `“${text(firstIndex - 4, firstIndex)} ‖ ${text(firstIndex, firstIndex + 4)}”`;

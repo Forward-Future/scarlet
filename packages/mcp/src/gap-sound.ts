@@ -4,6 +4,7 @@
  * held two bursts of speech the transcript had missed, a first "see" and a second "you can", and half the restart
  * stayed in the cut. An editor cutting by ear and waveform sees it at once. Scarlet measures; the model decides.
  */
+import { QUIET_PHRASE_DROP_DB } from "@scarlet/shared";
 import type { TimeRange, TranscriptWord } from "@scarlet/timeline";
 import { dbfs, isTag, round2 } from "./analysis.js";
 
@@ -254,18 +255,42 @@ export interface QuietPhrase extends TimeRange {
   text: string;
   fromWord: number;
   toWord: number;
-  /** 85th-percentile RMS during the timed words, in dBFS. The comparisons use the nearest two seconds of each phrase. */
+  /** 85th-percentile RMS during the timed words, in dBFS. The comparisons use the nearest two seconds of speech on each side. */
   levelDbfs: number;
   beforeDbfs: number;
   afterDbfs: number;
 }
 
-const NEIGHBOR_SECONDS = 2, MAX_NEIGHBOR_GAP = 12, MAX_PHRASE_SECONDS = 8;
+const NEIGHBOR_SECONDS = 2, MAX_NEIGHBOR_GAP = 12;
+export const MAX_PHRASE_SECONDS = 8;
 const isSpoken = (text: string) => !!text.trim() && !isTag(text);
 /** Enough overlap to compare a phrase at the boundary of two level readings. */
 export const QUIET_PHRASE_CONTEXT = MAX_PHRASE_SECONDS + MAX_NEIGHBOR_GAP + NEIGHBOR_SECONDS;
 
-/** Short transcribed phrases between pauses that are very soft on this recording compared with the words on both sides. */
+/** Count each measured bucket inside a spoken word once, so waits between words cannot lower the phrase's level. */
+function wordSamples(words: readonly TranscriptWord[], fromWord: number, toWord: number, levels: GapLevels, step: number, from: number, to: number): number[] {
+  const samples: number[] = [];
+  const index = (t: number) => Math.ceil((t - levels.from) / step - .5);
+  let next = Math.max(0, index(from));
+  for (let i = fromWord; i <= toWord; i++) {
+    const w = words[i]!;
+    if (!isSpoken(w.text)) continue;
+    next = Math.max(next, index(w.start));
+    const until = Math.min(index(Math.min(to, w.end)), levels.rms.length);
+    while (next < until) samples.push(levels.rms[next++]!);
+  }
+  return samples;
+}
+
+/** 85th-percentile RMS in dBFS for spoken words[fromWord..toWord] inside `levels`, or undefined if too brief to measure. */
+export function measureWordRangeLevel(words: readonly TranscriptWord[], fromWord: number, toWord: number, levels: GapLevels): number | undefined {
+  const step = (levels.to - levels.from) / levels.rms.length;
+  if (!(step > 0 && step <= .031)) return undefined;
+  const samples = wordSamples(words, fromWord, toWord, levels, step, levels.from, levels.to);
+  return samples.length * step >= MIN_RUN - 1e-6 ? typicalLevel(samples) : undefined;
+}
+
+/** Short transcribed phrases between pauses that are much softer (muttered or aside) than the speech on both sides. */
 export function quietPhrases(words: readonly TranscriptWord[], levels: GapLevels, settledThrough = Infinity): QuietPhrase[] {
   const step = (levels.to - levels.from) / levels.rms.length;
   if (!(step > 0 && step <= .031)) return [];
@@ -282,30 +307,37 @@ export function quietPhrases(words: readonly TranscriptWord[], levels: GapLevels
       previous.end = Math.max(previous.end, w.end);
     } else phrases.push({ fromWord: i, toWord: i, start: w.start, end: w.end });
   }
-  // Count each measured bucket inside a word once. The waits between words cannot lower the phrase's level.
-  const measure = (p: Phrase, from: number, to: number) => {
+  const phraseRms = phrases.map(p => wordSamples(words, p.fromWord, p.toWord, levels, step, p.start, p.end));
+  const target = Math.max(1, Math.round(NEIGHBOR_SECONDS / step));
+  // Gather up to NEIGHBOR_SECONDS of nearby speech within MAX_NEIGHBOR_GAP so two short quiet phrases do not mask each other.
+  const neighborLevel = (i: number, dir: -1 | 1) => {
     const samples: number[] = [];
-    const index = (t: number) => Math.ceil((t - levels.from) / step - .5);
-    let next = Math.max(0, index(from));
-    for (let i = p.fromWord; i <= p.toWord; i++) {
-      const w = words[i]!;
-      if (!isSpoken(w.text)) continue;
-      next = Math.max(next, index(w.start));
-      const until = Math.min(index(Math.min(to, w.end)), levels.rms.length);
-      while (next < until) samples.push(levels.rms[next++]!);
+    const anchor = dir < 0 ? phrases[i]!.start : phrases[i]!.end;
+    for (let j = i + dir; j >= 0 && j < phrases.length && samples.length < target; j += dir) {
+      const q = phrases[j]!;
+      const gap = dir < 0 ? anchor - q.end : q.start - anchor;
+      if (gap > MAX_NEIGHBOR_GAP) break;
+      const qs = phraseRms[j]!;
+      const take = Math.min(qs.length, target - samples.length);
+      if (dir < 0) {
+        for (let k = qs.length - take; k < qs.length; k++) samples.push(qs[k]!);
+      } else {
+        for (let k = 0; k < take; k++) samples.push(qs[k]!);
+      }
     }
     return samples.length * step >= MIN_RUN - 1e-6 ? typicalLevel(samples) : undefined;
   };
   const found: QuietPhrase[] = [];
   for (let i = 1; i < phrases.length - 1; i++) {
-    const p = phrases[i]!, before = phrases[i - 1]!, after = phrases[i + 1]!;
-    if (p.end - p.start > MAX_PHRASE_SECONDS || p.start - before.end > MAX_NEIGHBOR_GAP || after.start - p.end > MAX_NEIGHBOR_GAP) continue;
-    const levelDbfs = measure(p, p.start, p.end);
-    if (levelDbfs === undefined || levelDbfs > QUIETEST_SOUND_DBFS) continue;
-    const beforeDbfs = measure(before, before.end - NEIGHBOR_SECONDS, before.end);
-    const afterDbfs = measure(after, after.start, after.start + NEIGHBOR_SECONDS);
-    // At least eight times quieter in amplitude than both neighboring deliveries.
-    if (beforeDbfs === undefined || afterDbfs === undefined || Math.min(beforeDbfs, afterDbfs) - levelDbfs < 18) continue;
+    const p = phrases[i]!;
+    if (p.end - p.start > MAX_PHRASE_SECONDS) continue;
+    const own = phraseRms[i]!;
+    if (own.length * step < MIN_RUN - 1e-6) continue;
+    const levelDbfs = typicalLevel(own.slice());
+    const beforeDbfs = neighborLevel(i, -1);
+    const afterDbfs = neighborLevel(i, 1);
+    // At least QUIET_PHRASE_DROP_DB (12 dB, ~4x quieter in amplitude) below both neighboring deliveries.
+    if (beforeDbfs === undefined || afterDbfs === undefined || Math.min(beforeDbfs, afterDbfs) - levelDbfs < QUIET_PHRASE_DROP_DB) continue;
     const text = words.slice(p.fromWord, p.toWord + 1).filter(w => isSpoken(w.text)).map(w => w.text.trim()).join(" ");
     found.push({ ...p, text, levelDbfs, beforeDbfs, afterDbfs });
   }

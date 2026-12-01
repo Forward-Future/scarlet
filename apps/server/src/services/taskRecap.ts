@@ -44,6 +44,29 @@ function refusedSinceLastSave(ctx: Ctx, attempt: Task): string[] {
   return [...said].slice(-3);
 }
 
+/**
+ * What a run's own session doesn't hold of its work: the saves Scarlet refused after its last saved change, which a run
+ * cut short may never have heard, and each saved change as it stands now, which the editor may have decided since.
+ */
+function sessionLacks(ctx: Ctx, attempts: Task[]): string[] {
+  const lines: string[] = [];
+  const unsaved = refusedSinceLastSave(ctx, attempts.at(-1)!);
+  if (unsaved.length) {
+    // A restart that lands just after a refused save leaves that work undone, and nothing in the saved changes says so
+    // (2026-11-18: the framing of a demo's last four minutes was refused, then the app restarted to update).
+    lines.push("Not saved when it stopped (Scarlet refused these after its last saved change, so that work is still to do):");
+    for (const text of unsaved) lines.push(`- ${text}`);
+  }
+  for (const c of savedChanges(ctx, attempts)) {
+    // Scarlet closes a proposal when a later part or a revision takes its cuts over. The editor didn't turn it down:
+    // a resumed pass that read fifteen such proposals as [rejected] kept 24 of the 27 cuts held for review, "as you
+    // chose earlier" (2026-11-13).
+    const state = c.state === "rejected" && c.replacedBy ? `replaced by ${c.replacedBy}, which holds its cuts now; the editor made no decision on it` : c.state;
+    lines.push(`Saved change ${c.id} [${state}], version ${c.appliedVersion ?? c.toVersion}: ${c.description}${unchecked(ctx, c)}`);
+  }
+  return lines;
+}
+
 /** Structured recap of work already done across `attempts` (progress notes, plan, scanned ranges, refused saves, saved changes). */
 function workRecapLines(ctx: Ctx, attempts: Task[], planTask: Task, events: ReturnType<Ctx["repos"]["taskEvents"]["list"]>): string[] {
   const lines: string[] = [];
@@ -69,21 +92,21 @@ function workRecapLines(ctx: Ctx, attempts: Task[], planTask: Task, events: Retu
   for (const [mediaId, ranges] of scans) {
     lines.push(`Scanned source seconds on ${mediaId}: ${mergeRanges(ranges).map(r => `${r.start}–${r.end}`).join(", ")}`);
   }
-  const unsaved = refusedSinceLastSave(ctx, attempts.at(-1)!);
-  if (unsaved.length) {
-    // A restart that lands just after a refused save leaves that work undone, and nothing in the saved changes says so
-    // (2026-11-18: the framing of a demo's last four minutes was refused, then the app restarted to update).
-    lines.push("Not saved when it stopped (Scarlet refused these after its last saved change, so that work is still to do):");
-    for (const text of unsaved) lines.push(`- ${text}`);
-  }
-  for (const c of savedChanges(ctx, attempts)) {
-    // Scarlet closes a proposal when a later part or a revision takes its cuts over. The editor didn't turn it down:
-    // a resumed pass that read fifteen such proposals as [rejected] kept 24 of the 27 cuts held for review, "as you
-    // chose earlier" (2026-11-13).
-    const state = c.state === "rejected" && c.replacedBy ? `replaced by ${c.replacedBy}, which holds its cuts now; the editor made no decision on it` : c.state;
-    lines.push(`Saved change ${c.id} [${state}], version ${c.appliedVersion ?? c.toVersion}: ${c.description}${unchecked(ctx, c)}`);
-  }
+  lines.push(...sessionLacks(ctx, attempts));
   return lines;
+}
+
+/**
+ * What an attempt that carries on in its run's own harness session is told of the run so far: only what changed since
+ * it stopped, which the session can't know. The session already holds the request, the questions and answers, its
+ * progress, its plan and what it read; told them again, each resume paid for the whole recap once more. A fresh
+ * session gets the full recap (`recoveryInstruction`). `current`: the attempt being told.
+ */
+export function sinceStoppedInstruction(ctx: Ctx, task: Task, rootId: string, current?: string): string {
+  const run = runAttempts(task.projectId, rootId);
+  const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid").filter(t => t.id !== current);
+  const lines = [...transcriptsLacked(ctx, task), ...(attempts.length ? sessionLacks(ctx, attempts) : [])];
+  return lines.length ? ["Since you stopped:", ...lines].join("\n") : "";
 }
 
 /**

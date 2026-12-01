@@ -81,10 +81,13 @@ function assistantUnavailableForLearning(ctx: Ctx, agent: string, model?: string
 /**
  * Read what the editor just asked for a standing rule. The check is a run of its own with the request's agent and
  * model: it starts with the request, outside the project's queue, and edits nothing. A request Scarlet made itself, a
- * resumed run and a message with no words of the editor's aren't read.
+ * resumed run and a message with no words of the editor's aren't read, and none is while the editor has learning
+ * checks off (`learningChecks`). One sent while editing is paused waits for Resume, as the request does.
  */
 export function startLearningCheck(ctx: Ctx, task: Task): Task | undefined {
   if (!editsDialogue(task.kind) || task.createdBy.type !== "human" || task.resumeRootId || task.agent === "api") return;
+  // The editor turned learning checks off: no run reads what they asked.
+  if (!ctx.settings().learningChecks) return;
   // The check is Scarlet's own. Whatever goes wrong starting it, the request it reads is already saved and runs.
   try {
     const words = wordsOf(task);
@@ -107,8 +110,6 @@ const RECENT_DECISIONS = 40;
 const CITABLE_DECISIONS = 200;
 /** How many changes of each kind are read for decisions, newest first. */
 const DECISION_CHANGES = 40;
-/** How many unreviewed rules a single request can put in front of the editor at once. */
-const MAX_SUGGESTED_PER_REQUEST = 2;
 
 /** A decision as a check reads it: what it was about, what Scarlet measured, which skills made it and when it was made. */
 interface Decided extends LearningDecision { at: string; details: string[]; changeId?: string }
@@ -335,11 +336,17 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
 /** A rule normalized for duplicate checks: ignores case, quote styles, whitespace and trailing punctuation. */
 const ruleKey = (text: string) => plain(text).replace(/[.!?]+$/, "").trim();
 
+/** An earlier rule for the same skill that comes from some of the same decisions, as the offer's result reports it. */
+export interface LearningOverlap { rule: string; state: Learning["state"]; shared: number; of: number }
+
 /**
  * A learning check offers a rule from the request it reads; the rule is that request's, with the editor's words and
- * what the skill already says that it would change. Offering the same rule again returns the first offer.
+ * what the skill already says that it would change. Offering the same rule again returns the first offer. How many
+ * rules the request already offered, and which rules for the skill come from some of the same decisions, are reported
+ * with the offer: whether it says something new is the model's call, and the editor's when they review it.
  */
-export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningRequest): { learning: Learning; skill: Skill } {
+export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningRequest):
+  { learning: Learning; skill: Skill; alsoOffered?: number; overlaps?: LearningOverlap[] } {
   if (!isLearningCheck(from)) throw conflict("not_a_check", "Rules are offered by the check that reads each request, not by the run that edits.");
   if (FINISHED_TASK.has(from.state)) throw conflict("task_finished", `task is already ${from.state}`);
   const task = from.context.checksTaskId ? ctx.repos.tasks.get(from.context.checksTaskId) : null;
@@ -359,32 +366,22 @@ export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningReque
   const duplicate = forSkill.find(l => ruleKey(l.rule) === rule);
   if (duplicate)
     throw conflict("already_offered", `This rule is already ${duplicate.state === "saved" ? "saved in" : "offered for"} ${skill.name}. Don’t offer it again.`);
-  const waiting = ctx.repos.learnings.count("project_id = ? AND state = 'suggested' AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id]);
-  if (waiting >= MAX_SUGGESTED_PER_REQUEST) {
-    throw conflict("too_many_learnings",
-      `Already offered ${MAX_SUGGESTED_PER_REQUEST} rules for this request. Combine related points into one rule, or keep only the clearest standing rules.`);
-  }
+  const alsoOffered = ctx.repos.learnings.count("project_id = ? AND state = 'suggested' AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id]);
   const learnedFrom = body.from && citedDecisions(ctx, body.from);
-  if (learnedFrom) {
-    const incoming = new Set(learnedFrom.decisions.map(d => d.id));
-    const covered = forSkill.find(existing => {
-      const ids = existing.learnedFrom?.decisions.map(d => d.id) ?? [];
-      if (!ids.length) return false;
-      const overlap = ids.filter(id => incoming.has(id)).length;
-      return overlap > 0 && overlap * 2 >= Math.min(ids.length, incoming.size);
-    });
-    if (covered) {
-      throw conflict("decisions_already_covered",
-        `A rule for ${skill.name} already covers those decisions (“${clip(covered.rule, 120)}”). Don’t offer another rule from the same pattern.`);
-    }
-  }
+  const incoming = new Set(learnedFrom?.decisions.map(d => d.id));
+  const overlaps = forSkill.flatMap((existing): LearningOverlap[] => {
+    const ids = existing.learnedFrom?.decisions.map(d => d.id) ?? [];
+    const shared = ids.filter(id => incoming.has(id)).length;
+    return shared ? [{ rule: existing.rule, state: existing.state, shared, of: incoming.size }] : [];
+  });
   const learning = save(ctx, {
     id: newId("lrn"), projectId: task.projectId, rule: body.rule, said: wordsOf(task), taskId: task.id, skillId: skill.id,
     ...(learnedFrom && { learnedFrom }), ...(replaces && { replaces }), state: "suggested", createdAt: now(),
   });
   ctx.log(`[learning] ${learning.id} suggested by ${from.id} from ${task.id} for ${skill.id}${replaces ? `, replacing ${replaces.length} passage${replaces.length === 1 ? "" : "s"}` : ""}` +
-    `${learnedFrom ? `, from ${learnedFrom.decisions.length} decision${learnedFrom.decisions.length === 1 ? "" : "s"}` : ""}`);
-  return { learning, skill };
+    `${learnedFrom ? `, from ${learnedFrom.decisions.length} decision${learnedFrom.decisions.length === 1 ? "" : "s"}` : ""}` +
+    `${overlaps.length ? `, sharing decisions with ${overlaps.length} earlier rule${overlaps.length === 1 ? "" : "s"}` : ""}`);
+  return { learning, skill, ...(alsoOffered && { alsoOffered }), ...(overlaps.length && { overlaps }) };
 }
 
 /**
@@ -406,14 +403,14 @@ function citedDecisions(ctx: Ctx, from: NonNullable<SuggestLearningRequest["from
 /**
  * The editor finished deciding what a request left them: a pass's calls went in, or they kept or rejected the last of
  * what it flagged. Called as a decision is recorded, so a check reads their decisions for a rule, on the model of the
- * request's latest run. It isn't started while the project's editing is paused, nor while a check that hasn't begun is
- * waiting, since that one reads them as it begins. Whatever goes wrong, the decision stands.
+ * request's latest run. It isn't started while learning checks are off or the project's editing is paused, nor while a
+ * check that hasn't begun is waiting, since that one reads them as it begins. Whatever goes wrong, the decision stands.
  */
 export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string | undefined): Task | undefined {
   if (!threadId) return;
   try {
     const project = ctx.repos.projects.header(projectId);
-    if (!project || project.editingPaused || !enabledSkills(ctx).length) return;
+    if (!project || project.editingPaused || !ctx.settings().learningChecks || !enabledSkills(ctx).length) return;
     const asked = ctx.repos.tasks.get(threadId);
     if (!asked || asked.projectId !== projectId || !editsDialogue(asked.kind) || asked.createdBy.type !== "human") return;
     // The editor's own requests: a hand-off shares the thread, and runs on the model a kind of work was given to, not the chat's.

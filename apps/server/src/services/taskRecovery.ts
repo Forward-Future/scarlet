@@ -1,5 +1,5 @@
 import os from "node:os";
-import { beginRevision, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type RunChoice, type Task } from "@scarlet/shared";
+import { beginRevision, harnessResumes, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
@@ -12,7 +12,6 @@ import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { appendTaskEvent, cancelTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask } from "./tasks.js";
-import { RESUMABLE } from "./taskPrompts.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -398,7 +397,7 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // turns and 13.7M tokens finding its place again. On another model it starts a session of its own, and a run the
   // editor stopped ends its session with it. The host keeps the session's files for the attempt that carries on.
   const sameModel = retry.agent === task.agent && retry.model === task.model;
-  const carriesOn = action === "resume" && (afterProjectStop || !!task.interrupted) && !!task.session && RESUMABLE.has(task.agent) && sameModel;
+  const carriesOn = action === "resume" && (afterProjectStop || !!task.interrupted) && !!task.session && harnessResumes(task.agent) && sameModel;
   const prior = { ...task, retryTaskId: retry.id, ...(carriesOn && { sessionCarriesOn: true }) };
   if (afterProjectStop) cancelTask(ctx, prior);
   else saveTask(ctx, prior);

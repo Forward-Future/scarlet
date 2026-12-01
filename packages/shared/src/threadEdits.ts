@@ -18,6 +18,11 @@ export interface ThreadEdit extends EditRef {
   /** Earlier links to an edit continue to select its latest revision. */
   previous: EditRef[];
   /**
+   * Cuts that took footage out at this cut's join too and are one cut with it now, with their earlier versions: an edge
+   * dragged onto the cut beside it joins the two. A link to one of them, or a card open on it, finds this cut.
+   */
+  joined?: EditRef[];
+  /**
    * Leading marker-only (e.g. to-do) entries in `previous` before this edit first changed the video.
    * They stay in `previous` so links and row continuity follow the edit from its to-do, while version
    * numbering counts only real versions of the edit (so approving/adding a to-do starts at v1, not v2).
@@ -98,7 +103,8 @@ export const REVISED_CHECK = "Revised";
 
 export function matchesEdit(edit: ThreadEdit, ref: EditRef) {
   return (edit.changeId === ref.changeId && edit.spot === ref.spot) ||
-    edit.previous.some(item => item.changeId === ref.changeId && item.spot === ref.spot);
+    edit.previous.some(item => item.changeId === ref.changeId && item.spot === ref.spot) ||
+    !!edit.joined?.some(item => item.changeId === ref.changeId && item.spot === ref.spot);
 }
 
 /** Number of prior versions in `edit.previous` that count toward version numbering (excluding leading to-do markers). */

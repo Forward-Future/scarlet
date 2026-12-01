@@ -30,7 +30,7 @@ export function settingsRoutes(ctx: Ctx) {
 
   r.patch("/settings", async (c) => {
     const patch = await jsonBody(c, z.record(z.unknown()));
-    if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Edit the Dialogue pass skill to change dialogue preferences.");
+    if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     const previous = ctx.settings().render;
     const before = settingsLine(ctx.settings());
     const settings = ctx.repos.settings.update(patch);

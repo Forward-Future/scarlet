@@ -360,6 +360,7 @@ async function runPublishPipeline(
   try {
     let lastProgressAt = 0;
     const render = await waitForRenderReady(ctx, initialRender, progress => {
+      if (progress === entry.job.progress) return;
       const t = Date.now();
       if (t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
       lastProgressAt = t;
