@@ -345,8 +345,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   // A local model can be changed while its audio is queued or while the old model's first words are being aligned.
   const signal = AbortSignal.any([interrupted, ctx.repos.settings.transcriptionSignal]);
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
-  const wav = provider.name === "whispercpp" && matchesSpeakerStream(asset, heardAudio(asset))
-    ? join(ctx.paths.tmp, newId("recording") + ".wav") : undefined;
+  let wav: string | undefined;
   const work: AudioWork = { mediaId: asset.id, kind: "transcript" };
   const alignment: AudioWork = { mediaId: asset.id, kind: "alignment" };
   const lane = whisperLane(ctx, provider.separateWhisperLane);
@@ -381,6 +380,11 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       checkRunning();
       return openTranscriptionWork(ctx, task, identity, checkRunning);
     }, "immediate")();
+    // A fresh local read decodes the selected track once for recognition, alignment and rereads.
+    // On recovery the recognizer has no decode to share. Preserve the on-demand reads unless speakers can reuse it.
+    if (provider.name === "whispercpp" && (!saved.aligned || matchesSpeakerStream(asset, heardAudio(asset)))) {
+      wav = join(ctx.paths.tmp, newId("recording") + ".wav");
+    }
     early = !!saved.alignment;
     // Whether the recording is read again is known once Whisper names its language; until then the setting says.
     const progress = transcriptionProgress(ctx, task, provider.name,
@@ -491,9 +495,10 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     // The run was cancelled while it aligned, so nobody will finish: the saved transcript keeps the times it has.
     if (!stored && early) keepTimes(ctx, asset.id, task.id);
     if (stored?.speakerSource) {
-      const decoded = wav && stamp && asset.path === stored.speakerSource.path
+      const decoded = wav && stamp && asset.path === stored.speakerSource.path && matchesSpeakerStream(stored.speakerSource, heardAudio(asset))
         ? { wav, audio: heardAudio(asset), size: stamp.size, mtimeMs: stamp.mtimeMs, ctimeMs: stamp.ctimeMs } : undefined;
-      labeling = ctx.speakers.ensure(ctx, projectId, stored.speakerSource, stored.transcript, decoded, transcriptionHeld(ctx, projectId));
+      const analysis = ctx.speakers.ensure(ctx, projectId, stored.speakerSource, stored.transcript, decoded, transcriptionHeld(ctx, projectId));
+      if (decoded) labeling = analysis;
     }
     // The first pass on this recording finds its pages read.
     if (stored && !interrupted.aborted) scanAheadOfPasses(ctx, projectId);
@@ -517,7 +522,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     lane.finish(work, alignment);
     audioLane(ctx).finish(work, alignment);
     if (wav) {
-      const remove = () => rm(wav, { force: true });
+      const scratch = wav;
+      const remove = () => rm(scratch, { force: true });
       // Make the transcript available immediately, and retain the scratch file for the worker reading it.
       if (labeling) ctx.track(labeling.finally(remove), projectId).catch(error => ctx.log(`[speakers] audio cleanup: ${error}`));
       else await remove();
