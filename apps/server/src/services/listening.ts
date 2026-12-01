@@ -2,6 +2,7 @@ import { agentCapabilities, canHear, chooseWatcher, isHandOff, isProjectEditTask
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
+import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { FINISHED_TASK, createTask } from "./tasks.js";
 
@@ -80,10 +81,9 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     if (media.hasAudio === false) throw badRequest("no_audio", `Media ${ask.mediaId} has no sound.`);
     what = media.name ?? media.id;
   } else {
-    // The edit as it stands now, pinned, so the run hears what the request asked about though the edit moves on.
-    const project = ctx.repos.projects.get(asker.projectId);
-    if (!project) throw badRequest("invalid_task", "The project is gone.");
-    ask = { ...ask, version: resolveTimeline(ctx, project, ask.version === "head" ? undefined : ask.version).version };
+    // The edit as it stands now, pinned, so the run hears what the request asked about though the edit moves on: the
+    // request's own mix, which may not be the one open in the editor.
+    ask = { ...ask, version: resolveTimeline(ctx, askersMix(ctx, asker), ask.version === "head" ? undefined : ask.version).version };
     what = "the edit";
   }
   const listener = listenerFor(ctx, asker);
@@ -98,7 +98,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
-      context: { checksTaskId: asker.id, listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
@@ -118,6 +118,17 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);
   }
 }
+
+/**
+ * The mix a request edits, which a helper beside it works in too: a clip edited in the background while the editor has
+ * another mix open hears and watches its own latest version, in its own shape. All 14 helpers of an interview's six
+ * background clips were filed under the mix open in the editor (2026-11-30).
+ */
+function askersMix(ctx: Ctx, asker: Task) {
+  if (!ctx.repos.projects.header(asker.projectId)) throw badRequest("invalid_task", "The project is gone.");
+  return resolveBranchHeader(ctx, asker.projectId, asker.context.branch);
+}
+const mixOf = (asker: Task): Pick<Task["context"], "branch"> => asker.context.branch ? { branch: asker.context.branch } : {};
 
 /** The stretch a request wants watched, and what it wants to know of it: a recording's own seconds, or the edit's. */
 export interface WatchAsk {
@@ -166,10 +177,9 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     if (media.kind !== "video") throw badRequest("no_video", `Media ${ask.mediaId} has no picture to watch.`);
     what = media.name ?? media.id;
   } else {
-    // The edit as it stands now, pinned, so the run watches what the request asked about though the edit moves on.
-    const project = ctx.repos.projects.get(asker.projectId);
-    if (!project) throw badRequest("invalid_task", "The project is gone.");
-    ask = { ...ask, version: resolveTimeline(ctx, project, ask.version).version };
+    // The edit as it stands now, pinned, so the run watches what the request asked about though the edit moves on: the
+    // request's own mix, which may not be the one open in the editor.
+    ask = { ...ask, version: resolveTimeline(ctx, askersMix(ctx, asker), ask.version).version };
     what = "the edit";
   }
   const watcher = watcherFor(ctx, asker);
@@ -184,7 +194,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
-      context: { checksTaskId: asker.id, watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[watch] ${asker.id}: ${watcher.agent}${watcher.model ? `/${watcher.model}` : ""} watches ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
