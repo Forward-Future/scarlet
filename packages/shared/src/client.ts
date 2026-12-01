@@ -329,10 +329,17 @@ export class ScarletClient extends ClientTransport {
   diff(projectId: string, a: string, b: string, clipNames?: "id") {
     return this.get<{ diff: TimelineDiff; description: string[] }>(`/projects/${projectId}/versions/${apiPathId(a)}/diff/${apiPathId(b)}${clipNames === "id" ? "?clipNames=id" : ""}`);
   }
-  branches(projectId: string, opts?: { duration?: boolean }) {
-    return this.get<{ branches: { name: string; head: string | null; settings?: ProjectSettings; duration?: number }[] }>(
-      `/projects/${projectId}/branches${opts?.duration ? "?include=duration" : ""}`,
-    );
+  branches(projectId: string, opts?: { duration?: boolean; status?: boolean }) {
+    const include = [opts?.duration && "duration", opts?.status && "status"].filter(Boolean).join(",");
+    return this.get<{
+      branches: {
+        name: string;
+        head: string | null;
+        settings?: ProjectSettings;
+        duration?: number;
+        taskState?: "queued" | "claimed" | "running" | "waiting_for_user";
+      }[];
+    }>(`/projects/${projectId}/branches${include ? `?include=${include}` : ""}`);
   }
   /**
    * Switch to a version, or make one when `from` is given. `from: null` makes it from the version open now, and with

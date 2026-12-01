@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Creating a new clip or mix now reports it as building in Mixes instead of claiming it is ready while Scarlet is still editing it in the background.
 - Settings › Style guides now shows Built-in styles right under its compact header instead of an empty "No style guides yet" box with a second New style guide button.
 - The Versions menu at the top right of the player is now called Mixes.
 - `/clips` now checks each clip's actual audio edges and opening frame directly (listening to the edit's start and end, inspecting sharp frames for frame 0 and captions, and adding tiny edge fades to prevent clicks), protects natural cadence on multi-cam interviews, avoids source-range overlap across versions, and notes the question or context that set up each clip.

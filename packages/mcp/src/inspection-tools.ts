@@ -124,13 +124,13 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id for timeline_transcript/timeline_get), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id for timeline_transcript/timeline_get, plus editing: true and taskState while an edit run is still queued, running, or waiting for the editor — never treat or report an editing mix as finished or ready), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();
       const [detail, branchList] = await Promise.all([
         client.workspace(projectId),
-        client.branches(projectId, { duration: true }).catch(() => null),
+        client.branches(projectId, { duration: true, status: true }).catch(() => null),
       ]);
       const media = detail.project.media.map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
@@ -150,6 +150,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
           width: b.settings?.width ?? detail.project.settings.width,
           height: b.settings?.height ?? detail.project.settings.height,
           ...(b.duration !== undefined && { duration: b.duration }),
+          ...(b.taskState && { editing: true, taskState: b.taskState }),
         }));
       return json({
         id: detail.project.id,

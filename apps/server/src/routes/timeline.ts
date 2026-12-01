@@ -37,7 +37,13 @@ export function timelineRoutes(ctx: Ctx) {
   });
 
   r.get("/projects/:id/branches", c => {
-    return c.json({ branches: listBranches(ctx, c.req.param("id"), { duration: c.req.query("include") === "duration" }) });
+    const include = new Set((c.req.query("include") ?? "").split(",").map(s => s.trim()).filter(Boolean));
+    return c.json({
+      branches: listBranches(ctx, c.req.param("id"), {
+        duration: include.has("duration"),
+        status: include.has("status"),
+      }),
+    });
   });
 
   r.post("/projects/:id/branches", async c => {

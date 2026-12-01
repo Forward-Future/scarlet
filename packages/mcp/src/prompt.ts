@@ -76,7 +76,7 @@ export interface PromptContext {
    */
   earlier?: EarlierRequest[];
   /** Count of other versions in this project, so a multi-version project hints that `project_get` lists them without adding their details to every prompt. */
-  otherVersions?: { current: string; count: number };
+  otherVersions?: { current: string; count: number; editing?: number };
   skills: Skill[];
   /** Imported custom video transition packs available when the Transitions alpha feature is on. */
   transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
@@ -623,7 +623,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   // Project summary. A long timeline lists only the clips near where the request points, if it points anywhere.
   const summary = typeof ctx.project === "string" ? ctx.project : summarizeProject(ctx.project.project, ctx.project.timeline, { most: PROMPT_CLIPS, near: requestRange(ctx.task), requestedAt: ctx.task?.createdAt });
   const otherVersionsHint = ctx.otherVersions?.count
-    ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
+    ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project${ctx.otherVersions.editing ? `, ${ctx.otherVersions.editing} currently being edited` : ""}; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
     : "";
   parts.push(`# Project\n\n${[summary, otherVersionsHint].filter(Boolean).join("\n\n")}`);
 

@@ -394,12 +394,12 @@ describe("project_get", () => {
     mock.state.project.branch = "Short 2";
     mock.state.extra = (req, res) => {
       if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
-        expect(req.query.get("include")).toBe("duration");
+        expect(req.query.get("include")).toBe("duration,status");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           branches: [
             { name: "main", head: "v_main", settings: { ...mock.state.project.settings, aspect: "16:9", width: 1920, height: 1080 }, duration: 1800 },
-            { name: "Short 1", head: "v_s1", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 74.2 },
+            { name: "Short 1", head: "v_s1", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 74.2, taskState: "running" },
             { name: "Short 2", head: "v_s2", settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 }, duration: 1800 },
             { name: "Empty", head: null },
           ],
@@ -413,7 +413,7 @@ describe("project_get", () => {
       expect(body.branch).toBe("Short 2");
       expect(body.otherVersions).toEqual([
         { name: "main", version: "v_main", aspect: "16:9", width: 1920, height: 1080, duration: 1800 },
-        { name: "Short 1", version: "v_s1", aspect: "9:16", width: 1080, height: 1920, duration: 74.2 },
+        { name: "Short 1", version: "v_s1", aspect: "9:16", width: 1080, height: 1920, duration: 74.2, editing: true, taskState: "running" },
       ]);
       // A project with only one version omits otherVersions.
       mock.state.extra = (req, res) => {
@@ -6009,6 +6009,27 @@ describe("version_create", () => {
         settings: expect.objectContaining({ aspect: "9:16", width: 1080, height: 1920 }),
         taskId: "tsk_clip1",
         taskState: "queued",
+        editing: true,
+        note: expect.stringMatching(/not ready yet/i),
+      });
+
+      // Creating a version without an instruction does not mark it as editing.
+      mock.state.extra = (req, res) => {
+        if (req.method === "POST" && req.path === "/projects/prj_test/branches") {
+          res.writeHead(201, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            branch: { name: "Alt cut", head: "v1", settings: mock.state.project.settings },
+          }));
+          return true;
+        }
+        return false;
+      };
+      const bare = await client.callTool({ name: "version_create", arguments: { name: "Alt cut" } }) as CallToolResult;
+      expect(bare.isError, textOf(bare)).toBeFalsy();
+      expect(JSON.parse(textOf(bare))).toEqual({
+        version: "Alt cut",
+        head: "v1",
+        settings: mock.state.project.settings,
       });
     } finally {
       mock.state.extra = prevExtra;

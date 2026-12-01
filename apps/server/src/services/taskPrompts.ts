@@ -15,7 +15,7 @@ import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from 
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { resolveBranchProject } from "./branches.js";
+import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 
 /**
@@ -282,12 +282,20 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
   return out;
 }
 
-/** How many other versions exist in this project besides the one being edited. */
-export function otherVersionsSummary(ctx: Ctx, project: Project): { current: string; count: number } | undefined {
+/** How many other versions exist in this project besides the one being edited, and how many are currently being edited. */
+export function otherVersionsSummary(ctx: Ctx, project: Project): { current: string; count: number; editing?: number } | undefined {
   const current = project.branch ?? "main";
-  const row = ctx.db.prepare("SELECT count(*) AS count FROM cut_branches WHERE project_id = ? AND name != ? AND head IS NOT NULL")
-    .get(project.id, current) as { count: number } | undefined;
-  return row && row.count > 0 ? { current, count: row.count } : undefined;
+  const others = ctx.db.prepare("SELECT name FROM cut_branches WHERE project_id = ? AND name != ? AND head IS NOT NULL")
+    .all(project.id, current) as Array<{ name: string }>;
+  if (!others.length) return undefined;
+  const active = project.editingPaused ? undefined : activeBranchTaskStates(ctx, project.id);
+  const editing = active
+    ? others.filter(b => {
+      const state = active.get(b.name);
+      return state === "claimed" || state === "running";
+    }).length
+    : 0;
+  return { current, count: others.length, ...(editing > 0 && { editing }) };
 }
 
 /**

@@ -393,6 +393,8 @@ describe("the project's other mixes", () => {
     expect(two).not.toContain("# Other mixes");
     const one = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "Short 1", count: 1 } });
     expect(one).toContain('Mix "Short 1" (1 other mix in this project; `project_get` lists it).');
+    const editing = buildSystemPrompt({ project: "Project summary", skills: [], task, otherVersions: { current: "main", count: 2, editing: 1 } });
+    expect(editing).toContain('Mix "main" (2 other mixes in this project, 1 currently being edited; `project_get` lists them).');
   });
 
   it("adds nothing when the project has one mix", () => {
