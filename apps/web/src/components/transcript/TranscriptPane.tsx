@@ -1,5 +1,6 @@
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TranscriptionStatus } from "../media/TranscriptionAction";
+import { formatDisplayRange, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { clock, clockRange } from "../../lib/format";
 import { isComposing, mediaPlaying } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
@@ -31,9 +32,16 @@ function formatPause(seconds: number): string {
 
 const wordKey = (w: MappedWord) => JSON.stringify([w.mediaId, w.segmentId, w.indexInSegment]);
 
+// Keep the seek in the version supplying the words. Only its printed time follows the monitor's clock.
+function transcriptTime(time: number, displayClock?: TimelineDisplayClock) {
+  if (!displayClock) return clock(time);
+  const sample = displayClock.sample(time);
+  return sample.cutOffset === undefined ? clock(sample.time) : formatDisplayTime(time, displayClock);
+}
+
 // Word text and timing stay fixed across playback, project updates and selections in other paragraphs.
-const WordParagraph = memo(function WordParagraph({ words, from, to }: {
-  words: MappedWord[]; from: number; to: number;
+const WordParagraph = memo(function WordParagraph({ words, from, to, displayClock }: {
+  words: MappedWord[]; from: number; to: number; displayClock?: TimelineDisplayClock;
 }) {
   return <p className="reading-passage">{words.map((w, i) => {
     const key = wordKey(w);
@@ -45,16 +53,16 @@ const WordParagraph = memo(function WordParagraph({ words, from, to }: {
     return <Fragment key={key}>{i > 0 && " "}{pause && <><span className="reading-pause" data-pause={pause} aria-hidden="true" title={`${pause} pause`} />{" "}</>}<span data-w={w.index} data-word-key={key} data-cut={w.cut ? "" : undefined} role="button" tabIndex={-1}
       data-log-label="Transcript word" data-log-control="transcript-word" aria-label={w.cut ? `${w.word.text} (unused in edit)` : w.word.text}
       className={`rounded px-[2px] py-0.5 -mx-px cursor-pointer hover:bg-raised data-[current]:bg-hi data-[current]:text-bg data-[current]:hover:bg-hi ${w.cut ? "line-through text-dim decoration-dim/70" : "text-fg"} ${w.index >= from && w.index <= to ? "bg-hi-dim" : ""}`}
-      title={w.cut ? `Unused in edit · source ${clock(w.word.start)}` : `${clock(w.placements[0]!.start)}${w.word.speaker ? ` · ${w.word.speaker}` : ""}`}>
+      title={w.cut ? `Unused in edit · source ${clock(w.word.start)}` : `${transcriptTime(w.placements[0]!.start, displayClock)}${w.word.speaker ? ` · ${w.word.speaker}` : ""}`}>
       {w.word.text}
     </span></Fragment>;
   })}</p>;
 });
 
 // Moving between search matches changes the highlights directly on their words.
-const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, selectedFrom, selectedTo }: {
+const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, selectedFrom, selectedTo, displayClock }: {
   groups: ReturnType<typeof transcriptTurns>; assets: MediaAsset[]; hasVoices: boolean; severalRecordings: boolean;
-  selectedFrom: number; selectedTo: number;
+  selectedFrom: number; selectedTo: number; displayClock?: TimelineDisplayClock;
 }) {
   return groups.map((g, gi) => {
     const first = g.words[0];
@@ -68,6 +76,7 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
     const longGap = gapSeconds >= SECTION_GAP_SECONDS;
     const speakerChanged = !prev || recordingChanged || g.voice !== prev.voice;
     const showSpeaker = hasVoices && (speakerChanged || (longGap && !!g.voice));
+    const label = first.placements[0] && transcriptTime(first.placements[0].start, displayClock);
     return (
       <Fragment key={wordKey(first)}>
         {severalRecordings && (gi === 0 || recordingChanged) && (
@@ -79,8 +88,8 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
         <div className="reading-turn" data-speaker-change={showSpeaker && gi > 0 && !recordingChanged && !longGap ? "" : undefined} data-gap={longGap ? "long" : undefined}>
           <div className="reading-turn-head">
             {first.placements[0] && (
-              <button tabIndex={-1} className="reading-time" onClick={() => player.seek(first.placements[0]!.start)} aria-label={`Seek to ${clock(first.placements[0].start)}`}>
-                {clock(first.placements[0].start)}
+              <button tabIndex={-1} className="reading-time" onClick={() => player.seek(first.placements[0]!.start)} aria-label={`Seek to ${label}`}>
+                {label}
               </button>
             )}
           </div>
@@ -94,7 +103,7 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
             {g.paragraphs.map(paragraph => {
               const first = paragraph[0]!, last = paragraph.at(-1)!;
               const overlaps = selectedFrom <= last.index && selectedTo >= first.index;
-              return <WordParagraph key={wordKey(first)} words={paragraph}
+              return <WordParagraph key={wordKey(first)} words={paragraph} displayClock={displayClock}
                 from={overlaps ? Math.max(selectedFrom, first.index) : -1} to={overlaps ? Math.min(selectedTo, last.index) : -1} />;
             })}
           </div>
@@ -108,7 +117,7 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
  * The simple view's Transcript column beside the player, which heads it: a search field, then the words alone, set as
  * the chat is, with no toolbar, figures, key box or notes (the chat already holds those).
  */
-export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; source?: MediaAsset; onAsk(words: AgentContext): void }) {
+export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?: Timeline; displayClock?: TimelineDisplayClock; source?: MediaAsset; onAsk(words: AgentContext): void }) {
   const project = useProjectStore(s => s.current?.project);
   const projectMedia = useProjectStore(s => s.current?.media ?? emptyMedia);
   // The working cut on screen, which holds while the video plays, so the words lit are the ones heard.
@@ -149,7 +158,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
   const groups = useMemo(() => transcriptTurns(words), [words]);
   // Voices are named only where there are at least two distinct identified voices to tell apart.
   const hasVoices = useMemo(() => new Set(groups.map(g => g.voice).filter(Boolean)).size > 1, [groups]);
-  const hasHours = (words.at(-1)?.placements[0]?.start ?? 0) >= 3600;
+  const hasHours = (displayClock?.duration ?? words.at(-1)?.placements[0]?.start ?? 0) >= 3600;
   // Recordings are named only where the words come from more than one.
   const severalRecordings = useMemo(() => !source && new Set(words.map(w => w.mediaId)).size > 1, [source, words]);
   const indices = useMemo(() => new Map(words.map(w => [wordKey(w), w.index])), [words]);
@@ -353,7 +362,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
       {page.error && <p role="alert" className="transcript-state is-error">{page.error} <button className="btn-ghost" onClick={page.retry}>Retry transcript</button></p>}
       {!page.loading && !page.error && !words.length && !status.length && <p className="transcript-state">No spoken words here.</p>}
       {range && sel && <div className="transcript-chosen">
-        <span>{clockRange(range.start, range.end)}</span>
+        <span>{displayClock ? formatDisplayRange(range.start, range.end, displayClock) : clockRange(range.start, range.end)}</span>
         <button type="button" className="transcript-ask-btn" onClick={() => askAboutSelection()}>Ask about this</button>
         <button type="button" className="transcript-clear-btn" onClick={() => setSel(null)}>Clear</button>
       </div>}
@@ -423,7 +432,7 @@ export function TranscriptPane({ source, draft, onAsk }: { draft?: Timeline; sou
         title="Click a word to place the playhead there · Double-click or drag to choose words · Shift + ← → to select"
         onScroll={() => { userScrolledAt.current = Date.now(); }}>
         <TranscriptTurns groups={groups} assets={assets} hasVoices={hasVoices} severalRecordings={severalRecordings}
-          selectedFrom={selectedFrom} selectedTo={selectedTo} />
+          selectedFrom={selectedFrom} selectedTo={selectedTo} displayClock={displayClock} />
         {status}
       </div>
     </div>

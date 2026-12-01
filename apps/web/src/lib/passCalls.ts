@@ -1,4 +1,4 @@
-import { matchesEdit, requestText, type Task, type ThreadEdit } from "@scarlet/shared";
+import { matchesEdit, requestText, type KeptCallRanges, type Task, type ThreadEdit } from "@scarlet/shared";
 import { canStartCutReview, isPublishedCall, rebaseOp, RebaseConflict, reviewCutSummaries, reviewReasons, type Change, type CutAssessment, type CutReview, type TimeMap, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { editKey } from "./editMoments";
 import { requestRoots, stagingTask } from "./requestRuns";
@@ -145,6 +145,7 @@ export function decidedPassCalls(
   thread: Pick<Thread, "changes"> | undefined,
   edits: readonly Omit<ThreadEdit, "at">[],
   listedRejected: readonly Omit<ThreadEdit, "at">[] = [],
+  keptCalls?: KeptCallRanges,
 ) {
   const decidedCallEditKeys = new Set<string>();
   const decidedCallRows: DecidedCallRow[] = [];
@@ -185,13 +186,16 @@ export function decidedPassCalls(
       const before = assessment?.start ?? choice.start ?? cutReason?.start ?? 0;
       const gone = (joins ?? []).reduce((sum, j) => j.removed.end <= before + 0.05 ? sum + (j.removed.end - j.removed.start) : sum, 0);
       const span = assessment ?? cutReason;
+      const current = keptCalls?.[`${change.id}/${choice.index}`];
+      if (current === null) continue;
+      const length = current ? current.end - current.start : span ? span.end - span.start : 0;
       decidedCallRows.push({
         key: `choice/${change.id}/${choice.index}`,
         changeId: change.id,
         index: choice.index,
-        at: Math.max(0, before - gone),
+        at: current?.start ?? Math.max(0, before - gone),
         // Left in the video, its footage still plays there.
-        ...(choice.choice === "keep" && span && span.end > span.start && { length: span.end - span.start }),
+        ...(choice.choice === "keep" && length > 0 && { length }),
         label: assessment?.summary || assessment?.reason || cutReason?.summary || cutReason?.reason || "Cut",
         note: assessment?.reason || cutReason?.reason,
         approved,
@@ -206,8 +210,8 @@ export function decidedPassCalls(
  * row shows it as a rejected edit's row does: lit, on the timeline where it was, with Scarlet's note and Rejected. Its
  * place is the row's: the call's time moved earlier by what the pass took out ahead of it.
  */
-export function rejectedCallEdits(thread: Pick<Thread, "changes"> | undefined, edits: readonly Omit<ThreadEdit, "at">[], rejected: readonly Omit<ThreadEdit, "at">[] = []): ThreadEdit[] {
-  return decidedPassCalls(thread, edits, rejected).decidedCallRows.flatMap((row): ThreadEdit[] => row.approved ? [] : [{
+export function rejectedCallEdits(thread: Pick<Thread, "changes"> | undefined, edits: readonly Omit<ThreadEdit, "at">[], rejected: readonly Omit<ThreadEdit, "at">[] = [], keptCalls?: KeptCallRanges): ThreadEdit[] {
+  return decidedPassCalls(thread, edits, rejected, keptCalls).decidedCallRows.flatMap((row): ThreadEdit[] => row.approved ? [] : [{
     ...rejectedCallRef(row.changeId, row.index), label: row.label, range: { start: row.at, end: row.at + (row.length ?? 0) }, previous: [],
     rejected: true, wasCheck: true, ...(row.note && { reason: row.note }),
   }]);

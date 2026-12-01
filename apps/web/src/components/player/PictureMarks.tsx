@@ -96,7 +96,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
   const marking = usePictureMarksStore(s => s.marking === projectId);
   const tool = usePictureMarksStore(s => s.tool);
   const playing = usePlayerStore(s => s.playing);
-  const onFrame = usePlayerStore(s => !!frame && Math.abs(s.time - frame.time) < 0.5 / Math.max(1, fps));
+  const onFrame = usePlayerStore(s => !!frame && Math.abs(player.mediaTime(s.time) - frame.time) < 0.5 / Math.max(1, fps));
   const sameVideo = !!frame && frame.version === version && frame.mediaId === mediaId;
   const [live, setLive] = useState<PictureMark>();
   const [drag, setDrag] = useState<{ index: number; mark: PictureMark }>();
@@ -135,7 +135,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
       if (state.time === last) return;
       last = state.time;
       const current = usePictureMarksStore.getState().byProject[projectId];
-      if (!current || Math.abs(state.time - current.time) >= 0.5 / Math.max(1, fps)) {
+      if (!current || Math.abs(player.mediaTime(state.time) - current.time) >= 0.5 / Math.max(1, fps)) {
         usePictureMarksStore.getState().stop("seek");
       }
     });
@@ -383,6 +383,13 @@ export function marksTakeEscape(e: KeyboardEvent) {
   return usePictureMarksStore.getState().marking !== null || !!document.querySelector(".picture-marks[data-dragging]");
 }
 
+/** Reopen a saved mark after the workspace has mounted the version it belongs to. */
+export function reopenMarkedFrame(projectId: string, frame: MarkedFrame) {
+  player.pause();
+  player.seek(player.viewTime(frame.time), true);
+  usePictureMarksStore.getState().start(projectId, frame);
+}
+
 /** Mark the frame under the playhead, or go back to the frame already marked. M, or a tool over the picture. */
 export function toggleMarking(projectId: string, at: Omit<MarkedFrame, "marks">) {
   const store = usePictureMarksStore.getState();
@@ -391,5 +398,5 @@ export function toggleMarking(projectId: string, at: Omit<MarkedFrame, "marks">)
   const wasPlaying = usePlayerStore.getState().playing;
   player.pause(true);
   const frame = store.start(projectId, at);
-  if (wasPlaying || Math.abs(frame.time - at.time) > 1e-6) player.seek(frame.time, true);
+  if (wasPlaying || Math.abs(frame.time - at.time) > 1e-6) player.seek(player.viewTime(frame.time), true);
 }

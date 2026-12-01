@@ -18,7 +18,7 @@ import { player } from "../lib/player";
 import { captureProjectPlace } from "../lib/updatePlace";
 import { useHostsStore } from "../stores/hosts";
 import { usePlayerStore } from "../stores/player";
-import { usePictureMarksStore } from "../stores/pictureMarks";
+import { usePictureMarksStore, type MarkedFrame } from "../stores/pictureMarks";
 import { useShownCutStore } from "../stores/shownCut";
 import { useProjectStore, type ProjectData } from "../stores/project";
 import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
@@ -40,7 +40,7 @@ import { selectOption } from "../../test/selectOption";
 const it = partedIt(vitestIt);
 
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the tray it is given. */
-type BoxProps = { onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
+type BoxProps = { onOpenMarked?(frame: MarkedFrame): boolean; onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
   messageClock?: import("../lib/messageTimestamps").MessageClock; chipClock?: { duration: number; seek(time: number): void }; pausedAt?: import("../components/agent/Composer").PausedAt;
   rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }; welcome?: boolean;
   notes?: import("../components/agent/Composer").NotesTarget };
@@ -3202,6 +3202,75 @@ it("opens a suggestion in the card on top of the timeline, with Before and After
   expect(approve).toHaveBeenCalledWith("chg_ready", undefined, undefined);
 });
 
+it.each([
+  { trim: 5, expectedStart: 4, original: false },
+  { trim: 12, expectedStart: 9, original: true },
+])("previews the same suggestion passage on Before after trimming $trim seconds", async ({ trim, expectedStart, original }) => {
+  idle();
+  const ready = data.changes.find(c => c.id === "chg_ready")!;
+  const range = { start: 10, end: 11 };
+  const base = { ...timelineFromKeepRanges(PRJ, "camera", [{ start: 0, end: 30 }]), version: "suggestion_base" };
+  const working = { ...applyOps(base, [{ op: "rippleDelete", start: 0, end: trim }]), version: data.project.head! };
+  const proposed = { ...base, version: "suggestion_after" };
+  data = { ...data, timeline: working, changes: data.changes.map(c => c.id !== ready.id ? c : {
+    ...c, state: "ready", intent: "suggestion", fromVersion: base.version, toVersion: proposed.version,
+    ranges: [range], renders: [{ range, beforeRange: range, before: null, after: null }],
+  }) };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === base.version ? base : version === proposed.version ? proposed : working }));
+  const full = data.renders.find(r => r.kind === "full")!;
+  vi.spyOn(api, "renders").mockImplementation(async (_, query) => ({
+    renders: query?.version ? [{ ...full, id: query.version, version: query.version, key: "preview", state: "done" }] : [],
+    fullRenderKeys: { context: "c", preview: "preview", delivery: "d" },
+  }));
+  const seek = vi.spyOn(player, "seek");
+  await show();
+  await click(suggestion(ready.id));
+  seek.mockClear();
+  await click(compareButton(container.querySelector('[aria-label="Suggestion"]')!));
+  // A moved passage plays on the working cut. A removed passage can only be reviewed on its saved Before.
+  await act(async () => { player.pause(); usePlayerStore.setState({ playing: false }); });
+  await vi.waitFor(() => expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(original ? base.version : working.version)));
+  expect(seek).toHaveBeenCalledWith(expectedStart, true);
+});
+
+it("does not flash As reviewed or load the saved Before while mapping a moved suggestion passage", async () => {
+  idle();
+  const ready = data.changes.find(c => c.id === "chg_ready")!;
+  const range = { start: 10, end: 11 };
+  const base = { ...timelineFromKeepRanges(PRJ, "camera", [{ start: 0, end: 30 }]), version: "suggestion_base_slow" };
+  const working = { ...applyOps(base, [{ op: "rippleDelete", start: 0, end: 5 }]), version: data.project.head! };
+  const proposed = { ...base, version: "suggestion_after_slow" };
+  data = { ...data, timeline: working, changes: data.changes.map(c => c.id !== ready.id ? c : {
+    ...c, state: "ready", intent: "suggestion", fromVersion: base.version, toVersion: proposed.version,
+    ranges: [range], renders: [{ range, beforeRange: range, before: null, after: null }],
+  }) };
+  useProjectStore.setState({ current: data });
+  let resolveBase!: (value: { timeline: typeof base }) => void;
+  const pendingBase = new Promise<{ timeline: typeof base }>(resolve => { resolveBase = resolve; });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => version === base.version ? pendingBase
+    : { timeline: version === proposed.version ? proposed : working });
+  const full = data.renders.find(r => r.kind === "full")!;
+  const rendersSpy = vi.spyOn(api, "renders").mockImplementation(async (_, query) => ({
+    renders: query?.version ? [{ ...full, id: query.version, version: query.version, key: "preview", state: "done" }] : [],
+    fullRenderKeys: { context: "c", preview: "preview", delivery: "d" },
+  }));
+  const seek = vi.spyOn(player, "seek");
+  await show();
+  await click(suggestion(ready.id));
+  seek.mockClear();
+  rendersSpy.mockClear();
+  await click(compareButton(container.querySelector('[aria-label="Suggestion"]')!));
+  // While the base timeline is still loading, the overlay stays on Before (not As reviewed) and skips the old cache.
+  expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing the suggestion · Before");
+  expect(rendersSpy).not.toHaveBeenCalledWith(PRJ, expect.objectContaining({ version: base.version }));
+  expect(seek).not.toHaveBeenCalled();
+  await act(async () => { resolveBase({ timeline: base }); });
+  await vi.waitFor(() => expect(seek).toHaveBeenCalledWith(4, true));
+  expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing the suggestion · Before");
+  expect(rendersSpy).not.toHaveBeenCalledWith(PRJ, expect.objectContaining({ version: base.version }));
+});
+
 it("carries a playing suggestion over a switch of sides, and stays paused once the editor paused it", async () => {
   // The window's media timing: a play or a pause shows on the video at once, and its event arrives afterwards.
   const paused = new WeakMap<HTMLMediaElement, boolean>(), opened = new WeakSet<HTMLMediaElement>();
@@ -4622,7 +4691,7 @@ it("keeps a call on the working cut, with no gaps, when the version that has the
   expect(rounded(listen.mock.lastCall![0].skips)).toEqual([[6, 7]]);
 });
 
-it("reads the Transcript from the version an open call is shown on, so its words, times and Ask about this are the call's", async () => {
+it("shows an open call’s transcript in working time and keeps word seeks and questions on the reviewed footage", async () => {
   appliedPart();
   const seek = vi.spyOn(player, "seek");
   await show();
@@ -4633,8 +4702,8 @@ it("reads the Transcript from the version an open call is shown on, so its words
   await openTranscript();
   const word = (text: string) => [...container.querySelectorAll<HTMLElement>(".simple-transcript [data-w]")].find(w => w.textContent === text)!;
   // The cut at 0:07 took "editing. Three" out of the working cut. The call is shown on the version that still has it,
-  // and so are its words, at the times the player is on.
-  expect(["for", "editing.", "Three", "things"].map(text => word(text)?.title)).toEqual(["0:06 · Host", "0:06 · Host", "0:07 · Host", "0:08 · Host"]);
+  // and the transcript labels those words on the working clock, including the offset inside the cut.
+  expect(["for", "editing.", "Three", "things"].map(text => word(text)?.title)).toEqual(["0:06 · Host", "0:06 · Host", "0:07 +0:00.790 · Host", "0:07 · Host"]);
   await click(word("things"));
   expect(seek.mock.lastCall?.[0]).toBeGreaterThan(8);
   // Words chosen in the call's passage stay about that call, on the version it is shown on.
@@ -8792,6 +8861,111 @@ it("keeps edits saved mid-run inside the run until it finishes", async () => {
   await show();
   const unit = runOf("task_running").closest(".unit")!;
   expect([...unit.querySelectorAll(".simple-msg.from-scarlet")].some(m => buttonIn(m, "Revise"))).toBe(false);
+});
+
+/** An applied cut of 10–12 seconds whose current version has either a new shot in its lead-in or a caption at the join. */
+async function openCutWithLaterEdit(edit: "shot" | "caption" | "unrelated", cached: boolean) {
+  idle();
+  const id = "chg_approved_2", camera = data.media.find(asset => asset.kind === "video")!.id;
+  const before = { ...timelineFromKeepRanges(PRJ, camera, [{ start: 0, end: 30 }]), version: "review-original" };
+  const cut = { op: "rippleDelete" as const, start: 10, end: 12 };
+  const applied = { ...applyOps(before, [cut]), version: "review-applied" };
+  const working = edit === "unrelated" ? { ...timelineFromKeepRanges(PRJ, camera, [{ start: 60, end: 90 }]), version: data.project.head! }
+    : edit === "shot" ? { ...timelineFromKeepRanges(PRJ, camera, [
+    { start: 0, end: 8.5 }, { start: 40, end: 41 }, { start: 9.5, end: 10 }, { start: 12, end: 30 },
+  ]), version: data.project.head! } : { ...applied, version: data.project.head!, tracks: [...applied.tracks, {
+    ...makeTrack("caption", "Later captions"), clips: [{ kind: "caption" as const, id: "caption", enabled: true,
+      timelineIn: 9, timelineOut: 11, text: "Only on After" }],
+  }] };
+  data = { ...data, timeline: working, changes: data.changes.map(c => c.id === id ? { ...c, ops: [cut],
+    fromVersion: before.version, toVersion: applied.version, appliedVersion: applied.version,
+    timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...cut, reason: "Take out the aside" }] } : c) };
+  useProjectStore.setState({ current: data });
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: working.version, edits: [
+    { changeId: id, spot: 0, label: "Take out the aside", range: { start: 8.5, end: 11.5 }, at: 10, previous: [],
+      beforeCut: { version: before.version, removed: cut } },
+  ] });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : version === applied.version ? applied : working }));
+  if (cached) vi.mocked(api.renders).mockImplementation(async (_, q) => ({
+    renders: [{ ...data.renders[0]!, id: `file-${q?.version}`, version: q!.version!, kind: "full", state: "done", key: "preview" }],
+    fullRenderKeys: { context: fullRenderContext(data.project), preview: "preview", delivery: "delivery" },
+  }));
+  await show();
+  await click(buttonIn(turnFor(id), "See edit")!);
+  await act(async () => { player.pause(); });
+  return { before, working };
+}
+
+it.each([true, false])("plays the current shot in the lead-in to an older cut with a cached file: %s", async cached => {
+  const preview = vi.spyOn(watch, "CutPreview");
+  const { working } = await openCutWithLaterEdit("shot", cached);
+  expect(onVideo()).toContain("After");
+  expect(preview.mock.lastCall?.[0].joined?.version).toBe(working.version);
+  expect(player.mediaTime(13)).toBe(11);
+  if (cached) expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${working.version}`));
+  else expect(preview.mock.lastCall?.[0].joined?.file).toBeUndefined();
+});
+
+it("keeps the earlier footage on Before when the current video no longer has a matching join", async () => {
+  const { before } = await openCutWithLaterEdit("unrelated", true);
+  expect(container.querySelector(".cut-load-error [role=alert]")?.textContent).toContain("could not be matched");
+  expect(player.element()).toBeNull();
+  await press("\\");
+  expect(onVideo()).toContain("Before");
+  expect(container.querySelector(".cut-load-error")).toBeNull();
+  expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${before.version}`));
+});
+
+it("reopens a marked frame on its own side after switching sides or closing the cut", async () => {
+  const { before, working } = await openCutWithLaterEdit("caption", true);
+  const mark = async (viewTime: number) => {
+    await act(async () => { player.pause(); player.seek(viewTime, true); });
+    await press("m");
+    await act(async () => usePictureMarksStore.getState().add(PRJ, { kind: "point", box: { x: 0.4, y: 0.3, w: 0, h: 0 } }));
+    await press("m");
+    return usePictureMarksStore.getState().byProject[PRJ]!;
+  };
+  const restore = async (frame: MarkedFrame) => {
+    await act(async () => { expect(composer.props?.onOpenMarked?.(frame)).toBe(true); });
+    expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${frame.version}`));
+    expect(player.mediaTime(playhead())).toBe(frame.time);
+    expect(usePictureMarksStore.getState().marking).toBe(PRJ);
+    expect(container.querySelector(".picture-mark-point")).not.toBeNull();
+  };
+  const afterMark = await mark(12.5);
+  expect(afterMark.version).toBe(working.version);
+  await press("\\");
+  await restore(afterMark);
+  await press("m");
+  await press("\\");
+  const beforeMark = await mark(11);
+  expect(beforeMark.version).toBe(before.version);
+  await press("Escape");
+  expect(editPanel()).toBeNull();
+  await restore(beforeMark);
+});
+
+it("marks the actual captioned After frame and steps in the edited video's clock in either direction", async () => {
+  const { before, working } = await openCutWithLaterEdit("caption", true);
+  await act(async () => { player.seek(9.5, true); });
+  await press("ArrowRight");
+  expect(player.mediaTime(playhead())).toBe(10.5);
+  await press("ArrowLeft");
+  expect(player.mediaTime(playhead())).toBe(9.5);
+  const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+  await act(async () => { slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(player.mediaTime(playhead())).toBe(10.5);
+  await press("m");
+  const marked = () => usePictureMarksStore.getState().byProject[PRJ];
+  expect(marked()).toMatchObject({ version: working.version, time: 10.5 });
+  const picture = new URL(marked()!.picture!);
+  expect(picture.pathname).toContain(`/versions/${working.version}/frame`);
+  expect(picture.searchParams.get("frame")).toBe(String(10.5 * data.project.settings.fps));
+  await press("m");
+  await press("\\");
+  await act(async () => { player.pause(); player.seek(11, true); });
+  await press("m");
+  expect(marked()).toMatchObject({ version: before.version, time: 11 });
 });
 
 it("plays an applied cut's After from the version the cut made, so the join sounds exactly as it does in the edit", async () => {
@@ -15467,6 +15641,7 @@ it("keeps a dialogue pass's decided calls in Done after the pass applies, and op
   useProjectStore.setState({ current: data });
   const thread = threadWith("chg_ready");
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    keptCalls: { "chg_ready/1": { start: 4, end: 5 } },
     edits: threadId !== thread.id ? [] : [
       { changeId: "chg_ready", spot: 0, label: STAGED[0]!.reason, range: { start: 1, end: 3 }, at: 2, kind: "cut" as const,
         beforeCut: { version: "ver_1", removed: { start: STAGED[0]!.start, end: STAGED[0]!.end } }, previous: [] },
@@ -15492,7 +15667,7 @@ it("keeps a dialogue pass's decided calls in Done after the pass applies, and op
       [STAGED[2]!.reason, true, false, "Kept", false],
     ]);
   // A press on the rejected call opens it as a rejected edit's row opens: the row lit, the timeline on where its
-  // footage plays now (6 s on the video before the pass, a second earlier by the cut ahead of it), its card with
+  // footage plays now (6 s before the pass, 5 s after it, 4 s after a later trim), its card with
   // Scarlet's note and Rejected and nothing to decide, and the message box aimed at that cut.
   const gone = () => passRows()[1]!;
   await click(gone());
@@ -15500,8 +15675,8 @@ it("keeps a dialogue pass's decided calls in Done after the pass applies, and op
   expect([gone().getAttribute("aria-current"), gone().matches(".is-on.is-rejected"), editPanel()]).toEqual(["true", true, null]);
   expect([rejectedSays(), rejectedCard()!.querySelector(".edit-card-title")?.textContent]).toEqual([["Rejected", 0], STAGED[1]!.reason]);
   expect(container.querySelector(".simple-timeline-band, .simple-timeline-cut")?.textContent).toBe("Rejected");
-  expect(boxTag()).toBe("Cut at 0:05");
-  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", cutIndex: 1, time: 5, end: 6, label: STAGED[1]!.reason });
+  expect(boxTag()).toBe("Cut at 0:04");
+  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", cutIndex: 1, time: 4, end: 5, label: STAGED[1]!.reason });
   // ↑ steps to Done's row before where it was, and Esc closes it.
   await press("ArrowUp");
   await act(async () => {});
@@ -16998,6 +17173,22 @@ it("keeps the timeline ruler, clock, and typed times on the working video's cloc
     // Playhead at view 132.4 (1.4s before the cut) reads working 1:51 / 4:25, not before-timeline 2:12 / 5:00.
     await act(async () => usePlayerStore.setState({ time: 132.4 }));
     expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:51 / 4:25");
+
+    // The transcript labels that same footage in working time, and still seeks in the player's pre-cut clock.
+    vi.spyOn(api, "transcript").mockResolvedValue({ ...buildTranscript(), mediaId: vid, segments: [{
+      id: "s1", start: 132.4, end: 133, text: "Review.", words: [{ text: "Review.", start: 132.4, end: 133 }],
+    }] });
+    await openMenu();
+    await click(menuItem("Transcript"));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await vi.waitFor(() => expect(container.querySelector(".reading-time")).not.toBeNull());
+    const transcriptTime = container.querySelector(".reading-time")!;
+    expect(transcriptTime.textContent).toBe("1:51");
+    expect(transcriptTime.getAttribute("aria-label")).toBe("Seek to 1:51");
+    expect(container.querySelector('[data-w="0"]')?.getAttribute("title")).toMatch(/^1:51/);
+    const transcriptSeek = vi.spyOn(player, "seek");
+    await click(transcriptTime);
+    expect(transcriptSeek).toHaveBeenCalledWith(132.4);
 
     // Inside the 14s cut (view 138.0 = 4.2s into the cut) stays anchored to 1:53 with its +0:04 cut offset.
     await act(async () => usePlayerStore.setState({ time: 138.0 }));

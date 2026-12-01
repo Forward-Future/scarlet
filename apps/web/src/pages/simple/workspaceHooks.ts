@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { isPublishedCall, type Change, type Timeline } from "@scarlet/timeline";
+import { isPublishedCall, makeStagedCutMapper, type Change, type Timeline } from "@scarlet/timeline";
 import { ScarletApiError, type Task, type ThreadEdit } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
 import { api, errorMessage, UNEXPLAINED } from "../../lib/client";
@@ -12,6 +12,7 @@ import { editKey, keepEdits } from "../../lib/keptEdits";
 import { needNumbers } from "../../lib/needNumbers";
 import { savedChoices, type Call, type CutChoice } from "../../lib/passCalls";
 import type { Footage } from "../../lib/carriedCuts";
+import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { readTimeline } from "../../lib/timelineCache";
 import { isClippedInScrollAncestors } from "../../lib/uiHooks";
 import { hasPendingUndo, lastStep, useUndoStore } from "../../lib/undo";
@@ -92,24 +93,34 @@ export function useLandingTracker(changes: readonly Change[], reviewStatus?: "lo
   return { justLanded, landedAt };
 }
 
-/** Reads the proposed timeline for a suggestion's After view. */
-export function useDraftTimeline(projectId: string, draftVersion?: string) {
-  const [draftState, setDraftState] = useState<{ version: string; timeline?: Timeline; failed?: boolean }>();
-  const [draftAttempt, setDraftAttempt] = useState(0);
-  useEffect(() => {
-    if (!draftVersion) return;
-    let live = true;
-    setDraftState(state => state?.version === draftVersion && state.timeline ? state : { version: draftVersion });
-    readTimeline(projectId, draftVersion).then(
-      timeline => { if (live) setDraftState({ version: draftVersion, timeline }); },
-      () => { if (live) setDraftState({ version: draftVersion, failed: true }); });
-    return () => { live = false; };
-  }, [projectId, draftVersion, draftAttempt]);
-  return {
-    draft: draftState?.version === draftVersion ? draftState?.timeline : undefined,
-    draftFailed: !!draftVersion && draftState?.version === draftVersion && !!draftState.failed,
-    retryDraft: () => setDraftAttempt(n => n + 1),
-  };
+/** Keep the suggestion's highlighted places, seek and video on the same revision on both sides. */
+export function useSuggestionPreview(projectId: string, change: Change | undefined, side: "before" | "after",
+  place: number, head: string | null, working: Timeline | null, fps: number) {
+  const proposedVersion = change && change.toVersion !== head && change.state !== "failed" ? change.toVersion : undefined;
+  const baseVersion = change && change.fromVersion !== head ? change.fromVersion : undefined;
+  const proposed = useReviewTimeline(projectId, side === "after" ? proposedVersion : undefined, working);
+  const base = useReviewTimeline(projectId, baseVersion, working);
+  const before = useMemo(() => change?.ranges.map((range, i) => change.renders[i]?.beforeRange ?? range) ?? [], [change]);
+  const mapped = useMemo(() => {
+    if (side !== "before" || !base.timeline || !working || working.version !== head) return;
+    const locate = makeStagedCutMapper(base.timeline, working, fps);
+    return before.map(range => {
+      const found = locate(range);
+      return found.kind === "exact" || found.kind === "shortened" ? found.range : undefined;
+    });
+  }, [side, base.timeline, working, head, fps, before]);
+  const shownPlace = place < before.length ? place : 0;
+  // Wait until the base version resolves before falling back to the saved Before, so the player
+  // and label do not flash "As reviewed" while a moved passage is still being located on the cut.
+  const resolvingBefore = side === "before" && !!baseVersion && !base.error
+    && (!base.timeline || (!!head && (!working || working.version !== head)));
+  // If that passage is gone or ambiguous, only the saved Before can play it faithfully.
+  const savedBefore = side === "before" && !!baseVersion && !resolvingBefore && !mapped?.[shownPlace];
+  const version = side === "after" ? proposedVersion : savedBefore ? baseVersion : undefined;
+  const saved = savedBefore ? base : proposed;
+  const places = side === "after" ? change?.ranges ?? [] : resolvingBefore ? [] : savedBefore ? before : mapped ?? before;
+  return { places, shownPlace, savedBefore, draftVersion: version, draft: version ? saved.timeline : undefined,
+    draftFailed: !!version && !!saved.error, retryDraft: saved.retry };
 }
 
 /**

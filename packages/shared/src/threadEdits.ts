@@ -4,7 +4,7 @@
  */
 import { appliedReviewChange, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
-import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, touchedMarkerIds, type ClipMutations, type EditKind, type PlacedClip } from "./editKind.js";
+import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
 
 export interface EditRef { changeId: string; spot: number }
@@ -138,6 +138,8 @@ export interface SavedEdit extends ThreadEdit {
   placedClips?: PlacedClip[];
   /** True when the edit's saved range spanned those exact placed clip(s) rather than a sub-passage inside a longer clip. */
   placedSpan?: true;
+  /** Static picture framing changed by this edit, for checking which parts still play. */
+  framing?: FramingChange[];
   /**
    * Scarlet named no edit for this place of its save, and the video plays there as it did before (`playsSame`): the
    * save moved a voice to another track or eased a join with a short fade. It only finished the edits round it.
@@ -583,6 +585,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       if (removed && range.start === range.end) edit.beforeCut = { version: beforeVersion, removed };
       const kind = edit.beforeCut ? "cut" : trimmed ? trimmedOf.kind : kinds[spot];
       if (kind) edit.kind = kind;
+      if (kind === "zoom" || kind === "reframe") edit.framing = classified.framing?.get(spot);
       const around = "before" in clocks && clocks.before && clocks.after ? { before: clocks.before, after: clocks.after } : undefined;
       if (!named && change.ops?.length && !edit.beforeCut && kind !== "cut" && around && playsSame(around.before, around.after, range, fps)) edit.quiet = true;
       if (marked[spot] && !edit.beforeCut) {
@@ -716,6 +719,8 @@ export function filterSupersededEdits(
   read?: (version: string) => Timeline | undefined,
 ): SavedEdit[] {
   if (!edits.length) return edits;
+  // A framing edit follows the very same clip identities through later moves, splits and removals as a placement.
+  edits = edits.map(edit => edit.framing ? { ...edit, placedClips: edit.framing.map(({ clip }) => ({ id: clip.id, mediaId: clip.mediaId })) } : edit);
   const allChanges = projectChanges ?? [...thread.changes, ...(thread.flagged ?? [])];
   if (!allChanges.length) return edits;
   const ownChangeIds = new Set([...thread.changes.map(c => c.id), ...(thread.flagged ?? []).map(c => c.id)]);
@@ -727,6 +732,9 @@ export function filterSupersededEdits(
   const replacedByOutside = new Map<string, Change[]>();
   const markerTouches: Array<{ change: Change; ids: string[] }> = [];
   const mutationsByChange = new Map<string, ClipMutations>();
+  const markerOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.marker && e.markerIds?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
+  const clipOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.placedClips?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
+  const afterAny = (other: Change, origins: Change[]) => origins.some(origin => other.id !== origin.id && isAfter(other, origin));
   let hasFullTimelineSaves = false;
   for (const other of activeChanges) {
     if (!ownChangeIds.has(other.id)) {
@@ -740,15 +748,29 @@ export function filterSupersededEdits(
       }
     }
     const ids = touchedMarkerIds(other);
+    if (read && !other.ops?.length && afterAny(other, markerOrigins)) {
+      // A snapshot can finish a to-do without a removeMarker or updateMarker operation.
+      // Rippled marker times alone don't finish it.
+      const before = read(other.appliedOnto ?? other.fromVersion), after = read(other.appliedVersion ?? other.toVersion);
+      if (before && after && before.markers !== after.markers) {
+        const now = new Map(after.markers.map(m => [m.id, m]));
+        for (const marker of before.markers) {
+          const next = now.get(marker.id);
+          if (!next || (!marker.resolved && next.resolved)) ids.push(marker.id);
+        }
+      }
+    }
     if (ids.length) markerTouches.push({ change: other, ids });
-    if (other.ops?.length) {
-      const mut = clipMutations(other);
-      if (mut) mutationsByChange.set(other.id, mut);
-    } else if (read) {
-      hasFullTimelineSaves = true;
+    if (afterAny(other, clipOrigins)) {
+      if (other.ops?.length) {
+        const mut = clipMutations(other, read);
+        if (mut) mutationsByChange.set(other.id, mut);
+      } else if (read) {
+        hasFullTimelineSaves = true;
+      }
     }
   }
-  const hasClipChecks = edits.some(e => !e.rejected && !!e.placedClips?.length) && (mutationsByChange.size > 0 || hasFullTimelineSaves);
+  const hasClipChecks = clipOrigins.length > 0 && (mutationsByChange.size > 0 || hasFullTimelineSaves);
   if (!replacedByOutside.size && !markerTouches.length && !hasClipChecks) return edits;
   const orderedActive = hasClipChecks
     ? [...activeChanges].sort((a, b) => isAfter(a, b) ? 1 : isAfter(b, a) ? -1 : 0)
@@ -765,6 +787,7 @@ export function filterSupersededEdits(
     }
     return map.get(id);
   };
+  const snapshotSplits = new Map<string, Map<string, string[]>>();
   const survivingClips = (edit: SavedEdit, origin: Change): PlacedClip[] | undefined => {
     if (!edit.placedClips?.length) return;
     const surviving: PlacedClip[] = [];
@@ -775,7 +798,8 @@ export function filterSupersededEdits(
         if (other.ops?.length) {
           const mut = mutationsByChange.get(other.id);
           if (!mut) continue;
-          for (const [id, st] of [...states]) {
+          // Iterate the live map: a child can itself be split later in this batch.
+          for (const [id, st] of states) {
             if (st === "gone") continue;
             for (const child of mut.splits.get(id) ?? []) {
               if (!states.has(child)) states.set(child, st);
@@ -801,10 +825,27 @@ export function filterSupersededEdits(
           const before = read(other.appliedOnto ?? other.fromVersion);
           const after = read(other.appliedVersion ?? other.toVersion);
           if (!before || !after || before.tracks === after.tracks) continue;
+          // A whole-timeline save names no splits: its pieces are found by the footage they play.
+          let splits = snapshotSplits.get(other.id);
+          if (!splits) {
+            splits = new Map();
+            sourceSplits(before, after, splits);
+            snapshotSplits.set(other.id, splits);
+          }
+          for (const [id, st] of states) {
+            if (st === "gone") continue;
+            for (const child of splits.get(id) ?? []) {
+              if (!states.has(child)) states.set(child, st);
+            }
+          }
           for (const [id, st] of [...states]) {
             if (st === "gone") continue;
             const prev = clipIn(before, id);
-            if (!prev) continue;
+            if (!prev) {
+              // A newly split child wasn't in `before`; honor a disable written on it in the same snapshot.
+              if (clipIn(after, id)?.enabled === false) states.set(id, "disabled");
+              continue;
+            }
             if (placed.mediaId !== undefined && (prev.kind !== "media" || prev.mediaId !== placed.mediaId)) continue;
             const next = clipIn(after, id);
             if (!next || (placed.mediaId !== undefined && (next.kind !== "media" || next.mediaId !== placed.mediaId))) {
@@ -818,7 +859,7 @@ export function filterSupersededEdits(
         }
       }
       for (const [id, st] of states) {
-        if (st === "live") surviving.push({ id, ...(placed.mediaId !== undefined && { mediaId: placed.mediaId }), ...(placed.trackId && { trackId: placed.trackId }) });
+        if (st === "live") surviving.push({ id, ...(id !== placed.id && { originalId: placed.id }), ...(placed.mediaId !== undefined && { mediaId: placed.mediaId }), ...(placed.trackId && { trackId: placed.trackId }) });
       }
     }
     return surviving;
@@ -854,7 +895,7 @@ export function filterSupersededEdits(
 
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
 const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
-  markerSays: _markerSays, markerIds: _markerIds, placedClips: _placedClips, placedSpan: _placedSpan, reviewLocation: _reviewLocation, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> => edit;
+  markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, reviewLocation: _reviewLocation, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> => edit;
 
 /** The edits one applied change made, in its own clock, as History lists them under its version. */
 export function changeEdits(change: Change): Omit<ThreadEdit, "at">[] {

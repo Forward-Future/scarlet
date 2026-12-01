@@ -1,4 +1,4 @@
-import { clipRange, intervalCandidates, timelineDuration, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
 
 /**
  * What an applied edit did to the cut, so the timeline can draw it for what it is:
@@ -28,10 +28,67 @@ type Facet = EditKind | "picture" | "marker" | "neutral";
 /** A non-main-picture clip placed or switched to a new media asset by an edit. */
 export interface PlacedClip {
   id: string;
+  /** Before a later split, this fragment belonged to the clip with this id. */
+  originalId?: string;
   mediaId?: string;
   trackId?: string;
   /** Clip's playback range in the change that placed it (used to tell full-clip edits from sub-range edits). */
   range?: TimeRange;
+}
+
+/** Ripples and splits without newClipId generate fresh child IDs. Recover their identities from
+ * the actual saved versions by running their positions back through the operations on that track. */
+function generatedSplits(ops: Op[], before: Timeline, after: Timeline, splits: Map<string, string[]>) {
+  const reversed = ops.toReversed();
+  for (const track of after.tracks) {
+    const was = before.tracks.find(t => t.id === track.id);
+    if (!was) continue;
+    const changes = reversed.filter(op => !Array.isArray(op.trackIds) || op.trackIds.includes(track.id));
+    if (!changes.length) continue;
+    const ids = new Set(was.clips.map(c => c.id));
+    const at = intervalCandidates(was.clips, c => c.timelineIn, clipEnd);
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || ids.has(clip.id)) continue;
+      const now = (clip.timelineIn + clipEnd(clip)) / 2;
+      let prior = now;
+      for (const op of changes) {
+        if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number" && prior >= op.start) prior += op.end - op.start;
+        if (op.op === "rippleInsertGap" && typeof op.at === "number" && typeof op.duration === "number" && prior >= op.at + op.duration) prior -= op.duration;
+      }
+      const parents = at(prior).filter(c => c.kind === "media" && c.mediaId === clip.mediaId && Math.abs(sourceAt(c, prior) - sourceAt(clip, now)) < 1e-5);
+      if (parents.length !== 1) continue;
+      const id = parents[0]!.id, children = splits.get(id) ?? [];
+      if (!children.includes(clip.id)) children.push(clip.id);
+      splits.set(id, children);
+    }
+  }
+}
+
+/** When a save also did other work, or replaced the whole timeline, positions can't be run back through its
+ * operations. A new clip is then a piece of an older one when it plays part of exactly one older clip's footage on
+ * the same track, and none of the footage that older clip's own id still plays: a copy of footage that is still
+ * there is new work of its own, not a piece. `added` are clips the save placed by name, which are never pieces. */
+export function sourceSplits(before: Timeline, after: Timeline, splits: Map<string, string[]>, added?: ReadonlySet<string>) {
+  const slack = 1e-5;
+  for (const track of after.tracks) {
+    const was = before.tracks.find(t => t.id === track.id);
+    if (!was) continue;
+    const ids = new Set(was.clips.map(c => c.id));
+    const kept = new Map<string, MediaClip>();
+    for (const c of track.clips) if (c.kind === "media" && ids.has(c.id)) kept.set(c.id, c);
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.freezeFrame || ids.has(clip.id) || added?.has(clip.id)) continue;
+      const parents = was.clips.filter(c => c.kind === "media" && !c.freezeFrame && c.mediaId === clip.mediaId
+        && clip.sourceIn >= c.sourceIn - slack && clip.sourceOut <= c.sourceOut + slack);
+      if (parents.length !== 1) continue;
+      const id = parents[0]!.id;
+      const own = kept.get(id);
+      if (own && own.mediaId === clip.mediaId && own.sourceIn < clip.sourceOut - slack && own.sourceOut > clip.sourceIn + slack) continue;
+      const children = splits.get(id) ?? [];
+      if (!children.includes(clip.id)) children.push(clip.id);
+      splits.set(id, children);
+    }
+  }
 }
 
 /** Clip removals, media replacements, enable/disable toggles, track removals, and splits made by a change's ops. */
@@ -425,6 +482,34 @@ function normTransform(t: MediaClip["transform"] | undefined) {
   };
 }
 
+/** The static framing fields this edit changed on one stretch of footage. */
+export interface FramingChange {
+  clip: MediaClip;
+  fields: (keyof ReturnType<typeof normTransform>)[];
+}
+
+/** The part of the named framing passage that this surviving clip still plays. */
+export function framedPassage(change: FramingChange, current: MediaClip, passage: TimeRange): TimeRange | undefined {
+  const { clip, fields } = change;
+  if (current.enabled === false || current.mediaId !== clip.mediaId) return;
+  const saved = normTransform(clip.transform), now = normTransform(current.transform);
+  if (!fields.some(key => equal(saved[key], now[key]))) return;
+  const original = clipRange(clip);
+  const from = Math.max(original.start, passage.start), to = Math.min(original.end, passage.end);
+  if (to <= from) return;
+  if (clip.freezeFrame || current.freezeFrame) {
+    if (!clip.freezeFrame || !current.freezeFrame || clip.sourceIn !== current.sourceIn || clip.id !== current.id) return;
+    const placed = clipRange(current);
+    const start = placed.start + from - original.start, end = Math.min(placed.end, placed.start + to - original.start);
+    return end > start ? { start, end } : undefined;
+  }
+  const a = sourceAt(clip, from), b = sourceAt(clip, to);
+  const low = Math.max(current.sourceIn, Math.min(a, b)), high = Math.min(current.sourceOut, Math.max(a, b));
+  if (high <= low) return;
+  const first = sourceToTimeline(current, low), last = sourceToTimeline(current, high);
+  return { start: Math.min(first, last), end: Math.max(first, last) };
+}
+
 /**
  * Facets read directly from comparing `before` and `after` for a whole-timeline save that has no `ops` (such as a
  * vertical short built with `save_timeline` where each clip is portrait-framed/zoomed, or captions/overlays added whole).
@@ -636,8 +721,27 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
   kinds: EditKind[]; markers: boolean[]; asks: (string | undefined)[]; restated: boolean[];
   /** The edit has no step of its own and none the change couldn't place: Scarlet named it and changed nothing there. */
   nothing: boolean[];
+  framing?: Map<number, FramingChange[]>;
 } {
   const found = placeEdits(change, ranges, clocks, rippleJoins);
+  const framing = new Map<number, FramingChange[]>();
+  if (clocks.before && clocks.after && found.some(f => f.verdict === "zoom" || f.verdict === "reframe")) {
+    const before = clipFinder(clocks.before, true), after = clipFinder(clocks.after, true);
+    found.forEach(({ verdict, here }, spot) => {
+      if ((verdict !== "zoom" && verdict !== "reframe") || !here.length || here.some(f => !f.clipId || (f.facet !== "zoom" && f.facet !== "reframe"))) return;
+      const changes: FramingChange[] = [];
+      for (const id of new Set(here.map(f => f.clipId!))) {
+        const prior = before(id)?.clip, clip = after(id)?.clip;
+        // Animated framing and masks can survive as separate parts of the edit.
+        if (prior?.kind !== "media" || clip?.kind !== "media" || clip.mediaId !== prior.mediaId
+            || !equal(prior.keyframes, clip.keyframes) || !equal(prior.mask, clip.mask)) return;
+        const was = normTransform(prior.transform), made = normTransform(clip.transform);
+        const fields = (Object.keys(made) as (keyof typeof made)[]).filter(key => !equal(was[key], made[key]));
+        if (fields.length) changes.push({ clip, fields });
+      }
+      if (changes.length) framing.set(spot, changes);
+    });
+  }
   return {
     kinds: found.map(({ verdict }) => verdict === "marker" ? "other" : verdict),
     markers: found.map(({ verdict }) => verdict === "marker"),
@@ -648,6 +752,7 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
     }),
     restated: found.map(({ verdict, here }) => verdict === "marker" && here.some(f => f.ask && f.restated)),
     nothing: found.map(f => !!f.nothing),
+    ...(framing.size && { framing }),
   };
 }
 
@@ -756,7 +861,7 @@ export function touchedMarkerIds(change: Change): string[] {
 }
 
 /** Clip removals, media replacements, enable/disable toggles, track removals, and splits made by a change's ops. */
-export function clipMutations(change: Change): ClipMutations | undefined {
+export function clipMutations(change: Change, read?: (version: string) => Timeline | undefined): ClipMutations | undefined {
   const ops = (change.ops ?? []) as Op[];
   if (!ops.length) return;
   const removed = new Set<string>();
@@ -806,6 +911,21 @@ export function clipMutations(change: Change): ClipMutations | undefined {
           splits.set(op.clipId, children);
         }
         break;
+    }
+  }
+  const timed = (op: Op) => op.op === "rippleDelete" || op.op === "rippleInsertGap" || op.op === "splitClip";
+  // Marker, track, and timeline-level operations do not move clips on existing tracks, so positional
+  // backtracking stays exact even when they share a save with a ripple or split.
+  const positionPreserving = (op: Op) => timed(op) || op.op === "addMarker" || op.op === "removeMarker" || op.op === "updateMarker"
+    || op.op === "addTrack" || op.op === "removeTrack" || op.op === "updateTrack" || op.op === "setTimeline";
+  if (read && ops.some(op => timed(op) && !op.newClipId)) {
+    const before = read(change.appliedOnto ?? change.fromVersion), after = read(change.appliedVersion ?? change.toVersion);
+    if (before && after) {
+      if (ops.every(positionPreserving)) generatedSplits(ops, before, after, splits);
+      else {
+        const added = new Set(ops.flatMap(op => op.op === "addClip" && typeof (op.clip as Clip | undefined)?.id === "string" ? [(op.clip as Clip).id] : []));
+        sourceSplits(before, after, splits, added);
+      }
     }
   }
   if (!removed.size && !replacedMedia.size && !disabled.size && !enabled.size && !removedTracks.size && !splits.size) return;

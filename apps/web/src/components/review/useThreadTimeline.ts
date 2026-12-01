@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { continuousBrollSections, matchesEdit, type EditRef, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { continuousBrollSections, matchesEdit, type KeptCallRanges, type EditRef, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
 import { markedRangeOf, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
@@ -16,7 +16,7 @@ const empty: ThreadEdit[] = [];
 /** Only project/thread/version-matched markers can start playback. Ignore replies from a previous view. */
 export function useThreadTimeline(projectId: string, head: string | null, thread: Thread | undefined, passes: Map<string, FirstCutDelivery> | undefined, passFocused: boolean) {
   const key = useThreadEditKey(projectId, head, thread);
-  const [result, setResult] = useState<{ key: string; edits?: ThreadEdit[]; rejected?: ThreadEdit[]; error?: string }>();
+  const [result, setResult] = useState<{ key: string; edits?: ThreadEdit[]; rejected?: ThreadEdit[]; keptCalls?: KeptCallRanges; error?: string }>();
   const [attempt, setAttempt] = useState(0);
   // `single`: one edit of a moment, picked from under its row, and not the moment it is in.
   // `leaving`: the editor rejected it a moment ago. It stays on its card as it was while it leaves the timeline.
@@ -27,7 +27,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   useEffect(() => {
     if (!head || !thread) return;
     let live = true;
-    requestThreadEdits(key, projectId, thread.id).then(({ edits, version }) => {
+    requestThreadEdits(key, projectId, thread.id).then(({ edits, version, keptCalls }) => {
       if (!live) return;
       // While the video plays, the working cut on screen holds (`useShownCut`) and the engine answers for the newer one
       // waiting behind it, as when another request of this thread saves an edit. The list on screen stays, with the
@@ -41,7 +41,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
       }
       // An edit the editor rejected is no longer in the video: it has no dot, no number and no place among the edits to
       // step through. Its row in the chat's list still opens it, to show where it was.
-      setResult(version === head ? { key, edits: edits.filter(e => !e.rejected), rejected: edits.filter(e => e.rejected) }
+      setResult(version === head ? { key, keptCalls, edits: edits.filter(e => !e.rejected), rejected: edits.filter(e => e.rejected) }
         : { key, error: "The project timeline has changed. Refresh the edit markers." });
     }, error => { if (live) setResult({ key, error: errorMessage(error) }); });
     return () => { live = false; };
@@ -49,17 +49,18 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   const current = key === result?.key ? result : undefined;
   // While the markers load again for a new working cut, the list that was showing stays: an open edit's card doesn't
   // blink out and come back, and its listen isn't played again. A list that failed to load shows nothing.
-  const last = useRef<{ owner: string; edits: ThreadEdit[]; rejected: ThreadEdit[] }>(undefined);
+  const last = useRef<{ owner: string; edits: ThreadEdit[]; rejected: ThreadEdit[]; keptCalls?: KeptCallRanges }>(undefined);
   const edits = current?.edits ?? (!current && !!head && last.current?.owner === owner ? last.current.edits : empty);
   const listedRejected = current?.rejected ?? (!current && !!head && last.current?.owner === owner ? last.current.rejected : empty);
-  if (current?.edits) last.current = { owner, edits, rejected: listedRejected };
+  const keptCalls = current ? current.keptCalls : head && last.current?.owner === owner ? last.current.keptCalls : undefined;
+  if (current?.edits) last.current = { owner, edits, rejected: listedRejected, keptCalls };
   else if (current?.error) last.current = undefined;
   // A call the editor rejected before its pass went in made no edit, so the engine lists none for it. Its row in the
   // chat opens it as a rejected edit's row does, so it stands with them here.
   const rejected = useMemo(() => {
-    const calls = rejectedCallEdits(thread, edits, listedRejected);
+    const calls = rejectedCallEdits(thread, edits, listedRejected, keptCalls);
     return calls.length ? [...listedRejected, ...calls] : listedRejected;
-  }, [thread, edits, listedRejected]);
+  }, [thread, edits, listedRejected, keptCalls]);
   const found = picked?.owner === owner ? edits.find(e => matchesEdit(e, picked.ref)) ?? rejected.find(e => matchesEdit(e, picked.ref)) : undefined;
   // One that is leaving stays the edit it was when the editor rejected it, on the version it was on: the list that
   // comes in without it, a moment later, doesn't close its card or move the timeline under it.
@@ -116,7 +117,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     ...moment && { time: Math.min(...moment.edits.map(e => e.range.start)), end: Math.max(...moment.edits.map(e => e.range.end)),
       momentEdits: moment.edits.filter(e => e !== edit).map(e => ({ changeId: e.changeId, spot: e.spot, label: e.label })) },
   });
-  return { edits, rejected, rows, selected, chosen, leaving: !!leaving, originalChange: cutChange || (selected && originalChangeFor(selected)), cutReview, framingFor, framing: selected && framingFor(selected), selectedTarget: selected && replyTarget(selected, selectedMoment),
+  return { edits, rejected, keptCalls, rows, selected, chosen, leaving: !!leaving, originalChange: cutChange || (selected && originalChangeFor(selected)), cutReview, framingFor, framing: selected && framingFor(selected), selectedTarget: selected && replyTarget(selected, selectedMoment),
     /** The open edit by itself, also when it is open as the edit its moment is named for. */
     selectedAlone: selected && replyTarget(selected),
     moments, selectedMoment, single, threadId: thread?.id, request: picked?.request ?? 0, paused: !!picked?.paused,

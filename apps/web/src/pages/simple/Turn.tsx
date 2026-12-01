@@ -197,7 +197,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const dock = beta ? undefined : dockStore;
   const inView = useNearView(section, ".simple-chat");
   const asksForALook = useRef(false);
-  const { listed, rejected, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, !!dock || inView || !!passList[0] || actions.marked === thread.id
+  const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, !!dock || inView || !!passList[0] || actions.marked === thread.id
     || (!!pinned && thread.tasks.some(t => t.id === pinned)) || !!rail || (!!reportReviewMarkers && (!!reportEvery || asksForALook.current)));
   asksForALook.current = listed.some(edit => !!edit.check);
   const { timeline: shownTimeline } = useShownCut();
@@ -422,7 +422,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
   const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; laterRuns: number; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
-    const shared = { projectId, thread, edits: listed, rejected, actions, list: passList, listedNeed: passListed, linger, lastOpen, listLoaded,
+    const shared = { projectId, thread, edits: listed, rejected, keptCalls, actions, list: passList, listedNeed: passListed, linger, lastOpen, listLoaded,
       ...more && { aside: more.aside, working: more.working, nests: more.nests, spent } };
     if (beta) return summed
       ? <beta.PassSummary {...shared} threadOrder={threadOrder} askingRowKey={askingRowKey} replyHasPill={more?.replyHasPill} fallbackPill={more?.fallbackPill} />

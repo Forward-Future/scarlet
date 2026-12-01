@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
-import { brollSectionForEdit, isAddRequest, isRejectRequest, matchesEdit, stretchesContiguous, threadEditList, type BrollSection, type EditRef, type Task, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { brollSectionForEdit, isAddRequest, isRejectRequest, matchesEdit, stretchesContiguous, threadEditList, type BrollSection, type EditRef, type KeptCallRanges, type Task, type Thread, type ThreadEdit } from "@scarlet/shared";
 import type { TimeRange } from "@scarlet/timeline";
 import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
 import { reviewKey, useKeptEdits } from "../../lib/keptEdits";
@@ -30,7 +30,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // An edit another request made counts here once this request flagged it.
   const applied = !!thread?.changes.some(c => c.state === "approved") || !!thread?.flagged?.length;
   const key = useThreadEditKey(projectId, head, thread);
-  const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[]; head?: string }>();
+  const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string }>();
   // The read last asked for. While the list isn't needed it stays the one asked for, so nothing is read again,
   // unless the request itself changed: only a new working cut is waited out.
   const own = useThreadEditKey(projectId, null, thread);
@@ -40,8 +40,8 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     if (!head || !applied || !thread) return;
     asked.current = { key, own };
     let live = true;
-    requestThreadEdits(key, projectId, thread.id).then(({ edits, version }) => {
-      if (live && version === head) setLoaded({ key, threadId: thread.id, edits, head: version });
+    requestThreadEdits(key, projectId, thread.id).then(({ edits, version, keptCalls }) => {
+      if (live && version === head) setLoaded({ key, threadId: thread.id, edits, head: version, keptCalls });
     }, () => {
       // The saved list stands in, but only when there is no list of this request's from the engine already: that one
       // is numbered as the timeline is, and a read that failed once, as while the engine restarts, must not swap it
@@ -78,7 +78,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
   const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
   const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
-  return { listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, head };
+  return { keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, head };
 }
 
 export const noEdits: ListedEdit[] = [];

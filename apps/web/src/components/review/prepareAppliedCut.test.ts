@@ -120,9 +120,21 @@ it("plays the video as it is now when a later cut that meets this one took out a
   expect(appliedCutClock(before, more, undefined, 30, removed, listen)).toBeUndefined();
 });
 
-it("rejects an equal-duration replacement inside the lead-in even when both ends and the selected join match", () => {
-  const edited = timeline("replacement", [{ start: 0, end: 8.5 }, { start: 40, end: 41 }, { start: 9.5, end: 10 }, { start: 12, end: 30 }]);
-  expect(appliedCutClock(before, edited, undefined, 30, removed, cutAudition(removed, "after", 30))).toBeUndefined();
+it.each([1, 2])("maps a replacement of %s seconds in the lead-in without moving the selected join", length => {
+  const edited = timeline("replacement", [{ start: 0, end: 8.5 }, { start: 40, end: 40 + length }, { start: 9.5, end: 10 }, { start: 12, end: 30 }]);
+  const clock = appliedCutClock(before, edited, undefined, 30, removed, cutAudition(removed, "after", 30));
+  expect(clock?.toMedia(9)).toBe(8.5 + length / 2);
+  expect(clock?.toView(8.5 + length / 2)).toBe(9);
+  expect(clock?.toMedia(11)).toBe(9 + length);
+});
+
+it("keeps both clocks aligned when playing onward into a replacement beyond the audition", () => {
+  const after = timeline("two-replacements", [{ start: 0, end: 8.5 }, { start: 40, end: 42 }, { start: 9.5, end: 10 },
+    { start: 12, end: 20 }, { start: 60, end: 64 }, { start: 22, end: 30 }]);
+  const clock = appliedCutClock(before, after, undefined, 30, removed, cutAudition(removed, "after", 30));
+  expect(clock?.toMedia(9)).toBe(9.5);
+  expect(clock?.toMedia(21)).toBe(21);
+  expect(clock?.toView(22)).toBe(21.5);
 });
 
 it("restores the right source clock at a saved cut on the very first or last frame", () => {

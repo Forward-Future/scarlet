@@ -10,8 +10,8 @@ import { withActivity } from "../services/projectActivity.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
-import { createProject, hasInitialTimeline } from "@scarlet/timeline";
+import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
+import { createProject, hasInitialTimeline, type Timeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline } from "../services/timeline.js";
@@ -156,35 +156,43 @@ export function projectRoutes(ctx: Ctx) {
       return { project, threads, projectChanges, head, links: head ? ctx.repos.versions.links(projectId) : [], media: head ? ctx.repos.projects.listMedia(projectId) : [] };
     })();
     // Saved versions are never rewritten or removed, so reading them after the snapshot sees the same history.
-    const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
+    // Share parsed timelines across every thread in this batch so common ancestors are only decoded once.
+    const versions = new Map<string, Timeline | undefined>();
+    const read = (version: string) => {
+      if (!versions.has(version)) versions.set(version, version === head?.version ? head : ctx.repos.versions.get(projectId, version)?.timeline);
+      return versions.get(version);
+    };
     const lists: [string, ThreadEdit[]][] = [];
+    const keptCalls: [string, KeptCallRanges][] = [];
     const failed: [string, Error][] = [];
     for (const [i, thread] of threads.entries()) {
       if (i) await new Promise(resolve => setImmediate(resolve));
       try {
+        const calls: KeptCallRanges = {};
         lists.push([thread.id, head ? reviewOnLatest(ctx, projectId, head, project.settings.fps,
-          nameCutRowsByWords(ctx, projectId, threadTimeline(thread, head, links, read, project.settings.fps, media, projectChanges), read), read) : []]);
+          nameCutRowsByWords(ctx, projectId, threadTimeline(thread, head, links, read, project.settings.fps, media, projectChanges, calls), read), read) : []]);
+        if (Object.keys(calls).length) keptCalls.push([thread.id, calls]);
       } catch (error) {
         failed.push([thread.id, error instanceof Error ? error : new Error(String(error))]);
       }
     }
-    return { version: project.head, lists: Object.fromEntries(lists), failed: new Map(failed) };
+    return { version: project.head, lists: Object.fromEntries(lists), keptCalls: Object.fromEntries(keptCalls), failed: new Map(failed) };
   }
 
   r.get("/projects/:id/threads/:threadId/edits", async c => {
     const id = c.req.param("threadId");
-    const { version, lists, failed } = await editLists(c.req.param("id"), [id]);
+    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), [id]);
     const error = failed.get(id);
     if (error) throw error;
     if (!Object.hasOwn(lists, id)) throw notFound("thread");
-    return c.json({ version, edits: lists[id] });
+    return c.json({ version, edits: lists[id], ...(Object.hasOwn(keptCalls, id) && { keptCalls: keptCalls[id] }) });
   });
 
   r.post("/projects/:id/thread-edits", async c => {
     const { threads } = await jsonBody(c, z.object({ threads: z.array(z.string()).min(1).max(64) }));
-    const { version, lists, failed } = await editLists(c.req.param("id"), threads);
+    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), threads);
     for (const [id, error] of failed) ctx.log(`[error] edit list for thread ${id}: ${error.stack ?? error.message}`);
-    return c.json({ version, lists, ...(failed.size > 0 && { failed: Object.fromEntries([...failed].map(([id, error]) => [id, error.message || "internal error"])) }) });
+    return c.json({ version, lists, ...(Object.keys(keptCalls).length && { keptCalls }), ...(failed.size > 0 && { failed: Object.fromEntries([...failed].map(([id, error]) => [id, error.message || "internal error"])) }) });
   });
 
   r.post("/projects/:id/threads/:threadId/disposition", async c => {

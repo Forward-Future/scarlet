@@ -11,6 +11,18 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.
 - Videos import again on a computer where an old copy of FFprobe sits ahead of a newer FFmpeg (they failed with "Option not found"): Scarlet now uses the FFprobe that came with your FFmpeg, skips copies too old to open videos, and offers Install FFmpeg when none will do.
 - Style guides now hold reusable graphics, overlays, stings, intros/outros, and video sting transitions alongside looks, transitions, and sounds — drop files into a style guide (or have Scarlet save an HTML graphic), preview them on the live stage with alpha and audio, and Scarlet automatically reuses them across projects.
+- After plays the current shot when you revisit a cut whose surrounding footage has changed.
+- Undoing a zoom clears it from Needs review. A zoom on part of a split clip follows the piece that still uses it.
+- Removing a to-do from the timeline clears its review row.
+- Nearby cuts with the same name each keep their own review row.
+- Reusing removed footage elsewhere in the video keeps the original cut available for review.
+- A graphic’s Check button and timeline highlight follow it when you move it.
+- Opening a rejected dialogue cut from Done takes you to where its words play after later trims.
+- A suggestion’s Before follows the passage through later edits and can show the saved version if the passage is gone.
+- Mark frame captures the picture showing on After, including captions and overlays.
+- Slow-motion cuts show the full time removed and the words from that whole passage.
+- With a cut open, transcript times match the player while clicking a word still takes you to its frame.
+- Stepping forward or back across a cut moves by the full shortcut interval in the video you are watching.
 - With a cut open, the timeline's ruler, clock and playhead now read the same times as the edit list, instead of running later by everything already cut before it.
 - A screen recording framed to stay still across a cut no longer jumps a few pixels at the cut.
 - `/b-roll`, `/motion-graphics`, `/punch-in`, and `/matt-talking-head` now support creative multi-layout and whole-edit storytelling — including 2/3–1/3, 60/40, and 50/50 split-screens that keep the speaker framed beside posts, charts, and analogies (and expand to full-screen on payoffs), one-call camera side-shifts (`align` in `timeline_framing`) with floating cards, progressive headline stacks, and illustrated props over the studio background, live blurred/dimmed A-cam backdrops, spotlight dimming, freeze-frame breakdowns, speed-ramped scrolls, slow narrative push-ins, J/L-cut cutaway bridges, whole-video visual pacing, and restrained SFX pairing — plus four new built-in editorial sound effects (`marker-swipe`, `soft-click`, `soft-thud`, `paper-flip`) and canvas-region framing in `timeline_framing`.
