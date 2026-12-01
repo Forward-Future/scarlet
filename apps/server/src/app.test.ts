@@ -421,7 +421,11 @@ describe("scarlet server", () => {
     const asked = await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, {
       body: { agent: "gemini", instruction: "Keep it at 4 seconds instead", context: { changeId: r.json.change.id, cutIndex: 0, time: 1.75, end: 2.25, clipIds: [], editNumber: 3 } } });
     expect(asked.status).toBe(201);
-    expect(asked.json.task.instruction).toContain(`Keep it at 4 seconds instead\n\nThis feedback is about one staged cut only: cut index 0 of change ${r.json.change.id}, removing 1.75–2.25 s.`);
+    // The editor's words are saved as said. The cut they are about is named as the request's prompt is built.
+    expect(asked.json.task.instruction).toBe("Keep it at 4 seconds instead");
+    expect(revised.json.task.instruction).toBe("Keep it at 4 seconds instead");
+    const told = (await api<{ instruction: string }>("GET", `/tasks/${asked.json.task.id}/prompt`)).json.instruction;
+    expect(told).toContain(`Keep it at 4 seconds instead\n\nThis feedback is about one staged cut only: cut index 0 of change ${r.json.change.id}, removing 1.75–2.25 s.`);
     expect(asked.json.task.context.editNumber).toBe(3);
     // It was only asked to read its wording: taken out again, it is nobody's to claim.
     expect((await api("POST", `/tasks/${asked.json.task.id}/cancel`, { body: {} })).status).toBe(200);
@@ -972,7 +976,7 @@ describe("scarlet server", () => {
     await cancelOpen();
   });
 
-  it("ignores unflagged safe-edit keeps, runs learning checks one at a time, and caps and deduplicates learnings per request", async () => {
+  it("ignores unflagged safe-edit keeps, runs learning checks one at a time, reports overlapping offers and deduplicates learnings", async () => {
     await api("POST", "/skills", { body: { name: "bounded-style", description: "Motion graphics rules", content: "# Motion graphics" } });
     await api("POST", "/skills", { body: { name: "bounded-other", description: "Other rules", content: "# Other" } });
     const cancelOpen = async () => {
@@ -1009,7 +1013,8 @@ describe("scarlet server", () => {
     const firstPrompt = (await api<{ systemPrompt: string }>("GET", `/tasks/${firstCheck!.id}/prompt`)).json.systemPrompt;
     expect(firstPrompt).not.toContain(`kept:${safeChange.id}:0`);
 
-    // A flagged change's kept edits do appear and can be cited, but overlapping decisions for the same skill cannot produce duplicate rules.
+    // A flagged change's kept edits do appear and can be cited. A rule from some of the same decisions is offered, and the
+    // offer reports the rule it shares them with: whether it says something new is the model's call, then the editor's.
     const flaggedChange: Change = { ...safeChange, id: "chg_flagged_titles",
       timelineEdits: [
         { label: "Title A", range: { start: 15, end: 18 }, check: "Check placement." },
@@ -1024,17 +1029,20 @@ describe("scarlet server", () => {
     const r1 = await api<{ learning: Learning }>("POST", offerFirst, { body: { rule: "Place introductory titles in the bottom-left safe area.", skill: "bounded-style",
       from: { decisions: [`kept:${flaggedChange.id}:0`, `kept:${flaggedChange.id}:1`], what: "title placements you kept" } } });
     expect(r1.status).toBe(201);
-    const overlap = await api<{ error: { code: string } }>("POST", offerFirst, { body: { rule: "Default introductory titles to bottom left.", skill: "bounded-style",
+    const overlap = await api<{ learning: Learning; alsoOffered?: number; overlaps?: unknown }>("POST", offerFirst, { body: { rule: "Default introductory titles to bottom left.", skill: "bounded-style",
       from: { decisions: [`kept:${flaggedChange.id}:0`, `kept:${flaggedChange.id}:1`, `kept:${flaggedChange.id}:2`], what: "title placements you kept" } } });
-    expect([overlap.status, overlap.json.error.code]).toEqual([409, "decisions_already_covered"]);
-    // A different skill is still allowed to cite them, and counts toward the per-request cap of 2 waiting learnings.
-    const r2 = await api<{ learning: Learning }>("POST", offerFirst, { body: { rule: "Give introductory titles extra reading time.", skill: "bounded-other",
+    expect(overlap.status).toBe(201);
+    expect(overlap.json).toMatchObject({ alsoOffered: 1,
+      overlaps: [{ rule: "Place introductory titles in the bottom-left safe area.", state: "suggested", shared: 2, of: 3 }] });
+    // A rule for another skill shares nothing with them there.
+    const r2 = await api<{ learning: Learning; overlaps?: unknown }>("POST", offerFirst, { body: { rule: "Give introductory titles extra reading time.", skill: "bounded-other",
       from: { decisions: [`kept:${flaggedChange.id}:0`, `kept:${flaggedChange.id}:1`], what: "title holds you kept" } } });
     expect(r2.status).toBe(201);
-    // Retrying an identical rule stays idempotent even at the cap, while a 3rd distinct rule is rejected.
+    expect(r2.json.overlaps).toBeUndefined();
+    // Retrying an identical rule stays idempotent, and a further distinct rule is offered with how many came before it.
     expect((await api<{ learning: Learning }>("POST", offerFirst, { body: { rule: "Give introductory titles extra reading time.", skill: "bounded-other" } })).json.learning.id).toBe(r2.json.learning.id);
-    const r3 = await api<{ error: { code: string } }>("POST", offerFirst, { body: { rule: "Keep title animations subtle.", skill: "bounded-style" } });
-    expect([r3.status, r3.json.error.code]).toEqual([409, "too_many_learnings"]);
+    const r3 = await api<{ learning: Learning; alsoOffered?: number }>("POST", offerFirst, { body: { rule: "Keep title animations subtle.", skill: "bounded-style" } });
+    expect([r3.status, r3.json.alsoOffered]).toEqual([201, 3]);
 
     // Once the first check finishes, the second check can be claimed and cannot duplicate a rule already offered for the same skill.
     await api("POST", `/tasks/${firstCheck!.id}/complete`, { body: { state: "done", summary: "Done." } });
@@ -1043,9 +1051,41 @@ describe("scarlet server", () => {
       body: { rule: "place introductory titles in the bottom-left safe area", skill: "bounded-style" },
     });
     expect([dupAcross.status, dupAcross.json.error.code]).toEqual([409, "already_offered"]);
-    for (const id of [r1.json.learning.id, r2.json.learning.id]) {
+    for (const id of [r1.json.learning.id, overlap.json.learning.id, r2.json.learning.id, r3.json.learning.id]) {
       await api("POST", `/projects/${project.id}/learnings/${id}/decline`);
     }
+    await cancelOpen();
+  });
+
+  it("starts no learning check, for a request or for the editor's decisions, while they have learning checks off", async () => {
+    await api("POST", "/skills", { body: { name: "quiet-style", description: "How pauses are cut", content: "# Pauses" } });
+    const cancelOpen = async () => {
+      for (const open of scarlet.ctx.repos.tasks.select("state IN ('queued','claimed','running','waiting_for_user')", [])) await api("POST", `/tasks/${open.id}/cancel`);
+    };
+    await cancelOpen();
+    const checks = () => scarlet.ctx.repos.tasks.select("kind = 'learning_check'", [], "rowid ASC");
+    expect((await api<{ settings: { learningChecks: boolean } }>("PATCH", "/settings", { body: { learningChecks: false } })).json.settings.learningChecks).toBe(false);
+    try {
+      const before = checks().length;
+      const asked = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Always leave a beat before a punchline." } })).json.task;
+      expect(checks()).toHaveLength(before);
+      await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: asked.id } });
+      await api("POST", `/tasks/${asked.id}/complete`, { body: { state: "done", summary: "Left the beats." } });
+      const stamp = new Date().toISOString();
+      const beats: Change = { ...firstChange, id: "chg_quiet_beats", threadId: asked.id, taskId: asked.id, state: "approved", createdAt: stamp, updatedAt: stamp,
+        timelineEdits: [{ label: "Pause kept at 0.6 s", range: { start: 90, end: 90.2 }, check: "Listen to the beat." }],
+        kept: undefined, flags: undefined, cutChoices: undefined, appliedReview: undefined, approvedSpots: undefined, restoredCuts: undefined };
+      scarlet.ctx.repos.changes.put(beats);
+      // The last Keep would start a check that reads the decisions; with checks off, it starts none.
+      await api("POST", `/projects/${project.id}/kept-edits`, { body: { threadId: asked.id, edits: [{ changeId: beats.id, spot: 0 }] } });
+      expect(checks()).toHaveLength(before);
+    } finally {
+      await api("PATCH", "/settings", { body: { learningChecks: true } });
+      await cancelOpen();
+    }
+    // Back on, a request is read again.
+    const later = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Never cut a laugh short." } })).json.task;
+    expect(checks().some(c => c.context.checksTaskId === later.id)).toBe(true);
     await cancelOpen();
   });
 

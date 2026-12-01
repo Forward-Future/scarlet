@@ -1160,7 +1160,6 @@ export class MockClient implements ScarletApi {
       ...this.store.db.settings,
       ...body,
       transcription: { ...this.store.db.settings.transcription, ...body.transcription },
-      noteCleanup: { ...this.store.db.settings.noteCleanup, ...body.noteCleanup },
       render: { ...this.store.db.settings.render, ...body.render },
       alphaFeatures: { ...this.store.db.settings.alphaFeatures, ...body.alphaFeatures },
     };

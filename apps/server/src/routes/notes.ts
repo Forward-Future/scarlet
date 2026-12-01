@@ -62,7 +62,7 @@ export function noteRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/notes", async (c) => {
     const body = await jsonBody(c, CreateNoteRequest);
-    const result = await createNote(ctx, c.var.user, c.req.param("id"), body, c.req.raw.signal);
+    const result = await createNote(ctx, c.var.user, c.req.param("id"), body);
     return c.json(result, 201);
   });
 
@@ -133,7 +133,7 @@ export function noteRoutes(ctx: Ctx) {
     }
     let result: Awaited<ReturnType<typeof createNote>>;
     try {
-      result = await createNote(ctx, c.var.user, project.id, { ...fields, text, voiceTranscript, audioPath }, c.req.raw.signal);
+      result = await createNote(ctx, c.var.user, project.id, { ...fields, text, voiceTranscript, audioPath });
     } catch (error) {
       // No note refers to the recording, so nothing would ever remove it.
       await rm(abs, { force: true });

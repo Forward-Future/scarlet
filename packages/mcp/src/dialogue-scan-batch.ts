@@ -2,8 +2,19 @@ import { mergeRanges, rangesOverlap, type Timeline, type TimeRange } from "@scar
 import { Lanes } from "./review-prep.js";
 import { sourceRangeToTimeline } from "./timeline-perception.js";
 
+/**
+ * While the editor sees a pass's cuts as it goes (`cutsAsItGoes` in their settings, on by default), a first-cut save
+ * holds at most this many decisions and `dialogue_scan` hands out no new page after `PAGES_PER_BATCH` until the model
+ * saves, so the first cuts reach the editor while the pass reads on. Left alone, a pass read a whole recording before
+ * its first save, and the editor waited for all of it (2026-11-15). Off, a pass saves when it chooses.
+ */
 export const FIRST_CUT_BATCH_SIZE = 12;
 const PAGES_PER_BATCH = 2;
+
+/** Whether the editor sees a pass's cuts as it goes. Read when asked, so a change applies at once; unread, it is on. */
+export async function showsCutsAsItGoes(client: { settings(): Promise<{ settings: { cutsAsItGoes?: boolean } }> }): Promise<boolean> {
+  return client.settings().then(r => r.settings.cutsAsItGoes !== false, () => true);
+}
 
 /** Pages actually delivered to the model on one recording, independent of background detector progress. */
 export class DialogueScanBatch {

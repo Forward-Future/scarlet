@@ -655,9 +655,11 @@ export class ScarletClient extends ClientTransport {
    * The prompt a host gives its CLI. `fresh` skips resuming the CLI session that asked a question.
    * `timeLimitMinutes` is the cap the host puts on this run, so the prompt can say so. The engine takes a whole number from 1 to 1440.
    */
-  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number } = {}) {
+  /** `shell: false`: the prompt for a run its host relaunched without its harness's shell. */
+  taskPrompt(taskId: string, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}) {
     return this.withResource("tasks", taskId, path => this.get<TaskPrompt>(withQuery(`${path}/prompt`, {
       workDir: opts.workDir || undefined, fresh: opts.fresh ? "1" : undefined, timeLimit: opts.timeLimitMinutes || undefined,
+      shell: opts.shell === false ? "0" : undefined,
     })));
   }
   completeTask(taskId: string, body: CompleteTaskRequest) {
@@ -869,7 +871,10 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ learnings: Learning[] }>(`/projects/${projectId}/learnings`);
   }
   suggestLearning(projectId: string, taskId: string, body: SuggestLearningRequest) {
-    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name"> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
+    // What the offer reports beside it: how many rules the request had already offered, and earlier rules for the skill
+    // that come from some of the same decisions (`shared` of the `of` this rule cites).
+    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name">; alsoOffered?: number;
+      overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
   }
   approveLearning(projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/approve`, body);

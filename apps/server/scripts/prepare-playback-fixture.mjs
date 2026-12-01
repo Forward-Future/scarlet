@@ -80,7 +80,7 @@ try {
     insert("tasks", { ...task, worker_pid: null, worker_seen_at: null });
   }
   const render = JSON.parse(source.prepare("SELECT json_extract(json,'$.render') AS options FROM settings WHERE id=1").get()?.options ?? "{}");
-  target.prepare("INSERT OR REPLACE INTO settings (id,json) VALUES (1,?)").run(JSON.stringify({ render, transcription: { provider: "none" }, noteCleanup: { enabled: false } }));
+  target.prepare("INSERT OR REPLACE INTO settings (id,json) VALUES (1,?)").run(JSON.stringify({ render, transcription: { provider: "none" } }));
   const visibleVideos = new Set(visible(timeline).filter(clip => clip.kind === "media" && (clip.opacity ?? 1) > 0 && clipEnd(clip) > clip.timelineIn).map(clip => clip.mediaId));
   const isUhd = (width, height) => Math.max(width, height) >= 3840 && Math.min(width, height) >= 2160;
   const assets = [], proxyReady = [];

@@ -211,12 +211,27 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     Ok(Some(codex_result(state, opts.model.as_deref(), &outcome, last, false)))
 }
 
-async fn try_app_server(opts: &RunOptions, bin: &str, home: &Path) -> Option<RunResult> {
+/// Relaunched without its shell, the run is told what it has: the prompt it was given says it has a shell. An engine
+/// that can't say leaves the prompt as it was.
+async fn tell_without_shell(opts: &mut RunOptions) {
+    let Some(fetch) = opts.prompt_without_shell.clone() else { return };
+    let task = opts.task.clone().unwrap_or_else(|| "none".into());
+    let Some((system_prompt, instruction)) = fetch().await else { return };
+    if let Err(e) = write_files(&std::collections::BTreeMap::from([(opts.cwd.join("AGENTS.md"), system_prompt.clone())])).await {
+        log::warn!("[host] prompt-without-shell task={task} outcome=unwritten reason={:?}", format!("{e:#}"));
+        return;
+    }
+    opts.system_prompt = system_prompt;
+    opts.instruction = instruction;
+}
+
+async fn try_app_server(opts: &mut RunOptions, bin: &str, home: &Path) -> Option<RunResult> {
     match try_app_server_once(opts, bin, home, false).await {
         Ok(result) => result,
         Err(_mxc_error) => {
             let task = opts.task.as_deref().unwrap_or("none");
             log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
+            tell_without_shell(opts).await;
             match try_app_server_once(opts, bin, home, true).await {
                 Ok(result) => result,
                 Err(message) => Some(RunResult::failed(message)),
@@ -273,7 +288,7 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     }
     match isolated_codex_home(&opts) {
         Ok(home) => {
-            if let Some(result) = try_app_server(&opts, &bin, &home).await {
+            if let Some(result) = try_app_server(&mut opts, &bin, &home).await {
                 return result;
             }
         }
@@ -289,6 +304,7 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     if !result.ok && !opts.cancel.is_cancelled() && result.error.as_deref().is_some_and(is_mxc_unavailable) {
         let task = opts.task.as_deref().unwrap_or("none");
         log::warn!("[host] codex-mxc-unavailable task={task} fallback=exec_no_shell_unelevated");
+        tell_without_shell(&mut opts).await;
         let fallback = build_codex_command_with_fallback(
             opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(),
             &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(),
