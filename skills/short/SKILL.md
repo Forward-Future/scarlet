@@ -10,7 +10,7 @@ A short is one moment from the long video that someone who never saw it stops sc
 
 ## Where it goes
 
-Work on the version that is open. A short is usually a version of its own, such as a 9:16 vertical version made from the version menu, so the long edit stays as it was. When the open version is the long edit's main version and the editor didn't say to cut it down, ask once, with the choices "Cut this version down" and "I'll make a short version first", and stop until they answer.
+Work on the mix that is open. A short is usually a mix of its own, such as a 9:16 vertical mix made from the Mixes menu, so the long edit stays as it was. When the open mix is the long edit's main mix and the editor didn't say to cut it down, ask once, with the choices "Cut this mix down" and "I'll make a short mix first", and stop until they answer.
 
 ## Choosing the moment
 

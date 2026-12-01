@@ -3518,7 +3518,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                       </span>
                     </div>
                     <p>
-                      Ready to edit on its own timeline. Tell Scarlet how to adapt this version — like reframing for vertical or cutting down to highlights.
+                      Ready to edit on its own timeline. Tell Scarlet how to adapt this mix — like reframing for vertical or cutting down to highlights.
                     </p>
                   </div>
                 )

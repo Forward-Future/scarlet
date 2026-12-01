@@ -122,7 +122,7 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
 
   // Delete Reels -> switches back to Main (16:9)
   await click(el.querySelector('button[aria-label="Delete Reels"]')!);
-  const confirmDelete = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete version")!;
+  const confirmDelete = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete mix")!;
   await click(confirmDelete);
   expect(useProjectStore.getState().current?.project).toMatchObject({
     branch: "main",
@@ -179,7 +179,7 @@ it("marks the version Scarlet is editing in the menu, and not while editing is p
   expect(el.querySelector(".version-row-editing")).toBeNull();
 });
 
-it("explains what a version is from the ? icon next to Versions in the dropdown", async () => {
+it("explains what a mix is from the ? icon next to Mixes in the dropdown", async () => {
   const db = buildDb();
   const baseProject = db.projects[0]!;
   const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
@@ -206,10 +206,10 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   await click(el.querySelector(".version-pill")!);
 
   const titleWrap = el.querySelector(".version-menu-head .version-menu-title")!;
-  expect(titleWrap.querySelector(".eyebrow")?.textContent).toBe("Versions");
+  expect(titleWrap.querySelector(".eyebrow")?.textContent).toBe("Mixes");
   const helpBtn = titleWrap.querySelector<HTMLButtonElement>(".version-help-btn")!;
   expect(helpBtn).not.toBeNull();
-  expect(helpBtn.getAttribute("aria-label")).toBe("What is a version?");
+  expect(helpBtn.getAttribute("aria-label")).toBe("What is a mix?");
   expect(helpBtn.getAttribute("title")).toBeNull();
   expect(el.querySelector(".version-help-tip")).toBeNull();
 
@@ -217,7 +217,7 @@ it("explains what a version is from the ? icon next to Versions in the dropdown"
   await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
   const hoverTip = el.querySelector<HTMLElement>('.version-help-tip[role="tooltip"]')!;
   expect(hoverTip).not.toBeNull();
-  expect(hoverTip.textContent).toContain("What is a version?");
+  expect(hoverTip.textContent).toContain("What is a mix?");
   expect(hoverTip.textContent).toContain("separate edit");
   await act(async () => { helpBtn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
   expect(el.querySelector(".version-help-tip")).toBeNull();

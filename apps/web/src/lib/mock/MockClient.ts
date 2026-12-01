@@ -487,9 +487,9 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = name.trim();
-    if (!trimmed) throw new Error("Version name is required.");
+    if (!trimmed) throw new Error("Mix name is required.");
     if ((project.head ?? null) !== expectedHead || (project.branch ?? "main") !== expectedBranch) throw new Error("The edit changed. Try again.");
-    // `null` makes the new version from the one open now, even before the project's first edit.
+    // `null` makes the new mix from the one open now, even before the project's first edit.
     const creating = fromVersion !== undefined;
     const from = fromVersion === null ? project.head : fromVersion;
     const list = this.projectBranches(project);
@@ -504,11 +504,11 @@ export class MockClient implements ScarletApi {
       currentEntry.settings = { ...project.settings };
     }
     if (creating) {
-      if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A version with this name already exists.");
+      if (list.some(b => b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
       list.push({ name: trimmed, head: from ?? null, settings: resolveSettings(project.settings, settings) });
     }
     const target = list.find(b => b.name === trimmed);
-    if (!target) throw notFound("Version");
+    if (!target) throw notFound("Mix");
     if (!creating && settings) target.settings = resolveSettings(target.settings, settings);
     project.branch = target.name;
     project.head = target.head;
@@ -525,12 +525,12 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const trimmed = nextName.trim();
-    if (!trimmed) throw new Error("Version name is required.");
+    if (!trimmed) throw new Error("Mix name is required.");
     const list = this.projectBranches(project);
     const entry = list.find(b => b.name === currentName);
-    if (!entry) throw notFound("Version");
+    if (!entry) throw notFound("Mix");
     if (trimmed === currentName) return { project: { ...project } };
-    if (list.some(b => b.name !== currentName && b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A version with this name already exists.");
+    if (list.some(b => b.name !== currentName && b.name.toLowerCase() === trimmed.toLowerCase())) throw new Error("A mix with this name already exists.");
     entry.name = trimmed;
     if ((project.branch ?? "main") === currentName) project.branch = trimmed;
     for (const task of this.store.db.tasks) {
@@ -547,8 +547,8 @@ export class MockClient implements ScarletApi {
     const project = this.store.projectById(projectId);
     const list = this.projectBranches(project);
     const idx = list.findIndex(b => b.name === name);
-    if (idx < 0) throw notFound("Version");
-    if (list.length <= 1) throw new Error("A project needs at least one version.");
+    if (idx < 0) throw notFound("Mix");
+    if (list.length <= 1) throw new Error("A project needs at least one mix.");
     list.splice(idx, 1);
     if ((project.branch ?? "main") === name) {
       const fallback = list.find(b => b.name === "main") ?? list[0]!;

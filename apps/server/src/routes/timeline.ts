@@ -70,7 +70,7 @@ export function timelineRoutes(ctx: Ctx) {
       }, "immediate")(), 201);
     }
     if (body.expectedHead === undefined || !body.expectedBranch) {
-      throw badRequest("invalid_body", "expectedHead and expectedBranch are required when switching versions.");
+      throw badRequest("invalid_body", "expectedHead and expectedBranch are required when switching mixes.");
     }
     return c.json(ctx.db.transaction(() => {
       const before = requireProjectHeader(ctx, c.req.param("id"));
@@ -85,11 +85,11 @@ export function timelineRoutes(ctx: Ctx) {
         if (!ctx.repos.versions.exists(project.id, from)) throw notFound("version");
         const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
           .get(project.id, body.name);
-        if (exists) throw conflict("branch_exists", "A version with this name already exists.");
+        if (exists) throw conflict("branch_exists", "A mix with this name already exists.");
         const createdSettings = resolveBranchSettings(project.settings, body.settings);
         if (!ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
           .run(project.id, body.name, from, JSON.stringify(createdSettings)).changes)
-          throw conflict("branch_exists", "A version with this name already exists.");
+          throw conflict("branch_exists", "A mix with this name already exists.");
       }
       const ref = ctx.db.prepare("SELECT head, settings FROM cut_branches WHERE project_id = ? AND name = ?")
         .get(project.id, body.name) as { head: string; settings: string | null } | undefined;
@@ -141,10 +141,10 @@ export function timelineRoutes(ctx: Ctx) {
     const waits = (what: string) => Boolean(ctx.db.prepare(`SELECT 1 FROM tasks t WHERE ${onBranch} AND ${what} LIMIT 1`)
       .get(projectId, branchName, branchName));
     const request = (state: string) => `t.state = '${state}' AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS}`;
-    if (waits(request("queued"))) return "This version has a request waiting its turn. Take it out of the queue first.";
-    if (waits(request("waiting_for_user"))) return "Scarlet is waiting on your answer for this version. Answer or stop that edit first.";
+    if (waits(request("queued"))) return "This mix has a request waiting its turn. Take it out of the queue first.";
+    if (waits(request("waiting_for_user"))) return "Scarlet is waiting on your answer for this mix. Answer or stop that edit first.";
     if (waits("EXISTS (SELECT 1 FROM changes c WHERE c.project_id = t.project_id AND c.state = 'ready' AND json_extract(c.json, '$.taskId') = t.id)")) {
-      return "This version has edits waiting on you. Keep or reject them first.";
+      return "This mix has edits waiting on you. Keep or reject them first.";
     }
     return undefined;
   }
@@ -159,11 +159,11 @@ export function timelineRoutes(ctx: Ctx) {
       if (!existing) throw notFound("branch");
       if (body.name === oldName) return { project: ctx.repos.projects.get(project.id)! };
       if (activeTaskOnBranch(project.id, oldName)) {
-        throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
+        throw conflict("branch_busy", "Wait for Scarlet to finish editing this mix, or stop the edit first.");
       }
       const taken = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?) AND name != ?")
         .get(project.id, body.name, oldName);
-      if (taken) throw conflict("branch_exists", "A version with this name already exists.");
+      if (taken) throw conflict("branch_exists", "A mix with this name already exists.");
       ctx.db.prepare("UPDATE cut_branches SET name = ? WHERE project_id = ? AND name = ?").run(body.name, project.id, oldName);
       if (project.branch === oldName) {
         ctx.db.prepare("UPDATE projects SET branch = ?, updated_at = ? WHERE id = ?").run(body.name, now(), project.id);
@@ -176,7 +176,7 @@ export function timelineRoutes(ctx: Ctx) {
       ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
       publishBranches(ctx, project.id);
       logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
-        summary: `Renamed version “${oldName}” to “${body.name}”`,
+        summary: `Renamed mix “${oldName}” to “${body.name}”`,
         data: { fromBranch: oldName, branch: body.name } });
       return { project: updated };
     }, "immediate")());
@@ -190,9 +190,9 @@ export function timelineRoutes(ctx: Ctx) {
         .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
       if (!rows.some(row => row.name === name)) throw notFound("branch");
       const remaining = rows.filter(row => row.name !== name);
-      if (!remaining.length) throw badRequest("last_branch", "A project needs at least one version.");
+      if (!remaining.length) throw badRequest("last_branch", "A project needs at least one mix.");
       if (activeTaskOnBranch(project.id, name)) {
-        throw conflict("branch_busy", "Wait for Scarlet to finish editing this version, or stop the edit first.");
+        throw conflict("branch_busy", "Wait for Scarlet to finish editing this mix, or stop the edit first.");
       }
       const held = waitingWorkOnBranch(project.id, name);
       if (held) throw conflict("branch_busy", held);
@@ -207,7 +207,7 @@ export function timelineRoutes(ctx: Ctx) {
       ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
       publishBranches(ctx, project.id);
       logActivity(ctx, { projectId: project.id, actor: actorFor(c.var.user), type: "version.branch",
-        summary: `Deleted version “${name}”`,
+        summary: `Deleted mix “${name}”`,
         data: { deletedBranch: name, branch: updated.branch } });
       return { project: updated };
     }, "immediate")());

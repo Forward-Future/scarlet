@@ -124,7 +124,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several (name, shape, duration, version id for timeline_transcript/timeline_get), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, generated provenance, drawn graphic page relative to the project folder, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id for timeline_transcript/timeline_get), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use media ids as mediaId; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();

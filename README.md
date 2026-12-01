@@ -74,7 +74,8 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 - **Reusable Style Guides (`Settings → Style guides`):** Define your visual and audio look once—covering **captions, lower thirds, callout boxes, motion graphics, transitions, sound effects** (with a built-in starter library), and **camera color looks** (including `.cube` and `.3dl` LUTs). Start from built-in presets, refine them in chat, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default guide, or type `@name` in chat or skills.
 - **Automatic camera Log color & reusable LUTs:** Footage shot in camera Log profiles (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, and DJI D-Log) displays and exports in normal color automatically. Ask Scarlet in plain words for a color look (like *"warmer and softer"* or *"faded film"*) to generate and preview a `.cube` LUT on your footage, or drop any `.cube` or `.3dl` file into chat to save it across every project and apply it from `/`.
 - **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
-- **Alpha features (`Settings → Advanced`):** Opt into **Video versions** (spin off alternate edits inside one project—such as a 9:16 Short from a widescreen main video—each with its own shape, resolution, timeline, and chat, with Scarlet able to check your other versions on demand) and **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
+- **Mixes:** Spin off separate edits inside one project—such as a 9:16 Short or standalone social clips from a widescreen main video—each with its own shape, resolution, timeline, and chat, while footage, transcripts, and style guides stay shared and Scarlet can check your other mixes on demand.
+- **Alpha features (`Settings → Advanced`):** Opt into **Expanded transitions & packs** (visual transition preview menu, extra styles including zoom, blur, light leak, film burn, wipe, and spin, plus custom video transition packs).
 
 ### Local media perception & cut safety
 
@@ -103,7 +104,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/fit-length` | Trims the edit down to a target runtime, cutting the least essential passages first. |
 | `/hook` | Suggests the strongest later moment as a cold open at the start for you to keep or swap. |
 | `/short` | Turns a long video into one 60–120 second short with a hook up front, a payoff at the end, tight high-energy cuts, dynamic vertical layouts (split-screen, floating cards, full-screen), movement, B-roll and captions. |
-| `/clips` | Finds the most clippable 15–90 second moments in a finished video and turns each one into its own version with burned-in captions, leaving your main edit untouched. |
+| `/clips` | Finds the most clippable 15–90 second moments in a finished video and turns each one into its own mix with burned-in captions, leaving your main edit untouched. |
 | `/multi-cam` | Syncs multiple cameras and mics, matches speakers to angles, and switches shots naturally. |
 | `/split-edits` | Adds J and L cuts so the next voice leads into its shot or a line carries over the listener. |
 | `/speed-through-waits` | Speeds through installs, builds, and loading screens while keeping tracks synced and speech at normal speed. |

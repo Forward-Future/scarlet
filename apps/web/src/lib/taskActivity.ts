@@ -43,7 +43,7 @@ const toolActivity: Record<string, string> = {
   timeline_switch_cameras: "Switching camera angles",
   timeline_crossfade_audio: "Smoothing dialogue",
   timeline_framing: "Framing the picture",
-  version_create: "Creating a new version",
+  version_create: "Creating a new mix",
   screen_area: "Marking what viewers may see",
   timeline_first_cut: "Building the first version of the video",
   captions_import_srt: "Importing timed captions",
