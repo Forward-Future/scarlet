@@ -48,7 +48,7 @@ export function deviceRoutes(ctx:Ctx) {
     const peer=DeviceId.parse(c.req.param("peer"));
     const url=new URL(c.req.url);
     const route=url.pathname.slice(("/api/devices/to/"+peer).length);
-    url.searchParams.delete("token");
+    url.search = new URLSearchParams([...url.searchParams].filter(([name]) => name !== "token")).toString();
     const media = /^\/api\/projects\/([\w-]+)\/media\/import$/.exec(route);
     const attachment = /^\/api\/projects\/[\w-]+\/attachments$/.test(route);
     if (c.req.method === "POST" && (media || attachment) && c.req.header("content-type")?.includes("application/json")) {

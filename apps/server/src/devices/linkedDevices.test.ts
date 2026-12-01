@@ -85,7 +85,8 @@ class Computer implements LinkNet {
 
 async function machine(name:string, account:Account, user="editor") {
   const root=await mkdtemp(join(tmpdir(),"scarlet-linked-"));
-  const {app,ctx}=createApp({dataDir:root,log:()=>{},env:{}});
+  const logs:string[]=[];
+  const {app,ctx}=createApp({dataDir:root,log:line=>{logs.push(line);},env:{}});
   const server=serve({hostname:"127.0.0.1",port:0,fetch:app.fetch}) as Server;
   if(!server.listening) await once(server,"listening");
   const port=(server.address() as AddressInfo).port;
@@ -97,7 +98,7 @@ async function machine(name:string, account:Account, user="editor") {
     for(const socket of ws.clients) socket.terminate();
     ws.close(); server.closeAllConnections(); server.close(); await ctx.close(); await rm(root,{recursive:true,force:true});
   });
-  return {ctx,links,client,root,baseUrl,token,remote:(peer:DeviceLinks)=>new ScarletClient({baseUrl:baseUrl+"/api/devices/to/"+peer.id,token})};
+  return {ctx,links,client,root,baseUrl,token,logs,remote:(peer:DeviceLinks)=>new ScarletClient({baseUrl:baseUrl+"/api/devices/to/"+peer.id,token})};
 }
 const linked=async(a:DeviceLinks,b:DeviceLinks)=>vi.waitFor(async()=>{
   await a.refresh(); await b.refresh();
@@ -207,7 +208,9 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
   vi.spyOn(studio.ctx.render,"probeMedia").mockResolvedValue({kind:"video",duration:1,width:1920,height:1080} as never);
   const transition=await importTransitionPack(studio.ctx,{filename:"wipe.mp4",stream:(async function*(){yield bytes;})()});
   await laptop.links.library.sync();
-  expect(listTransitionPacks(laptop.ctx).map(p=>p.id)).toContain(transition.id);
+  // What the library said while syncing, shown if a shared item didn't arrive.
+  const said=()=>laptop.logs.concat(studio.logs).filter(l=>l.includes("[devices]")||l.includes("[transitions]")||l.includes("[luts]")).join("\n");
+  expect(listTransitionPacks(laptop.ctx).map(p=>p.id),said()).toContain(transition.id);
   expect(await readFile(join(laptop.ctx.paths.styleGuideAssets(styleGuide.id),asset.id,"reference.txt"),"utf8")).toBe("style reference");
   expect(laptop.ctx.repos.skills.get(skill.id)?.content).toEqual(skill.content);
   expect(laptop.ctx.repos.styleGuides.get(styleGuide.id)?.name).toBe(styleGuide.name);
