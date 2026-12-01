@@ -46,6 +46,20 @@ it("keeps the row by its kind where there are no words to name it by", () => {
   expect(nameCutRowsByWords(ctx, "prj_2", [edit("Shortened a pause", 40, 41)], () => before)[0]!.label).toBe("Shortened a pause");
 });
 
+it("keeps overlapping words whose midpoints land inside a retimed clip", () => {
+  const id = "overlapping-words";
+  const overlapping = { ...transcript, id, segments: [{ start: 0, end: 24, text: "", words: [
+    { text: "long", start: 0, end: 24 }, { text: "earlier", start: 2, end: 4 },
+    { text: "answer", start: 12, end: 13 }, { text: "outside", start: 13, end: 15 },
+  ] }] };
+  const live = { ...ctx, repos: { projects: { listMedia: () => [{ id: "m1", transcriptId: id }] },
+    transcripts: { get: () => overlapping } } } as unknown as Ctx;
+  const cut = { tracks: [{ kind: "video", clips: [{ kind: "media", enabled: true, mediaId: "m1",
+    sourceIn: 10, sourceOut: 14, timelineIn: 5, speed: 2 }] }] } as unknown as Timeline;
+  const [row] = nameCutRowsByWords(live, "prj_overlap", [edit("Cut", 5.8, 7.1)], () => cut);
+  expect(row?.label).toBe("Cut “long answer”");
+});
+
 it("names a cut by the transcript's words as they are now, once a transcript still being aligned has its words placed", async () => {
   const directory = mkdtempSync(join(tmpdir(), "scarlet-cut-rows-"));
   const workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });
