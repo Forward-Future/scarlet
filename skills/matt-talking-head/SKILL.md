@@ -46,16 +46,12 @@ Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Br
 
 ## Dialogue sound
 
-/clean-up-audio and /even-levels on my dialogue track once the dialogue cuts are in, so my voice sounds clean, crisp and steady without sounding processed.
+/clean-up-audio, then /even-levels, on my dialogue mic once the dialogue cuts are in. A bare `/matt-talking-head` isn't finished until both are done, with these changes:
 
-Listen to the dialogue first and fix only what is actually there, keeping the whole dialogue track on one consistent chain:
-
-- **White noise and room noise.** Take out steady white noise, hiss, hum or fan noise with gentle noise reduction, and use a light expander if room noise rises in the pauses, leaving natural room tone rather than dead silence. When room echo or uneven background noise still distracts, use `voiceCleanup` blended with the original so my voice stays natural.
-- **Rumble, harshness and mouth noise.** Roll off low-end rumble, plosive thumps and desk bumps under my voice, soften harsh “s” sounds (`deesser`) and take out sharp mouth clicks (`declick`) when you hear them.
-- **Tone and clarity.** Use light EQ only if listening calls for it — easing low-mid muddiness or boxiness, or adding a touch of clarity when the mic sounds dull — without changing how my voice sounds.
-- **Levels and loudness.** Keep my voice even with gentle compression, match levels across recordings if there is more than one mic, and bring the finished mix to online-video loudness (about -14 LUFS with peaks at -1 dBTP or lower). Leave screen audio, music and sound effects out of the voice cleanup.
-
-Listen before and after on quiet speech, hard “s” sounds and word endings, and back off anything that sounds thin, hollow or metallic.
+- Always take out steady white noise, hiss or hum under my voice, however light, keeping natural room tone between words. Where room echo or changing background noise still distracts after that, use `voiceCleanup` blended with the original.
+- Low thumps from plosives and desk bumps go with the rumble.
+- When my mic sounds muddy, boxy or dull, a light `eq` can ease it or add a little clarity, without changing how my voice sounds.
+- Leave the screen recording's own sound, music and sound effects out of the voice cleanup.
 
 ## Show the demo
 
