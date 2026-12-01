@@ -3,7 +3,7 @@
  * referenced automatically (as the Default style) or explicitly via @name in chat and skills.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { ChromeNotFound, findChrome, renderGraphicStill } from "@scarlet/render";
 import {
@@ -19,11 +19,14 @@ import {
   styleGuideMentions,
   type ActiveStyleGuide,
   type CreateStyleGuideRequest,
+  type ImportStyleGuideMediaRequest,
   type ImportStyleGuideSoundRequest,
   type Skill,
   type StyleGuideAsset,
   type StyleGuideColorLook,
   type StyleGuideFromGraphicRequest,
+  type StyleGuideGraphic,
+  type StyleGuideGraphicKind,
   type StyleGuidePreviewRenderRequest,
   type StyleGuidePreviewRenderResponse,
   type StyleGuideSound,
@@ -32,7 +35,7 @@ import {
   type UpdateStyleGuideRequest,
   type User,
 } from "@scarlet/shared";
-import { newId, type Author, type CaptionStyle, type MediaAsset } from "@scarlet/timeline";
+import { newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -79,6 +82,24 @@ function clearOtherDefaults(ctx: Ctx, keepId?: string) {
   }
 }
 
+/** Fill in probed asset dimensions, length, alpha and audio on file-backed graphics when omitted. */
+function backfillGraphicsFromAssets(graphics: readonly StyleGuideGraphic[], assets: readonly StyleGuideAsset[]): StyleGuideGraphic[] {
+  if (!graphics.length || !assets.length) return [...graphics];
+  const byId = new Map(assets.map(a => [a.id, a]));
+  return graphics.map(g => {
+    const asset = g.assetId ? byId.get(g.assetId) : undefined;
+    if (!asset) return g;
+    return {
+      ...g,
+      ...(g.duration === undefined && asset.duration !== undefined && { duration: asset.duration }),
+      ...(g.width === undefined && asset.width !== undefined && { width: asset.width }),
+      ...(g.height === undefined && asset.height !== undefined && { height: asset.height }),
+      ...(g.hasAlpha === undefined && asset.hasAlpha !== undefined && { hasAlpha: asset.hasAlpha }),
+      ...(g.hasAudio === undefined && asset.hasAudio !== undefined && { hasAudio: asset.hasAudio }),
+    };
+  });
+}
+
 export function createStyleGuide(
   ctx: Ctx,
   user: User | null,
@@ -90,6 +111,7 @@ export function createStyleGuide(
   const ts = now();
   const isDefault = Boolean(body.isDefault);
   if (isDefault) clearOtherDefaults(ctx);
+  const assets = extra.assets ?? [];
   const guide = StyleGuideRecord.parse({
     id: newId("sg"),
     name: body.name,
@@ -97,8 +119,9 @@ export function createStyleGuide(
     instructions: body.instructions ?? "",
     ...(body.captionStyle !== undefined && { captionStyle: body.captionStyle }),
     isDefault,
-    assets: extra.assets ?? [],
+    assets,
     transitions: body.transitions ?? [],
+    graphics: backfillGraphicsFromAssets(body.graphics ?? [], assets),
     sounds: body.sounds ?? [],
     ...(body.colorLook && { colorLook: body.colorLook }),
     source: extra.source,
@@ -141,6 +164,10 @@ export function updateStyleGuide(
     : body.captionStyle !== undefined
       ? body.captionStyle
       : existing.captionStyle;
+  const nextAssets = body.assets !== undefined ? body.assets : existing.assets;
+  const nextGraphics = body.graphics !== undefined
+    ? backfillGraphicsFromAssets(body.graphics, nextAssets)
+    : existing.graphics;
   const next = StyleGuideRecord.parse({
     ...existing,
     name: nextName,
@@ -148,9 +175,10 @@ export function updateStyleGuide(
     instructions: body.instructions !== undefined ? body.instructions : existing.instructions,
     captionStyle: nextCaptionStyle,
     isDefault: nextDefault,
-    assets: body.assets !== undefined ? body.assets : existing.assets,
+    assets: nextAssets,
     preview: body.preview !== undefined ? body.preview : existing.preview,
     transitions: body.transitions !== undefined ? body.transitions : existing.transitions,
+    graphics: nextGraphics,
     sounds: body.sounds !== undefined ? body.sounds : existing.sounds,
     colorLook: nextColorLook,
     updatedAt: now(),
@@ -193,7 +221,10 @@ export function deleteStyleGuide(ctx: Ctx, guide: StyleGuideRecord, user?: User 
 // Assets (fonts, logos, screenshots, brand docs attached in chat or saved from a graphic)
 // ---------------------------------------------------------------------------
 
-const AUDIO_EXTENSION = /\.(?:wav|mp3|m4a|aac|ogg|flac)$/i;
+const AUDIO_EXTENSION = /\.(?:wav|mp3|m4a|aac|ogg|oga|flac|aif|aiff|opus|caf|wma|weba)$/i;
+const VIDEO_EXTENSION = /\.(?:mp4|mov|webm|mkv|m4v|avi|mts|mxf)$/i;
+const RASTER_IMAGE_EXTENSION = /\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp|tiff?)$/i;
+const WEB_IMAGE_MIME = /^image\/(?:png|jpeg|webp|gif)$/;
 
 export async function saveStyleGuideAsset(
   ctx: Ctx,
@@ -226,19 +257,37 @@ export async function saveStyleGuideAsset(
     throw error;
   }
   const detected = mime && mime !== "application/octet-stream" ? mime.slice(0, 200) : mimeFor(basename(file));
+  const isAudio = Boolean(detected?.startsWith("audio/") || AUDIO_EXTENSION.test(file));
+  const isVideo = Boolean(detected?.startsWith("video/") || VIDEO_EXTENSION.test(file));
+  const isRasterImage = Boolean((detected?.startsWith("image/") && detected !== "image/svg+xml") || RASTER_IMAGE_EXTENSION.test(file));
   let duration: number | undefined;
-  if ((detected?.startsWith("audio/") || AUDIO_EXTENSION.test(file)) && size > 0) {
+  let width: number | undefined;
+  let height: number | undefined;
+  let hasAlpha: boolean | undefined;
+  let hasAudio: boolean | undefined;
+  if ((isAudio || isVideo || isRasterImage) && size > 0) {
     const probed = await ctx.render.probeMedia(file, signal).catch((error: unknown) => {
-      if (!signal?.aborted) ctx.log(`[style-guides] ${guideId}: the length of sound ${id} couldn’t be read, it is saved without one: ${clip(errorMessage(error).split(file).join("<sound>").split(basename(file)).join("<sound>"))}`);
+      if (!signal?.aborted) ctx.log(`[style-guides] ${guideId}: media details for ${id} couldn’t be read, it is saved without them: ${clip(errorMessage(error).split(file).join("<file>").split(basename(file)).join("<file>"))}`);
       return null;
     });
-    if (probed && probed.duration > 0) duration = Math.round(probed.duration * 1000) / 1000;
+    if (probed) {
+      if (probed.duration > 0) duration = Math.round(probed.duration * 1000) / 1000;
+      if (probed.width && probed.width > 0) width = probed.width;
+      if (probed.height && probed.height > 0) height = probed.height;
+      if (probed.kind !== "audio" && probed.hasAlpha !== undefined) hasAlpha = Boolean(probed.hasAlpha);
+      if (probed.kind === "video" || probed.kind === "graphic" || probed.kind === "audio") hasAudio = Boolean(probed.hasAudio);
+    }
   }
   const asset: StyleGuideAsset = {
     id,
     name: basename(file),
     size,
     ...(detected && { mime: detected }),
+    ...(duration !== undefined && { duration }),
+    ...(width !== undefined && { width }),
+    ...(height !== undefined && { height }),
+    ...(hasAlpha !== undefined && { hasAlpha }),
+    ...(hasAudio !== undefined && { hasAudio }),
     createdAt: now(),
   };
   const saved = ctx.db.transaction(() => {
@@ -260,16 +309,36 @@ export function deleteStyleGuideAsset(
   if (!existing) throw notFound(`style guide ${guideId}`);
   if (!existing.assets.some(a => a.id === assetId)) throw notFound("style guide asset");
   const removedSoundIds = new Set(existing.sounds.filter(s => s.source === "asset" && s.assetId === assetId).map(s => s.id));
+  const removedGraphicIds = new Set(existing.graphics.filter(g => g.assetId === assetId && !g.html?.trim()).map(g => g.id));
   const nextAssets = existing.assets.filter(a => a.id !== assetId);
   const nextSounds = existing.sounds.filter(s => !(s.source === "asset" && s.assetId === assetId));
-  const nextTransitions = removedSoundIds.size
-    ? existing.transitions.map(t => (t.soundId && removedSoundIds.has(t.soundId) ? { ...t, soundId: undefined } : t))
-    : existing.transitions;
+  const nextGraphics = existing.graphics
+    .filter(g => !(g.assetId === assetId && !g.html?.trim()))
+    .map(g => (g.assetId === assetId ? { ...g, assetId: undefined } : g));
+  let lostDefault = false;
+  let nextTransitions = existing.transitions
+    .filter(t => {
+      if (t.type === "sting" && t.graphicId && removedGraphicIds.has(t.graphicId)) {
+        if (t.isDefault) lostDefault = true;
+        return false;
+      }
+      return true;
+    })
+    .map(t => {
+      const clearSound = Boolean(t.soundId && removedSoundIds.has(t.soundId));
+      const clearGraphic = Boolean(t.graphicId && removedGraphicIds.has(t.graphicId));
+      if (!clearSound && !clearGraphic) return t;
+      return { ...t, ...(clearSound && { soundId: undefined }), ...(clearGraphic && { graphicId: undefined }) };
+    });
+  if (lostDefault && nextTransitions.length > 0 && !nextTransitions.some(t => t.isDefault)) {
+    nextTransitions = nextTransitions.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
+  }
   const nextColorLook = existing.colorLook?.lutAssetId === assetId
     ? { ...existing.colorLook, lutAssetId: undefined, lutName: undefined }
     : existing.colorLook;
   const saved = updateStyleGuide(ctx, user, existing, {
     assets: nextAssets,
+    graphics: nextGraphics,
     sounds: nextSounds,
     transitions: nextTransitions,
     colorLook: nextColorLook,
@@ -422,6 +491,290 @@ export async function importStyleGuideSoundToProject(
   } finally {
     await rm(staged, { force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Import a reusable graphic, sting, overlay, intro/outro clip, or sound effect from a style guide
+ * (or a built-in starter sound) into a project's media library, deduplicating by SHA-256 hash.
+ */
+export async function importStyleGuideMediaToProject(
+  ctx: Ctx,
+  projectId: string,
+  user: User | null,
+  body: ImportStyleGuideMediaRequest,
+  opts: { signal?: AbortSignal; checkAttempt?: () => void } = {},
+): Promise<{
+  media: MediaAsset;
+  name: string;
+  graphicKind?: StyleGuideGraphicKind;
+  duration?: number;
+  width?: number;
+  height?: number;
+  hasAlpha?: boolean;
+  hasAudio?: boolean;
+  volumeDb?: number;
+  volume?: number;
+  placement?: string;
+  usageRule: string;
+}> {
+  if (body.builtInId || body.soundId) {
+    const res = await importStyleGuideSoundToProject(ctx, projectId, user, {
+      ...(body.styleGuideId && { styleGuideId: body.styleGuideId }),
+      ...(body.soundId && { soundId: body.soundId }),
+      ...(body.builtInId && { builtInId: body.builtInId }),
+    }, opts);
+    return {
+      media: res.media,
+      name: res.name,
+      duration: res.duration,
+      hasAudio: true,
+      volumeDb: res.volumeDb,
+      volume: res.volume,
+      usageRule: res.usageRule,
+    };
+  }
+
+  const project = ctx.repos.projects.get(projectId);
+  if (!project) throw notFound(`project ${projectId}`);
+  if (!body.styleGuideId) {
+    throw badRequest("missing_media", "Provide builtInId, or styleGuideId with graphicId, soundId, or assetId.");
+  }
+  const guide = ctx.repos.styleGuides.get(body.styleGuideId);
+  if (!guide) throw notFound(`style guide ${body.styleGuideId}`);
+
+  let graphic: StyleGuideGraphic | undefined;
+  let assetId = body.assetId;
+  if (body.graphicId) {
+    graphic = guide.graphics.find(g => g.id === body.graphicId);
+    if (!graphic) throw notFound(`graphic "${body.graphicId}" in @${guide.name}`);
+    if (!graphic.assetId) {
+      if (graphic.html?.trim()) {
+        throw badRequest(
+          "html_graphic",
+          `"${graphic.name}" is an HTML motion graphic${graphic.editableText ? " whose words change per video" : ""}. Read its html from style_guide_get and render it with graphic_render.`,
+        );
+      }
+      throw badRequest("invalid_graphic", `Graphic "${graphic.name}" has no file attached.`);
+    }
+    assetId = graphic.assetId;
+  } else if (assetId) {
+    graphic = guide.graphics.find(g => g.assetId === assetId);
+  } else {
+    throw badRequest("missing_media", "Provide builtInId, or styleGuideId with graphicId, soundId, or assetId.");
+  }
+
+  const found = await findStyleGuideAsset(ctx, guide.id, assetId);
+  if (!found) throw notFound(`asset "${assetId}" in @${guide.name}`);
+  const storedAsset = guide.assets.find(a => a.id === assetId);
+  const mime = storedAsset?.mime ?? found.asset.mime;
+  const isAudio = Boolean(mime?.startsWith("audio/") || AUDIO_EXTENSION.test(found.asset.name));
+  if (isAudio) {
+    const res = await importStyleGuideSoundToProject(ctx, projectId, user, {
+      styleGuideId: guide.id,
+      assetId,
+    }, opts);
+    return {
+      media: res.media,
+      name: graphic?.name ?? res.name,
+      ...(graphic && { graphicKind: graphic.kind }),
+      duration: res.duration,
+      hasAudio: true,
+      volumeDb: graphic?.volumeDb ?? res.volumeDb,
+      volume: dbToLinearGain(graphic?.volumeDb ?? res.volumeDb),
+      ...(graphic?.placement && { placement: graphic.placement }),
+      usageRule: graphic?.usageRule || res.usageRule,
+    };
+  }
+
+  if (mime === "image/svg+xml" || /\.svg$/i.test(found.asset.name)) {
+    throw badRequest("svg_graphic", `"${graphic?.name ?? found.asset.name}" is an SVG file. Draw it with graphic_render using its style guide asset path or attach a PNG.`);
+  }
+  const isVideo = Boolean(mime?.startsWith("video/") || VIDEO_EXTENSION.test(found.asset.name));
+  const isImage = Boolean(mime?.startsWith("image/") || RASTER_IMAGE_EXTENSION.test(found.asset.name));
+  if (!isVideo && !isImage) {
+    throw badRequest("not_media", `"${found.asset.name}" is not a video, image, or audio file Scarlet can place on the timeline.`);
+  }
+
+  const displayName = graphic?.name ?? found.asset.name.replace(/\.[^.]+$/, "");
+  const ext = extname(found.asset.name) || (isImage ? ".png" : ".mp4");
+  const mediaKind: MediaKind = graphic
+    ? ((graphic.kind === "intro" || graphic.kind === "outro") && isVideo ? "video" : "graphic")
+    : isImage
+      ? "image"
+      : storedAsset?.hasAlpha
+        ? "graphic"
+        : "video";
+
+  const formatResult = (media: MediaAsset) => {
+    const hasAudio = media.hasAudio ?? graphic?.hasAudio ?? storedAsset?.hasAudio;
+    const volumeDb = hasAudio ? (graphic?.volumeDb ?? -14) : graphic?.volumeDb;
+    return {
+      media,
+      name: displayName,
+      ...(graphic && { graphicKind: graphic.kind }),
+      duration: media.duration && media.duration > 0 ? media.duration : (graphic?.duration ?? storedAsset?.duration),
+      width: media.width ?? graphic?.width ?? storedAsset?.width,
+      height: media.height ?? graphic?.height ?? storedAsset?.height,
+      hasAlpha: media.hasAlpha ?? graphic?.hasAlpha ?? storedAsset?.hasAlpha,
+      ...(hasAudio !== undefined && { hasAudio }),
+      ...(volumeDb !== undefined && { volumeDb, volume: dbToLinearGain(volumeDb) }),
+      ...(graphic?.placement && { placement: graphic.placement }),
+      usageRule: graphic?.usageRule ?? "",
+    };
+  };
+
+  const hash = await ctx.render.hashFile(found.path, undefined, opts.signal);
+  const existingMedia = project.media.find(m => m.kind !== "audio" && m.hash === hash);
+  if (existingMedia) {
+    ctx.log(`[style-guides] media ${assetId} from ${guide.id} is already ${existingMedia.id} in ${projectId}: reused`);
+    return formatResult(existingMedia);
+  }
+
+  await mkdir(ctx.paths.tmp, { recursive: true, mode: 0o700 });
+  const staged = join(ctx.paths.tmp, `sgmedia-${randomUUID()}${ext}`);
+  try {
+    await cp(found.path, staged);
+    const ingested = await ingestMedia(ctx, project, { type: "upload", path: staged, hash }, {
+      name: displayName.toLowerCase().endsWith(ext.toLowerCase()) ? displayName : `${displayName}${ext}`,
+      kind: mediaKind,
+      deferFormat: true,
+      checkAttempt: opts.checkAttempt,
+      transcription: { provider: undefined, revision: 0, signal: opts.signal ?? ctx.shutdown },
+      by: { by: "agent", name: "style-guide-media", createdAt: now() },
+      uploadedBy: user?.id,
+    });
+    return formatResult(ingested);
+  } finally {
+    await rm(staged, { force: true }).catch(() => undefined);
+  }
+}
+
+const thumbnailRenders = new Map<string, Promise<string>>();
+
+/**
+ * Return a thumbnail image on disk for a style guide's graphic row:
+ * - web-safe raster images (PNG/JPEG/WebP/GIF) are served directly, preserving alpha;
+ * - video / convertible image files extract and cache a `.thumb.jpg` inside the asset folder;
+ * - HTML-backed graphics render and cache a transparent PNG via headless Chrome under `graphics/`.
+ */
+export async function styleGuideGraphicThumbnail(
+  ctx: Ctx,
+  guideId: string,
+  graphicId: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; contentType: string }> {
+  if (!SAFE_ID.test(guideId) || !SAFE_ID.test(graphicId)) throw notFound("style guide graphic");
+  const guide = ctx.repos.styleGuides.get(guideId);
+  if (!guide) throw notFound(`style guide ${guideId}`);
+  const graphic = guide.graphics.find(g => g.id === graphicId);
+  if (!graphic) throw notFound("style guide graphic");
+
+  if (graphic.assetId) {
+    const found = await findStyleGuideAsset(ctx, guideId, graphic.assetId);
+    if (found) {
+      const stored = guide.assets.find(a => a.id === graphic.assetId);
+      const mime = stored?.mime ?? found.asset.mime;
+      if (mime && WEB_IMAGE_MIME.test(mime)) {
+        return { path: found.path, contentType: mime };
+      }
+      const isVideo = Boolean(mime?.startsWith("video/") || VIDEO_EXTENSION.test(found.asset.name));
+      const isRaster = Boolean((mime?.startsWith("image/") && mime !== "image/svg+xml") || RASTER_IMAGE_EXTENSION.test(found.asset.name));
+      if (isVideo || isRaster) {
+        const thumbPath = join(dirname(found.path), ".thumb.jpg");
+        if ((await stat(thumbPath).catch(() => null))?.isFile()) {
+          return { path: thumbPath, contentType: "image/jpeg" };
+        }
+        const key = thumbPath;
+        let pending = thumbnailRenders.get(key);
+        if (!pending) {
+          const duration = graphic.duration ?? stored?.duration ?? 0;
+          const at = isVideo && duration > 0 ? Math.min(1, duration * 0.45) : 0;
+          pending = (async () => {
+            const jpeg = await ctx.render.extractFrame(found.path, at, { width: 640, signal });
+            const tmp = `${thumbPath}.tmp.${randomUUID()}`;
+            try {
+              await writeFile(tmp, jpeg, { mode: 0o600, signal });
+              await rename(tmp, thumbPath);
+              return thumbPath;
+            } catch (err) {
+              await rm(tmp, { force: true }).catch(() => undefined);
+              throw err;
+            }
+          })();
+          thumbnailRenders.set(key, pending);
+          void pending.catch(() => undefined).finally(() => {
+            if (thumbnailRenders.get(key) === pending) thumbnailRenders.delete(key);
+          });
+        }
+        try {
+          const path = await pending;
+          return { path, contentType: "image/jpeg" };
+        } catch {
+          throw notFound("style guide graphic thumbnail");
+        }
+      }
+    }
+  }
+
+  if (graphic.html?.trim()) {
+    const width = graphic.width ?? PREVIEW_WIDTH;
+    const height = graphic.height ?? PREVIEW_HEIGHT;
+    const digest = createHash("sha256")
+      .update(`${width}x${height}\0${graphic.html}`)
+      .digest("hex")
+      .slice(0, 16);
+    const dir = ctx.paths.styleGuideGraphics(guideId);
+    const cachePath = join(dir, `${graphicId}-${digest}.png`);
+    if ((await stat(cachePath).catch(() => null))?.isFile()) {
+      return { path: cachePath, contentType: "image/png" };
+    }
+    const key = cachePath;
+    let pending = thumbnailRenders.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const staging = join(dir, `.stage-${randomUUID()}`);
+        await mkdir(staging, { recursive: true, mode: 0o700 });
+        try {
+          const html = await adoptLinkedFiles(graphic.html!, staging, [ctx.paths.styleGuidesLibrary]);
+          const page = join(staging, "index.html");
+          await writeFile(page, html, "utf8");
+          const at = graphic.duration ? Math.min(graphic.duration * 0.5, 1.5) : 0.5;
+          const drawn = await renderGraphicStill({
+            htmlFile: page,
+            width,
+            height,
+            time: at,
+            outputWidth: Math.min(width, 640),
+            chromePath: chrome(ctx),
+            signal,
+          });
+          const tmp = `${cachePath}.tmp.${randomUUID()}`;
+          try {
+            await writeFile(tmp, drawn.png, { mode: 0o600, signal });
+            await rename(tmp, cachePath);
+            return cachePath;
+          } catch (err) {
+            await rm(tmp, { force: true }).catch(() => undefined);
+            throw err;
+          }
+        } finally {
+          await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        }
+      })();
+      thumbnailRenders.set(key, pending);
+      void pending.catch(() => undefined).finally(() => {
+        if (thumbnailRenders.get(key) === pending) thumbnailRenders.delete(key);
+      });
+    }
+    try {
+      const path = await pending;
+      return { path, contentType: "image/png" };
+    } catch {
+      throw notFound("style guide graphic thumbnail");
+    }
+  }
+
+  throw notFound("style guide graphic thumbnail");
 }
 
 export async function findStyleGuideAsset(
@@ -750,8 +1103,9 @@ export interface ResolvedPromptStyleGuide {
   instructions: string;
   captionStyle?: Partial<CaptionStyle>;
   reason: "mentioned" | "default";
-  assets: Array<{ id: string; name: string; size: number; mime?: string; path: string }>;
+  assets: Array<StyleGuideAsset & { path: string }>;
   transitions: StyleGuideTransition[];
+  graphics: Array<StyleGuideGraphic & { volumeLinear?: number }>;
   sounds: Array<StyleGuideSound & { volumeLinear: number }>;
   colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
 }
@@ -800,6 +1154,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
         reason,
         assets,
         transitions: g.transitions,
+        graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
         sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
         ...(g.colorLook && {
           colorLook: {
@@ -858,6 +1213,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     reason: "default",
     assets,
     transitions: fallback.transitions,
+    graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
     sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
     ...(fallback.colorLook && {
       colorLook: {
@@ -962,10 +1318,13 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     };
   }
 
-  // 2. Bundle attached assets (prioritizing LUTs and custom audio SFX referenced by settings) within budget.
+  // 2. Bundle attached assets (prioritizing LUTs, graphics, and custom audio SFX referenced by settings) within budget.
   if (guide.assets.length > 0 && remaining > 256) {
     const referencedIds = new Set<string>();
     if (guide.colorLook?.lutAssetId) referencedIds.add(guide.colorLook.lutAssetId);
+    for (const g of guide.graphics) {
+      if (g.assetId) referencedIds.add(g.assetId);
+    }
     for (const s of guide.sounds) {
       if (s.source === "asset" && s.assetId) referencedIds.add(s.assetId);
     }
@@ -1048,9 +1407,48 @@ export async function importStyleGuideDefinition(
     }
   }
 
-  // Remap sound and LUT asset references to the newly minted local asset IDs; drop refs whose bundled asset was invalid.
+  // Remap graphic, sound and LUT asset references to the newly minted local asset IDs; drop refs whose bundled asset was invalid.
+  let graphics = parsed.graphics;
   let sounds = parsed.sounds;
   let transitions = parsed.transitions;
+  if (graphics) {
+    const keptGraphicIds = new Set<string>();
+    const remapped: StyleGuideGraphic[] = [];
+    for (const graphic of graphics) {
+      if (graphic.assetId) {
+        const mapped = assetIdMap.get(graphic.assetId);
+        if (mapped) {
+          remapped.push({ ...graphic, assetId: mapped });
+          keptGraphicIds.add(graphic.id);
+        } else if (existingAssetIds.has(graphic.assetId)) {
+          remapped.push(graphic);
+          keptGraphicIds.add(graphic.id);
+        } else if (graphic.html?.trim()) {
+          remapped.push({ ...graphic, assetId: undefined });
+          keptGraphicIds.add(graphic.id);
+        }
+      } else if (graphic.html?.trim()) {
+        remapped.push(graphic);
+        keptGraphicIds.add(graphic.id);
+      }
+    }
+    graphics = remapped;
+    if (transitions) {
+      let lostDefault = false;
+      transitions = transitions
+        .filter(t => {
+          if (t.type === "sting" && (!t.graphicId || !keptGraphicIds.has(t.graphicId))) {
+            if (t.isDefault) lostDefault = true;
+            return false;
+          }
+          return true;
+        })
+        .map(t => (t.graphicId && !keptGraphicIds.has(t.graphicId) ? { ...t, graphicId: undefined } : t));
+      if (lostDefault && transitions.length > 0 && !transitions.some(t => t.isDefault)) {
+        transitions = transitions.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
+      }
+    }
+  }
   if (sounds) {
     const keptSoundIds = new Set<string>();
     const remapped: StyleGuideSound[] = [];
@@ -1191,6 +1589,7 @@ export async function importStyleGuideDefinition(
           ...(parsed.captionStyle !== undefined && { captionStyle: parsed.captionStyle }),
           ...(parsed.isDefault !== undefined && { isDefault: parsed.isDefault }),
           ...(transitions !== undefined && { transitions }),
+          ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
           ...(colorLook !== undefined && { colorLook }),
           ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
@@ -1226,6 +1625,7 @@ export async function importStyleGuideDefinition(
         ...(parsed.captionStyle ? { captionStyle: parsed.captionStyle } : {}),
         isDefault: parsed.isDefault,
         ...(decodedAssets.length === 0 && transitions !== undefined ? { transitions } : {}),
+        ...(decodedAssets.length === 0 && graphics !== undefined ? { graphics } : {}),
         ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
         ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
@@ -1245,6 +1645,7 @@ export async function importStyleGuideDefinition(
           return updateStyleGuide(ctx, null, current, {
             ...(addedAssets.length > 0 && { assets: addedAssets }),
             ...(decodedAssets.length > 0 && transitions !== undefined && { transitions }),
+            ...(decodedAssets.length > 0 && graphics !== undefined && { graphics }),
             ...(decodedAssets.length > 0 && sounds !== undefined && { sounds }),
             ...(decodedAssets.length > 0 && colorLook !== undefined && { colorLook }),
             ...(previewMeta && { preview: previewMeta }),

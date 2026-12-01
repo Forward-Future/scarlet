@@ -29,9 +29,11 @@ import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
   EditStyleGuideRequest,
+  ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   StyleGuideAsset,
   StyleGuideFromGraphicRequest,
+  StyleGuideGraphicKind,
   StyleGuidePreviewRenderRequest,
   StyleGuidePreviewRenderResponse,
   StyleGuideRecord,
@@ -903,6 +905,28 @@ export class ScarletClient extends ClientTransport {
       duration?: number;
       usageRule: string;
     }>(`/projects/${apiPathId(projectId)}/media/from-style-sound`, body);
+  }
+  importStyleGuideMedia(projectId: string, body: ImportStyleGuideMediaRequest) {
+    return this.post<{
+      media: ProjectDetail["project"]["media"][number];
+      name: string;
+      graphicKind?: StyleGuideGraphicKind;
+      duration?: number;
+      width?: number;
+      height?: number;
+      hasAlpha?: boolean;
+      hasAudio?: boolean;
+      volumeDb?: number;
+      volume?: number;
+      placement?: string;
+      usageRule: string;
+    }>(`/projects/${apiPathId(projectId)}/media/from-style-media`, body);
+  }
+  styleGuideGraphicThumbnailUrl(styleGuideId: string, graphicId: string, updatedAt?: string) {
+    return this.fileUrl(
+      `/style-guides/${apiPathId(styleGuideId)}/graphics/${apiPathId(graphicId)}/thumbnail`,
+      updatedAt ? { v: updatedAt } : undefined,
+    );
   }
   readStyleGuideAsset(styleGuideId: string, assetId: string, pages?: number[]) {
     return this.post<{ name: string; path: string; size: number; mime?: string; text?: string; pageCount?: number;

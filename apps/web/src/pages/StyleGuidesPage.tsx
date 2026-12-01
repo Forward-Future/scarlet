@@ -14,6 +14,7 @@ const JSON_FILE = /\.json$/i;
 function guideMetaSummary(guide: StyleGuideRecord): string {
   const parts: string[] = [];
   if (guide.transitions.length) parts.push(`${guide.transitions.length} ${guide.transitions.length === 1 ? "transition" : "transitions"}`);
+  if (guide.graphics.length) parts.push(`${guide.graphics.length} ${guide.graphics.length === 1 ? "graphic" : "graphics"}`);
   if (guide.sounds.length) parts.push(`${guide.sounds.length} ${guide.sounds.length === 1 ? "sound" : "sounds"}`);
   if (guide.colorLook) parts.push("Color look");
   return parts.join(" · ");

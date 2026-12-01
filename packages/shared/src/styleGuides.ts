@@ -7,12 +7,17 @@ import { SkillSlug } from "./skills.js";
 
 export const StyleGuideSlug = SkillSlug;
 
-/** A brand asset (font, logo, screenshot, sound effect, `.cube`/`.3dl` LUT, brand doc) stored with a style guide. */
+/** A brand asset (font, logo, screenshot, sound effect, video/graphic clip, `.cube`/`.3dl` LUT, brand doc) stored with a style guide. */
 export const StyleGuideAsset = z.object({
   id: Id,
   name: z.string().min(1).max(255),
   size: z.number().int().nonnegative(),
   mime: z.string().max(200).optional(),
+  duration: z.number().positive().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  hasAlpha: z.boolean().optional(),
+  hasAudio: z.boolean().optional(),
   createdAt: z.string().datetime().optional(),
 });
 export type StyleGuideAsset = z.infer<typeof StyleGuideAsset>;
@@ -25,16 +30,55 @@ export const StyleGuidePreview = z.object({
 });
 export type StyleGuidePreview = z.infer<typeof StyleGuidePreview>;
 
-/** A preferred transition saved in a style guide, optionally paired with a sound effect. */
+export const StyleGuideGraphicKind = z.enum(["graphic", "overlay", "sting", "intro", "outro"]);
+export type StyleGuideGraphicKind = z.infer<typeof StyleGuideGraphicKind>;
+
+const StyleGuideGraphicObject = z.object({
+  id: Id,
+  name: z.string().trim().min(1).max(80),
+  kind: StyleGuideGraphicKind.default("graphic"),
+  /** StyleGuideAsset id for a file-backed image or video (PNG, WebP, MOV, MP4, WebM, etc.). */
+  assetId: Id.optional(),
+  /** Complete HTML/CSS source for a motion graphic Scarlet can draw (or redraw with new words per video). */
+  html: z.string().max(256 * 1024).optional(),
+  /** True when Scarlet redraws this graphic's words each time it is used (e.g. a speaker's name on a lower third). */
+  editableText: z.boolean().default(false),
+  /** Probed or default duration in seconds (omitted for static overlays). */
+  duration: z.number().positive().max(600).optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  hasAlpha: z.boolean().optional(),
+  hasAudio: z.boolean().optional(),
+  /** Default volume level in dB when the file carries audio (e.g. -12 dB). */
+  volumeDb: z.number().min(-48).max(6).optional(),
+  /** Suggested placement on screen (e.g. "top right", "lower left", "full screen"). */
+  placement: z.string().trim().max(80).optional(),
+  /** Editorial usage rule, e.g. "Covers the join on Topic change". */
+  usageRule: z.string().trim().max(240).default(""),
+});
+
+/** A reusable visual asset in a style guide: a sting, overlay/corner bug, intro/outro clip, or motion graphic. */
+export const StyleGuideGraphic = StyleGuideGraphicObject.refine(
+  g => Boolean(g.assetId || g.html?.trim()),
+  { message: "Provide an attached file (assetId) or HTML source (html)." },
+);
+export type StyleGuideGraphic = z.infer<typeof StyleGuideGraphic>;
+
+export const StyleGuideTransitionType = z.enum([...TransitionType.options, "sting"]);
+export type StyleGuideTransitionType = z.infer<typeof StyleGuideTransitionType>;
+
+/** A preferred transition saved in a style guide, optionally backed by a sting graphic or paired with a sound effect. */
 export const StyleGuideTransition = z.object({
   id: Id,
   name: z.string().trim().min(1).max(80),
-  type: TransitionType,
+  type: StyleGuideTransitionType,
   /** Seconds, centred on the join. */
   duration: z.number().positive().max(10).default(0.4),
   direction: TransitionDirection.default("left"),
   /** Dip colour when type === "dip". */
   color: RenderColor.optional(),
+  /** StyleGuideGraphic id when type === "sting". */
+  graphicId: Id.optional(),
   /** Optional sound effect id: either a `StyleGuideSound.id` in this guide or `"builtin:<slug>"`. */
   soundId: z.string().trim().min(1).max(120).optional(),
   /** Editorial usage rule, e.g. "Default between sections". */
@@ -100,8 +144,10 @@ export const StyleGuideRecord = z.object({
   isDefault: z.boolean().default(false),
   assets: z.array(StyleGuideAsset).default([]),
   preview: StyleGuidePreview.optional(),
-  /** Preferred clip transitions and optional paired sounds. */
+  /** Preferred clip transitions and optional paired sounds or sting graphics. */
   transitions: z.array(StyleGuideTransition).default([]),
+  /** Reusable visual graphics, overlays, stings, intros and outros. */
+  graphics: z.array(StyleGuideGraphic).default([]),
   /** Saved sound effects (built-in starters or custom audio assets) with mix levels and usage rules. */
   sounds: z.array(StyleGuideSound).default([]),
   /** Saved reusable camera color look (adjustments and/or `.cube`/`.3dl` LUT). */
@@ -120,6 +166,7 @@ export const CreateStyleGuideRequest = z.object({
   captionStyle: CaptionStyle.partial().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
+  graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.optional(),
 });
@@ -132,6 +179,7 @@ export const UpdateStyleGuideRequest = z.object({
   captionStyle: CaptionStyle.partial().nullable().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
+  graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
 });
@@ -163,6 +211,7 @@ export const TaskStyleGuideDraft = z.object({
   instructions: z.string().trim().min(1).max(128 * 1024).optional(),
   captionStyle: CaptionStyle.partial().optional().describe("Structured caption style matching this guide (fontFamily or attached .woff2/.ttf/.otf font path, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, y, align, maxWidth, uppercase, highlightColor, highlightStyle, animation)"),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
+  graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
 });
@@ -180,6 +229,19 @@ export const ImportStyleGuideSoundRequest = z.object({
 );
 export type ImportStyleGuideSoundRequest = z.infer<typeof ImportStyleGuideSoundRequest>;
 
+/** Import a reusable graphic, sting, overlay, intro/outro, or sound from a style guide into a project's Media. */
+export const ImportStyleGuideMediaRequest = z.object({
+  styleGuideId: Id.optional(),
+  graphicId: Id.optional(),
+  soundId: z.string().trim().min(1).max(120).optional(),
+  builtInId: z.string().trim().min(1).max(64).optional(),
+  assetId: Id.optional(),
+}).refine(
+  body => Boolean(body.builtInId || (body.styleGuideId && (body.graphicId || body.soundId || body.assetId))),
+  { message: "Provide builtInId, or styleGuideId with graphicId, soundId, or assetId." },
+);
+export type ImportStyleGuideMediaRequest = z.infer<typeof ImportStyleGuideMediaRequest>;
+
 /** Active style guide resolved for a task (explicit @mention, skill @mention, or library Default). */
 export const ActiveStyleGuide = z.object({
   id: Id,
@@ -190,6 +252,7 @@ export const ActiveStyleGuide = z.object({
   reason: z.enum(["mentioned", "default"]),
   assets: z.array(StyleGuideAsset.extend({ path: z.string() })),
   transitions: z.array(StyleGuideTransition).optional(),
+  graphics: z.array(StyleGuideGraphicObject.extend({ volumeLinear: z.number().optional() })).optional(),
   sounds: z.array(StyleGuideSound.extend({ volumeLinear: z.number() })).optional(),
   colorLook: StyleGuideColorLook.extend({ lutFile: z.string().optional(), lutPath: z.string().optional() }).optional(),
 });
@@ -255,13 +318,32 @@ const StyleGuideDefinitionSoundInput = z.object({
   usageRule: z.string().trim().max(240).optional(),
 });
 
+const StyleGuideDefinitionGraphicInput = z.object({
+  id: Id.optional(),
+  name: z.string().trim().min(1).max(80),
+  kind: StyleGuideGraphicKind.optional(),
+  assetId: Id.optional(),
+  html: z.string().max(256 * 1024).optional(),
+  editableText: z.boolean().optional(),
+  duration: z.number().positive().max(600).optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  hasAlpha: z.boolean().optional(),
+  hasAudio: z.boolean().optional(),
+  volumeDb: z.number().min(-48).max(6).optional(),
+  placement: z.string().trim().max(80).optional(),
+  usageRule: z.string().trim().max(240).optional(),
+});
+
 const StyleGuideDefinitionTransitionInput = z.object({
   id: Id.optional(),
   name: z.string().trim().min(1).max(80),
-  type: TransitionType,
+  type: StyleGuideTransitionType,
   duration: z.number().positive().max(10).optional(),
   direction: TransitionDirection.optional(),
   color: RenderColor.optional(),
+  graphicId: Id.optional(),
+  graphic: z.string().trim().min(1).max(120).optional(),
   soundId: z.string().trim().min(1).max(120).optional(),
   sound: z.string().trim().min(1).max(120).optional(),
   usageRule: z.string().trim().max(240).optional(),
@@ -304,6 +386,7 @@ const StyleGuideDefinitionSchema = z.object({
   captionStyle: CaptionStyle.partial().nullable().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideDefinitionTransitionInput).max(32).optional(),
+  graphics: z.array(StyleGuideDefinitionGraphicInput).max(64).optional(),
   sounds: z.array(StyleGuideDefinitionSoundInput).max(64).optional(),
   colorLook: StyleGuideDefinitionColorLookInput.nullable().optional(),
   preview: StyleGuideDefinitionPreviewInput.optional(),
@@ -320,13 +403,14 @@ export interface ParsedStyleGuideDefinition {
   captionStyle?: Partial<z.infer<typeof CaptionStyle>> | null;
   isDefault?: boolean;
   transitions?: StyleGuideTransition[];
+  graphics?: StyleGuideGraphic[];
   sounds?: StyleGuideSound[];
   colorLook?: StyleGuideColorLook | null;
   preview?: StyleGuideDefinitionPreview;
   assets?: StyleGuideDefinitionAsset[];
 }
 
-const DEFINITION_SIGNAL_KEYS = ["description", "instructions", "captionStyle", "transitions", "sounds", "colorLook"] as const;
+const DEFINITION_SIGNAL_KEYS = ["description", "instructions", "captionStyle", "transitions", "graphics", "sounds", "colorLook"] as const;
 
 function stableId(prefix: string, seed: string, index: number, used: Set<string>): string {
   const slug = slugifyStyleGuideName(seed).replace(/-/g, "_").slice(0, 32) || String(index + 1);
@@ -433,10 +517,55 @@ export function parseStyleGuideDefinitionJson(
     out.sounds = normalizedSounds;
   }
 
+  let normalizedGraphics: StyleGuideGraphic[] | undefined;
+  const graphicIdByName = new Map<string, string>();
+  if (data.graphics !== undefined) {
+    const usedIds = new Set<string>();
+    normalizedGraphics = [];
+    for (let i = 0; i < data.graphics.length; i++) {
+      const g = data.graphics[i]!;
+      const keepAsset = Boolean(g.assetId && availableAssets.has(g.assetId));
+      const hasHtml = Boolean(g.html?.trim());
+      if (!keepAsset && !hasHtml) continue;
+      const id = g.id && !usedIds.has(g.id) ? (usedIds.add(g.id), g.id) : stableId("gfx", g.name, i, usedIds);
+      const entry = StyleGuideGraphic.parse({
+        id,
+        name: g.name,
+        kind: g.kind ?? "graphic",
+        ...(keepAsset && g.assetId ? { assetId: g.assetId } : {}),
+        ...(hasHtml && g.html ? { html: g.html } : {}),
+        editableText: Boolean(g.editableText),
+        ...(g.duration !== undefined ? { duration: g.duration } : {}),
+        ...(g.width !== undefined ? { width: g.width } : {}),
+        ...(g.height !== undefined ? { height: g.height } : {}),
+        ...(g.hasAlpha !== undefined ? { hasAlpha: g.hasAlpha } : {}),
+        ...(g.hasAudio !== undefined ? { hasAudio: g.hasAudio } : {}),
+        ...(g.volumeDb !== undefined ? { volumeDb: g.volumeDb } : {}),
+        ...(g.placement ? { placement: g.placement } : {}),
+        usageRule: g.usageRule ?? "",
+      });
+      normalizedGraphics.push(entry);
+      graphicIdByName.set(entry.name.toLowerCase(), entry.id);
+    }
+    out.graphics = normalizedGraphics;
+  }
+
   if (data.transitions !== undefined) {
     const usedIds = new Set<string>();
     let seenDefault = false;
-    out.transitions = data.transitions.map((t, i) => {
+    const normalizedTransitions: StyleGuideTransition[] = [];
+    for (let i = 0; i < data.transitions.length; i++) {
+      const t = data.transitions[i]!;
+      const rawGraphicRef = t.graphicId ?? t.graphic;
+      let resolvedGraphicId: string | undefined;
+      if (rawGraphicRef) {
+        if (normalizedGraphics?.some(g => g.id === rawGraphicRef)) {
+          resolvedGraphicId = rawGraphicRef;
+        } else if (graphicIdByName.has(rawGraphicRef.toLowerCase())) {
+          resolvedGraphicId = graphicIdByName.get(rawGraphicRef.toLowerCase());
+        }
+      }
+      if (t.type === "sting" && !resolvedGraphicId) continue;
       const id = t.id && !usedIds.has(t.id) ? (usedIds.add(t.id), t.id) : stableId("tr", t.name, i, usedIds);
       const rawSoundRef = t.soundId ?? t.sound;
       let resolvedSoundId: string | undefined;
@@ -456,18 +585,23 @@ export function parseStyleGuideDefinitionJson(
       }
       const isDefault = Boolean(t.isDefault) && !seenDefault;
       if (isDefault) seenDefault = true;
-      return StyleGuideTransition.parse({
+      normalizedTransitions.push(StyleGuideTransition.parse({
         id,
         name: t.name,
         type: t.type,
         duration: t.duration ?? 0.4,
         direction: t.direction ?? "left",
         ...(t.color ? { color: t.color } : {}),
+        ...(resolvedGraphicId ? { graphicId: resolvedGraphicId } : {}),
         ...(resolvedSoundId ? { soundId: resolvedSoundId } : {}),
         usageRule: t.usageRule ?? "",
         isDefault,
-      });
-    });
+      }));
+    }
+    if (normalizedTransitions.length > 0 && !seenDefault && data.transitions.some(t => t.isDefault)) {
+      normalizedTransitions[0] = { ...normalizedTransitions[0]!, isDefault: true };
+    }
+    out.transitions = normalizedTransitions;
   }
 
   if (data.colorLook !== undefined) {
@@ -502,10 +636,31 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
       duration: t.duration,
       direction: t.direction,
       ...(t.color ? { color: t.color } : {}),
+      ...(t.graphicId ? { graphicId: t.graphicId } : {}),
       ...(t.soundId ? { soundId: t.soundId } : {}),
       usageRule: t.usageRule,
       isDefault: t.isDefault,
     })),
+    ...(guide.graphics.length
+      ? {
+          graphics: guide.graphics.map(g => ({
+            id: g.id,
+            name: g.name,
+            kind: g.kind,
+            ...(g.assetId ? { assetId: g.assetId } : {}),
+            ...(g.html ? { html: g.html } : {}),
+            ...(g.editableText ? { editableText: true } : {}),
+            ...(g.duration !== undefined ? { duration: g.duration } : {}),
+            ...(g.width !== undefined ? { width: g.width } : {}),
+            ...(g.height !== undefined ? { height: g.height } : {}),
+            ...(g.hasAlpha !== undefined ? { hasAlpha: g.hasAlpha } : {}),
+            ...(g.hasAudio !== undefined ? { hasAudio: g.hasAudio } : {}),
+            ...(g.volumeDb !== undefined ? { volumeDb: g.volumeDb } : {}),
+            ...(g.placement ? { placement: g.placement } : {}),
+            usageRule: g.usageRule,
+          })),
+        }
+      : {}),
     sounds: guide.sounds.map(s => ({
       id: s.id,
       name: s.name,

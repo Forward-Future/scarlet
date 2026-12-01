@@ -3,9 +3,11 @@ import {
   BUILT_IN_STYLE_SOUNDS,
   dbToLinearGain,
   findBuiltInStyleSound,
+  ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   parseStyleGuideDefinitionJson,
   serializeStyleGuideDefinition,
+  StyleGuideGraphic,
   StyleGuideRecord,
   styleGuideMentions,
   synthesizeBuiltInSfxWav,
@@ -183,6 +185,59 @@ describe("extended StyleGuideRecord schemas", () => {
       pngBase64: "iVBORw0KGgo=",
       linked: [{ path: "abc-logo.png", dataBase64: "iVBORw0KGgo=" }],
     });
+  });
+
+  it("validates reusable graphics, sting transitions, and portable JSON round-trips", () => {
+    expect(StyleGuideGraphic.safeParse({ id: "gfx_bad", name: "Empty" }).success).toBe(false);
+    expect(StyleGuideGraphic.safeParse({ id: "gfx_lt", name: "Lower third", html: "<div>Name</div>", editableText: true }).success).toBe(true);
+    expect(ImportStyleGuideMediaRequest.safeParse({ styleGuideId: "sg_1", graphicId: "gfx_1" }).success).toBe(true);
+    expect(ImportStyleGuideMediaRequest.safeParse({ builtInId: "soft-whoosh" }).success).toBe(true);
+    expect(ImportStyleGuideMediaRequest.safeParse({}).success).toBe(false);
+
+    const raw = JSON.stringify({
+      version: 1,
+      name: "matt-brand",
+      assets: [
+        { id: "sga_sting", name: "ff-sting.mov", mime: "video/quicktime", dataBase64: "AAAA" },
+        { id: "sga_bug", name: "ff-bug.png", mime: "image/png", dataBase64: "iVBORw0KGgo=" },
+      ],
+      graphics: [
+        { id: "gfx_sting", name: "Logo sting", kind: "sting", assetId: "sga_sting", duration: 0.8, hasAlpha: true, hasAudio: true, volumeDb: -12, usageRule: "Covers the join" },
+        { id: "gfx_lt", name: "Lower third", kind: "graphic", html: "<div>Name</div>", editableText: true, duration: 4, usageRule: "Speaker intro" },
+        { id: "gfx_bug", name: "Corner bug", kind: "overlay", assetId: "sga_bug", placement: "top right", hasAlpha: true },
+        { id: "gfx_missing", name: "Missing asset", kind: "overlay", assetId: "sga_nope" },
+      ],
+      transitions: [
+        { name: "Topic change", type: "sting", duration: 0.8, graphic: "Logo sting", isDefault: true, usageRule: "Between topics" },
+        { name: "Broken sting", type: "sting", duration: 0.5, graphic: "Missing asset" },
+        { name: "Cut to screen", type: "whip", duration: 0.3, direction: "left" },
+      ],
+    });
+    const parsed = parseStyleGuideDefinitionJson(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.graphics!.map(g => g.id)).toEqual(["gfx_sting", "gfx_lt", "gfx_bug"]);
+    expect(parsed!.transitions!.map(t => [t.name, t.type, t.graphicId])).toEqual([
+      ["Topic change", "sting", "gfx_sting"],
+      ["Cut to screen", "whip", undefined],
+    ]);
+
+    const full = StyleGuideRecord.parse({
+      id: "sg_mb",
+      name: "matt-brand",
+      graphics: parsed!.graphics,
+      transitions: parsed!.transitions,
+    });
+    const exported = serializeStyleGuideDefinition(full);
+    expect(exported.graphics).toHaveLength(3);
+    expect(exported.transitions).toEqual([
+      expect.objectContaining({ type: "sting", graphicId: "gfx_sting" }),
+      expect.objectContaining({ type: "whip" }),
+    ]);
+
+    // If a default sting transition's graphic asset isn't available, the sting transition drops and default moves on.
+    const withoutAssets = parseStyleGuideDefinitionJson(JSON.stringify(exported));
+    expect(withoutAssets!.graphics!.map(g => g.id)).toEqual(["gfx_lt"]);
+    expect(withoutAssets!.transitions!.map(t => [t.name, t.isDefault])).toEqual([["Cut to screen", true]]);
   });
 });
 

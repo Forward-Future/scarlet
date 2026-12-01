@@ -99,6 +99,9 @@ export class Paths {
   styleGuideAssets(id: string) {
     return join(this.styleGuideDir(id), "assets");
   }
+  styleGuideGraphics(id: string) {
+    return join(this.styleGuideDir(id), "graphics");
+  }
   styleGuidePreview(id: string) {
     return join(this.styleGuideDir(id), "preview");
   }

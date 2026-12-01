@@ -119,7 +119,7 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/dialogue-detections", "POST /projects/:x/dialogue-scan", "POST /projects/:x/dialogue-verbatim",
   "POST /projects/:x/transcripts/fix", "POST /projects/:x/media/:x/realign", "POST /projects/:x/media/:x/mouth-activity",
   "POST /projects/:x/media/:x/other-input", "POST /projects/:x/media/:x/show-area",
-  "POST /projects/:x/media/:x/show-area/ask", "POST /projects/:x/media/from-style-sound", "POST /projects/:x/graphics",
+  "POST /projects/:x/media/:x/show-area/ask", "POST /projects/:x/media/from-style-sound", "POST /projects/:x/media/from-style-media", "POST /projects/:x/graphics",
   "PUT /projects/:x/style-guide", "DELETE /projects/:x/style-guide", "POST /projects/:x/web-captures",
   "POST /projects/:x/web-videos", "POST /style-guides/:x/assets/:x/read", "POST /style-guides/:x/preview",
   "POST /settings/youtube/cancel", "POST /changes/:x/cut-review", "POST /projects/:x/changes/:x/cut-review",

@@ -17,7 +17,7 @@ import { StyleGuidesPage } from "./StyleGuidesPage";
 it("leaves Enter to an input method that is composing the style guide's name", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-24T12:00:00.000Z";
-  let guide: StyleGuideRecord = { id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now };
+  let guide: StyleGuideRecord = { id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now };
   useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
   useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
@@ -69,7 +69,7 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-24T12:00:00.000Z";
   const created: StyleGuideRecord = {
-    id: "sg_new", name: "bold-editorial", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now,
+    id: "sg_new", name: "bold-editorial", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now,
   };
   const asset = { id: "ast_logo", name: "logo.png", path: "assets/logo.png", size: 128, mime: "image/png", createdAt: now };
   useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
@@ -150,7 +150,7 @@ it("sends attached files without requiring a typed message, derives a slug from 
   vi.useFakeTimers();
   const now = "2026-11-25T08:00:00.000Z";
   const created: StyleGuideRecord = {
-    id: "sg_brand", name: "forward-future-brand-guide", description: "", instructions: "", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now,
+    id: "sg_brand", name: "forward-future-brand-guide", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now,
   };
   const asset = { id: "sga_doc", name: "forward_future_brand_guide.md", size: 420, mime: "text/markdown", createdAt: now };
   const runningTask = {
@@ -257,6 +257,7 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
     transitions: [
       { id: "tr_push", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_whoosh", usageRule: "Default between sections", isDefault: true },
     ],
+    graphics: [],
     sounds: [
       { id: "sfx_whoosh", name: "Soft whoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, duration: 0.45, usageRule: "Paired with push" },
     ],
@@ -343,6 +344,7 @@ it("imports a dropped structured .style.json file defining all settings directly
     isDefault: false,
     assets: [],
     transitions: [],
+    graphics: [],
     sounds: [],
     createdAt: now,
     updatedAt: now,
@@ -354,6 +356,7 @@ it("imports a dropped structured .style.json file defining all settings directly
     transitions: [
       { id: "tr_push", name: "Section push", type: "push", duration: 0.4, direction: "left", soundId: "sfx_whoosh", usageRule: "Between sections", isDefault: true },
     ],
+    graphics: [],
     sounds: [
       { id: "sfx_whoosh", name: "Soft whoosh", source: "builtin", builtInId: "soft-whoosh", volumeDb: -14, duration: 0.45, usageRule: "Section pushes" },
     ],
@@ -444,7 +447,7 @@ it("takes a removed starter sound off the transition paired with it, so its row 
   const now = "2026-11-28T10:00:00.000Z";
   const push = { id: "tr_push", name: "Section push", type: "push" as const, duration: 0.4, direction: "left" as const, soundId: "sfx_tick", usageRule: "", isDefault: true };
   let guide: StyleGuideRecord = {
-    id: "sg_paired", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [push],
+    id: "sg_paired", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [push], graphics: [],
     sounds: [{ id: "sfx_tick", name: "Tech tick", source: "builtin", builtInId: "crisp-tick", volumeDb: -14, duration: 0.2, usageRule: "" }],
     createdAt: now, updatedAt: now,
   };
@@ -466,7 +469,7 @@ it("takes a removed starter sound off the transition paired with it, so its row 
 /** A saved style guide's page with Export in its header, in the desktop app or outside it. */
 async function withExport(inDesktop: boolean, check: (el: HTMLDivElement, press: () => Promise<void>, guide: StyleGuideRecord) => Promise<void>) {
   const now = "2026-11-28T10:00:00.000Z";
-  const guide: StyleGuideRecord = { id: "sg_kit", name: "studio-kit", description: "", instructions: "Keep titles small.", isDefault: false, assets: [], transitions: [], sounds: [], createdAt: now, updatedAt: now };
+  const guide: StyleGuideRecord = { id: "sg_kit", name: "studio-kit", description: "", instructions: "Keep titles small.", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now };
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
   vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
   if (inDesktop) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -546,6 +549,7 @@ it("fetches the full server export (with preview and assets) when exporting a st
     isDefault: false,
     assets: [],
     transitions: [],
+    graphics: [],
     sounds: [],
     preview: { updatedAt: now, width: 1280, height: 720 },
     createdAt: now,
@@ -604,6 +608,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     isDefault: false,
     assets: [],
     transitions: [],
+    graphics: [],
     sounds: [],
     createdAt: now,
     updatedAt: now,

@@ -776,4 +776,61 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     expect(assetRes.status).toBe(200);
     expect(await assetRes.text()).toBe("TITLE TestLUT\n");
   });
+
+  it("imports a style guide graphic into a project via /media/from-style-media and serves its thumbnail", async () => {
+    const mediaProject = workspace.ctx.repos.projects.insert(createProject("Media Import Demo"));
+    const createRes = await api("POST", "/style-guides", { name: "brand-graphics" });
+    const { styleGuide: guide } = await createRes.json() as { styleGuide: StyleGuideRecord };
+
+    // Valid 1x1 transparent PNG so real ffprobe in route tests can probe it.
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const fd = new FormData();
+    fd.append("file", new Blob([tinyPng], { type: "image/png" }), "corner-bug.png");
+    const upRes = await api("POST", `/style-guides/${guide.id}/assets`, fd);
+    expect(upRes.status).toBe(201);
+    const { asset } = await upRes.json() as { asset: { id: string } };
+
+    const putRes = await api("PUT", `/style-guides/${guide.id}`, {
+      graphics: [{
+        id: "gfx_bug",
+        name: "Corner bug",
+        kind: "overlay",
+        assetId: asset.id,
+        editableText: false,
+        placement: "top right",
+        hasAlpha: true,
+        usageRule: "Whole video",
+      }],
+    });
+    expect(putRes.status).toBe(200);
+
+    const thumbRes = await api("GET", `/style-guides/${guide.id}/graphics/gfx_bug/thumbnail`);
+    expect(thumbRes.status).toBe(200);
+    expect(thumbRes.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await thumbRes.arrayBuffer())).toEqual(tinyPng);
+
+    const missingThumb = await api("GET", `/style-guides/${guide.id}/graphics/gfx_nope/thumbnail`);
+    expect(missingThumb.status).toBe(404);
+
+    const imp1 = await api("POST", `/projects/${mediaProject.id}/media/from-style-media`, {
+      styleGuideId: guide.id,
+      graphicId: "gfx_bug",
+    });
+    expect(imp1.status).toBe(201);
+    const body1 = await imp1.json() as { media: { id: string; kind: string }; name: string; graphicKind: string; placement: string };
+    expect(body1).toMatchObject({ name: "Corner bug", graphicKind: "overlay", placement: "top right" });
+    expect(body1.media.kind).toBe("graphic");
+
+    // Re-importing deduplicates cleanly.
+    const imp2 = await api("POST", `/projects/${mediaProject.id}/media/from-style-media`, {
+      styleGuideId: guide.id,
+      graphicId: "gfx_bug",
+    });
+    expect(imp2.status).toBe(201);
+    const body2 = await imp2.json() as { media: { id: string } };
+    expect(body2.media.id).toBe(body1.media.id);
+  });
 });

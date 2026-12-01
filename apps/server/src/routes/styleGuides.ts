@@ -8,6 +8,7 @@ import {
   BUILT_IN_STYLE_SOUNDS,
   CreateStyleGuideRequest,
   EditStyleGuideRequest,
+  ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   StyleGuideFromGraphicRequest,
   StyleGuidePreviewRenderRequest,
@@ -31,6 +32,7 @@ import {
   exportStyleGuideDefinition,
   findStyleGuideAsset,
   importStyleGuideDefinition,
+  importStyleGuideMediaToProject,
   importStyleGuideSoundToProject,
   latestStyleGuideEdit,
   listStyleGuides,
@@ -39,6 +41,7 @@ import {
   resolveActiveStyleGuides,
   saveStyleGuideAsset,
   styleGuideEdits,
+  styleGuideGraphicThumbnail,
   styleGuidePreviewImagePath,
   styleGuidePreviewSource,
   updateStyleGuide,
@@ -260,6 +263,7 @@ export function styleGuideRoutes(ctx: Ctx) {
       body.instructions === undefined &&
       body.captionStyle === undefined &&
       body.transitions === undefined &&
+      body.graphics === undefined &&
       body.sounds === undefined &&
       body.colorLook === undefined
     ) {
@@ -284,6 +288,7 @@ export function styleGuideRoutes(ctx: Ctx) {
           ...(body.instructions !== undefined && { instructions: body.instructions }),
           ...(body.captionStyle !== undefined && { captionStyle: body.captionStyle }),
           ...(body.transitions !== undefined && { transitions: body.transitions }),
+          ...(body.graphics !== undefined && { graphics: body.graphics }),
           ...(body.sounds !== undefined && { sounds: body.sounds }),
           ...(body.colorLook !== undefined && { colorLook: body.colorLook }),
         },
@@ -303,6 +308,20 @@ export function styleGuideRoutes(ctx: Ctx) {
     requireProjectLocalPauseTarget(ctx, attempt, projectId);
     const body = await jsonBody(c, ImportStyleGuideSoundRequest);
     const imported = await importStyleGuideSoundToProject(ctx, projectId, c.var.user, body, {
+      signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
+      checkAttempt: () => { requireProjectLocalPauseTarget(ctx, attempt, projectId); },
+    });
+    return c.json(imported, 201);
+  });
+
+  // Import a reusable graphic, sting, overlay, intro/outro, or sound effect from a style guide into a project's media library.
+  r.post("/projects/:id/media/from-style-media", async (c) => {
+    const projectId = c.req.param("id");
+    requireProjectHeader(ctx, projectId);
+    const attempt = requestAttempt(c.req.raw);
+    requireProjectLocalPauseTarget(ctx, attempt, projectId);
+    const body = await jsonBody(c, ImportStyleGuideMediaRequest);
+    const imported = await importStyleGuideMediaToProject(ctx, projectId, c.var.user, body, {
       signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
       checkAttempt: () => { requireProjectLocalPauseTarget(ctx, attempt, projectId); },
     });
@@ -373,6 +392,21 @@ export function styleGuideRoutes(ctx: Ctx) {
       AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
     );
     return c.json(doc);
+  });
+
+  r.get("/style-guides/:styleGuideId/graphics/:graphicId/thumbnail", async (c) => {
+    const id = c.req.param("styleGuideId");
+    requireStyleGuide(id);
+    const thumb = await styleGuideGraphicThumbnail(
+      ctx,
+      id,
+      c.req.param("graphicId"),
+      AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
+    );
+    return serveOriginal(c.req.raw, thumb.path, {
+      contentType: thumb.contentType,
+      cacheControl: "private, no-cache",
+    });
   });
 
   // -- live 16:9 visual preview --------------------------------------------

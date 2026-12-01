@@ -8,6 +8,7 @@ import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
   dbToLinearGain,
+  ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   styleGuideEditTarget,
   TaskStyleGuideDraft,
@@ -205,7 +206,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "Read the editor's library style guides (visual graphics rules, preferred transitions, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide in full, or omit both to list all guides and starter sounds.",
+    "Read the editor's library style guides (visual graphics rules, preferred transitions, reusable graphics/stings/overlays/intros/outros, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide in full, or omit both to list all guides and starter sounds.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read in full"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read in full"),
@@ -220,6 +221,10 @@ export function registerGraphics(deps: GraphicsDeps) {
           isDefault: g.isDefault,
           instructions: g.instructions,
           transitions: g.transitions,
+          graphics: g.graphics.map(gr => ({
+            ...gr,
+            ...(gr.volumeDb !== undefined && { volume: dbToLinearGain(gr.volumeDb) }),
+          })),
           sounds: g.sounds.map(s => ({ ...s, volume: dbToLinearGain(s.volumeDb) })),
           ...(g.colorLook && {
             colorLook: {
@@ -248,6 +253,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           description: g.description,
           isDefault: g.isDefault,
           transitionsCount: g.transitions.length,
+          graphicsCount: g.graphics.length,
           soundsCount: g.sounds.length,
           hasColorLook: Boolean(g.colorLook),
         })),
@@ -279,6 +285,41 @@ export function registerGraphics(deps: GraphicsDeps) {
         duration: res.duration ?? res.media.duration,
         volumeDb: res.volumeDb,
         volume: res.volume,
+        usageRule: res.usageRule,
+      });
+    },
+  );
+
+  tool(
+    "style_guide_media_import",
+    "Import a reusable graphic, sting, overlay, intro/outro clip, or sound effect from a style guide (or a built-in starter sound) into this project's media library so it can be placed on the timeline with timeline_propose (addClip). Deduplicates automatically if the same file is already in the project. For a sting transition, place the returned mediaId on a video track above the join (centered over the cut; its own audio plays at the returned volume unless muted). For an HTML graphic whose words change per video, read its html with style_guide_get and render it with graphic_render instead. Returns mediaId, mediaKind, graphicKind, name, duration, width, height, hasAlpha, hasAudio, volumeDb, volume, placement, and usageRule.",
+    {
+      styleGuideId: z.string().optional().describe("Style guide id owning the graphic, sound, or attached asset"),
+      graphicId: z.string().optional().describe("Graphic entry id from the style guide's graphics list"),
+      soundId: z.string().optional().describe("Sound entry id from the style guide's sounds list (or builtin:<slug>)"),
+      builtInId: z.string().optional().describe(`Built-in starter sound slug (${builtInSlugs})`),
+      assetId: z.string().optional().describe("Attached image, video, or audio asset id on styleGuideId"),
+    },
+    async (args) => {
+      const normalized = args.soundId?.startsWith("builtin:") && !args.builtInId
+        ? { ...args, builtInId: args.soundId.slice("builtin:".length), soundId: undefined }
+        : args;
+      const parsed = ImportStyleGuideMediaRequest.safeParse(normalized);
+      if (!parsed.success) return errorText("Provide builtInId, or styleGuideId with graphicId, soundId, or assetId.");
+      const res = await client.importStyleGuideMedia(deps.projectId, parsed.data);
+      return json({
+        mediaId: res.media.id,
+        mediaKind: res.media.kind,
+        ...(res.graphicKind && { graphicKind: res.graphicKind }),
+        name: res.name,
+        ...(res.duration !== undefined && { duration: res.duration }),
+        ...(res.width !== undefined && { width: res.width }),
+        ...(res.height !== undefined && { height: res.height }),
+        ...(res.hasAlpha !== undefined && { hasAlpha: res.hasAlpha }),
+        ...(res.hasAudio !== undefined && { hasAudio: res.hasAudio }),
+        ...(res.volumeDb !== undefined && { volumeDb: res.volumeDb }),
+        ...(res.volume !== undefined && { volume: res.volume }),
+        ...(res.placement && { placement: res.placement }),
         usageRule: res.usageRule,
       });
     },
@@ -326,12 +367,12 @@ export function registerGraphics(deps: GraphicsDeps) {
     const taskId = deps.task.id;
     tool(
       "style_guide_update",
-      "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (with optional paired soundId), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
-        "transitions and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push or sfx_whoosh). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or a saved sound's id). A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
+      "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (built-in types or type \"sting\" linked to a graphicId, with optional paired soundId), reusable graphics (uploaded stings, overlays/corner bugs, intros, outros via assetId, or HTML motion graphics via html and editableText), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
+        "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
       TaskStyleGuideDraft.shape,
-      async ({ description, instructions, captionStyle, transitions, sounds, colorLook }) => {
-        if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && sounds === undefined && colorLook === undefined) {
-          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, sounds, or colorLook).");
+      async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook }) => {
+        if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && graphics === undefined && sounds === undefined && colorLook === undefined) {
+          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, graphics, sounds, or colorLook).");
         }
         const { styleGuide } = await client.saveTaskStyleGuideEdit(deps.projectId, taskId, {
           styleGuideId: editingGuide.styleGuideId,
@@ -340,6 +381,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           ...(instructions !== undefined && { instructions }),
           ...(captionStyle !== undefined && { captionStyle }),
           ...(transitions !== undefined && { transitions }),
+          ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
           ...(colorLook !== undefined && { colorLook }),
         });
@@ -349,6 +391,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           description: styleGuide.description,
           ...(styleGuide.captionStyle && { captionStyle: styleGuide.captionStyle }),
           transitionsCount: styleGuide.transitions.length,
+          graphicsCount: styleGuide.graphics.length,
           soundsCount: styleGuide.sounds.length,
           hasColorLook: Boolean(styleGuide.colorLook),
         });
