@@ -132,3 +132,24 @@ it("clears caught-up state instead of cross-mapping when switching to another ve
   expect(useCaughtUpStore.getState().waiting).toBe(false);
   expect(useCaughtUpStore.getState().caughtUp).toBeUndefined();
 });
+
+it("holds background saves during an active timeline drag/scrub and catches up with fromTime + noticeAt on release", () => {
+  vi.useFakeTimers();
+  const { project, timeline } = open();
+  showingWorkingCut(true);
+  usePlayerStore.getState().setTime(15);
+  usePlayerStore.setState({ scrubGesture: new AbortController().signal });
+  const cur = useProjectStore.getState().current!;
+  const cut = { ...applyOps(timeline, [{ op: "rippleDelete" as const, start: 2, end: 4 }]), version: "v2" };
+  useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: "v2" }, timeline: cut } });
+  // Held while dragging even though paused.
+  expect(useShownCutStore.getState().head).toBe(project.head);
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  // Once the drag ends, it catches up cleanly and records both fromTime and shifted time.
+  usePlayerStore.setState({ scrubGesture: undefined });
+  vi.advanceTimersByTime(SETTLE_MS);
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(useCaughtUpStore.getState().waiting).toBe(false);
+  expect(useCaughtUpStore.getState().caughtUp).toMatchObject({ fromTime: 15, noticeAt: expect.any(Number) });
+  expect(useCaughtUpStore.getState().caughtUp!.time).toBeCloseTo(13, 3);
+});

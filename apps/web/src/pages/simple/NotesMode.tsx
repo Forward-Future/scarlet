@@ -94,13 +94,18 @@ export function NotesList({ name, notes, onSeek, onRemove }: {
 /** How long the word that a note was saved stays over the picture. */
 export const NOTE_SAVED_MS = 4000;
 
+export type NoteNoticeState =
+  | { kind?: "saved"; note: Note; text: string }
+  | { kind: "sent"; time: number };
+
 /**
- * Over the picture once a note is saved: where it was saved, and a way to send those words as an edit instead, for
- * when an edit was meant.
+ * Over the picture once a note is saved (or turned into an edit): where it was saved, and a direct button to send it
+ * as an edit or jump back to your edit to watch Scarlet work on it.
  */
-export function NoteSavedNotice({ saved, onEditInstead, onDone }: {
-  saved: { note: Note; text: string } | undefined;
+export function NoteSavedNotice({ saved, onEditInstead, onBackToEdit, onDone }: {
+  saved: NoteNoticeState | undefined;
   onEditInstead(saved: { note: Note; text: string }): void;
+  onBackToEdit?(): void;
   onDone(): void;
 }) {
   const [leaving, setLeaving] = useState(false);
@@ -112,6 +117,13 @@ export function NoteSavedNotice({ saved, onEditInstead, onDone }: {
     return () => { clearTimeout(fade); clearTimeout(done); };
   }, [saved]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!saved) return null;
+  if (saved.kind === "sent") {
+    return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
+      <Icon name="check" size={12} />Sent to Scarlet at {clock(saved.time)}
+      {onBackToEdit && <><span aria-hidden="true">·</span>
+        <button type="button" onClick={onBackToEdit}>Back to your edit</button></>}
+    </div>;
+  }
   return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
     <Icon name="check" size={12} />Saved as a note at {clock(saved.note.time)}
     <span aria-hidden="true">·</span>

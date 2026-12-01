@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Change } from "@scarlet/timeline";
-import { queueOrder, queueWait, queueWaits, requestTargetKey } from "./taskQueue.js";
+import { queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
 const task = (id: string, state: Task["state"], minute: number, context: Partial<Task["context"]> = {}): Task => ({
@@ -295,4 +295,70 @@ it("names an applied edit by where it was first made, a call by its pass's threa
   expect(requestTargetKey(task("x", "queued", 1, { threadId: "pass", changeId: "P", cutIndex: 3 }))).toBe(JSON.stringify(["call", "pass", 3]));
   expect(requestTargetKey(task("x", "queued", 1, { cutIndex: 3 }))).toBeUndefined();
   expect(requestTargetKey(task("x", "queued", 1))).toBeUndefined();
+});
+
+it("lets non-conflicting highlighted spot edits run in parallel while still waiting on conflicting work", () => {
+  const spot = (id: string, state: Task["state"], minute: number, start: number, end = start, instruction = "cut this"): Task => ({
+    ...task(id, state, minute, { time: start, end }),
+    kind: "note",
+    instruction,
+  });
+
+  // Extracts timeline ranges cleanly and ignores source-clip tasks and edit/call revisions.
+  expect(taskSpotRange(spot("s", "queued", 1, 119, 120))).toEqual({ start: 119, end: 120 });
+  expect(taskSpotRange(task("m", "queued", 1, { markedRange: { start: 12, end: 10 } }))).toEqual({ start: 10, end: 12 });
+  expect(taskSpotRange(task("src", "queued", 1, { mediaId: "med_1", time: 10, end: 12 }))).toBeUndefined();
+  expect(taskSpotRange(task("rev", "queued", 1, { changeId: "chg_1", editIndex: 0, time: 10, end: 12 }))).toBeUndefined();
+
+  // Runs beside a whole-video graphics/captions/music pass that doesn't touch dialogue cuts or this spot.
+  const graphics: Task = { ...task("gfx", "running", 0), instruction: "Simplify all graphics waiting for review" };
+  const cut = spot("cut", "queued", 1, 119, 120, "1:59 – 2:00 cut this");
+  expect(queueWait(cut, [graphics, cut], [])).toBeUndefined();
+  expect(steerTargets([graphics, cut], [])(cut)).toBeUndefined();
+
+  // Waits behind a running whole-video dialogue/cut pass (explicit dialogueOperation or broad dialogue instruction).
+  const firstCut = task("pass", "running", 0, { dialogueOperation: "first-cut" });
+  expect(queueWait(cut, [firstCut, cut], [])).toEqual({ kind: "run", task: firstCut });
+  expect(steerTargets([firstCut, cut], [])(cut)).toBe(firstCut);
+  const broadCut: Task = { ...task("broad", "running", 0), instruction: "Cut out all repeats and awkward silences" };
+  expect(queueWait(cut, [broadCut, cut], [])).toEqual({ kind: "run", task: broadCut });
+  expect(steerTargets([broadCut, cut], [])(cut)).toBe(broadCut);
+
+  // Waits if a running whole-video pass has already saved a change overlapping (or within 5 s of) this spot.
+  const overlappingChange = { id: "chg_gfx", timelineEdits: [{ label: "Diagram", range: { start: 114.5, end: 118 } }] } as Change;
+  const graphicsWithOverlap: Task = { ...graphics, changeIds: ["chg_gfx"] };
+  expect(queueWait(cut, [graphicsWithOverlap, cut], [overlappingChange])).toEqual({ kind: "run", task: graphicsWithOverlap });
+
+  // Runs beside a whole-video pass whose saved change is far away.
+  const farChange = { id: "chg_far", timelineEdits: [{ label: "Diagram", range: { start: 400, end: 410 } }] } as Change;
+  const graphicsFar: Task = { ...graphics, changeIds: ["chg_far"] };
+  expect(queueWait(cut, [graphicsFar, cut], [farChange])).toBeUndefined();
+
+  // Waits when a running whole-video pass has staged dialogue cutReasons.
+  const passWithStaged: Task = { ...task("staged", "running", 0), changeIds: ["chg_pass"] };
+  expect(queueWait(cut, [passWithStaged, cut], [review])).toEqual({ kind: "run", task: passWithStaged });
+
+  // Two spot edits far apart run in parallel; overlapping or within 5 s take turns.
+  const runningSpot = spot("spotA", "running", 0, 119, 120);
+  const nearbySpot = spot("spotNear", "queued", 1, 124.5, 126);
+  const distantSpot = spot("spotFar", "queued", 2, 300, 302);
+  expect(queueWait(nearbySpot, [runningSpot, nearbySpot], [])).toEqual({ kind: "run", task: runningSpot });
+  expect(queueWait(distantSpot, [runningSpot, distantSpot], [])).toBeUndefined();
+
+  // Runs beside an edit revision far away, and waits behind an edit revision overlapping its spot.
+  const editRevFar = task("revFar", "running", 0, { threadId: "t", changeId: "chg_far", editIndex: 0 });
+  const editRevOverlap = task("revNear", "running", 0, { threadId: "t", changeId: "chg_gfx", editIndex: 0 });
+  expect(queueWait(cut, [editRevFar, cut], [farChange])).toBeUndefined();
+  expect(queueWait(cut, [editRevOverlap, cut], [overlappingChange])).toEqual({ kind: "run", task: editRevOverlap });
+
+  // Same-thread follow-up, waiting questions, and source-clip tasks still take turns with whole-video work.
+  const sameThreadSpot = { ...spot("same", "queued", 1, 119, 120), context: { threadId: "gfx", branch: "main", time: 119, end: 120 } };
+  expect(queueWait(sameThreadSpot, [graphics, sameThreadSpot], [])).toEqual({ kind: "run", task: graphics });
+  const askingSpot = spot("askSpot", "waiting_for_user", 0, 0.5, 0.5, "Add lower third");
+  const wholeAfterAsk: Task = { ...task("wholeAfterAsk", "queued", 1), instruction: "Add a lower third with my name." };
+  expect(queueWait(wholeAfterAsk, [askingSpot, wholeAfterAsk], [])).toEqual({ kind: "question", task: askingSpot });
+  const askingWhole: Task = { ...graphics, state: "waiting_for_user" };
+  expect(queueWait(cut, [askingWhole, cut], [])).toEqual({ kind: "question", task: askingWhole });
+  const sourceClipTask = task("src", "queued", 1, { mediaId: "med_1", time: 119, end: 120 });
+  expect(queueWait(sourceClipTask, [graphics, sourceClipTask], [])).toEqual({ kind: "run", task: graphics });
 });

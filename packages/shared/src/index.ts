@@ -48,6 +48,7 @@ export {
   type RunKind,
 } from "./skillCommands.js";
 export {
+  SPOT_CONFLICT_MARGIN_S,
   aboutChange,
   IN_PROGRESS_STATES,
   openDialogueReview,
@@ -60,6 +61,7 @@ export {
   requestTargetKey,
   sameRun,
   steerTargets,
+  taskSpotRange,
   type QueueChange,
   type QueueTask,
   type QueueWait,

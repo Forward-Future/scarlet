@@ -36,7 +36,17 @@ export const useShownCutStore = create<ShownCut>(() => latest());
  * `from` was on screen, `to` is. `frame` is the picture that was on screen as it stopped, held over the new player
  * until its own picture is in, so the change doesn't flash black. `id` tells one catch-up from the next.
  */
-export interface CaughtUp { id: number; from: Timeline; to: Timeline; time: number; frame?: { canvas: HTMLCanvasElement; video: HTMLVideoElement } }
+export interface CaughtUp {
+  id: number;
+  from: Timeline;
+  to: Timeline;
+  time: number;
+  /** Playhead timestamp before catching up, so the monitor can note if earlier cuts shifted the clock. */
+  fromTime?: number;
+  /** Timestamp when this catch-up landed, driving a brief confirmation pill on the monitor. */
+  noticeAt?: number;
+  frame?: { canvas: HTMLCanvasElement; video: HTMLVideoElement };
+}
 /** `waiting`: newer edits are saved and held back while the video plays. They come in when it stops. */
 export const useCaughtUpStore = create<{ caughtUp?: CaughtUp; waiting?: boolean }>(() => ({}));
 
@@ -58,7 +68,8 @@ function stillOf(video: HTMLVideoElement | undefined) {
 }
 
 function holds(shown: ShownCut, now: ShownCut) {
-  if (!usePlayerStore.getState().playing || shown.projectId !== now.projectId || shown.branch !== now.branch) return false;
+  const { playing, scrubGesture } = usePlayerStore.getState();
+  if ((!playing && !scrubGesture) || shown.projectId !== now.projectId || shown.branch !== now.branch) return false;
   // Only a whole working cut is held: one whose timeline has been read.
   return !!shown.head && shown.timeline?.version === shown.head;
 }
@@ -96,19 +107,19 @@ function sync(force = false) {
     const map = onWorkingCut ? makeTimeMap(caughtUp.from, caughtUp.to, fps) : undefined;
     const at = map ? map(time, "right") ?? map(time, "left") : null;
     if (at !== null && Math.abs(at - time) > 1e-6) usePlayerStore.getState().setTime(at);
-    useCaughtUpStore.setState({ caughtUp: { ...caughtUp, time: usePlayerStore.getState().time, frame: stillOf(player.element() ?? undefined) } });
+    useCaughtUpStore.setState({ caughtUp: { ...caughtUp, fromTime: time, time: usePlayerStore.getState().time, noticeAt: Date.now(), frame: stillOf(player.element() ?? undefined) } });
   }
   useShownCutStore.setState(now, true);
 }
 
 useProjectStore.subscribe(() => sync());
 usePlayerStore.subscribe((now, was) => {
-  if (now.playing === was.playing) return;
+  if (now.playing === was.playing && now.scrubGesture === was.scrubGesture) return;
   clearTimeout(settle);
   settle = undefined;
-  if (now.playing) return;
-  // Paused, by the editor or at a listen's end, the newest working cut comes up at once. A player being swapped has
-  // let go of its video and is about to take up the next.
+  if (now.playing || now.scrubGesture) return;
+  // Paused and not actively dragging on the timeline: the newest working cut comes up at once. A player being swapped
+  // has let go of its video and is about to take up the next.
   // After the player has read where its video stopped, which a pause does once it says it has stopped.
   if (player.element()) queueMicrotask(() => sync());
   else settle = setTimeout(() => { settle = undefined; sync(); }, SETTLE_MS);
@@ -131,6 +142,12 @@ export function showingWorkingCut(on: boolean) {
 export function dropCaughtUpFrame(id: number) {
   const { caughtUp } = useCaughtUpStore.getState();
   if (caughtUp?.id === id && caughtUp.frame) useCaughtUpStore.setState({ caughtUp: { ...caughtUp, frame: undefined } });
+}
+
+/** Clear the brief confirmation pill once it has faded out. */
+export function clearCaughtUpNotice(id: number) {
+  const { caughtUp } = useCaughtUpStore.getState();
+  if (caughtUp?.id === id && caughtUp.noticeAt !== undefined) useCaughtUpStore.setState({ caughtUp: { ...caughtUp, noticeAt: undefined } });
 }
 
 /** The working cut on screen: the project's own, except while the video plays. */

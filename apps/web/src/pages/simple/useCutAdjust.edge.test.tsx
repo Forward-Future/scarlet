@@ -174,8 +174,9 @@ describe("an applied cut's edges", () => {
     expect(player.pause).toHaveBeenCalled();
     const next = setCutSide.mock.calls[0]![0] as (prev: AppliedCutSide | undefined) => AppliedCutSide;
     expect(next(undefined)).toEqual({ key: "cut-key", side: "after", take: 1 });
-    expect(next({ key: "cut-key", side: "after", take: 2 } as AppliedCutSide)).toMatchObject({ take: 3 });
-    expect(next({ key: "other", side: "after", take: 5 } as AppliedCutSide)).toMatchObject({ take: 1 });
+    expect(next({ key: "cut-key", side: "after", take: 2 } as AppliedCutSide)).toMatchObject({ side: "after", take: 3 });
+    expect(next({ key: "cut-key", side: "before", take: 2 } as AppliedCutSide)).toMatchObject({ side: "before", take: 3 });
+    expect(next({ key: "other", side: "before", take: 5 } as AppliedCutSide)).toMatchObject({ side: "after", take: 1 });
   });
 
   it("puts the whole cut back when pulled to nothing, and hands over to the version the engine made when it rejects the cut", async () => {
@@ -272,18 +273,21 @@ describe("a timed edit's edges", () => {
     expect(adjust!.describeEdge!("start", 4.5, 5, { start: 5, end: 5 })).toEqual({ text: "Straight cut", tone: "take-out" });
   });
 
-  it("save a drag on the engine and play from a second before the edge that moved", async () => {
+  it("save a drag on the engine, frame a second before the edge that moved, and only resume playing if it was playing", async () => {
     const adjustEdit = vi.fn(async () => ({ version: "v7", rejected: false }));
     useProjectStore.setState({ adjustEdit });
+    vi.spyOn(player, "isPlaying").mockReturnValue(false);
     await render(editing({ cutName: "Edit 0:10" }));
     await commit({ start: 9, end: 14 });
     expect(adjustEdit).toHaveBeenCalledWith("thr_1", "v3", { changeId: "chg_cap", spot: 1, label: "Opening caption", range: { start: 10, end: 14 }, kind: "text" }, { start: 9, end: 14 });
     expect(player.seek).toHaveBeenLastCalledWith(8, true);
-    expect(player.play).toHaveBeenCalled();
+    expect(player.play).not.toHaveBeenCalled();
     expect(steps()).toEqual([expect.objectContaining({ kind: "revision", word: "Adjust", version: "v7", edit: { changeId: "chg_cap", spot: 1 }, name: "Edit 0:10" })]);
 
+    vi.spyOn(player, "isPlaying").mockReturnValue(true);
     await commit({ start: 10, end: 15 });
     expect(player.seek).toHaveBeenLastCalledWith(14, true);
+    expect(player.play).toHaveBeenCalledTimes(1);
     await commit({ start: 0.5, end: 14 });
     expect(player.seek).toHaveBeenLastCalledWith(0, true);
   });
@@ -370,6 +374,7 @@ describe("a waiting call's edges", () => {
     expect(player.pause).toHaveBeenCalled();
     const next = setListening.mock.calls[0]![0] as (prev: Listening | undefined) => Listening;
     expect(next(undefined)).toEqual({ changeId: "chg_rev", index: 4, cut: { start: 114.5, end: 117 }, side: "after", take: 1, key: "chg_rev/4" });
+    expect(next({ ...listening, side: "before", take: 2 })).toMatchObject({ side: "before", take: 3 });
     expect(next({ ...listening, take: 2 }).take).toBe(3);
   });
 

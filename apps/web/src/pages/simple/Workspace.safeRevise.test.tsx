@@ -123,10 +123,11 @@ describe("a revision sent from a safe edit", () => {
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(createTask.mock.calls[0]![1].context).toMatchObject({ changeId: batchChange.id, editIndex: 1 });
 
-    // The card is on the safe edit after it, "Hydrogen title".
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Hydrogen title");
+    // The card closes cleanly and keeps the editor right at that spot instead of jumping away to another edit.
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(container.querySelector(".composer-aim-row")).toBeNull();
   });
-  it("goes on to the next safe edit, not up to what needs review, when the edit was a safe edit on its own", async () => {
+  it("closes the card cleanly without jumping to another safe edit or up to Needs review", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -206,8 +207,10 @@ describe("a revision sent from a safe edit", () => {
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(createTask.mock.calls[0]![1].context).toMatchObject({ changeId: batchChange.id, editIndex: 1 });
 
-    // The card goes on down Safe edits to the one after it, not up to the sponsor segment that needs review.
-    expect(aim()).toContain("Hum taken out");
+    // The card closes cleanly instead of jumping to another safe edit or up to Needs review.
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(aim()).toBe("");
+    expect(aim()).not.toContain("Hum taken out");
     expect(aim()).not.toContain("Sponsor segment");
   });
 });

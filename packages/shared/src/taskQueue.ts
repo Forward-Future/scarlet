@@ -1,15 +1,23 @@
 /** Project edit queue ordering, admission policy, and wait-reason computation. */
 import { isAsideTask, isProjectEditTask, type Task } from "./tasks.js";
-import type { Change } from "@scarlet/timeline";
+import type { Change, TimeRange } from "@scarlet/timeline";
 
 export const IN_PROGRESS_STATES = new Set<string>(["claimed", "running", "waiting_for_user"]);
 export const PENDING_STATES = new Set<string>(["queued", ...IN_PROGRESS_STATES]);
 
+/** Timeline buffer (in seconds) around a targeted spot/range within which concurrent edits may collide. */
+export const SPOT_CONFLICT_MARGIN_S = 5;
+
 export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
-  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex">;
+  instruction?: string;
+  changeIds?: readonly string[];
+  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
 };
 
-type EditLineage = Pick<Change, "id" | "timelineEdits">;
+type EditLineage = Pick<Change, "id" | "timelineEdits"> & {
+  ranges?: readonly TimeRange[];
+  cutReasons?: { readonly length: number };
+};
 
 /**
  * What the queue reads of a change: whether it is a pass waiting on the editor, and which run and thread made it.
@@ -26,7 +34,7 @@ export type QueueWait =
   | { kind: "review"; change: Change };
 
 /** A run that was interrupted carries on under a new task. Both are the same run. */
-export function sameRun(a: Task, b: Task | undefined): boolean {
+export function sameRun(a: Pick<QueueTask, "id" | "resumeRootId">, b: Pick<QueueTask, "id" | "resumeRootId"> | undefined): boolean {
   return !!b && (a.resumeRootId ?? a.id) === (b.resumeRootId ?? b.id);
 }
 
@@ -107,23 +115,124 @@ function targetKey(task: QueueTask, changeById: (id: string) => EditLineage | un
   return JSON.stringify(["edit", at.changeId, at.spot]);
 }
 
+const BROAD_DIALOGUE_CUT_RE =
+  /(?:^|\s)\/(?:first-cut|rough-cut|cut-dialogue|trim-silences|tighten)|\b(?:first\s+cut|rough\s+cut|dialogue\s+(?:pass|cut|cleanup|edit)s?|cut(?:ting)?\s+(?:out\s+|down\s+)?(?:all\s+|the\s+|every\s+)?(?:repeats?|retakes?|silences?|pauses?|fillers?|mistakes?|stumbles?|dead\s+air|bad\s+takes?|dialogue|video)|remove\s+(?:all\s+|the\s+|every\s+)?(?:repeats?|retakes?|silences?|pauses?|fillers?|uhms?|ums?|dead\s+air|mistakes?)|tighten\s+(?:up\s+)?(?:the\s+)?(?:dialogue|pacing|pauses?|video|cut|edit)|trim\s+(?:out\s+)?(?:all\s+|the\s+)?(?:pauses?|silences?|dead\s+air|dialogue|video)|find\s+(?:all\s+|every\s+)?(?:fillers?|repeats?|retakes?|silences?|pauses?))\b/i;
+
+function normalizeRange(start: number, end: number): TimeRange {
+  return start <= end ? { start, end } : { start: end, end: start };
+}
+
+/**
+ * The timeline spot or range a brand-new localized request points at (not a revision of an existing edit or call,
+ * and not raw source-clip seconds). Used both to run non-conflicting spot edits in parallel and to highlight them in Working.
+ */
+export function taskSpotRange(task: Pick<QueueTask, "context">): TimeRange | undefined {
+  const { changeId, cutIndex, editIndex, mediaId, markedRange, time, end } = task.context;
+  if (changeId && (cutIndex !== undefined || editIndex !== undefined)) return undefined;
+  if (mediaId) return undefined;
+  if (markedRange && !markedRange.mediaId) return normalizeRange(markedRange.start, markedRange.end);
+  if (time !== undefined) return normalizeRange(time, end ?? time);
+  return undefined;
+}
+
+function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimeRange | undefined {
+  const spot = taskSpotRange(task);
+  if (spot) return spot;
+  const { changeId, editIndex, mediaId, markedRange, time, end } = task.context;
+  if (mediaId) return undefined;
+  if (markedRange && !markedRange.mediaId) return normalizeRange(markedRange.start, markedRange.end);
+  if (changeId && editIndex !== undefined) {
+    const range = changeById(changeId)?.timelineEdits?.[editIndex]?.range;
+    if (range) return normalizeRange(range.start, range.end);
+  }
+  if (time !== undefined) return normalizeRange(time, end ?? time);
+  return undefined;
+}
+
+function rangesConflict(a: TimeRange, b: TimeRange, margin = SPOT_CONFLICT_MARGIN_S): boolean {
+  return a.start <= b.end + margin && b.start <= a.end + margin;
+}
+
+function changeOverlapsRange(change: EditLineage | undefined, range: TimeRange): boolean {
+  if (!change) return false;
+  if (change.ranges?.some(r => rangesConflict(normalizeRange(r.start, r.end), range))) return true;
+  if (change.timelineEdits?.some(e => rangesConflict(normalizeRange(e.range.start, e.range.end), range))) return true;
+  return false;
+}
+
+function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>(
+  whole: T,
+  spot: TimeRange,
+  tasksById: ReadonlyMap<string, T>,
+  changes: readonly C[],
+  changeById: (id: string) => EditLineage | undefined,
+): boolean {
+  const { dialogueOperation, dialogueRange, message } = whole.context;
+  if (dialogueRange) {
+    if (rangesConflict(normalizeRange(dialogueRange.start, dialogueRange.end), spot)) return true;
+  } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {
+    return true;
+  }
+  const text = message ?? whole.instruction;
+  if (text && BROAD_DIALOGUE_CUT_RE.test(text)) return true;
+  if (changes.some(c => {
+    if (!c.taskId) return false;
+    const maker = tasksById.get(c.taskId);
+    if (!maker || !sameRun(whole, maker)) return false;
+    return !!c.cutReasons?.length || changeOverlapsRange(changeById(c.id), spot);
+  })) return true;
+  if (whole.changeIds?.some(id => {
+    const ch = changeById(id);
+    return !!ch?.cutReasons?.length || changeOverlapsRange(ch, spot);
+  })) return true;
+  return false;
+}
+
 /**
  * Whether two requests in a project must take turns. Requests about different cuts or edits work at once, an agent on
  * each, and so does a request about one applied edit beside a request about the whole video, such as the pass that
  * made it: an applied edit's revision is replayed onto the video as it is when it lands, through the footage, and a
  * save that meets footage another request changed since it read the video isn't applied (`notApplied`, or a pass
  * part's `cut_changed`), so its agent reads the passage again and is told when the editor asked for what changed it.
+ * A localized new spot or range request (e.g. "1:59 – 2:00 cut this") also works beside other non-overlapping spot/edit
+ * requests and non-conflicting whole-video work (such as a graphics pass), while still taking turns with overlapping
+ * ranges, whole-video dialogue/cut passes, or any whole-video run that has touched overlapping footage.
  * A call's revision saves into its pass, so it takes turns with any request in the pass's thread (the run still
  * making the pass, or a reply to it) and works beside a request about the whole video in another thread. Two requests
  * about the whole video, and two about the same cut or edit, keep the order they were asked in. What counts as the
  * same cut or edit comes from requestTargetKey.
  */
-function takeTurns(a: QueueTask, aKey: string | undefined, b: QueueTask, bKey: string | undefined): boolean {
+function takeTurns<T extends QueueTask, C extends QueueChange>(
+  a: T, aKey: string | undefined, aSpot: TimeRange | undefined,
+  b: T, bKey: string | undefined, bSpot: TimeRange | undefined,
+  tasksById: ReadonlyMap<string, T>,
+  changes: readonly C[],
+  changeById: (id: string) => EditLineage | undefined,
+): boolean {
   if (aKey !== undefined && bKey !== undefined) return aKey === bKey;
-  if (aKey === undefined && bKey === undefined) return true;
-  const [one, key, whole] = aKey !== undefined ? [a, aKey, b] : [b, bKey!, a];
-  const [kind] = JSON.parse(key) as ["call" | "edit", ...unknown[]];
-  return kind === "call" && threadOfRequest(one) === threadOfRequest(whole);
+  if (aSpot !== undefined && bSpot !== undefined) {
+    return threadOfRequest(a) === threadOfRequest(b) || rangesConflict(aSpot, bSpot);
+  }
+  if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) return true;
+  if (aKey !== undefined && bSpot !== undefined) {
+    if (threadOfRequest(a) === threadOfRequest(b)) return true;
+    const range = taskTimelineRange(a, changeById);
+    return !!range && rangesConflict(range, bSpot);
+  }
+  if (bKey !== undefined && aSpot !== undefined) {
+    if (threadOfRequest(a) === threadOfRequest(b)) return true;
+    const range = taskTimelineRange(b, changeById);
+    return !!range && rangesConflict(range, aSpot);
+  }
+  if (aKey !== undefined || bKey !== undefined) {
+    const [one, key, whole] = aKey !== undefined ? [a, aKey, b] : [b, bKey!, a];
+    const [kind] = JSON.parse(key) as ["call" | "edit", ...unknown[]];
+    return kind === "call" && threadOfRequest(one) === threadOfRequest(whole);
+  }
+  const [spotTask, spotRange, whole] = aSpot !== undefined ? [a, aSpot, b] : [b, bSpot!, a];
+  if (threadOfRequest(spotTask) === threadOfRequest(whole)) return true;
+  if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return true;
+  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById);
 }
 
 /** The thread a request belongs to; a resumed run keeps its first run's thread. */
@@ -170,14 +279,20 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
   const edits = tasks.filter(editsVideo);
   const active = edits.filter(task => IN_PROGRESS_STATES.has(task.state));
   const queued = edits.filter(task => task.state === "queued").sort(order);
+  const tasksById = new Map(tasks.map(task => [task.id, task]));
   const keys = new Map<T, string | undefined>();
   const keyOf = (task: T) => {
     if (!keys.has(task)) keys.set(task, targetKey(task, lookup));
     return keys.get(task);
   };
+  const spots = new Map<T, TimeRange | undefined>();
+  const spotOf = (task: T) => {
+    if (!spots.has(task)) spots.set(task, keyOf(task) === undefined ? taskSpotRange(task) : undefined);
+    return spots.get(task);
+  };
   const others = (task: T, other: T) => task.id !== other.id && task.projectId === other.projectId
     && (task.context.branch ?? "main") === (other.context.branch ?? "main")
-    && takeTurns(task, keyOf(task), other, keyOf(other));
+    && takeTurns(task, keyOf(task), spotOf(task), other, keyOf(other), spotOf(other), tasksById, changes, lookup);
   // A pass's calls hold back requests built on the video before they're decided. An applied edit's revision isn't one:
   // the pass's cuts are anchored in the footage and carry onto the video it leaves, one at a time, as the editor's own
   // put-backs do, and a cut whose footage it changed goes back to Scarlet for a new look.

@@ -134,7 +134,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
     return { db, project, baseTimeline, change, task, thread, data, createTask };
   }
 
-  it("keeps the video paused and seeks to the next edit when hitting Enter on a revision while paused", async () => {
+  it("closes the card and stays paused at the current spot in the three-column layout when hitting Enter on a revision while paused", async () => {
     const { project, change, thread, createTask } = setupProject();
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
@@ -158,6 +158,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
 
     // Pause the video, type a revision, and hit Enter.
     await act(async () => { player.pause(); });
+    const pausedAt = usePlayerStore.getState().time;
     playSpy.mockClear();
     expect(player.isPlaying()).toBe(false);
 
@@ -168,23 +169,16 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => {});
 
     expect(createTask).toHaveBeenCalledTimes(1);
-    // Card moves on to the second edit and seeks near it, without starting playback.
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Closing title");
+    // Three-column layout stays put instead of jumping to "Closing title" at 80 s, and stays paused.
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(container.querySelector(".composer-aim-row")).toBeNull();
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
-    expect(usePlayerStore.getState().time).toBeGreaterThanOrEqual(75);
-    expect(usePlayerStore.getState().time).toBeLessThanOrEqual(80);
-
-    // Explicitly toggling Before and back to After on that paused edit plays normally again.
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", bubbles: true, cancelable: true })); });
-    await act(async () => {});
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", bubbles: true, cancelable: true })); });
-    await act(async () => {});
-    expect(playSpy).toHaveBeenCalled();
+    expect(Math.abs(usePlayerStore.getState().time - pausedAt)).toBeLessThanOrEqual(1);
   });
 
-  it("still plays the next edit when hitting Enter on a revision while the video is actively playing", async () => {
-    const { project, change, thread, createTask } = setupProject();
+  it("still plays the next edit in classic layout when hitting Enter on a revision while the video is actively playing", async () => {
+    const { project, change, thread, createTask } = setupProject({ newLayout: false });
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === thread.id ? [
@@ -197,7 +191,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    const firstRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail button")]
+    const firstRow = [...container.querySelectorAll<HTMLButtonElement>(".simple-pass-list button, .simple-edit")]
       .find(b => b.textContent?.includes("Opening title"))!;
     await act(async () => firstRow.click());
     await act(async () => {});
@@ -214,12 +208,12 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => {});
 
     expect(createTask).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Closing title");
+    expect(container.querySelector(".edit-card")?.textContent).toContain("Check contrast");
     expect(playSpy).toHaveBeenCalled();
     expect(player.isPlaying()).toBe(true);
   });
 
-  it("keeps the video paused when advancing to an applied cut after a revision submitted while paused", async () => {
+  it("closes the card and stays paused when revising an applied cut while paused in the three-column layout", async () => {
     const { project, change, thread, createTask } = setupProject();
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
@@ -254,17 +248,14 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => {});
 
     expect(createTask).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Second pause");
-    expect(auditionSpy).toHaveBeenCalled();
-    expect(auditionSpy.mock.calls.at(-1)?.[2]).toBe(false);
-    expect(auditionSpy.mock.calls.at(-1)?.[3]).toBe(true);
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(container.querySelector(".composer-aim-row")).toBeNull();
+    expect(auditionSpy).not.toHaveBeenCalled();
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
-    expect(usePlayerStore.getState().time).toBeGreaterThanOrEqual(85);
-    expect(usePlayerStore.getState().time).toBeLessThanOrEqual(90);
   });
 
-  it("keeps the video paused when advancing to the next call in a dialogue pass after a revision submitted while paused", async () => {
+  it("closes the card and stays paused when revising a call in a dialogue pass while paused in the three-column layout", async () => {
     const { db, project, baseTimeline } = setupProject();
     const passChange = {
       ...db.changes.find(c => c.state === "ready")!,
@@ -339,15 +330,14 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => {});
 
     expect(reviseSpy).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Cut the aside");
-    expect(auditionSpy).toHaveBeenCalled();
-    expect(auditionSpy.mock.calls.at(-1)?.[2]).toBe(false);
-    expect(auditionSpy.mock.calls.at(-1)?.[3]).toBe(true);
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(container.querySelector(".composer-aim-row")).toBeNull();
+    expect(auditionSpy).not.toHaveBeenCalled();
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
   });
 
-  it("keeps the video paused across an async cross-thread move even if the editor types or clicks while markers load", async () => {
+  it("keeps the video paused and stays put across threads when revising an edit in the three-column layout", async () => {
     const { db, project, baseTimeline, createTask } = setupProject();
     const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
     const chgA = {
@@ -380,15 +370,10 @@ describe("sending a revision while paused does not auto-play the video", () => {
     };
     useProjectStore.setState({ current: data });
 
-    let releaseB: (() => void) | undefined;
-    let holdB = false;
     const editsB = [{ changeId: chgB.id, spot: 0, label: "Title B", range: { start: 95, end: 99 }, kind: "graphic" as const, previous: [], check: "Check B" }];
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => {
       if (threadId === threadA.id) {
         return { version: project.head!, edits: [{ changeId: chgA.id, spot: 0, label: "Title A", range: { start: 15, end: 19 }, kind: "graphic", previous: [], check: "Check A" }] };
-      }
-      if (threadId === threadB.id && holdB) {
-        await new Promise<void>(resolve => { releaseB = resolve; });
       }
       return { version: project.head!, edits: threadId === threadB.id ? editsB : [] };
     });
@@ -404,21 +389,15 @@ describe("sending a revision while paused does not auto-play the video", () => {
     await act(async () => { player.pause(); });
     playSpy.mockClear();
 
-    // Hold thread B's marker refresh when advancing from thread A, and simulate user input while it loads.
-    holdB = true;
     await act(async () => { useUiStore.getState().setAgentDraft("Revise A"); });
     await act(async () => {});
     await act(async () => { submitByEnter(container); });
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
-      window.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    });
-    await act(async () => { releaseB?.(); });
     await act(async () => {});
     await act(async () => {});
 
     expect(createTask).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Title B");
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(container.querySelector(".composer-aim-row")).toBeNull();
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
   });
