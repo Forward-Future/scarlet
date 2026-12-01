@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
+import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -205,6 +205,12 @@ export function inspectionRoutes(ctx: Ctx) {
       } catch (err) {
         projectSignal.throwIfAborted();
         c.req.raw.signal.throwIfAborted();
+        // The rendered preview is a render of the whole window. Windows were two minutes at most before evenly spaced
+        // frames could span any length, and drawing a few frames of a whole edit mustn't queue a render of all of it.
+        if (body.to - body.from > SCENE_SHEET_SECONDS + 1e-6) {
+          throw badRequest("sheet_window_unrendered", `Couldn't draw frames across these ${Math.round(body.to - body.from)} s of the edit `
+            + `(${(err as Error).message}), and a window this long isn't rendered to read it: ask for windows of up to ${SCENE_SHEET_SECONDS} s.`);
+        }
         ctx.log(`[inspection] Using the rendered preview: ${(err as Error).message}`);
       }
       plan = { label: "Composite", clock: "timeline", id: timeline.version, range, focus: body.focus };

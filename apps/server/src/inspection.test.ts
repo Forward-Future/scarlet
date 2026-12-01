@@ -172,6 +172,20 @@ it("returns a cached source sheet with the actual scene change, and rejects inva
   await expect(client.contactSheet(projectId, { from: 0, to: 121 })).rejects.toMatchObject({ status: 400 });
 });
 
+it("doesn't render a long window of the edit to read its frames when they can't be drawn", async () => {
+  const { ctx } = workspace;
+  const tl = emptyTimeline(projectId);
+  tl.tracks[0]!.clips = [makeMediaClip("m", 0, 4, 0, { id: "start" }), makeMediaClip("m", 0, 4, 200, { id: "end" })];
+  const long = storeVersion(ctx, projectId, tl, { parent: base }).version;
+  const before = ctx.repos.renders.select("project_id = ?", [projectId]).length;
+  const undrawable = vi.spyOn(ctx.renders, "inspectionKey").mockReturnValue(undefined as never);
+  try {
+    await expect(client.contactSheet(projectId, { version: long, from: 0, to: 204, count: 6 }))
+      .rejects.toMatchObject({ status: 400, message: expect.stringContaining("windows of up to 120 s") });
+    expect(ctx.repos.renders.select("project_id = ?", [projectId])).toHaveLength(before);
+  } finally { undrawable.mockRestore(); }
+});
+
 it("shares full-rate composite activity pictures while preserving a two-frame screen change across blocks", async () => {
   const { ctx } = workspace;
   const p = ctx.repos.projects.insert(createProject("Activity coverage", { width: 640, height: 360, fps: 25 }));
