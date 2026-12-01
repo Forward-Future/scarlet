@@ -154,6 +154,12 @@ export const MediaAsset = z.object({
   graphic: z.object({
     /** The page, relative to the project's folder. Files it links to sit beside it. */
     source: z.string(),
+    /** True when the rendered graphic opaquely covers the full frame once settled (not a transparent overlay on A-cam). */
+    fullFrame: z.boolean().optional(),
+    /** True when a full-frame graphic starts transparent (e.g. CSS fade-in), revealing what sits beneath at source 0. */
+    fadesIn: z.boolean().optional(),
+    /** True when a full-frame graphic ends transparent (e.g. CSS fade-out), revealing what sits beneath at its end. */
+    fadesOut: z.boolean().optional(),
     /** Earlier builds filled graphics from saved templates. Kept so those projects still open. */
     templateId: Id.optional(),
     fields: z.record(z.string()).optional(),

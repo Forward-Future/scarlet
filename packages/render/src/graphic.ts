@@ -362,7 +362,12 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
 }
 
 /** Where the drawn part of each frame is, as fractions of the frame: the box around its pixels that aren't transparent. */
-export interface GraphicCoverage { time: number; box: { left: number; top: number; right: number; bottom: number } | null }
+export interface GraphicCoverage {
+  time: number;
+  box: { left: number; top: number; right: number; bottom: number } | null;
+  /** Fraction (0..1) of the frame whose pixels are effectively opaque (alpha >= 220), present when drawn. */
+  opaqueShare?: number;
+}
 
 /** The box each sampled moment of a graphic with alpha covers, measured from its alpha at a quarter of its size. */
 export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: { ffmpegPath?: string; signal?: AbortSignal } = {}): Promise<GraphicCoverage[]> {
@@ -373,15 +378,19 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
       ...FFMPEG_BASE_ARGS, "-ss", fnum(time), "-i", file, "-frames:v", "1",
       "-vf", `alphaextract,scale=${w}:${h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1",
     ], { signal: opts.signal });
-    let left = w, right = -1, top = h, bottom = -1;
+    let left = w, right = -1, top = h, bottom = -1, opaque = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      if ((stdout[y * w + x] ?? 0) <= 2) continue;
+      const a = stdout[y * w + x] ?? 0;
+      if (a <= 2) continue;
+      if (a >= 220) opaque++;
       if (x < left) left = x;
       if (x > right) right = x;
       if (y < top) top = y;
       if (y > bottom) bottom = y;
     }
-    return { time, box: right < 0 ? null : { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) } };
+    return right < 0
+      ? { time, box: null }
+      : { time, box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) }, opaqueShare: round(opaque / (w * h)) };
   }));
 }
 

@@ -4,6 +4,8 @@ import { pictureBox, type Box } from "./framing.js";
 
 /** Pictures on screen for less than this between two others are reported. How long one should hold is the skill's call. */
 export const BRIEF_PICTURE_SECONDS = 1;
+/** Underlying footage (such as A-roll) exposed for less than this between two fading full-frame graphics/overlays is reported. */
+export const BRIEF_FADE_GAP_SECONDS = 1.5;
 
 /** A picture the edit shows for a moment between two others. Times are seconds on the edited timeline. */
 export interface BriefPicture {
@@ -19,6 +21,11 @@ export interface BriefPicture {
    * recording's seconds, and `changed`, the share of what the clip shows there that changed at once, in percent.
    */
   recordingCuts?: Array<{ at: number; clip: string; source: number; changed: number }>;
+  /**
+   * True when an upper-track graphic or overlay fades out to reveal the picture beneath for a moment (or dips through
+   * it at a touching join) and another fades back in.
+   */
+  throughFade?: true;
 }
 
 /** A cut in a recording's picture, as the engine reads it (`/picture-cuts`): source seconds and the cells it changed. */
@@ -55,15 +62,35 @@ export function cutShareOf(cut: Pick<RecordingCut, "cells">, area: Box): number 
 }
 
 type Layer = { clip: MediaClip; order: number; source: { width: number; height: number } };
-type Shown = { clip: MediaClip; box: Box };
+type Shown = { clip: MediaClip; order: number; box: Box };
 const near = (a: number, b: number, by: number) => Math.abs(a - b) <= by;
+
+/** Whether an asset can opaquely cover the frame behind it (non-alpha video/image/graphic, or a full-frame rendered graphic). */
+function isOpaqueAsset(asset: MediaAsset | undefined): asset is MediaAsset {
+  if (!asset) return false;
+  if (asset.kind === "graphic") return asset.graphic?.fullFrame === true || asset.hasAlpha === false;
+  return (asset.kind === "video" || asset.kind === "image") && !asset.hasAlpha;
+}
+
+/** Whether `clip` fades in through alpha at its start, revealing whatever lies beneath as it enters. */
+function clipFadesIn(clip: MediaClip, asset: MediaAsset | undefined): boolean {
+  return clip.videoFadeIn > 0 || (asset?.graphic?.fadesIn === true && clip.sourceIn <= 0.05);
+}
+
+/** Whether `clip` fades out through alpha at its end, revealing whatever lies beneath as it leaves. */
+function clipFadesOut(clip: MediaClip, asset: MediaAsset | undefined): boolean {
+  return clip.videoFadeOut > 0 || (asset?.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05));
+}
 
 /**
  * Where the picture on screen changes and changes again within a moment. A pass ended a screen insert 0.13 s before the
  * dialogue cut where it punched in on the camera, so the wide camera played for four frames between the screen and the
- * tight framing (2026-11-16). The picture is what the viewer sees: each opaque picture from the top track down to the
- * first that fills the video. A cut between two pieces of a recording at the same framing is not a change of picture,
- * and neither is a framing that moves on across a clip edge; a dissolve or fade at either change is left alone.
+ * tight framing (2026-11-16). The picture is what the viewer sees: each opaque picture (including full-frame rendered
+ * graphics) from the top track down to the first that fills the video. A cut between two pieces of a recording at the
+ * same framing is not a change of picture, and neither is a framing that moves on across a clip edge. A direct
+ * transition or single-track fade is left alone, while an upper-track graphic or overlay fading out to reveal the
+ * picture beneath briefly (or dipping through it at a touching join) before another fades back in is reported with
+ * `throughFade: true`.
  *
  * A recording can cut inside a clip too. A pass laid 2.5 s of a screen recording over the camera in which the recording
  * switched to another window and back, so the viewer saw three pictures in two seconds (2026-11-18). With `cuts`, a
@@ -76,7 +103,7 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     track.clips.flatMap(clip => {
       if (clip.kind !== "media" || clip.enabled === false || clip.opacity <= 0) return [];
       const asset = assets.get(clip.mediaId);
-      if (!asset || (asset.kind !== "video" && asset.kind !== "image") || asset.hasAlpha) return [];
+      if (!isOpaqueAsset(asset)) return [];
       return [{ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } }];
     }));
   layers.sort((a, b) => b.order - a.order);
@@ -89,16 +116,18 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
   const bySlot: number[][] = Array.from({ length: slots }, () => []);
   layers.forEach((l, i) => { for (let s = slotOf(l.clip.timelineIn), last = slotOf(ends[i]!); s <= last; s++) bySlot[s]!.push(i); });
 
-  function picture(t: number): Shown[] {
+  const fills = (s: Shown) => s.box[0] <= 0.004 && s.box[1] <= 0.004 && s.box[2] >= 0.996 && s.box[3] >= 0.996 &&
+    s.clip.opacity >= 1 && !s.clip.transform?.rotation;
+  function picture(t: number, maxOrder = Infinity): Shown[] {
     const shown: Shown[] = [];
     for (const i of bySlot[slotOf(t)]!) {
-      const { clip, source } = layers[i]!;
-      if (!(clip.timelineIn <= t && t < ends[i]!)) continue;
+      const { clip, order, source } = layers[i]!;
+      if (order >= maxOrder || !(clip.timelineIn <= t && t < ends[i]!)) continue;
       const box = pictureBox(clip, t - clip.timelineIn, source, canvas);
       if (box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) continue;
-      shown.push({ clip, box });
-      const fills = box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
-      if (fills && clip.opacity >= 1 && !clip.transform?.rotation) break;
+      const entry: Shown = { clip, order, box };
+      shown.push(entry);
+      if (fills(entry)) break;
     }
     return shown;
   }
@@ -189,10 +218,77 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
   changes.sort((a, b) => a.exactAt - b.exactAt);
   // A dissolve or fade blends one picture into the next over its length: it is not a hard change to judge here.
   const blended = (c: (typeof changes)[number]) => [...c.before, ...c.after].some(({ clip }) =>
-    clip.transitionIn || (clip.videoFadeIn > 0 && near(clip.timelineIn, c.exactAt, 0.002)) || (clip.videoFadeOut > 0 && near(clipEnd(clip), c.exactAt, 0.002)));
+    (clip.transitionIn && near(clip.timelineIn, c.exactAt, 0.002)) ||
+    (clip.videoFadeIn > 0 && near(clip.timelineIn, c.exactAt, 0.002)) ||
+    (clip.videoFadeOut > 0 && near(clipEnd(clip), c.exactAt, 0.002)));
   const found: BriefPicture[] = [];
-  for (let i = 0; i + 1 < changes.length; i++) {
-    const a = changes[i]!, b = changes[i + 1]!;
+  const coveredByOverlayGap = new Set<number>();
+  const filling = (shown: readonly Shown[]) => shown.find(fills);
+  const maxFadeLimit = min >= BRIEF_PICTURE_SECONDS ? Math.max(min, BRIEF_FADE_GAP_SECONDS) : min;
+
+  for (let i = 0; i < changes.length; i++) {
+    const a = changes[i]!;
+
+    // Touching join where a full-frame overlay fades out and the next fades in over footage beneath (0 s dip to A-roll).
+    const outFill = filling(a.before), inTouch = filling(a.after);
+    if (outFill && inTouch && outFill.clip.id !== inTouch.clip.id &&
+      near(clipEnd(outFill.clip), a.exactAt, 0.002) && near(inTouch.clip.timelineIn, a.exactAt, 0.002)) {
+      const beneath = picture(a.exactAt, Math.min(outFill.order, inTouch.order));
+      if (beneath.length) {
+        const outFades = clipFadesOut(outFill.clip, assets.get(outFill.clip.mediaId));
+        const inFades = clipFadesIn(inTouch.clip, assets.get(inTouch.clip.mediaId));
+        const directTransition = outFill.order === inTouch.order && !!inTouch.clip.transitionIn &&
+          outFill.clip.videoFadeOut === 0 && inTouch.clip.videoFadeIn === 0 && !(outFades && inFades);
+        if ((outFades || inFades) && !directTransition) {
+          found.push({
+            from: a.at, to: a.at, seconds: 0,
+            shows: beneath.map(s => s.clip.id),
+            before: a.before.map(s => s.clip.id),
+            after: a.after.map(s => s.clip.id),
+            throughFade: true,
+          });
+        }
+      }
+    }
+
+    if (i + 1 >= changes.length) continue;
+
+    // Full-frame upper layer ends, briefly exposing the picture beneath, then another full-frame upper layer covers it.
+    if (outFill && inTouch && outFill.order > inTouch.order && near(clipEnd(outFill.clip), a.exactAt, 0.002)) {
+      let matched = false;
+      let curUnderOrder = inTouch.order;
+      for (let j = i + 1; j < changes.length; j++) {
+        const b = changes[j]!;
+        const dt = b.exactAt - a.exactAt;
+        if (dt >= maxFadeLimit - 1e-6) break;
+        const nextFill = filling(b.after);
+        if (nextFill && nextFill.order > curUnderOrder && near(nextFill.clip.timelineIn, b.exactAt, 0.002)) {
+          const outFades = clipFadesOut(outFill.clip, assets.get(outFill.clip.mediaId));
+          const inFades = clipFadesIn(nextFill.clip, assets.get(nextFill.clip.mediaId));
+          const throughFade = outFades || inFades;
+          const limit = outFades && inFades ? maxFadeLimit : min;
+          if (dt < limit - 1e-6) {
+            const shows = [...new Set(changes.slice(i, j).flatMap(c => c.after.map(s => s.clip.id)))];
+            const inRecording = [a.cut, b.cut].filter((c): c is Cut => !!c);
+            found.push({
+              from: a.at, to: b.at, seconds: round3(dt) || 0.001,
+              shows, before: a.before.map(s => s.clip.id), after: b.after.map(s => s.clip.id),
+              ...(inRecording.length && { recordingCuts: inRecording }),
+              ...(throughFade && { throughFade: true }),
+            });
+            for (let k = i; k < j; k++) coveredByOverlayGap.add(k);
+            matched = true;
+          }
+          break;
+        }
+        if (!nextFill || nextFill.order >= outFill.order) break;
+        curUnderOrder = nextFill.order;
+      }
+      if (matched) continue;
+    }
+
+    if (coveredByOverlayGap.has(i)) continue;
+    const b = changes[i + 1]!;
     const dt = b.exactAt - a.exactAt;
     if (dt >= min - 1e-6 || blended(a) || blended(b)) continue;
     const inRecording = [a.cut, b.cut].filter((c): c is Cut => !!c);
@@ -211,11 +307,14 @@ export function newBriefPictures(before: Timeline | null, after: Timeline, media
   cuts?: ReadonlyMap<string, readonly RecordingCut[]>, fresh: ReadonlySet<string> = new Set()) {
   // Each timeline's clips by id, read once for all its brief pictures.
   const clipsOf = new Map<Timeline, Map<string, Timeline["tracks"][number]["clips"][number]>>();
-  const sig = (tl: Timeline, f: BriefPicture) => {
+  const mediaIds = (tl: Timeline, ids: readonly string[]) => {
     let clips = clipsOf.get(tl);
     if (!clips) clipsOf.set(tl, clips = new Map(tl.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const))));
-    return `${f.seconds}|${f.shows.map(id => { const c = clips.get(id); return c?.kind === "media" ? c.mediaId : id; }).join(",")}`;
+    return ids.map(id => { const c = clips!.get(id); return c?.kind === "media" ? c.mediaId : id; }).join(",");
   };
+  const sig = (tl: Timeline, f: BriefPicture) => f.throughFade
+    ? `${f.seconds}|${mediaIds(tl, f.shows)}|fade|${mediaIds(tl, f.before)}>${mediaIds(tl, f.after)}`
+    : `${f.seconds}|${mediaIds(tl, f.shows)}`;
   const mediaOf = new Map(after.tracks.flatMap(t => t.clips.map(c => [c.id, c.kind === "media" ? c.mediaId : ""] as const)));
   const had = new Set(before ? briefPictures(before, media, canvas, BRIEF_PICTURE_SECONDS, cuts).map(f => sig(before, f)) : []);
   return briefPictures(after, media, canvas, BRIEF_PICTURE_SECONDS, cuts)
@@ -227,6 +326,12 @@ export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that pic
   "An end listed in recordingCuts is a cut in the recording itself, at `source` seconds of it, such as a switch to another window or page, " +
   "and `changed` is how much of what the clip shows changed there, in percent: to keep it off screen, end or start the clip on that cut, " +
   "or take the picture from a stretch of the recording that holds.";
+
+export const BRIEF_FADE_NEXT = "When `throughFade` is true, a graphic or overlay fades out to reveal the picture beneath briefly (or dips through it at a touching join) and another fades straight back in. " +
+  "Never fade out of one graphic, flash A-roll briefly, and fade into another: either combine them into one continuous graphic, cut or crossfade directly between them (with `transitionIn` and no fade-out/fade-in revealing A-roll), or hold A-roll long enough to feel intentional.";
+
+export const briefPicturesNext = (brief: readonly BriefPicture[]) =>
+  brief.some(b => b.throughFade) ? `${BRIEF_PICTURES_NEXT} ${BRIEF_FADE_NEXT}` : BRIEF_PICTURES_NEXT;
 
 /** A picture this short between two others is a flash: no one means it, so its edge goes onto the cut beside it. */
 export const FLASH_SECONDS = 0.1;
@@ -279,7 +384,7 @@ export function flashesOntoCuts(before: Timeline | null, after: Timeline, media:
   const tracks = after.tracks.map((track, order) => ({ track, order })).filter(({ track }) => track.kind === "video" && !track.hidden);
   const ops: TimelineOp[] = [], met: MetCut[] = [];
   let tl = after;
-  for (const flash of newBriefPictures(before, after, media, canvas).filter(f => f.seconds <= FLASH_SECONDS + 1e-3)) {
+  for (const flash of newBriefPictures(before, after, media, canvas).filter(f => !f.throughFade && f.seconds <= FLASH_SECONDS + 1e-3)) {
     // The clip edges at each end of the flash, and whether one of them is the bottom picture's.
     const edgesAt = (t: number) => tracks.flatMap(({ track, order }) => track.clips.flatMap(clip => clip.kind !== "media" ? [] :
       ([["start", clip.timelineIn], ["end", clipEnd(clip)]] as const).filter(([, at]) => near(at, t, 0.002)).map(([side, at]) => ({ clip, side, order, at }))));
@@ -381,7 +486,7 @@ function fillsFrame(tl: Timeline, media: readonly MediaAsset[], canvas: { width:
   return tl.tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => {
     if (clip.kind !== "media" || clip.enabled === false || clip.opacity < 1 || !(clip.timelineIn <= t && t < clipEnd(clip))) return false;
     const asset = assets.get(clip.mediaId);
-    if (!asset || (asset.kind !== "video" && asset.kind !== "image") || asset.hasAlpha || clip.transform?.rotation) return false;
+    if (!isOpaqueAsset(asset) || clip.transform?.rotation) return false;
     const box = pictureBox(clip, t - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
     return box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
   }));

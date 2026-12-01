@@ -344,13 +344,35 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         });
       }));
     }
-    const checks = coverage.map((c, i) => ({ ...c, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
+    const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
     const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
       width, height, fps, duration, renderMs: drawn.elapsedMs };
     const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}@${fps} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
     if (drawn.missingFonts.length) {
       ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
       return base;
+    }
+
+    // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade through alpha.
+    const lastFrame = Math.max(0, duration - 1 / fps);
+    let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
+    const sampled = [...coverage];
+    if (!fullFrame && o.checkTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
+      const mid = await graphicCoverage(movie, [Math.min(duration / 2, lastFrame)], { width, height }, { signal }).catch(() => []);
+      sampled.push(...mid);
+      fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
+    }
+    let fadesIn = false, fadesOut = false;
+    if (fullFrame) {
+      const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
+      const missingEnds = [0, lastFrame].filter((t, i, arr) => !findSample(t) && (i === 0 || Math.abs(t - arr[0]!) > 1e-3));
+      if (missingEnds.length) {
+        const ends = await graphicCoverage(movie, missingEnds, { width, height }, { signal }).catch(() => []);
+        sampled.push(...ends);
+      }
+      const atStart = findSample(0), atEnd = findSample(lastFrame);
+      fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
+      fadesOut = atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5;
     }
 
     const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
@@ -362,7 +384,12 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       by: { by: "agent", name: o.provenance?.name ?? user?.name, model: o.provenance?.model, prompt: o.provenance?.prompt, taskId: input.taskId, createdAt: now() },
       uploadedBy: user?.id,
     });
-    const graphic = { source };
+    const graphic = {
+      source,
+      ...(fullFrame && { fullFrame: true }),
+      ...(fullFrame && fadesIn && { fadesIn: true }),
+      ...(fullFrame && fadesOut && { fadesOut: true }),
+    };
     const saved = ctx.db.transaction(() => {
       const current = ctx.repos.projects.getMedia(media.id);
       if (!current) throw conflict("graphic_removed", "The graphic was removed while it was being added.");

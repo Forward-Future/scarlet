@@ -411,6 +411,32 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("reports a brief A-roll flash when fading out of one full-screen graphic and straight into another", async () => {
+    mock.state.project.media = [
+      ...mock.state.project.media,
+      { id: "g1", kind: "graphic", name: "Card 1.mov", path: "g1.mov", duration: 5, width: 1920, height: 1080, hasAudio: false, hasAlpha: true, graphic: { source: "graphics/g1/index.html", fullFrame: true } },
+      { id: "g2", kind: "graphic", name: "Card 2.mov", path: "g2.mov", duration: 5, width: 1920, height: 1080, hasAudio: false, hasAlpha: true, graphic: { source: "graphics/g2/index.html", fullFrame: true } },
+    ];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const result = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [
+          { op: "addTrack", track: { id: "v3", kind: "video", name: "Graphics", clips: [] } },
+          { op: "addClip", trackId: "v3", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 4, timelineIn: 2, videoFadeOut: 0.3, volume: 0 } },
+          { op: "addClip", trackId: "v3", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 4, timelineIn: 6.4, videoFadeIn: 0.3, volume: 0 } },
+        ],
+        description: "Added two full-screen graphics",
+        reason: "Visualizes the two steps.",
+      })).split("\n")[0]!);
+      expect(result.briefPictures).toEqual([
+        { from: 6, to: 6.4, seconds: 0.4, shows: ["cam", "s0"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+      ]);
+      expect(result.briefNext).toContain("Never fade out of one graphic, flash A-roll briefly, and fade into another");
+      expect(result.metCut).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
   it("moves a picture laid over the edit onto the cut beside it when it would flash for a tenth of a second or less", async () => {
     const c = await connect();
     try {

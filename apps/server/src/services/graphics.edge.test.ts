@@ -351,4 +351,41 @@ describe("drawing a graphic", () => {
     // The revised graphic's own folder is untouched.
     expect(statSync(join(old, "index.html")).isFile()).toBe(true);
   });
+
+  it("records fullFrame, fadesIn, and fadesOut on rendered full-screen graphics and omits them on overlays", async () => {
+    const mockMovie = async (opts: { output: string }) => {
+      writeFileSync(opts.output, "fake-mov");
+      return { output: opts.output, frames: 90, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    };
+    const origHash = workspace.ctx.render.hashFile;
+    const origProbe = workspace.ctx.render.probeMedia;
+    workspace.ctx.render.hashFile = async () => `hash_${Math.random()}`;
+    workspace.ctx.render.probeMedia = async () => ({ kind: "video", duration: 3, fps: 30, width: 1920, height: 1080, hasAudio: false, hasAlpha: true } as never);
+    try {
+      // Full-screen graphic with CSS fade-in at 0 and CSS fade-out at the last frame.
+      drawing.renderGraphic.mockImplementation(mockMovie);
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time <= 0.01 || time >= 2.95
+          ? { time, box: null }
+          : { time, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 }));
+      const full = await draw({ options: { duration: 3, name: "Explainer" } });
+      expect((full.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        fullFrame: true,
+        fadesIn: true,
+        fadesOut: true,
+      });
+
+      // Transparent lower third: low opaqueShare, so none of fullFrame/fadesIn/fadesOut are set.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => ({ time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1 })));
+      const overlay = await draw({ options: { duration: 3, name: "Lower third" } });
+      expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+      });
+    } finally {
+      workspace.ctx.render.hashFile = origHash;
+      workspace.ctx.render.probeMedia = origProbe;
+    }
+  });
 });
