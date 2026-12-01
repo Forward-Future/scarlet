@@ -3,6 +3,18 @@ import { DEFAULT_PACE, dialogueAudioStream } from "./dialogue-join.js";
 import { NoPauseToTrim, planDialogueCuts, SETTLED_MARGIN, type DialoguePlanSources } from "./dialogue-plan.js";
 import { measureQuietKeptWords } from "./quiet-kept-word.js";
 
+/**
+ * Keeps placed in seconds that don't play what they ask, all of them at once, with where each was placed. Thrown after
+ * every handle is placed, so the caller can measure the assembled edit's edges too and send the model one list.
+ */
+export class KeepsNeedRevision extends Error {
+  constructor(readonly issues: string[], readonly ranges: Array<{ start: number; end: number; label?: string }>,
+    /** Whether the ranges make a timeline: each starts before it ends, inside the recording. */
+    readonly buildable: boolean, readonly advice: string) {
+    super(`First cut needs revision:\n${issues.join("\n")}\n${advice}`);
+  }
+}
+
 interface FirstCutKeep {
   start?: number;
   end?: number;
@@ -101,22 +113,32 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
   }
   if (issues.length) throw new Error(`First cut needs revision:\n${issues.join("\n")}`);
   const placed = ranges();
+  // Every keep that doesn't play exactly its words is listed in one answer. Listed one at a time, with the edges in
+  // sound only after them, a pass's first cut of 70 keeps was refused ten times in a row (2026-11-30).
+  const inexact = new Set<number>();
+  const unplayed: string[] = [];
+  let buildable = true;
   for (const [i, r] of rows.entries()) {
     if (r.fromWord === undefined) continue;
     const { start, end } = placed[i]!;
-    if (start < 0 || end <= start || end > duration || midpoint.some((t, n) =>
-      (t >= start && t < end) !== (n >= r.fromWord! && n <= r.toWord!)))
-      throw new Error(`keep[${i}] at ${start}–${end} s does not play exactly #${r.fromWord}–#${r.toWord} of ${audio.id}. Inspect the source and correct its handles or word range.`);
+    const invalid = start < 0 || end <= start || end > duration;
+    if (invalid || midpoint.some((t, n) => (t >= start && t < end) !== (n >= r.fromWord! && n <= r.toWord!))) {
+      if (invalid) buildable = false;
+      inexact.add(i);
+      unplayed.push(`keep[${i}] at ${start}–${end} s does not play exactly #${r.fromWord}–#${r.toWord} of ${audio.id}.`);
+    }
   }
   // A word-indexed keep promises that the word plays. A seconds-only keep can deliberately hold on the picture.
   const isolated = placed.flatMap((r, i) => {
     const before = placed[i - 1], after = placed[i + 1];
-    if (rows[i]!.fromWord === undefined || !before || !after ||
+    if (rows[i]!.fromWord === undefined || inexact.has(i) || !before || !after ||
       Math.abs(r.start - before.end) < 1e-6 || Math.abs(after.start - r.end) < 1e-6) return [];
     return [{ mediaId: audio.id, start: r.start, end: r.end }];
   });
   const conflicts = await measureQuietKeptWords(isolated, sources);
-  if (conflicts.length) throw new Error(`First cut needs revision:\n${conflicts.map(c => c.reason).join("\n")}\nUse corrected source handles, or a seconds-only keep for an intentional hold.`);
+  if (unplayed.length || conflicts.length) throw new KeepsNeedRevision([...unplayed, ...conflicts.map(c => c.reason)], placed, buildable,
+    [unplayed.length && "Inspect the source and correct each one's handles or word range.",
+      conflicts.length && "Use corrected source handles, or a seconds-only keep for an intentional hold."].filter(Boolean).join(" "));
   evidence.unshift(`Resolved ${rows.filter(r => r.fromWord !== undefined).length} indexed keep(s) against ${audio.id}.`);
   return { ranges: placed, evidence };
 }

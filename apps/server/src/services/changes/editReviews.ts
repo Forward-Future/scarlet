@@ -180,8 +180,8 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
       const detail = broader.length
         ? ` Broader edit(s) overlap that spot: ${broader.slice(0, 4).map(({ edit }) =>
           `${edit.changeId}[${edit.spot}] "${edit.label}" (${edit.range.start.toFixed(2)}\u2013${edit.range.end.toFixed(2)} s)`).join("; ")}. ` +
-          "Pass changeId and spot explicitly if your doubt is about one of those; otherwise, if no edit made it, say so in your reply."
-        : " Read the current version's times with timeline_get or timeline_at. If no edit made it, say so in your reply.";
+          "Pass changeId and spot explicitly if your doubt is about one of those; with no edit at the place, a todo marker there (addMarker in timeline_propose) says it."
+        : " Read the current version's times with timeline_get or timeline_at. With no edit at the place, a todo marker there (addMarker in timeline_propose) says it.";
       throw badRequest("no_edit_there", `No applied edit matches ${start.toFixed(2)}\u2013${end.toFixed(2)} s on the working cut (${project.head}).${detail}`);
     }
     [found, ...alsoThere] = there;

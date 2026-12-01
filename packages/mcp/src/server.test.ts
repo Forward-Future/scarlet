@@ -5561,6 +5561,10 @@ it("moves a first cut's edge off a piece of sound and reports it, and refuses a 
     const through = await cut([{ start: .1, end: 1.7 }, { start: 3.55, end: 5.5 }]);
     expect(through.isError).toBe(true);
     expect(textOf(through)).toContain("keep[0] ends at source 1.70 s inside “back”, which is sounding there");
+    // A keep that doesn't play its words is named with the edges in sound, in one refusal.
+    const both = await cut([{ start: .1, end: 1.7, fromWord: 0, toWord: 3 }, { start: 3.55, end: 4.2, fromWord: 5, toWord: 9 }]);
+    expect(both.isError).toBe(true);
+    expect(textOf(both)).toMatch(/keep\[1\] at 3\.55–4\.2 s does not play exactly #5–#9 of m1\.[^]*keep\[0\] ends at source 1\.70 s inside “back”, which is sounding there/);
     expect(posts()).toHaveLength(before + 1);
   } finally {
     Object.assign(mock.state, original);

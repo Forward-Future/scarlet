@@ -64,7 +64,7 @@ export interface FrameHold {
   smallText?: { heightPct: number; heightPx: number; videoHeight: number; lines: number; sample: string[]; readHeightPct?: number; readSaid?: string };
   /** Sub-stretches of this hold where the framed picture shows almost nothing (blank canvas or loading placeholder). */
   blank?: Array<{ from: number; to: number; detailPct: number; showing?: string[] }>;
-  /** Video player timestamp controls (such as "0:02 / 0:14") still visible inside the framed picture. */
+  /** Video player timestamp controls (such as "0:02 / 0:14", or a clock alone running with the recording) still visible inside the framed picture. */
   playerControls?: string[];
 }
 
@@ -135,6 +135,22 @@ const meet = boxMeet;
 const LOADING_TEXT = /\b(loading|please wait|initializing|connecting|buffering|starting|preparing)\b/i;
 /** Embedded video player timestamp controls ("0:02 / 0:14", "0:54 / 0:54") visible inside a framed screen. */
 const PLAYER_CLOCK = /^\s*\d{1,2}:\d{2}\s*\/\s*\d{1,2}:\d{2}\s*$/;
+/**
+ * A clock on its own ("00:06", "1:02:13"). It is a player's when it counts on with the recording: a time written on a
+ * slide stays put, and a menu bar's clock counts minutes. A chart's recorded player showed only its running time
+ * beside the scrub dot, and the closing check named nothing there (2026-11-30).
+ */
+const LONE_CLOCK = /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}\s*$/;
+const clockSeconds = (text: string) => text.trim().split(":").reduce((n, part) => n * 60 + Number(part), 0);
+/** The texts of clocks that count on with the recording: two readings at about one height whose times move on as far as the recording plays between them. */
+function runningClocks(readings: ReadonlyArray<{ text: string; at: number; seconds: number; y: number }>): string[] {
+  const found = new Set<string>();
+  for (const [i, a] of readings.entries()) for (const b of readings.slice(i + 1)) {
+    const played = b.at - a.at, counted = b.seconds - a.seconds;
+    if (counted > 0 && played > 0 && Math.abs(b.y - a.y) < 0.03 && Math.abs(counted - played) <= 1.5 + 0.1 * played) found.add(a.text).add(b.text);
+  }
+  return [...found];
+}
 
 /** Share of cells in `box` (source fractions) whose detail bit differs between two 64×36 detail grids. */
 function detailDiffShare(a: Uint8Array, b: Uint8Array, box: readonly number[]): number {
@@ -368,6 +384,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
       const tbClipped = new Map<string, { side: "top" | "bottom"; text: string; hits: number }>();
       const sized = new Map<string, { heightPct: number; text: string }>();
       const playerClocks = new Set<string>();
+      const loneClocks = new Map<string, { text: string; at: number; seconds: number; y: number }>();
       const blanks: Array<{ from: number; to: number; maxDetail: number; texts: Set<string> }> = [];
       let openBlank: { from: number; to: number; maxDetail: number; texts: Set<string> } | undefined;
       let visibleSamples = 0;
@@ -400,8 +417,11 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
             if (txt.length < 3) continue;
             const b = l.box, bw = b[2] - b[0], bh = b[3] - b[1];
             if (bw <= 0 || bh <= 0) continue;
-            if (PLAYER_CLOCK.test(txt) && area(meet(b, s.frame)) / (bw * bh) >= 0.4 && (!covers.length || !coverOnText(s.frame, covers, [l]))) {
-              playerClocks.add(txt);
+            const timer = PLAYER_CLOCK.test(txt), lone = !timer && LONE_CLOCK.test(txt);
+            if ((timer || lone) && area(meet(b, s.frame)) / (bw * bh) >= 0.4 && (!covers.length || !coverOnText(s.frame, covers, [l]))) {
+              if (timer) playerClocks.add(txt);
+              // Each reading of a clock alone, at the recording's second it was first read.
+              else loneClocks.set(`${txt}@${l.start}`, { text: txt, at: l.start, seconds: clockSeconds(txt), y: (b[1] + b[3]) / 2 });
             }
             const vIn = Math.max(0, Math.min(b[3], fb) - Math.max(b[1], ft)) / bh;
             const hIn = Math.max(0, Math.min(b[2], fr) - Math.max(b[0], fl)) / bw;
@@ -457,6 +477,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
         clear = new Set(clear ? [...clear].filter(c => here.includes(c)) : here);
       }
       if (!visibleSamples) continue;
+      for (const clock of runningClocks([...loneClocks.values()].sort((a, b) => a.at - b.at))) playerClocks.add(clock);
       if (playerClocks.size) hold.playerControls = [...playerClocks].slice(0, 3);
       const realBlanks = blanks.filter(b => b.to - b.from >= 0.8);
       if (realBlanks.length) {
