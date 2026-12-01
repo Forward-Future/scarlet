@@ -126,6 +126,12 @@ describe("style guide MCP tools and prompts", () => {
     const mcp = new Client({ name: "test", version: "1.0.0" });
     await mcp.connect(cTr);
 
+    // How each field is filled and what a missing font asks of the run are the tools' to say, not the prompt's (2026-11-30).
+    const described = Object.fromEntries((await mcp.listTools()).tools.map(t => [t.name, t.description ?? ""]));
+    expect(described.style_guide_update).toContain("transitions and sounds each replace the whole list: include the items to keep");
+    expect(described.style_guide_update).toContain("A look file attached to this guide goes in colorLook as lutAssetId");
+    expect(described.style_guide_preview_render).toContain("Use an installed font, or, when the editor asked for the font, ask them with task_question");
+
     const res = await mcp.callTool({
       name: "style_guide_update",
       arguments: {
@@ -167,7 +173,9 @@ describe("style guide MCP tools and prompts", () => {
     expect(editPrompt).toContain("### Preferred transitions");
     expect(editPrompt).toContain("Section push [Default]: push left, 0.4 s");
     expect(editPrompt).toContain("### Sound effects (SFX)");
-    expect(editPrompt).toContain("style_guide_sound_import");
+    expect(editPrompt).toContain(`- "Soft whoosh" (soundId="sfx_1", -14 dB / volume 0.1995, 0.45 s · when: On push)`);
+    // How a sound comes into the project is style_guide_sound_import's to say (2026-11-30).
+    expect(editPrompt).not.toContain("style_guide_sound_import");
     expect(editPrompt).toContain("### Camera color look");
     expect(editPrompt).toContain("sg_1/assets/sga_lut/Warm.cube");
 
@@ -180,6 +188,6 @@ describe("style guide MCP tools and prompts", () => {
     });
     expect(authorPrompt).toContain("soft-whoosh");
     expect(authorPrompt).toContain("Color look");
-    expect(authorPrompt).toContain("lutAssetId");
+    expect(authorPrompt).not.toContain("lutAssetId");
   });
 });

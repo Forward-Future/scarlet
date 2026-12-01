@@ -325,7 +325,8 @@ export function registerGraphics(deps: GraphicsDeps) {
     const taskId = deps.task.id;
     tool(
       "style_guide_update",
-      "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (with optional paired soundId), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look.",
+      "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (with optional paired soundId), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
+        "transitions and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push or sfx_whoosh). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or a saved sound's id). A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
       TaskStyleGuideDraft.shape,
       async ({ description, instructions, captionStyle, transitions, sounds, colorLook }) => {
         if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && sounds === undefined && colorLook === undefined) {
@@ -355,7 +356,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
     tool(
       "style_guide_preview_render",
-      "Draw a 16:9 visual style sheet preview (default 1920x1080) from a complete HTML/CSS page and save it as this style guide's live preview. Link attached fonts and logos by their exact absolute paths from the prompt. Returns missingFonts and installedFonts if any font failed to load (leaving the previous preview intact).",
+      "Draw a 16:9 visual style sheet preview (default 1920x1080) from a complete HTML/CSS page and save it as this style guide's live preview, showing the look in action (such as a chapter title, a callout box, a lower third and a caption sample). Link attached fonts and logos by their exact absolute paths from the prompt. When a font fails to load, the preview is not saved and the previous one stays: the result names missingFonts and lists installedFonts. Use an installed font, or, when the editor asked for the font, ask them with task_question whether they will attach its file.",
       {
         html: z.string().min(1).max(512 * 1024).describe("Complete HTML document for the 16:9 style sheet preview"),
         width: z.number().int().positive().max(3840).optional().describe("Default 1920"),
