@@ -548,7 +548,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .scrub-preview-hint { display: block; padding: 0 6px 4px; color: var(--color-dim); font: 11px/1.3 var(--font-sans); }
 .scrub-preview-hint[hidden] { display: none; }
 
-/* Inline magnified audio lens inside the timeline's waveform lane while scrubbing frame-by-frame or holding a range/cut end. */
+/* Inline magnified audio lens inside the timeline's waveform lane while scrubbing frame-by-frame or holding a marked range end. */
 .timeline-slider.is-wave-zoom .timeline-waveform > svg { opacity: .3; }
 .timeline-slider.is-wave-zoom .timeline-playhead { z-index: 6; }
 .waveform-zoom-lens {
@@ -559,35 +559,65 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   overflow: hidden; pointer-events: none;
 }
 .waveform-zoom-lens > svg { display: block; width: 100%; height: 100%; }
+/* Zoomed audio strip embedded inside the compact cut-edge loupe above the timeline so the timeline waveform stays uncovered. */
+.waveform-zoom-inline {
+  display: block; position: relative; width: 100%; height: 28px; border-radius: 4px;
+  background: var(--color-bg); color: rgb(255 255 255 / 86%);
+  border: 1px solid color-mix(in srgb, var(--color-line) 75%, transparent);
+  overflow: hidden; pointer-events: none;
+}
+.waveform-zoom-inline > svg { position: relative; z-index: 2; display: block; width: 100%; height: 100%; }
+.waveform-zoom-band { position: absolute; z-index: 1; top: 0; bottom: 0; pointer-events: none; }
+.waveform-zoom-band.is-cut { background: rgba(255, 160, 156, .20); border-inline: 1px solid rgba(255, 160, 156, .65); }
+.waveform-zoom-band.is-call { background: rgba(237, 194, 133, .20); border-inline: 1px solid rgba(237, 194, 133, .65); }
+.waveform-zoom-band.is-edit { background: color-mix(in srgb, var(--color-fg) 10%, transparent); border-inline: 1px solid color-mix(in srgb, var(--color-fg) 45%, transparent); }
+.waveform-zoom-origin { position: absolute; z-index: 2; top: 0; bottom: 0; width: 0; border-left: 1px dashed color-mix(in srgb, var(--color-fg) 45%, transparent); pointer-events: none; }
 .waveform-zoom-frame {
   position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--lens-cursor); width: var(--lens-frame-width);
   transform: translateX(-50%); background: color-mix(in srgb, var(--color-fg) 9%, transparent); border-inline: 1px solid color-mix(in srgb, var(--color-fg) 15%, transparent);
 }
 .waveform-zoom-needle {
-  position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--lens-cursor); width: 1.5px;
+  position: absolute; z-index: 4; top: 0; bottom: 0; left: var(--lens-cursor); width: 1.5px;
   transform: translateX(-50%); background: #fff; box-shadow: 0 0 6px rgb(255 255 255 / 55%);
 }
-.waveform-zoom-mask-l, .waveform-zoom-mask-r { position: absolute; z-index: 2; top: 0; bottom: 0; width: 20px; pointer-events: none; }
+.waveform-zoom-mask-l, .waveform-zoom-mask-r { position: absolute; z-index: 3; top: 0; bottom: 0; width: 20px; pointer-events: none; }
 .waveform-zoom-mask-l { left: 0; background: linear-gradient(90deg, var(--color-panel) 0%, transparent 100%); }
 .waveform-zoom-mask-r { right: 0; background: linear-gradient(270deg, var(--color-panel) 0%, transparent 100%); }
+.waveform-zoom-inline .waveform-zoom-mask-l, .waveform-zoom-inline .waveform-zoom-mask-r { width: 16px; }
+.waveform-zoom-inline .waveform-zoom-mask-l { background: linear-gradient(90deg, var(--color-bg) 0%, transparent 100%); }
+.waveform-zoom-inline .waveform-zoom-mask-r { background: linear-gradient(270deg, var(--color-bg) 0%, transparent 100%); }
 @media (prefers-reduced-motion: no-preference) {
   .timeline-waveform > svg { transition: opacity .12s ease; }
   .waveform-zoom-lens { animation: waveform-lens-in .12s ease-out both; transform-origin: center bottom; }
+  .timeline-range-loupe.is-compact { animation: cut-loupe-in .1s ease-out both; }
 }
 @keyframes waveform-lens-in { from { opacity: 0; transform: scale(.96, .88); } }
+@keyframes cut-loupe-in { from { opacity: 0; transform: translateX(-50%) translateY(3px); } }
 
 .timeline-track.is-marking .timeline-playhead-time { visibility: hidden; }
 /* The close-up shared by drag-up scrubbing and range/edge precision: a strip of pictures, one a frame, slides under a line fixed in
    its middle. The active frame is magnified in the centre and its neighbours step down in size on each side. */
-.timeline-range-loupe { --loupe-picture: 88px; --loupe-width: min(100%, calc(var(--loupe-picture) * 9)); --loupe-half: calc(var(--loupe-width) / 2);
+.timeline-range-loupe { --loupe-picture: 88px; --loupe-ticks: 18px; --loupe-width: min(100%, calc(var(--loupe-picture) * 9)); --loupe-half: calc(var(--loupe-width) / 2);
   position: absolute; z-index: 11; bottom: calc(100% + 8px);
   width: var(--loupe-width); box-sizing: border-box; transform: translateX(-50%); display: grid; gap: 6px; padding: 8px;
   border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); pointer-events: none; }
+.timeline-range-loupe.is-compact {
+  --loupe-ticks: 15px;
+  --loupe-width: min(100%, max(260px, calc(var(--loupe-picture) * 6.41 + 14px)));
+  gap: 5px; padding: 6px;
+  background: color-mix(in srgb, var(--color-panel) 94%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
 .timeline-range-loupe-head { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.timeline-range-loupe.is-compact .timeline-range-loupe-head {
+  flex-direction: row; justify-content: center; flex-wrap: nowrap; gap: 6px; min-width: 0; overflow: hidden;
+  font-size: 11.5px; line-height: 1.3; white-space: nowrap;
+}
 .timeline-range-loupe-head b { padding: 2px 6px; border-radius: 3px; background: var(--color-fg); color: var(--color-bg); font: 600 12px/1.2 var(--font-time); font-variant-numeric: tabular-nums; }
+.timeline-range-loupe.is-compact .timeline-range-loupe-head b { flex: none; padding: 2px 5px; font-size: 11px; line-height: 1; }
 .timeline-range-loupe-head small { color: rgba(255, 160, 156, .95); font-size: 11px; }
-.timeline-range-loupe-row { position: relative; height: calc(var(--picture-height) + 18px); overflow: hidden; border-radius: 3px;
-  background: linear-gradient(to top, var(--color-raised) 18px, transparent 18px); }
+.timeline-range-loupe-row { position: relative; height: calc(var(--picture-height) + var(--loupe-ticks)); overflow: hidden; border-radius: 3px;
+  background: linear-gradient(to top, var(--color-raised) var(--loupe-ticks), transparent var(--loupe-ticks)); }
 .timeline-range-loupe-film { position: absolute; inset: 0 auto 0 50%; }
 /* A picture's still is cropped to its slot, its size set by its distance from the held frame and its foot on the tick band; its
    frame tick hangs under it, and a whole second's is taller and carries its time. The ones beside the held frame are dimmer. */
@@ -602,12 +632,15 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-range-loupe-tick.is-edge { top: 0; height: calc(100% + 12px); width: 2px; margin-left: -1px; background: rgba(255, 160, 156, .9); }
 .timeline-range-loupe-picture > small { position: absolute; left: calc(50% + 4px); top: calc(100% + 4px); color: var(--color-muted); font: 10px/1 var(--font-time); white-space: nowrap; }
 /* The side of the line the range holds is shaded on the tick band (omitted during plain drag-up scrubbing). */
-.timeline-range-loupe[data-inside="before"] .timeline-range-loupe-row::after { content: ""; position: absolute; inset: auto 50% 0 0; height: 18px; background: color-mix(in srgb, var(--color-fg) 14%, transparent); pointer-events: none; }
-.timeline-range-loupe[data-inside="after"] .timeline-range-loupe-row::after { content: ""; position: absolute; inset: auto 0 0 50%; height: 18px; background: color-mix(in srgb, var(--color-fg) 14%, transparent); pointer-events: none; }
+.timeline-range-loupe[data-inside="before"] .timeline-range-loupe-row::after { content: ""; position: absolute; inset: auto 50% 0 0; height: var(--loupe-ticks); background: color-mix(in srgb, var(--color-fg) 14%, transparent); pointer-events: none; }
+.timeline-range-loupe[data-inside="after"] .timeline-range-loupe-row::after { content: ""; position: absolute; inset: auto 0 0 50%; height: var(--loupe-ticks); background: color-mix(in srgb, var(--color-fg) 14%, transparent); pointer-events: none; }
+.timeline-range-loupe[data-tone="cut"][data-inside] .timeline-range-loupe-row::after { background: rgba(255, 160, 156, .22); }
+.timeline-range-loupe[data-tone="call"][data-inside] .timeline-range-loupe-row::after { background: rgba(237, 194, 133, .22); }
 .timeline-range-loupe-now { position: absolute; z-index: 1; top: 0; left: 50%; height: var(--picture-height); width: var(--held-picture); margin-left: calc(var(--held-picture) / -2);
   box-sizing: border-box; border: 2px solid var(--color-fg); border-radius: 2px; box-shadow: 0 0 0 1px rgb(0 0 0 / 50%); }
-.timeline-range-loupe-now::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: 18px; margin-left: -1px; background: var(--color-fg); }
+.timeline-range-loupe-now::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: var(--loupe-ticks); margin-left: -1px; background: var(--color-fg); }
 .timeline-range-loupe-hint { justify-self: center; color: var(--color-dim); font-size: 11px; }
+.timeline-range-loupe.is-compact .timeline-range-loupe-hint { font-size: 10.5px; }
 .timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding { transition: transform .26s cubic-bezier(.3, .7, .3, 1); }
 .timeline-playhead::before {
   content: ""; position: absolute; z-index: 1; right: -4.5px; top: 1px;
