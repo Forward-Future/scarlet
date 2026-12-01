@@ -9,6 +9,7 @@ import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, M
 import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
+import { useMediaDragStore } from "../stores/mediaDrag";
 import { useProjectStore } from "../stores/project";
 import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
@@ -57,7 +58,7 @@ function Thumb({ m, variant = "card" }: { m: MediaAsset; variant?: "card" | "sti
     );
   }
   const width = variant === "still" ? 320 : 640;
-  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
+  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
 }
 
 /** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
@@ -178,6 +179,8 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
   const [relinkError, setRelinkError] = useState("");
   const processing = useMediaProcessing();
+  const draggingId = useMediaDragStore(s => s.active?.asset.id);
+  const startMediaDrag = useMediaDragStore(s => s.start);
   if (!current) return null;
   const paused = !!current.project.mediaPaused;
   const locateFile = async (m: MediaAsset) => {
@@ -258,9 +261,13 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
     const failedMessage = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}`;
     const failedAbout = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`;
     const durationText = m.duration ? clock(m.duration) : KIND_LABEL[m.kind];
+    const draggable = m.status !== "failed";
+    const dragging = draggingId === m.id;
     return (
       <li key={m.id}
-        className={`media-row media-card${rowClickable ? " is-clickable" : ""}${isOpen ? " is-watching" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}`}
+        data-media-drag-id={draggable ? m.id : undefined}
+        className={`media-row media-card${rowClickable ? " is-clickable" : ""}${isOpen ? " is-watching" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}${dragging ? " is-dragging" : ""}`}
+        onPointerDown={draggable ? e => startMediaDrag(current.id, m, e.nativeEvent) : undefined}
         onClick={e => { if (rowClickable && !isInteractiveTarget(e.target)) onPlay(m.id); }}>
         <div className={`media-card-media${m.kind === "video" && !m.missing && m.status !== "failed" ? " has-frame" : ""}`}>
           {canOpen ? (
@@ -353,9 +360,13 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
     const canOpen = canPreviewMedia(m);
     const failedMessage = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${failureReason(m.error) ? `: ${failureReason(m.error)}` : ""}`;
     const failedAbout = `${m.preparation?.stage === "waveform" ? "Couldn’t read the waveform" : "Couldn’t read this file"}${m.error ? `: ${m.error}` : ""}`;
+    const draggable = m.status !== "failed";
+    const dragging = draggingId === m.id;
     return (
       <li key={m.id}
-        className={`media-row media-image-tile${canOpen ? " is-clickable" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}`}
+        data-media-drag-id={draggable ? m.id : undefined}
+        className={`media-row media-image-tile${canOpen ? " is-clickable" : ""}${m.missing ? " is-missing" : ""}${m.status === "failed" ? " is-failed" : ""}${dragging ? " is-dragging" : ""}`}
+        onPointerDown={draggable ? e => startMediaDrag(current.id, m, e.nativeEvent) : undefined}
         onClick={e => { if (canOpen && !isInteractiveTarget(e.target)) onPlay(m.id); }}>
         {canOpen ? (
           <button type="button" className="media-thumb-button media-still-thumb" aria-label={`Preview source ${m.name}`}

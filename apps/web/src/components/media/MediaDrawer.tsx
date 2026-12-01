@@ -1,5 +1,7 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { useMediaDragStore } from "../../stores/mediaDrag";
 import { Drawer, Loading } from "../ui/primitives";
+import { MediaDragGhost } from "./MediaDragGhost";
 import { Dropzone, type useUploader } from "./UploadDropzone";
 
 const MediaPage = lazy(async () => ({ default: (await import("../../pages/MediaPage")).MediaPage }));
@@ -18,8 +20,9 @@ export function MediaDrawer({ uploads, notice, notesMode, openId, hasCut, cutDur
   onClose(): void;
 }) {
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
-  return (
-    <Drawer open title="Media" width={600} onClose={onClose}
+  useEffect(() => () => useMediaDragStore.getState().cancel(), []);
+  return <>
+    <Drawer open modal={false} dismissOutsideIgnore=".simple-thread, [data-media-toggle], [data-media-drag-ghost]" title="Media" width={600} onClose={onClose}
       headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex items-center gap-2" />}
       wrapContents={contents => (
         <Dropzone className="flex flex-1 min-h-0 flex-col" label="Drop to add files" notice={notice}
@@ -32,5 +35,6 @@ export function MediaDrawer({ uploads, notice, notesMode, openId, hasCut, cutDur
           onBackToEdit={onBackToEdit} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
       </Suspense>
     </Drawer>
-  );
+    <MediaDragGhost />
+  </>;
 }

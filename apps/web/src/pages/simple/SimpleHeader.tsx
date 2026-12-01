@@ -22,7 +22,7 @@ interface SimpleHeaderProps {
   toLearn: number;
   transcript: boolean;
   setTranscript: Dispatch<SetStateAction<boolean>>;
-  setPanel: (panel: Panel) => void;
+  setPanel: Dispatch<SetStateAction<Panel>>;
   openLearnings: () => void;
   /** The video has edits and nothing waits on the editor or on Scarlet: Export is the next step. */
   exportReady: boolean;
@@ -42,7 +42,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
       <AgentChip variant="header" direction="down" threadInput={props.threadInput} />
-      <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel("media")} />
+      <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
       <MoreMenu {...props} />
     </div>
   </header>;

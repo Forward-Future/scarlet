@@ -9,6 +9,7 @@ import { aimKind, failure, requestLog } from "../../lib/requestLog";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
 import { useFileDropTarget } from "../../lib/uiHooks";
 import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
+import { useMediaDragStore } from "../../stores/mediaDrag";
 import { usePictureMarksStore } from "../../stores/pictureMarks";
 import { player } from "../../lib/player";
 import { toggleMarking } from "../player/PictureMarks";
@@ -27,7 +28,7 @@ import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, u
 import { SkillCommandInput } from "./SkillCommandInput";
 import { MicButton } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
-import { AttachedFiles, NO_FILES, sendMarks } from "./ComposerAttachments";
+import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
@@ -154,10 +155,14 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const inputId = useId();
   const library = useSkillsStore(s => s.skills);
   const skills = useMemo(() => enabledSkills(library), [library]);
-  // Files dropped or pasted on the box ride on the next message, in a line on top of the box.
+  // Files dropped or pasted on the box, and project media dragged from Media, ride on the next message.
   const attached = useAttachmentsStore(s => s.byProject[project.id]) ?? NO_FILES;
+  const attachedMediaIds = useAttachmentsStore(s => s.mediaByProject?.[project.id]) ?? NO_MEDIA_IDS;
+  const attachedMedia = useMemo(() => attachedMediaIds.flatMap(id => media?.find(m => m.id === id) ?? []), [attachedMediaIds, media]);
   const attach = useAttachmentsStore(s => s.add);
   const detach = useAttachmentsStore(s => s.remove);
+  const detachMedia = useAttachmentsStore(s => s.removeMedia);
+  const mediaDrag = useMediaDragStore(s => s.active?.projectId === project.id ? s.active : null);
   // Marks drawn on the picture ride on the next message too, as their frame on a row of that line.
   const markedFrame = usePictureMarksStore(s => s.byProject[project.id]?.marks.length ? s.byProject[project.id] : undefined);
   // The desktop app's drops arrive as paths, routed by where the pointer is: the box takes them over the workspace,
@@ -258,13 +263,17 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     how, dest: question ? "answer" : replying ? "reply" : anchor ? "moment" : "new-edit", chars, aim: aimKind(anchor),
     project: project.id, thread: thread?.id, question: question?.id,
     files: useAttachmentsStore.getState().byProject[project.id]?.length || undefined,
+    media: useAttachmentsStore.getState().mediaByProject?.[project.id]?.length || undefined,
     marks: usePictureMarksStore.getState().byProject[project.id]?.marks.length || undefined,
   });
   /** Continue the focused thread, start a note at a moment, or start a new request. */
-  /** Sends the message, and says whether the files attached to it went with it. An answer to Scarlet's question carries them as any other message does. */
-  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[]): Promise<boolean> => {
+  /** Sends the message, and says whether the files and project media attached to it went with it. An answer to Scarlet's question carries them as any other message does. */
+  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[], mediaIds?: string[]): Promise<boolean> => {
     const attachments = files?.length ? files : undefined;
-    const carried = attachments && { attachments, ...(drawn && { pictureMarks: drawn }) };
+    const refs = mediaIds?.length ? mediaIds : undefined;
+    const carried = (attachments || refs)
+      ? { ...(attachments && { attachments }), ...(refs && { mediaIds: refs }), ...(drawn && { pictureMarks: drawn }) }
+      : undefined;
     const guides = styleGuideIds?.length ? { styleGuideIds } : undefined;
     if (noteMode) {
       const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
@@ -286,8 +295,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     if (replying) {
       if (anchor?.changeId && ![...thread.changes, ...thread.flagged ?? []].some(c => c.id === anchor.changeId)) throw new Error("That cut or edit isn’t there any more. Open it again and resend.");
       const position = anchor && { ...requestPosition(anchor), ...stoppedAt() };
-      // A revision takes no files, so one that carries some is a request in the thread, as a reply is.
-      if (revising && !attachments) {
+      // A revision takes no files or referenced media, so one that carries some is a request in the thread, as a reply is.
+      if (revising && !carried) {
         const task = await revise(revising.id, { text, skillIds, ...assignment(effective), ...(position && { position }) });
         recordEditReview(project.id, anchor, "revise");
         if (task) recordRevision(task);
@@ -296,8 +305,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
       context = { skillIds, ...guides, version: head, ...position, threadId: thread.id, ...carried };
     } else if (anchor?.mediaId) {
       context = { skillIds, ...guides, version: anchor.version ?? head, mediaId: anchor.mediaId, time: anchor.time, end: anchor.end, ...carried };
-    } else if (anchor && attachments) {
-      // A note at a moment takes no files, so a message that carries some is a request about that moment.
+    } else if (anchor && carried) {
+      // A note at a moment takes no files or referenced media, so a message that carries some is a request about that moment.
       context = { skillIds, ...guides, version: anchor.version ?? head, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, markedRange: anchor.markedRange, ...carried };
     } else if (anchor) {
       const { task } = await createNote(project.id, { skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective) });
@@ -325,11 +334,15 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     const { time, version, mediaId } = pausedAt;
     return { messageTime: { time, ...version && { version }, ...mediaId && { mediaId } } };
   }
-  /** The files ready to go with a message, once any still being added have landed, and taking them off the line once it's out. */
+  /** The files and project media ready to go with a message, once any still being added have landed, and taking them off the line once it's out. */
   const filesFor = async () => {
     const frame = usePictureMarksStore.getState().byProject[project.id];
     const drawing = frame?.marks.length ? frame : undefined;
-    if (!useAttachmentsStore.getState().byProject[project.id]?.length && !drawing) return { files: undefined, drawn: undefined, done: () => {} };
+    const currentMedia = useProjectStore.getState().current?.media ?? [];
+    const stagedMediaIds = (useAttachmentsStore.getState().mediaByProject?.[project.id] ?? []).filter(id => currentMedia.some(m => m.id === id));
+    if (!useAttachmentsStore.getState().byProject[project.id]?.length && !drawing && !stagedMediaIds.length) {
+      return { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} };
+    }
     const adding = (useAttachmentsStore.getState().byProject[project.id] ?? []).filter(a => a.state === "adding").map(a => a.key);
     const ready = await useAttachmentsStore.getState().settled(project.id);
     // A file the message waited for that couldn't be added stops the send: the words stay in the box, and its row too.
@@ -340,9 +353,9 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     if (files.length + (drawing ? 1 : 0) > MAX_ATTACHMENTS) throw new Error(`A message can carry ${MAX_ATTACHMENTS} files, the marked frame included. Remove one.`);
     const drawn = drawing && await sendMarks(project.id, drawing);
     if (drawn) files.push(drawn.attachment);
-    return { files, drawn: drawn?.marks, done: (carried: boolean) => {
+    return { files: files.length ? files : undefined, drawn: drawn?.marks, mediaIds: stagedMediaIds.length ? stagedMediaIds : undefined, done: (carried: boolean) => {
       if (!carried) return;
-      useAttachmentsStore.getState().sent(project.id, ready.map(a => a.key));
+      useAttachmentsStore.getState().sent(project.id, ready.map(a => a.key), stagedMediaIds);
       // Marks changed while the message went out stay for the next one.
       if (drawing && usePictureMarksStore.getState().byProject[project.id] === drawing) usePictureMarksStore.getState().clear(project.id);
     } };
@@ -382,8 +395,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     try {
       const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
       // A note carries no files: anything waiting on the line stays for the next edit.
-      const { files, drawn, done } = noteMode ? { files: undefined, drawn: undefined, done: () => {} } : await filesFor();
-      done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds));
+      const { files, drawn, mediaIds, done } = noteMode ? { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} } : await filesFor();
+      done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
       clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
     } catch (e) {
@@ -404,8 +417,8 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     setError("");
     setBusy(true);
     try {
-      const { files, drawn, done } = await filesFor();
-      done(await send(choice, displayAnchor, undefined, files, drawn));
+      const { files, drawn, mediaIds, done } = await filesFor();
+      done(await send(choice, displayAnchor, undefined, files, drawn, undefined, mediaIds));
       if (boxIsFree()) onSent?.();
     } catch (e) {
       requestLog("send-failed", { how: "choice", ...failure(e) }, "warn");
@@ -673,7 +686,9 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
       {aimItem && <div className="composer-aim-line">
         <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
       </div>}
-      {(attached.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} onRemove={key => { detach(project.id, key); inputRef.current?.focus(); }}
+      {(attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
+        onRemove={key => { detach(project.id, key); inputRef.current?.focus(); }}
+        onRemoveMedia={id => { detachMedia(project.id, id); inputRef.current?.focus(); }}
         marked={markedFrame} onOpenMarked={frame => {
           player.pause();
           player.seek(frame.time, true);
@@ -755,11 +770,19 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   );
 
   // Files dropped on the box attach to the message. Dropped anywhere else in the workspace, they're added to the project.
-  return <div {...dropProps} className={none ? "composer-dock needs-agent" : "composer-dock"}>
+  // Project media dragged from Media highlights the box and drops here as context for the next message.
+  const mediaDropActive = !!mediaDrag && !rewording;
+  const mediaDropOver = mediaDropActive && mediaDrag.overTarget;
+  return <div {...dropProps} data-media-drop={rewording ? "disabled" : "composer"}
+    className={`composer-dock${none ? " needs-agent" : ""}${mediaDropActive && !mediaDropOver ? " is-media-drag-hint" : ""}${mediaDropOver ? " is-media-drop-over" : ""}`}>
+    {mediaDropActive && !mediaDropOver && <div className="composer-media-hint" aria-hidden="true">Drop here for context</div>}
     {editor}
     {/* Why a message couldn't be sent reads right under the box it was written in, not over the question, tag and files. */}
     <InlineError>{error || (refused && unavailable && unavailableReason)}</InlineError>
     {dropping && <div className="composer-drop" aria-hidden="true">Attach to your message</div>}
+    {mediaDropOver && <div className="composer-drop is-media-drop" aria-hidden="true">
+      <span>Add to your message</span>
+    </div>}
   </div>;
 }
 

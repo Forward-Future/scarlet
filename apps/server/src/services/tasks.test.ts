@@ -956,3 +956,55 @@ it("tells a run its host relaunched without its harness's shell that it has none
   const asked = await app.app.request(`/api/tasks/${task.id}/prompt?workDir=%2Frun%2Fartifacts&shell=0`, { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(((await asked.json()) as TaskPrompt).systemPrompt).not.toContain(shell);
 });
+
+it("validates referenced project mediaIds on create, answer, and steer, and includes them in the prompt", async () => {
+  const { body: { project: own } } = await api<{ project: Project }>("POST", "/projects", { name: "Media refs" });
+  const { body: { project: other } } = await api<{ project: Project }>("POST", "/projects", { name: "Other project" });
+  app.ctx.repos.projects.putMedia(own.id, { id: "med_a", kind: "video", name: "a-cam.mov", path: "media/a-cam.mov", hash: "h1", duration: 12.5 }, "ready");
+  app.ctx.repos.projects.putMedia(own.id, { id: "med_logo", kind: "image", name: "logo.png", path: "media/logo.png", hash: "h2", width: 512, height: 512 }, "ready");
+  app.ctx.repos.projects.putMedia(other.id, { id: "med_other", kind: "video", name: "foreign.mov", path: "media/foreign.mov", hash: "h3", duration: 5 }, "ready");
+
+  // Rejects media from another project.
+  const bad = await api<{ error: string }>("POST", `/projects/${own.id}/tasks`, {
+    kind: "edit", agent: "claude", instruction: "Use this clip", context: { mediaIds: ["med_other"] },
+  });
+  expect(bad.status).toBe(400);
+
+  // Accepts and deduplicates project mediaIds, and includes them in the prompt.
+  const created = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, {
+    kind: "edit", agent: "claude", instruction: "Use this clip", context: { mediaIds: ["med_a", "med_a"] },
+  });
+  expect(created.status).toBe(201);
+  expect(created.body.task.context.mediaIds).toEqual(["med_a"]);
+
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const { body: { task: active } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: created.body.task.id });
+  const initialPrompt = (await api<TaskPrompt>("GET", `/tasks/${active.id}/prompt`)).body;
+  expect(initialPrompt.systemPrompt).toContain('- Project media referenced by the editor: "a-cam.mov" (video, 12.5 s), mediaId med_a');
+
+  // Answering a question with dragged project media merges mediaIds and tells a resumed session.
+  await api("POST", `/tasks/${active.id}/question`, { startedAt: active.startedAt, text: "Which logo?", sessionId: "sess_1" });
+  const answered = await api<{ task: Task }>("POST", `/tasks/${active.id}/answer`, { text: "Use this one", mediaIds: ["med_logo"] });
+  expect(answered.status).toBe(200);
+  expect(answered.body.task.context.mediaIds).toEqual(["med_a", "med_logo"]);
+  const resumedPrompt = (await api<TaskPrompt>("GET", `/tasks/${active.id}/prompt`)).body;
+  expect(resumedPrompt.resumeSession).toBe("sess_1");
+  expect(resumedPrompt.instruction).toContain('Project media referenced with this answer: "logo.png" (image, mediaId med_logo).');
+
+  // Re-claim and steer a queued message carrying another media reference into the active run.
+  app.ctx.repos.projects.putMedia(own.id, { id: "med_music", kind: "audio", name: "bed.wav", path: "media/bed.wav", hash: "h4", duration: 30 }, "ready");
+  const { body: { task: runningAgain } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: active.id });
+  const queued = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, {
+    kind: "edit", agent: "claude", instruction: "Use this music under it", context: { mediaIds: ["med_music"] },
+  });
+  expect(queued.status).toBe(201);
+  expect((await api("POST", `/tasks/${queued.body.task.id}/steer`)).status).toBe(200);
+  const steersRes = await app.app.request(`/api/projects/${own.id}/tasks/${runningAgain.id}/steers`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, [TASK_HEADER]: runningAgain.id, [ATTEMPT_HEADER]: runningAgain.startedAt! },
+  });
+  expect(steersRes.status).toBe(200);
+  const { steers } = await steersRes.json() as { steers: Array<{ text: string }> };
+  expect(steers[0]!.text).toContain('Use this music under it');
+  expect(steers[0]!.text).toContain('"bed.wav" (audio, mediaId med_music)');
+});

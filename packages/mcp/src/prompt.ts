@@ -707,6 +707,19 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     if (c.changeId && c.cutIndex !== undefined) ctxLines.push(`- Staged cut being revised: index ${c.cutIndex} of ${c.changeId}.`);
     if (c.changeId && c.cutIndex !== undefined && ctx.replacedPass) ctxLines.push(`- The request names this cut in ${ctx.replacedPass}, the pass as the editor saw it. A revision or a later part of the pass replaced that pass since with ${c.changeId}, where the cut is index ${c.cutIndex} and may have moved.`);
     if (c.reviewAllCuts) ctxLines.push("- The editor requested individual review of every cut.");
+    for (const id of c.mediaIds ?? []) {
+      const asset = typeof ctx.project === "string" ? undefined : ctx.project.project.media.find(m => m.id === id);
+      if (asset) {
+        const details = [
+          asset.kind,
+          asset.duration !== undefined ? `${asset.duration.toFixed(1)} s` : asset.width && asset.height ? `${asset.width}×${asset.height}` : undefined,
+          asset.missing ? "currently missing" : undefined,
+        ].filter(Boolean).join(", ");
+        ctxLines.push(`- Project media referenced by the editor: "${asset.name}" (${details}), mediaId ${asset.id}`);
+      } else {
+        ctxLines.push(`- Project media referenced by the editor: mediaId ${id}`);
+      }
+    }
     for (const file of ctx.attachments ?? []) {
       ctxLines.push(`- File the editor attached: "${file.name}" (${fileKind(file.mime, file.name)}, ${fileSize(file.size)}), attachment ${file.id}, at ${file.path}`);
     }

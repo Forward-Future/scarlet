@@ -102,8 +102,10 @@ export function Chip({ tone = "neutral", children }: { tone?: Tone; children: Re
  * Native modality keeps focus inside the topmost overlay and restores its opener. The keyboard starts on the first
  * field or button, or with `focusSelf` on the dialog itself: for a list whose first button would act on a row at once.
  */
-export function DialogSurface({ children, onDismiss, focusSelf, ...props }: ComponentPropsWithoutRef<"dialog"> & { onDismiss(): void; focusSelf?: boolean }) {
+export function DialogSurface({ children, onDismiss, focusSelf, modal = true, dismissOutsideIgnore, className, ...props }: ComponentPropsWithoutRef<"dialog"> & { onDismiss(): void; focusSelf?: boolean; modal?: boolean; dismissOutsideIgnore?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
   // A press that began inside, such as a text selection dragged past the edge, is not a click on the backdrop.
   const pressedOutside = useRef(false);
   const outside = (e: { clientX: number; clientY: number; currentTarget: HTMLDialogElement }) => {
@@ -115,30 +117,63 @@ export function DialogSurface({ children, onDismiss, focusSelf, ...props }: Comp
   useEffect(() => {
     const dialog = ref.current!;
     // Checked once the commit is over: a dialog its owner took away is off the page by then.
-    const reopen = () => queueMicrotask(() => { if (dialog.isConnected && !dialog.open) dialog.showModal(); });
+    const reopen = () => queueMicrotask(() => {
+      if (dialog.isConnected && !dialog.open) {
+        if (modal) dialog.showModal(); else dialog.show();
+      }
+    });
     for (const type of ["toggle", "close"]) dialog.addEventListener(type, reopen);
     return () => { for (const type of ["toggle", "close"]) dialog.removeEventListener(type, reopen); };
-  }, []);
+  }, [modal]);
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    dialog.showModal();
+    if (modal) dialog.showModal(); else dialog.show();
     const first = focusSelf ? dialog : dialog.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select, button:not([data-close])");
     first?.focus();
     return () => dialog.close();
-  }, []);
+  }, [modal]);
+  useEffect(() => {
+    if (modal) return;
+    const dialog = ref.current!;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if ([...document.querySelectorAll("dialog[open]")].some(d => d !== dialog)) return;
+      if (dialog.querySelector('[role="listbox"], [data-escape-owner]') || document.querySelector("[data-escape-owner]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dismissRef.current();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (dialog.contains(target)) return;
+      if (document.documentElement.hasAttribute("data-media-dragging")) return;
+      if ([...document.querySelectorAll("dialog[open]")].some(d => d !== dialog)) return;
+      if (dialog.querySelector('[role="listbox"]')) return;
+      if (target.closest('[role="listbox"], [role="menu"], [role="dialog"]')) return;
+      if (dismissOutsideIgnore && target.closest(dismissOutsideIgnore)) return;
+      dismissRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [modal, dismissOutsideIgnore]);
   return (
-    <dialog {...props} ref={ref} tabIndex={focusSelf ? -1 : undefined} onCancel={(e) => {
+    <dialog {...props} ref={ref} className={modal ? className : [className, "is-non-modal"].filter(Boolean).join(" ")} tabIndex={focusSelf ? -1 : undefined} onCancel={(e) => {
       if (e.target !== e.currentTarget) return;
       e.preventDefault();
       e.stopPropagation();
       onDismiss();
     }}
-      onPointerDown={(e) => { pressedOutside.current = e.target === e.currentTarget && outside(e) && !e.currentTarget.querySelector("[data-shortcut-overlay]"); }}
-      onClick={(e) => {
+      onPointerDown={modal ? (e) => { pressedOutside.current = e.target === e.currentTarget && outside(e) && !e.currentTarget.querySelector("[data-shortcut-overlay]"); } : undefined}
+      onClick={modal ? (e) => {
         if (e.target !== e.currentTarget) return;
         if (pressedOutside.current && outside(e)) onDismiss();
         pressedOutside.current = false;
-      }}>
+      } : undefined}>
       {children}
     </dialog>
   );
@@ -226,7 +261,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
 }
 
 /** Right-side drawer. */
-export function Drawer({ open, onClose, title, headerAction, children, width = 380, wrapContents }: { open: boolean; onClose: () => void; title: string; headerAction?: ReactNode; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode }) {
+export function Drawer({ open, onClose, title, headerAction, children, width = 380, wrapContents, modal = true, dismissOutsideIgnore }: { open: boolean; onClose: () => void; title: string; headerAction?: ReactNode; children: ReactNode; width?: number; wrapContents?: (contents: ReactNode) => ReactNode; modal?: boolean; dismissOutsideIgnore?: string }) {
   if (!open) return null;
   const contents = <>
     {/* Headed as the workspace's columns are: 54px tall over the faint seam, its title in their 13px semibold (studio.css). */}
@@ -242,7 +277,7 @@ export function Drawer({ open, onClose, title, headerAction, children, width = 3
     <div className="px-5 py-4 overflow-y-auto flex-1">{children}</div>
   </>;
   return (
-    <DialogSurface onDismiss={onClose} aria-label={title} className="studio-drawer fixed inset-y-0 left-auto right-0 m-0 h-full max-h-full max-w-full bg-panel text-fg border-l border-line shadow-2xl flex flex-col backdrop:bg-transparent" style={{ width }}>
+    <DialogSurface modal={modal} dismissOutsideIgnore={dismissOutsideIgnore} onDismiss={onClose} aria-label={title} className="studio-drawer fixed inset-y-0 left-auto right-0 m-0 h-full max-h-full max-w-full bg-panel text-fg border-l border-line shadow-2xl flex flex-col backdrop:bg-transparent" style={{ width }}>
       {wrapContents ? wrapContents(contents) : contents}
     </DialogSurface>
   );

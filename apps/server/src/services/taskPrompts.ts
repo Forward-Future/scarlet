@@ -188,7 +188,16 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const launch = { ...(plans && { plan: true }), ...((!aside || listens) && { workspace: true }), refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE };
   if (resumeSession) {
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
-    return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"\nContinue the task with that answer.`
+    const answerMediaIds = answered && Array.isArray(last?.data?.mediaIds)
+      ? last.data.mediaIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const answerMediaNote = answerMediaIds.length
+      ? `\nProject media referenced with this answer: ${answerMediaIds.map(id => {
+        const m = project.media.find(asset => asset.id === id);
+        return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
+      }).join(", ")}.`
+      : "";
+    return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
       : `${task.resumesAfterProjectStop ? PAUSED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
   }
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
@@ -330,9 +339,17 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
   }
   // What Scarlet showed the editor while it worked on the latest of them: its closing words can point back at it
   // ("I shared the links above"), and the editor's next words can too.
+  const projectMedia = ctx.repos.projects.get(projectId)?.media ?? [];
   const recent = new Set(tasks.slice(-CHAT.told).map(t => t.id));
   for (const t of tasks) {
     lines.push(`- Asked: ${t.context.asked ?? t.context.message ?? t.instruction}`);
+    if (t.context.mediaIds?.length) {
+      const refs = t.context.mediaIds.map(id => {
+        const m = projectMedia.find(asset => asset.id === id);
+        return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
+      }).join(", ");
+      lines.push(`  Referenced project media: ${refs}`);
+    }
     if (recent.has(t.id)) for (const told of toldEditor(ctx, [t])) lines.push(`  You told the editor: ${told.replace(/\n+/g, "\n  ")}`);
     for (const { question, answer } of qaByTask.get(t.id) ?? []) {
       lines.push(`  Asked editor: ${question}`);

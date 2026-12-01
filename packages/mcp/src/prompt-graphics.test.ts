@@ -116,3 +116,20 @@ it("classifies audio and video attachments, and leaves how to import them to the
   expect(prompt).toContain(`- File the editor attached: "clip.mov" (video file, 2.4 MB), attachment att_v, at /lib/projects/p/attachments/att_v/clip.mov`);
   expect(prompt).not.toContain("asset_add");
 });
+
+it("names project media assets the editor dragged into the message with their mediaId and details", () => {
+  const withMedia = {
+    ...project,
+    media: [
+      { id: "med_clip", kind: "video" as const, name: "broll-office.mov", path: "media/broll-office.mov", hash: "abc", duration: 14.2 },
+      { id: "med_logo", kind: "image" as const, name: "brand-logo.png", path: "media/brand-logo.png", hash: "def", width: 1024, height: 512 },
+    ],
+  };
+  const prompt = buildSystemPrompt({
+    project: { project: withMedia, timeline: null },
+    task: { ...task, context: { mediaIds: ["med_clip", "med_logo"] } },
+    skills: [],
+  });
+  expect(prompt).toContain(`- Project media referenced by the editor: "broll-office.mov" (video, 14.2 s), mediaId med_clip`);
+  expect(prompt).toContain(`- Project media referenced by the editor: "brand-logo.png" (image, 1024×512), mediaId med_logo`);
+});
