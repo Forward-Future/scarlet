@@ -20,6 +20,7 @@ import {
   parseProgressLine,
   requireDrawtext,
   mediaToolLaunchError,
+  outdatedMediaToolMessage,
   resolveFfmpeg,
   resolveFfprobe,
   runCapture,
@@ -75,6 +76,58 @@ it.skipIf(process.platform !== "darwin")("prefers each Mac helper executable to 
     vi.resetModules();
     await rm(home, { recursive: true, force: true });
   }
+});
+
+it.skipIf(process.platform !== "darwin")("uses the FFprobe beside FFmpeg, and passes over one too old to open files", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-old-ffprobe-"));
+  const helper = join(home, ".local", "bin");
+  const stale = join(home, "stale");
+  const install = join(home, "ffmpeg-8.1", "bin");
+  // What an FFprobe from before 2016 says when asked to open files the way Scarlet does (an editor's PC, 2026-12-01).
+  const old = "#!/bin/sh\ncase \"$*\" in *protocol_whitelist*) echo \"Failed to set value 'file' for option 'protocol_whitelist': Option not found\" >&2; exit 1;; esac\necho old\n";
+  try {
+    for (const dir of [helper, stale, install]) await mkdir(dir, { recursive: true });
+    await writeFile(join(helper, "ffprobe"), old, { mode: 0o755 });
+    await writeFile(join(install, "ffmpeg"), "#!/bin/sh\necho ffmpeg\n", { mode: 0o755 });
+    await writeFile(join(install, "ffprobe"), "#!/bin/sh\necho beside\n", { mode: 0o755 });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    for (const key of ["SCARLET_FFMPEG", "FFPROBE_PATH", "SCARLET_FFPROBE", "SCARLET_BIN_DIR"]) vi.stubEnv(key, undefined);
+    vi.stubEnv("FFMPEG_PATH", join(install, "ffmpeg"));
+    vi.doMock("node:sea", () => ({ isSea: () => true }));
+    vi.resetModules();
+    expect((await import("./exec.js")).resolveFfprobe()).toBe(join(install, "ffprobe"));
+
+    // Without one beside FFmpeg, an old one earlier in the search gives way to a working one after it.
+    vi.stubEnv("FFMPEG_PATH", undefined);
+    vi.stubEnv("SCARLET_BIN_DIR", stale);
+    await writeFile(join(stale, "ffprobe"), old, { mode: 0o755 });
+    await writeFile(join(helper, "ffprobe"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+    vi.resetModules();
+    expect((await import("./exec.js")).resolveFfprobe()).toBe(join(helper, "ffprobe"));
+
+    // With only an old one, it runs, and its failure says what to do instead of FFprobe's own words.
+    await rm(join(helper, "ffprobe"));
+    vi.resetModules();
+    const only = await import("./exec.js");
+    expect(only.resolveFfprobe()).toBe(join(stale, "ffprobe"));
+    await expect(only.runCapture(only.resolveFfprobe(), ["-v", "error", ...only.LOCAL_MEDIA_INPUT, "clip.mp4"]))
+      .rejects.toThrow(/^The copy of FFprobe Scarlet found is too old to open videos.*Install FFmpeg.*restart Scarlet/);
+  } finally {
+    vi.doUnmock("node:sea");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("says what to do about a media tool too old to open files, and nothing about other failures", () => {
+  const said = "Failed to set value 'file' for option 'protocol_whitelist': Option not found\n";
+  expect(outdatedMediaToolMessage("C:\\Tools\\ffprobe.exe", said, "win32")).toBe(
+    "The copy of FFprobe Scarlet found is too old to open videos (it’s from before 2016). Click Install FFmpeg on the Projects screen or in Settings > General. Then restart Scarlet and try again.");
+  expect(outdatedMediaToolMessage("/usr/bin/ffmpeg", "Unrecognized option 'format_whitelist'.", "linux")).toMatch(/^The copy of FFmpeg .*package manager/);
+  expect(outdatedMediaToolMessage("ffprobe", "clip.mp4: Invalid data found when processing input")).toBeUndefined();
+  expect(outdatedMediaToolMessage("ffprobe", "Failed to set value 'x' for option 'bogus': Option not found")).toBeUndefined();
 });
 
 it("explains how to install a missing media tool while preserving other startup failures", async () => {

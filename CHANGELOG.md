@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## December 1, 2026
 
 - `/matt-talking-head` now always bridges the return from a sponsor integration back to the main video with a stepped horizontal wipe transition and paired swoosh sound from the active style guide.
+- Videos import again on a computer where an old copy of FFprobe sits ahead of a newer FFmpeg (they failed with "Option not found"): Scarlet now uses the FFprobe that came with your FFmpeg, skips copies too old to open videos, and offers Install FFmpeg when none will do.
 - Style guides now hold reusable graphics, overlays, stings, intros/outros, and video sting transitions alongside looks, transitions, and sounds — drop files into a style guide (or have Scarlet save an HTML graphic), preview them on the live stage with alpha and audio, and Scarlet automatically reuses them across projects.
 - With a cut open, the timeline's ruler, clock and playhead now read the same times as the edit list, instead of running later by everything already cut before it.
 - A screen recording framed to stay still across a cut no longer jumps a few pixels at the cut.

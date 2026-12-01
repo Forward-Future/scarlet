@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { editorFirst } from "../services/editorFirst.js";
-import { audioMapArgs, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, mediaToolLaunchError, resolveFfmpeg, resolveFfprobe, type HeardAudio } from "@scarlet/render";
+import { audioMapArgs, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, mediaToolLaunchError, outdatedMediaToolMessage, resolveFfmpeg, resolveFfprobe, type HeardAudio } from "@scarlet/render";
 
 // Same resolution as the renderer: env override → binary beside the engine → PATH.
 export const FFMPEG = resolveFfmpeg();
@@ -96,7 +96,9 @@ function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
     child.on("close", (code) => {
       opts.signal?.removeEventListener("abort", onAbort);
       if (opts.signal?.aborted) return reject(new FfmpegError(`${bin} cancelled`, args, err));
-      if (code !== 0) return reject(new FfmpegError(`${bin} exited with code ${code}: ${err.trim().split("\n").slice(-6).join("\n")}`, args, err));
+      if (code !== 0) {
+        return reject(new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `${bin} exited with code ${code}: ${err.trim().split("\n").slice(-6).join("\n")}`, args, err));
+      }
       resolve(Buffer.concat(out));
     });
   });
