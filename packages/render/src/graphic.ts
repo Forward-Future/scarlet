@@ -52,11 +52,12 @@ export const GRAPHIC_CODEC_ARGS = [
 /**
  * The codec a full-screen opaque animated graphic is written in: visually lossless H.264 (`-crf 10`, matching
  * Scarlet's Original-quality delivery encoder) in BT.709. Cuts 4K storage 10–60× compared to ProRes 4444 with zero
- * visible quality loss, while staying natively readable in Scarlet and every major NLE.
+ * visible quality loss, while staying natively readable in Scarlet and every major NLE. Without B-frames, every part
+ * a tab draws starts its clock at its first frame, so the parts join frame-exact.
  */
 export const GRAPHIC_OPAQUE_CODEC_ARGS = [
   "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-  "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-pix_fmt", "yuv420p", "-profile:v", "high",
+  "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-profile:v", "high",
   "-movflags", "+faststart",
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
@@ -391,6 +392,12 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
   ffmpegPath?: string;
   /** Pages drawing at once; default from the CPU count, at most 4. */
   pages?: number;
+  /**
+   * Picture pixels per page pixel. The page is laid out at `width` × `height` and drawn at that size times `scale`,
+   * as a browser draws a page on a sharper screen: text, lines and shapes are drawn afresh at the larger size.
+   * Default 1.
+   */
+  scale?: number;
   onProgress?: (fraction: number) => void;
 }
 
@@ -513,6 +520,39 @@ class OrderedFramePipe {
   }
 }
 
+export interface FrameRun {
+  /** First frame of the run. */
+  start: number;
+  /** Frame after its last. */
+  end: number;
+}
+
+/** `total` frames as `count` unbroken runs, in order, of lengths that differ by at most one frame. */
+export function frameRuns(total: number, count: number): FrameRun[] {
+  const n = Math.max(1, Math.min(Math.floor(count), total));
+  return Array.from({ length: n }, (_, k) => ({ start: Math.floor(k * total / n), end: Math.floor((k + 1) * total / n) }));
+}
+
+/**
+ * Join movie parts written with the same settings into `output`, in order, without encoding them again. Each part's
+ * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early.
+ */
+async function joinParts(parts: Array<{ file: string; seconds: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
+  const list = replaceExt(output, ".parts.txt");
+  await writeFile(list, parts.map(p => `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(6)}\n`).join(""), { signal: opts.signal });
+  try {
+    await runCapture(resolveFfmpeg(opts.ffmpegPath), [
+      ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy",
+      ...(path.extname(output).toLowerCase() === ".mp4" ? ["-movflags", "+faststart"] : []), output,
+    ], { signal: opts.signal });
+  } catch (error) {
+    await rm(output, { force: true });
+    throw error;
+  } finally {
+    await rm(list, { force: true });
+  }
+}
+
 /**
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
@@ -522,8 +562,10 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
   const started = performance.now();
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
   const workers = Math.max(1, Math.min(opts.pages ?? Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))), total));
+  const scale = opts.scale && opts.scale > 0 ? opts.scale : 1;
+  const pixels = { width: Math.round(opts.width * scale), height: Math.round(opts.height * scale) };
   return withBrowser(opts, async (browser, url) => {
-    const size = { width: opts.width, height: opts.height, scale: 1 };
+    const size = { width: opts.width, height: opts.height, scale };
     const pages = [await openGraphicPage(browser, url, size, opts.signal)];
     const { missing: missingFonts, installed: installedFonts } = await prepare(browser, pages[0]!);
     const probeProblems: string[] = [];
@@ -569,7 +611,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     let format: GraphicFormat = "mov";
     let targetOutput = opts.output;
     let codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS;
-    if (!held && opts.autoFormat && opts.width % 2 === 0 && opts.height % 2 === 0) {
+    if (!held && opts.autoFormat && pixels.width % 2 === 0 && pixels.height % 2 === 0) {
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
@@ -603,6 +645,9 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       }
     }
 
+    // Only frame 0 is kept from the probe: drawn first in a fresh tab, it is the frame a run from 0 draws. Any other
+    // probe frame came after a jump across the graphic, and Chrome draws a frame from where its tab was left.
+    for (const i of [...prefetched.keys()]) if (i !== 0) prefetched.delete(i);
     const remaining = held ? 0 : total - prefetched.size;
     if (!held && remaining > 0) {
       const needed = Math.min(workers, remaining);
@@ -622,25 +667,48 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       }
     }
 
-    const stride = Math.max(1, pages.length);
-    const pipe = new OrderedFramePipe(total, stride * 3, { ...opts, output: targetOutput }, codecArgs);
-    const draw = async (page: CdpPage, first: number) => {
-      for (let i = first; i < total; i += stride) {
-        await pipe.waitForSlot(i);
-        opts.signal?.throwIfAborted();
-        const cached = prefetched.get(i);
-        if (cached) {
-          prefetched.delete(i);
-          pipe.enqueue(i, cached);
-        } else {
-          pipe.enqueue(i, await frameAt(browser, page, (i / opts.fps) * 1000));
-          drawn++;
+    // Each tab draws one unbroken run of frames into a part of its own, and the parts are joined in order. Chrome draws
+    // a frame from the state its tab was left in, so tabs taking turns frame by frame drew neighbouring frames from
+    // different histories: text and boxes shook by up to a pixel every few frames (2026-12-01). In a run every frame
+    // follows the one before it, as in a single tab.
+    if (held) {
+      const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
+      await pipe.run(() => pipe.writeSequential(held));
+    } else {
+      const runs = frameRuns(total, pages.length);
+      const parts = runs.length === 1 ? [targetOutput] : runs.map((_, k) => replaceExt(targetOutput, `.part${k}${path.extname(targetOutput)}`));
+      const stop = new AbortController();
+      const stopAll = () => stop.abort(opts.signal?.reason);
+      opts.signal?.addEventListener("abort", stopAll, { once: true });
+      const done = runs.map(() => 0);
+      const drawRun = async (page: CdpPage, run: FrameRun, part: string, k: number) => {
+        const pipe = new OrderedFramePipe(run.end - run.start, 3, {
+          ...opts, output: part, signal: stop.signal,
+          onProgress: f => { done[k] = f * (run.end - run.start); opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total); },
+        }, codecArgs);
+        await pipe.run(async () => {
+          for (let i = run.start; i < run.end; i++) {
+            await pipe.waitForSlot(i - run.start);
+            stop.signal.throwIfAborted();
+            const cached = prefetched.get(i);
+            if (cached) prefetched.delete(i);
+            else drawn++;
+            pipe.enqueue(i - run.start, cached ?? await frameAt(browser, page, (i / opts.fps) * 1000));
+          }
+        });
+      };
+      try {
+        await Promise.all(runs.map((run, k) => drawRun(pages[k]!, run, parts[k]!, k).catch((error: unknown) => { stop.abort(error); throw error; })));
+        if (parts.length > 1) {
+          await joinParts(parts.map((file, k) => ({ file, seconds: (runs[k]!.end - runs[k]!.start) / opts.fps })), targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
         }
+      } finally {
+        opts.signal?.removeEventListener("abort", stopAll);
+        if (parts.length > 1) await Promise.all(parts.map(part => rm(part, { force: true })));
       }
-    };
-    await pipe.run(() => held ? pipe.writeSequential(held) : Promise.all(pages.map((page, w) => draw(page, w))).then(() => undefined));
+    }
     const problems = [...new Set([...probeProblems, ...pages.flatMap(p => p.problems)])].slice(0, 10);
-    logRender(() => `[graphics] drew ${opts.width}x${opts.height} at ${fnum(opts.fps, 3)} fps (${format}): ${total} frames in ${logElapsed(performance.now() - started)}, ` +
+    logRender(() => `[graphics] drew ${opts.width}x${opts.height}${scale !== 1 ? ` at ${pixels.width}x${pixels.height}` : ""} at ${fnum(opts.fps, 3)} fps (${format}): ${total} frames in ${logElapsed(performance.now() - started)}, ` +
       `${held ? "one still picture held" : `${drawn} drawn on ${pages.length} page${pages.length === 1 ? "" : "s"}`}` +
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {

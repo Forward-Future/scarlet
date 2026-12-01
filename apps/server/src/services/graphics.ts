@@ -345,7 +345,12 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   if (input.html === undefined) throw badRequest("missing_page", "Send the graphic's page as html.");
 
   const fps = o.fps ?? project.settings.fps;
-  const width = o.width ?? project.settings.width, height = o.height ?? project.settings.height;
+  // A revision is laid out at its page's size unless asked otherwise: the page was written for it.
+  const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));
+  const width = o.width ?? basedPage?.width ?? project.settings.width, height = o.height ?? basedPage?.height ?? project.settings.height;
+  // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
+  // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
+  const scale = Math.max(1, Math.min(project.settings.width / width, project.settings.height / height));
   const duration = o.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
 
@@ -367,7 +372,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const page = join(folder, "index.html");
       await writeFile(page, html);
 
-      const drawn = await renderGraphic({ htmlFile: page, width, height, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal });
+      const drawn = await renderGraphic({ htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal });
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
       const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(duration, fps)).map(t => Math.min(t, Math.max(0, duration - 1 / fps)));
@@ -407,7 +412,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
-      const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
+      const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {
         ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
         return base;
@@ -448,6 +453,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       });
       const graphic = {
         source,
+        ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
         ...(fullFrame && fadesIn && { fadesIn: true }),
@@ -490,7 +496,8 @@ export async function graphicSource(ctx: Ctx, projectId: string, mediaId: string
   const html = await readFile(page, "utf8").catch(() => { throw notFound("graphic page"); });
   const files = (await listFiles(dirname(page))).filter(f => f !== "index.html");
   return {
-    mediaId, name: media.name, html, source: page, files, duration: media.duration ?? media.graphic?.duration, width: media.width, height: media.height, fps: media.fps,
+    mediaId, name: media.name, html, source: page, files, duration: media.duration ?? media.graphic?.duration,
+    width: media.graphic?.page?.width ?? media.width, height: media.graphic?.page?.height ?? media.height, fps: media.fps,
   };
 }
 

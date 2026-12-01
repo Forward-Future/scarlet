@@ -25,6 +25,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Dialogue cuts no longer clip the end of a word the recognizer split into letters, such as the “T” of “MIT”, and no longer leave a stray hum or breath just before the line that follows a cut.
 - Pausing media preparation now lets preview-quality exports and YouTube uploads finish, including video exports resumed after a restart.
 - Freeing disk space now keeps the video Scarlet is uploading to YouTube.
+- Motion graphics no longer shake, and come out sharp at your video's full resolution, such as 4K, whatever size Scarlet laid them out at.
 - Cancelling a motion graphic as it starts now lets the next graphic take its turn.
 - Automatic cleanup keeps your previews while the original footage is offline and can carry on if a cache file becomes unreadable.
 - Moving your library now checks how much space the copy needs and protects files added or changed in either folder during the move.
