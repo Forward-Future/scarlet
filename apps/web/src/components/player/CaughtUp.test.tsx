@@ -6,7 +6,7 @@ import { emptyTimeline } from "@scarlet/timeline";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
 import { useCaughtUpStore, type CaughtUp } from "../../stores/shownCut";
-import { CaughtUpOnMonitor } from "./CaughtUp";
+import { CaughtUpOnMonitor, MONITOR_NOTICE_MS, notifyMonitor, useMonitorNoticeStore } from "./CaughtUp";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -28,6 +28,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   useCaughtUpStore.setState({ caughtUp: undefined, waiting: undefined });
+  useMonitorNoticeStore.setState({ notice: undefined });
   usePlayerStore.setState(usePlayerStore.getInitialState());
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -137,4 +138,18 @@ it("doesn't drop a newer held picture when an older one finishes fading", async 
   await tick(250);
   expect(useCaughtUpStore.getState().caughtUp?.frame).toBe(newer.frame);
   expect(frame()?.querySelector("canvas")).toBe(newer.frame!.canvas);
+});
+
+it("explains a timeline catch-up on pause (including shifted timestamps) and Before/After switches, then fades out", async () => {
+  const tl = emptyTimeline("prj_1");
+  useCaughtUpStore.setState({ caughtUp: { id: 10, from: tl, to: tl, fromTime: 12, time: 10, noticeAt: Date.now() } });
+  await show();
+  expect(container.querySelector(".monitor-status-notice")?.textContent).toBe("Timeline updated · now at 0:10");
+  await tick(MONITOR_NOTICE_MS);
+  expect(container.querySelector(".monitor-status-notice")).toBeNull();
+
+  await act(async () => notifyMonitor("Switched to After", "outside Before clip"));
+  expect(container.querySelector(".monitor-status-notice")?.textContent).toBe("Switched to After · outside Before clip");
+  await tick(MONITOR_NOTICE_MS);
+  expect(container.querySelector(".monitor-status-notice")).toBeNull();
 });

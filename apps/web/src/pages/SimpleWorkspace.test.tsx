@@ -1434,9 +1434,10 @@ it("lists what needs the editor for a flagged edit opened from the timeline, so 
   expect([openTitle(), cardCount(), listed(), forYouTab(turn)?.getAttribute("title")]).toEqual(["music bed", "1 of 2", "Edits for you", "3 unreviewed (2 need you)"]);
   await press("ArrowDown");
   expect([openTitle(), cardCount()]).toEqual(["wrap", "2 of 2"]);
-  // Closing the card keeps Needs review active; clicking a safe edit's dot opens it in the same Priority list.
+  // Closing the card keeps Needs review active and stays zoomed; fitting back out (0) shows every dot.
   await press("Escape");
   expect([editPanel(), listed()]).toEqual([null, "Edits for you"]);
+  await press("0");
   await pressDot(1);
   expect([openTitle(), cardCount(), reviewModes(turn)]).toEqual(["captions", undefined, tabs()]);
   expect(editLists(turn)).toEqual([["Edits for you", ["music bed", "wrap", "captions"]]]);
@@ -1537,6 +1538,7 @@ it("gives the timeline to the latest request when its edit lands, though the edi
   await act(async () => {});
   expect(openTitle()).toBe("wrap");
   await press("Escape");
+  await press("0");
   expect(markStates()).toEqual([undefined, undefined, "check"]);
   // The request proposes its edit. Nothing is applied yet, so the timeline stays where the editor was.
   await event(d => ({ ...d, changes: [...d.changes, { ...later.change, taskId: "task_later", state: "ready" as const }] }));
@@ -1577,6 +1579,7 @@ it("brings the open edit back when its request's markers load again, and only th
   expect(editPanel()).not.toBeNull();
   // Closed, the newer request takes the timeline.
   await press("Escape");
+  await press("0");
   expect(markStates()).toEqual(["check", "check"]);
 });
 
@@ -1632,6 +1635,7 @@ it("doesn't bring an edit back half open when the latest request lists it again"
   expect(editPanel()).toBeNull();
   expect(container.querySelector(".simple-timeline-band")).toBeNull();
   expect(container.querySelector(".thread-review-tools")).toBeNull();
+  await press("0");
   expect(markStates()).toEqual([undefined, undefined, undefined]);
 });
 
@@ -1714,6 +1718,7 @@ it("keeps an open edit through markers that fail to load, unless a newer request
   await act(async () => {});
   await event(d => ({ ...d, changes: [...d.changes, later.change] }));
   await act(async () => {});
+  await press("0");
   expect(markStates()).toEqual(["check"]);
   later.lists[later.earlier] = good;
   await headMoves("ver_back_again");
@@ -1751,6 +1756,7 @@ it("asks again for markers that failed to load when the editor opens an edit the
   await act(async () => {});
   expect(openTitle()).toBe("wrap");
   await press("Escape");
+  await press("0");
   expect(markStates()).toEqual([undefined, undefined, "check"]);
   // With the markers in, opening an edit there doesn't ask the engine again.
   const asked = vi.mocked(api.threadEdits).mock.calls.length;
@@ -2099,6 +2105,7 @@ it("shows unresolved flags from older requests on the default full timeline and 
   expect(openTitle()).toBe("wrap");
   await act(async () => keepEdits(PRJ, earlier, [{ changeId: "chg_approved_2", spot: 2 }]));
   await press("Escape");
+  await press("0");
   expect(flags().map(dot => dot.style.left)).toEqual(["81.25%"]);
 });
 
@@ -2217,6 +2224,7 @@ it("marks a new request's edits when it arrives, wherever the editor had been be
   await act(async () => {});
   expect(openTitle()).toBe("captions");
   await press("Escape");
+  await press("0");
   expect(markStates()).toEqual([undefined, undefined, "check"]);
   // They ask for something else, and Scarlet applies it with a reason to check. The timeline is on the new request.
   const later = laterRequest().change;
@@ -3604,11 +3612,13 @@ it("marks an applied pass's cuts on the timeline while it has the timeline, as w
   expect(editPanel()).not.toBeNull();
   await press("Escape");
   await act(async () => {});
+  await press("0");
   expect(drawn()).toEqual([undefined, undefined, "check"]);
   // Opening the cut that waits and pressing Esc keeps the pass's cuts marked on the timeline.
   await click(forYouTab(pass)!);
   expect(drawn()).toEqual(["check"]);
   await press("Escape");
+  await press("0");
   expect(drawn()).toEqual([undefined, undefined, "check"]);
 });
 
@@ -3948,6 +3958,7 @@ it("gives the timeline back to a pass's open list when another request's edit cl
   expect(openTitle()).toBe("outro fade");
   await press("Escape");
   await act(async () => {});
+  await press("0");
   expect(ticks()).toEqual(["dot", "dot", "check"]);
   // A third request's edit lands while Needs review is open. Switching to Done drops the pass's open list and returns the timeline to the latest request.
   const third = { ...later.change, id: "chg_third", description: "Lower the music", createdAt: new Date(Date.now() + 1000).toISOString() };
@@ -5143,6 +5154,7 @@ it("places no call by the pass's own clock while the pass's version can't be loa
   await act(async () => {});
   expect(listen).toHaveBeenLastCalledWith({ start: 8, end: 14, skips: [{ start: 10, end: 11, removed: true }] }, expect.any(Number));
   await press("Escape");
+  await press("0");
   expect(callDots()).toEqual([1, 5, 10]);
 });
 
@@ -5638,6 +5650,7 @@ it("leaves a waiting pass its calls and its place above the message box while a 
   // Esc closes the suggestion, and the calls' dots are back on the timeline.
   await play();
   await press("Escape");
+  await press("0");
   expect([strip(), need(), callDots()]).toEqual([null, "7 unreviewed (3 need you)", 3]);
   // Apply (A) on its card applies the suggestion and never the pass, whose calls still wait.
   await play();
@@ -9205,6 +9218,7 @@ it("keeps an edit that left its request's list closed when it is listed again, i
   await headMoves("ver_undone");
   await act(async () => {});
   expect(editPanel()).toBeNull();
+  await press("0");
   expect(markStates()).toEqual([undefined, "check"]);
   // Put back, it stays closed.
   later.lists[later.earlier] = all;
@@ -9231,6 +9245,7 @@ it("gives the timeline to a request that arrived while an earlier request's edit
   await headMoves("ver_failed");
   await act(async () => {});
   expect(editPanel()).toBeNull();
+  await press("0");
   expect(markStates()).toEqual(["check"]);
 });
 
@@ -9247,6 +9262,7 @@ it("gives the timeline to a request that arrived under a pass's open list once t
   expect(openTitle()).toBe("outro fade");
   await press("Escape");
   await act(async () => {});
+  await press("0");
   expect(ticks()).toEqual(["dot", "dot", "check"]);
   // Switching to Done closes the pass's safe-edits list on the timeline, leaving only the flagged edits marked.
   await click(tabNamed(turnFor("chg_later"), "Done"));
@@ -9278,6 +9294,7 @@ it("stays with an earlier request's flagged edit after a look at it, though a la
   expect(openTitle()).toBe("music level");
   await press("Escape");
   await act(async () => {});
+  await press("0");
   expect(markStates()).toEqual(["check"]);
   expect(container.querySelector(".simple-timeline-mark")?.getAttribute("style")).toContain("31.25%");
 });

@@ -168,16 +168,22 @@ it("carries frame-by-frame scrubbing on from the first frame once it is pulled p
   expect(picks).toEqual([2 / fps]);
 });
 
-it("reveals a typed timestamp outside the zoomed window without seeking the player", async () => {
+it("keeps the zoomed window steady when typing an out-of-view timestamp while still marking in-view timestamps", async () => {
   const render = (times: number[]) => act(async () => root.render(
     <TimelineScrubber duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
       highlight={{ view: { start: 90, end: 110 } }} typedTimes={times} />));
   await render([]);
+  await zoomed();
   await render([500]);
   await zoomed();
-  expect(container.querySelector(".timeline-message-time")?.getAttribute("data-time")).toBe("500");
+  // Typing a timestamp outside the current zoomed view must not pan the timeline away from the playhead.
+  expect(container.querySelector(".timeline-message-time")).toBeNull();
   expect(container.querySelector(".timeline-slider")?.getAttribute("aria-valuenow")).toBe("100");
   expect(seeks).toEqual([]);
+  // A timestamp inside the current zoomed window still marks cleanly on the ruler.
+  await render([102]);
+  await zoomed();
+  expect(container.querySelector(".timeline-message-time")?.getAttribute("data-time")).toBe("102");
 });
 
 it("pulls up from a scrub to jog consecutive frames and commits the release frame once", async () => {
@@ -819,4 +825,31 @@ it("keeps the current timeline zoom and scroll steady when entering or clearing 
   expect(container.querySelector(".simple-timeline-band")).toBeNull();
   expect(zoomSlider().value).toBe(zoomBefore);
   expect(zoomSlider().getAttribute("aria-valuetext")).toBe(viewTextBefore);
+});
+
+it("keeps the zoomed view steady when closing or rejecting an edit (both in place and across a new version)", async () => {
+  const render = (duration: number, highlight?: { key: string; view: { start: number; end: number }; band: { start: number; end: number }; bandLabel: string }) =>
+    act(async () => root.render(
+      <TimelineScrubber subjectKey="prj:main" start={0} duration={duration} playhead={120} fps={30}
+        activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released} highlight={highlight} />,
+    ));
+  const zoomSlider = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  await render(300, { key: "edit-1", view: { start: 115, end: 126 }, band: { start: 119, end: 121 }, bandLabel: "Edit" });
+  await zoomed();
+  const zoomedVal = zoomSlider().value;
+  expect(Number(zoomedVal)).toBeGreaterThan(0);
+
+  // Closing the edit in place (Esc) keeps the zoomed view instead of snapping out to 300 s.
+  await render(300, undefined);
+  await zoomed();
+  expect(zoomSlider().value).toBe(zoomedVal);
+  expect(zoomSlider().getAttribute("aria-valuetext")).not.toBe("Showing the whole video");
+
+  // Re-opening and then rejecting (which both clears the highlight AND rebuilds Scrubber on a new version/duration) keeps the zoom too.
+  await render(300, { key: "edit-1", view: { start: 115, end: 126 }, band: { start: 119, end: 121 }, bandLabel: "Edit" });
+  await zoomed();
+  await render(302, undefined);
+  await zoomed();
+  expect(Number(zoomSlider().value)).toBeGreaterThan(0);
+  expect(zoomSlider().getAttribute("aria-valuetext")).not.toBe("Showing the whole video");
 });

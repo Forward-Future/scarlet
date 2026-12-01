@@ -377,7 +377,7 @@ export function useCutAdjust({
           ...(cutName && { name: cutName }),
         });
         player.pause();
-        setCutSide(prev => ({ key: cutKey, side: "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
+        setCutSide(prev => ({ key: cutKey, side: prev?.key === cutKey ? prev.side : "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
       }
       appLog("action", "adjust-cut", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, rejected: res.rejected });
     } catch (e) {
@@ -393,6 +393,7 @@ export function useCutAdjust({
   const commitEdit = useCallback(async (next: TimeRange) => {
     if (busy.current || !head || !focusThread || !reviewingEdit) return;
     busy.current = true;
+    const wasPlaying = player.isPlaying();
     moved.current = { edit: reviewingEdit, at: Date.now() };
     const pullsToZero = next.end - next.start <= 0.5 / fps;
     const startMoved = Math.abs(next.start - reviewingEdit.range.start) >= 0.5 / fps;
@@ -433,7 +434,7 @@ export function useCutAdjust({
           ...(cutName && { name: cutName }),
         });
         player.seek(Math.max(0, movedEdge - 1), true);
-        player.play();
+        if (wasPlaying) player.play();
       }
       appLog("action", "adjust-edit", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, rejected: res.rejected });
     } catch (e) {
@@ -480,7 +481,7 @@ export function useCutAdjust({
         changeId: revised.id,
         index: newIndex,
         cut: { start: Math.min(nextWorking.start, nextWorking.end), end: Math.max(nextWorking.start, nextWorking.end) },
-        side: "after",
+        side: prev?.side ?? "after",
         take: (prev?.take ?? 0) + 1,
         key: `${revised.id}/${newIndex}`,
       }));

@@ -1,24 +1,68 @@
 import { useEffect, useRef, useState } from "react";
+import { create } from "zustand";
+import { clock } from "../../lib/format";
 import { player } from "../../lib/player";
 import { Icon } from "../ui/primitives";
 import { usePlayerStore } from "../../stores/player";
-import { dropCaughtUpFrame, useCaughtUpStore, type CaughtUp } from "../../stores/shownCut";
+import { clearCaughtUpNotice, dropCaughtUpFrame, useCaughtUpStore, type CaughtUp } from "../../stores/shownCut";
 
 /** The longest the held picture waits for the new player's own once the video plays. */
 const FRAME_WAIT_MS = 4000;
+/** How long a quiet status note (timeline updated, Before ↔ After switch) stays over the picture. */
+export const MONITOR_NOTICE_MS = 2600;
+
+interface MonitorNotice { id: number; title: string; detail?: string }
+let nextNoticeId = 0;
+export const useMonitorNoticeStore = create<{ notice?: MonitorNotice }>(() => ({}));
+
+/** Show a brief, quiet explanation pill over the monitor when the view switches (e.g. Before ↔ After). */
+export function notifyMonitor(title: string, detail?: string) {
+  useMonitorNoticeStore.setState({ notice: { id: ++nextNoticeId, title, detail } });
+}
+
+/** Clear any active transient monitor notice (e.g. when switching views or unmounting). */
+export function clearMonitorNotice() {
+  if (useMonitorNoticeStore.getState().notice) useMonitorNoticeStore.setState({ notice: undefined });
+}
 
 /**
  * Edits saved while the video plays wait until it stops, so it plays on without a break. Meanwhile a note on the
  * picture says they're ready. When it stops they come in: the picture it stopped on stays until the new player's own
- * is in, and then fades into it.
+ * is in, and then fades into it, with a brief note explaining the timeline update.
  */
 export function CaughtUpOnMonitor() {
   const caughtUp = useCaughtUpStore(s => s.caughtUp);
   const waiting = useCaughtUpStore(s => s.waiting);
+  const monitorNotice = useMonitorNoticeStore(s => s.notice);
+  useEffect(() => () => clearMonitorNotice(), []);
+  const caughtUpNotice = !waiting && caughtUp?.noticeAt !== undefined ? caughtUp : undefined;
   return <>
     {caughtUp?.frame && <HeldFrame key={`frame ${caughtUp.id}`} caughtUp={caughtUp} />}
     {waiting && <div className="caught-up-notice" role="status"><Icon name="pause" size={12} />New edits ready<span> · pause to see them</span></div>}
+    {!waiting && monitorNotice && <FadingMonitorPill key={`notice-${monitorNotice.id}`} title={monitorNotice.title} detail={monitorNotice.detail}
+      onDone={() => {
+        if (useMonitorNoticeStore.getState().notice?.id === monitorNotice.id) useMonitorNoticeStore.setState({ notice: undefined });
+      }} />}
+    {!waiting && !monitorNotice && caughtUpNotice && <FadingMonitorPill key={`caught-${caughtUpNotice.id}`}
+      title="Timeline updated"
+      detail={caughtUpNotice.fromTime !== undefined && Math.abs(caughtUpNotice.time - caughtUpNotice.fromTime) >= 0.5
+        ? `now at ${clock(caughtUpNotice.time)}`
+        : "new edits applied"}
+      onDone={() => clearCaughtUpNotice(caughtUpNotice.id)} />}
   </>;
+}
+
+function FadingMonitorPill({ title, detail, onDone }: { title: string; detail?: string; onDone(): void }) {
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    setLeaving(false);
+    const fade = setTimeout(() => setLeaving(true), MONITOR_NOTICE_MS - 200);
+    const done = setTimeout(onDone, MONITOR_NOTICE_MS);
+    return () => { clearTimeout(fade); clearTimeout(done); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="monitor-status-notice" role="status" data-leaving={leaving || undefined}>
+    <Icon name="check" size={12} />{title}{detail && <span> · {detail}</span>}
+  </div>;
 }
 
 function HeldFrame({ caughtUp }: { caughtUp: CaughtUp }) {

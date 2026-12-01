@@ -3026,4 +3026,189 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       useHostsStore.setState(prevHosts, true);
     }
   });
+
+  it("closes an open edit on whole-video submit, releases a hidden Done revision when seeking away, and stays put when rejecting a staged cut", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const createdWholeTask = Task.parse({
+      id: "task_whole_captions",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      model: "opus",
+      instruction: "Make captions slightly smaller everywhere",
+      state: "running",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: { branch: "main", version: project.head! },
+      createdAt: "2026-12-01T10:02:00.000Z",
+      startedAt: "2026-12-01T10:02:00.100Z",
+    });
+    const passChange = {
+      ...change,
+      id: "chg_staged_pass",
+      state: "ready" as const,
+      intent: "suggestion" as const,
+      taskId: "task_staged_pass",
+      threadId: "task_staged_pass",
+      fromVersion: project.head!,
+      toVersion: "ver_pass_after",
+      appliedVersion: undefined,
+      cutChoices: undefined,
+      cutAssessments: [
+        { index: 0, verdict: "ask" as const, start: 2, end: 4, summary: "First cut", reason: "False start", askOrder: 1 },
+        { index: 1, verdict: "ask" as const, start: 8, end: 10, summary: "Second cut", reason: "Repeated line", askOrder: 2 },
+      ],
+      cutReasons: [
+        { start: 2, end: 4, reason: "False start" },
+        { start: 8, end: 10, reason: "Repeated line" },
+      ],
+    };
+    const passTask = Task.parse({
+      id: "task_staged_pass",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Find retakes",
+      state: "done",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [passChange.id],
+      context: { branch: "main" },
+      createdAt: "2026-12-01T09:50:00.000Z",
+      finishedAt: "2026-12-01T09:51:00.000Z",
+    });
+    let data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      changes: [...db.changes, passChange],
+      notes: db.notes,
+      renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running" && t.state !== "queued"), passTask],
+      taskEvents: db.taskEvents,
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    const createTask = vi.fn(async () => {
+      data = { ...data, tasks: [...data.tasks, createdWholeTask] };
+      useProjectStore.setState({ current: data });
+      return createdWholeTask;
+    });
+    const saveChoices = vi.spyOn(api, "saveCutChoices").mockResolvedValue({ change: passChange } as never);
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({
+      current: data,
+      status: "ready",
+      load: vi.fn(),
+      refreshHead: vi.fn(),
+      loadTaskEvents: vi.fn().mockResolvedValue(undefined),
+      createTask: createTask as never,
+    });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({
+      review: {
+        original: db.timelines[project.head!]!,
+        proposed: { ...structuredClone(db.timelines[project.head!]!), version: "ver_pass_after" },
+        cuts: [{ removed: { start: 2, end: 4 } }, { removed: { start: 8, end: 10 } }],
+      } as never,
+    });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: project.head!,
+      edits: threadId === ownerThreadId ? [
+        { changeId: change.id, spot: 0, label: "Animated graphic", range: { start: 11, end: 14 }, previous: [], check: "Check graphic." },
+      ] : [],
+    }));
+
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      // 1. Open an edit, dismiss Revising, and submit a whole-video request -> old edit card closes cleanly.
+      const graphicRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
+        .find(b => b.textContent?.includes("Animated graphic"))!;
+      await act(async () => graphicRow.click());
+      await act(async () => {});
+      expect(container.querySelector(".edit-card")).not.toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-clear")!.click());
+      await act(async () => { useUiStore.getState().setAgentDraft("Make captions slightly smaller everywhere"); });
+      await act(async () => {});
+      await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      await act(async () => {});
+      expect(createTask).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(container.querySelector(".composer-aim")).toBeNull();
+
+      // 2. Rejecting a staged dialogue cut closes the card instead of jumping to the second cut.
+      const firstCall = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
+        .find(b => b.textContent?.includes("First cut"))!;
+      expect(firstCall).toBeTruthy();
+      await act(async () => firstCall.click());
+      await act(async () => {});
+      expect(container.querySelector(".edit-card")?.textContent).toContain("False start");
+      const rejectCall = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
+        .find(b => /Reject/i.test(b.textContent || ""))!;
+      expect(rejectCall).toBeTruthy();
+      await act(async () => rejectCall.click());
+      await act(async () => {});
+      expect(saveChoices).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".edit-card")).toBeNull();
+
+      // 3. A hidden revision from Done releases when the editor explicitly seeks away (>5 s outside its range).
+      vi.useFakeTimers();
+      try {
+        const { keepEdits } = await import("../../lib/keptEdits");
+        keepEdits(PRJ, ownerThreadId, [{ changeId: change.id, spot: 0 }], project.head!);
+        await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+        await act(async () => {});
+        const revRunning = Task.parse({
+          id: "task_done_rev_running",
+          projectId: PRJ,
+          kind: "edit",
+          agent: "claude",
+          instruction: "Make it brighter",
+          state: "running",
+          createdBy: { type: "human", name: "Editor" },
+          changeIds: [],
+          context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId, message: "Make it brighter" },
+          createdAt: "2026-12-01T10:03:00.000Z",
+          startedAt: "2026-12-01T10:03:00.100Z",
+        });
+        data = { ...data, tasks: [...data.tasks, revRunning] };
+        await act(async () => { useProjectStore.setState({ current: data }); });
+        await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+        await act(async () => {});
+        const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+          .find(b => b.textContent?.startsWith("Working"))!;
+        if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
+        const workingGraphic = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')]
+          .find(b => b.textContent?.includes("Animated graphic"))!;
+        expect(workingGraphic).toBeTruthy();
+        await act(async () => workingGraphic.click());
+        await act(async () => {});
+        expect(workingGraphic.getAttribute("aria-current")).toBe("true");
+        // Seeking far away from 11–14 s (e.g. to 1 s) drops the hidden selection so v2 won't hijack playback later.
+        await act(async () => { usePlayerStore.setState(s => ({ time: 1, seeks: s.seeks + 1 })); });
+        await act(async () => {});
+        expect(workingGraphic.getAttribute("aria-current")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
 });

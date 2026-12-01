@@ -15,7 +15,7 @@ import { api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
 import { useShownCut } from "../stores/shownCut";
-import { CaughtUpOnMonitor } from "../components/player/CaughtUp";
+import { CaughtUpOnMonitor, clearMonitorNotice, notifyMonitor } from "../components/player/CaughtUp";
 import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
@@ -350,6 +350,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     if (onBefore && beforeClip.current?.seek(at)) return;
     if (onBefore && selected && range) {
       setBeforeOf(undefined);
+      notifyMonitor("Switched to After", "outside Before clip");
       setReach({ request: threadView.request, at, edit: selected.changeId, spot: selected.spot, original: selected.range,
         playing: !!beforeClip.current?.playing(),
         range: { start: Math.min(range.start, at), end: Math.min(lastFrame, Math.max(range.end, at + REACH_AFTER_SECONDS)) } });
@@ -475,6 +476,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // An edit with no Before to play keeps the pill, dimmed, with the reason on hover. A marker changed nothing, so it has none.
   const editCompare = <BeforeToggle on={before} shortcutActive={active && !simple.holdPassage} unavailable={original.unavailable} toggle={() => {
     player.pause();
+    clearMonitorNotice();
     setBeforeOf(before ? undefined : selectedKey);
   }} />;
   // Choosing an edit plays its passage, a reframe or zoom as any other. Anything else that sets the passage up again
@@ -804,7 +806,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             onAddTime={simple.shiftTimes && simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
             range={simple.onRange ? shownRange : undefined} onRange={simple.onRange ? markRange : undefined} fps={fps}
             typedTimes={simple.typedTimes} marks={simple.marks} fit={simple.fit} gaps={simple.gaps} skippedRanges={simple.skippedRanges} onGap={simple.onGap} onBand={simple.onBand} cutAdjust={simple.cutAdjust}
-            highlight={simple.focus ?? (selectedEdit ? editFocus(selectedEdit, duration) : undefined)} />
+            highlight={simple.focus ?? (selectedEdit
+              ? editFocus(selectedEdit, duration) ?? (duration > 0 ? { key: `whole:${selectedKey}`, view: { start: 0, end: duration } } : undefined)
+              : undefined)} />
         </div>
       </div>}
     </section>
