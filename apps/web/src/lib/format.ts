@@ -135,6 +135,17 @@ export function clockRange(start: number, end: number): string {
 }
 
 /**
+ * Compact clock span for inline jump pills ("2:35–2:36", "2:35.4–2:35.5", or "2:35" for a point).
+ */
+export function compactClockRange(start: number, end: number): string {
+  if (Math.max(0, end - start) < 0.05) return clock(start);
+  if (clock(start) !== clock(end)) return `${clock(start)}–${clock(end)}`;
+  const tenth = (seconds: number) => `${clock(seconds)}.${Math.floor((Math.max(0, seconds) + 1e-6) * 10) % 10}`;
+  const a = tenth(start), b = tenth(end);
+  return a === b ? clock(start) : `${a}–${b}`;
+}
+
+/**
  * A stretch on the clock: whole seconds ("0:42 – 0:51") when the two ends sit in different seconds, and milliseconds
  * ("13:32.444 – 13:32.478") when both fall inside the same second so tight ranges stay distinct.
  */

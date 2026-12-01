@@ -8,6 +8,7 @@ import { makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
+import { player } from "../../lib/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { usePlayerStore } from "../../stores/player";
@@ -3210,5 +3211,197 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
+  });
+
+  it("lets the editor click a question's section or subject to highlight and play it on the timeline without losing the question", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const baseTimeline = db.timelines[project.head!]!;
+    const media = project.media[0]!;
+    const longTimeline = {
+      ...baseTimeline,
+      tracks: [{ ...makeTrack("video", "Main", "v1"), clips: [makeMediaClip(media.id, 0, 300, 0, { id: "clip_long" })] }],
+    };
+    const editChange = {
+      ...db.changes[0]!,
+      id: "chg_q_edit",
+      state: "approved" as const,
+      fromVersion: project.head!,
+      toVersion: project.head!,
+      description: "Cut 14-second silence",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    };
+    const editThreadTask = Task.parse({
+      id: "thr_q_edit",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Clean up the silence",
+      state: "done",
+      summary: "Cut the 14-second silence.",
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [editChange.id],
+      createdAt: "2026-12-01T10:00:00.000Z",
+    });
+    // Question 1: about the edit at 1:53, with a marked range and an inline range 2:35–2:36 in prose.
+    const ask1 = Task.parse({
+      id: "tsk_q_1",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Cut this glitch",
+      state: "waiting_for_user",
+      question: "At 2:35–2:36 you’re mid-sentence, or check 1:10–1:15. What would you like cut here?",
+      questionChoices: ["Cut the phrase", "Tighten the pause before it (2:33–2:34)", "Leave it as is"],
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: {
+        threadId: editThreadTask.id,
+        changeId: editChange.id,
+        editIndex: 0,
+        markedRange: { start: 155.4, end: 155.5, version: project.head! },
+      },
+      createdAt: "2026-12-01T10:02:00.000Z",
+      startedAt: "2026-12-01T10:02:01.000Z",
+    });
+    // Question 2: a separate waiting question with no timestamps in prose, only a markedRange.
+    const ask2 = Task.parse({
+      id: "tsk_q_2",
+      projectId: PRJ,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Trim this spot",
+      state: "waiting_for_user",
+      question: "Should I leave a beat before the next line?",
+      questionChoices: ["Leave a beat", "Cut tight"],
+      createdBy: { type: "human", name: "Editor" },
+      changeIds: [],
+      context: {
+        markedRange: { start: 40, end: 46, version: project.head! },
+      },
+      createdAt: "2026-12-01T10:03:00.000Z",
+      startedAt: "2026-12-01T10:03:01.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: longTimeline,
+      media: project.media,
+      changes: [editChange],
+      notes: [],
+      renders: db.renders,
+      tasks: [editThreadTask, ask1, ask2],
+      taskEvents: {},
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const previewSpy = vi.spyOn(player, "previewRange").mockImplementation(() => () => {});
+    const pauseSpy = vi.spyOn(player, "pause");
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
+      version: project.head!,
+      edits: id === editThreadTask.id ? [
+        { changeId: editChange.id, spot: 0, label: "Cut 14-second silence", range: { start: 113, end: 127 }, kind: "insert", previous: [] },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    // Question 1 shows clickable header subject ("1:53 Cut 14-second silence") and two inline jump pills ("2:35–2:36", "1:10–1:15").
+    const subjectBtn = () => container.querySelector<HTMLButtonElement>("button.composer-ask-subject.is-link");
+    const jumps = () => [...container.querySelectorAll<HTMLButtonElement>(".composer-ask-text .composer-ask-jump")];
+    expect(subjectBtn()?.textContent).toContain("1:53");
+    expect(subjectBtn()?.textContent).toContain("Cut 14-second silence");
+    expect(jumps().map(b => b.textContent)).toEqual(["2:35–2:36", "1:10–1:15"]);
+    expect(container.querySelector(".composer-ask-count")?.textContent).toContain("1 of 2");
+
+    // Clicking "2:35–2:36" highlights an amber dashed Question band on the timeline and plays that passage with lead-in/tail.
+    await act(async () => jumps()[0]!.click());
+    await act(async () => {});
+    const band = () => container.querySelector<HTMLElement>(".simple-timeline-band");
+    expect(band()?.classList.contains("is-check")).toBe(true);
+    expect(band()?.classList.contains("is-proposed")).toBe(true);
+    expect(band()?.textContent).toBe("Question");
+    expect(jumps()[0]!.classList.contains("is-active")).toBe(true);
+    expect(jumps()[1]!.classList.contains("is-active")).toBe(false);
+    expect(previewSpy).toHaveBeenLastCalledWith({ start: 153, end: 159 }, expect.any(Number), undefined, false);
+    // Question card stays open on Question 1.
+    expect(container.querySelector(".composer-ask-text")?.textContent).toBe(ask1.question);
+
+    // Clicking the second inline range ("1:10–1:15") switches the timeline band and active pill cleanly.
+    await act(async () => jumps()[1]!.click());
+    await act(async () => {});
+    expect(jumps()[0]!.classList.contains("is-active")).toBe(false);
+    expect(jumps()[1]!.classList.contains("is-active")).toBe(true);
+    expect(previewSpy).toHaveBeenLastCalledWith({ start: 68, end: 78 }, expect.any(Number), undefined, false);
+
+    // Clicking the header subject ("1:53 Cut 14-second silence") opens that edit on the timeline while keeping Question 1 open.
+    await act(async () => subjectBtn()!.click());
+    await act(async () => {});
+    expect(subjectBtn()?.classList.contains("is-active")).toBe(true);
+    expect(jumps()[1]!.classList.contains("is-active")).toBe(false);
+    expect(container.querySelector(".composer-ask-text")?.textContent).toBe(ask1.question);
+    expect(previewSpy).toHaveBeenLastCalledWith({ start: 111, end: 130 }, expect.any(Number), undefined, false);
+
+    // Clicking "2:35–2:36" again from the open subject edit leaves the edit and returns to the Question band cleanly.
+    await act(async () => jumps()[0]!.click());
+    await act(async () => {});
+    expect(band()?.textContent).toBe("Question");
+    expect(jumps()[0]!.classList.contains("is-active")).toBe(true);
+    expect(subjectBtn()?.classList.contains("is-active")).toBe(false);
+
+    // Pressing Esc clears the Question band, pauses playback, and keeps the question card open.
+    pauseSpy.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => {});
+    expect(band()).toBeNull();
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(container.querySelector(".composer-ask-text")?.textContent).toBe(ask1.question);
+
+    // Now test Question 2 (no inline timestamps in prose, only markedRange 0:40–0:46): a trailing jump pill appears and works.
+    await act(async () => {
+      useProjectStore.setState(s => ({
+        current: s.current ? { ...s.current, tasks: [editThreadTask, { ...ask1, state: "done", question: null }, ask2] } : null,
+      }));
+    });
+    await act(async () => {});
+    expect(container.querySelector(".composer-ask-text")?.textContent).toContain("Should I leave a beat before the next line?");
+    const trail = container.querySelector<HTMLButtonElement>(".composer-ask-text .composer-ask-jump.is-trail")!;
+    expect(trail?.textContent).toBe("0:40–0:46");
+    await act(async () => trail.click());
+    await act(async () => {});
+    expect(band()?.classList.contains("is-check")).toBe(true);
+    expect(band()?.textContent).toBe("Question");
+    expect(trail.classList.contains("is-active")).toBe(true);
+    expect(previewSpy).toHaveBeenLastCalledWith({ start: 38, end: 49 }, expect.any(Number), undefined, false);
+
+    // Classic layout also makes inline timestamps clickable on waiting questions in chat.
+    await act(async () => {
+      useProjectStore.setState(s => ({
+        current: s.current ? { ...s.current, tasks: [editThreadTask, ask1] } : null,
+      }));
+      useUiStore.getState().setNewLayout(false);
+    });
+    await act(async () => {});
+    const classicJump = container.querySelector<HTMLButtonElement>(".simple-chat .composer-ask-jump")!;
+    expect(classicJump?.textContent).toBe("2:35–2:36");
+    await act(async () => classicJump.click());
+    await act(async () => {});
+    expect(band()?.classList.contains("is-check")).toBe(true);
+    expect(band()?.textContent).toBe("Question");
   });
 });

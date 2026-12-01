@@ -13,7 +13,7 @@ import { useMediaDragStore } from "../../stores/mediaDrag";
 import { usePictureMarksStore } from "../../stores/pictureMarks";
 import { player } from "../../lib/player";
 import { toggleMarking } from "../player/PictureMarks";
-import { isComposing, matchesClearRangeKey } from "../../lib/hotkeys";
+import { blurOnPointerClick, isComposing, matchesClearRangeKey } from "../../lib/hotkeys";
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
@@ -30,6 +30,7 @@ import { MicButton } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
+import { QuestionText, type QuestionTimeline } from "./QuestionText";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
 const lowerFirst = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
@@ -56,6 +57,18 @@ export interface PausedAt { time: number; displayTime?: number; version?: string
  * screen, for Scarlet to read when the editor asks for an edit. The tag's × sends the message as an edit instead.
  */
 export interface NotesTarget { mediaId: string; name: string; onEditInstead(): void; onSaved?(note: Note, text: string): void }
+
+/** The specific cut or edit Scarlet's question is about, named right in the question panel header. */
+export interface AskedSubject {
+  time?: string;
+  label: string;
+  /** True while this cut or edit is currently open on the timeline. */
+  active?: boolean;
+  /** Opens this cut or edit on the timeline while keeping Scarlet's question open. */
+  onOpen?(): void;
+  /** Lights this cut or edit's marker on the timeline on hover. */
+  onHover?(on: boolean): void;
+}
 
 interface ComposerProps {
   /** What sits attached to the top of the message box: the requests queued behind the one Scarlet is on. */
@@ -108,7 +121,9 @@ interface ComposerProps {
   /** Opens the cut Scarlet's question is about, from the question over the box, when that cut isn't open. */
   onOpenAsked?(): void;
   /** The specific cut or edit Scarlet's question is about, named right in the question panel header. */
-  askedSubject?: { time?: string; label: string };
+  askedSubject?: AskedSubject;
+  /** Timeline jump support for timestamps/ranges mentioned in Scarlet's question or its task context. */
+  askedTimeline?: QuestionTimeline;
   /** Specific waiting question task to display/answer when a thread has multiple open questions. */
   askedTask?: Task;
   /** A project with nothing asked yet: the box glows softly until the editor starts typing or speaking. */
@@ -119,7 +134,7 @@ interface ComposerProps {
   notes?: NotesTarget;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, welcome, dropTarget = true, notes }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -665,18 +680,30 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
         <div className="composer-ask-head">
           <span className="composer-ask-dot" aria-hidden />
           <span className="composer-ask-label">
-            {askedSubject ? <>Scarlet asks about <span className="composer-ask-subject">
-              {askedSubject.time && <span className="composer-ask-time">{askedSubject.time}</span>}
-              <span className="composer-ask-subject-words">{askedSubject.label}</span>
-            </span></> : "Scarlet asks"}
+            {askedSubject ? <>Scarlet asks about {askedSubject.onOpen
+              ? <button type="button"
+                  className={`composer-ask-subject is-link${askedSubject.active ? " is-active" : ""}`}
+                  title={`${askedSubject.time ? `${askedSubject.time} ` : ""}${askedSubject.label} · Click to show on the timeline`}
+                  aria-label={`Show ${askedSubject.time ? `${askedSubject.time} ` : ""}${askedSubject.label} on the timeline`}
+                  aria-current={askedSubject.active ? "true" : undefined}
+                  onClick={e => { blurOnPointerClick(e); askedSubject.onOpen!(); }}
+                  onPointerEnter={askedSubject.onHover ? () => askedSubject.onHover!(true) : undefined}
+                  onPointerLeave={askedSubject.onHover ? () => askedSubject.onHover!(false) : undefined}>
+                  {askedSubject.time && <span className="composer-ask-time">{askedSubject.time}</span>}
+                  <span className="composer-ask-subject-words">{askedSubject.label}</span>
+                </button>
+              : <span className="composer-ask-subject">
+                  {askedSubject.time && <span className="composer-ask-time">{askedSubject.time}</span>}
+                  <span className="composer-ask-subject-words">{askedSubject.label}</span>
+                </span>}</> : "Scarlet asks"}
             {answerNote && <span className="composer-ask-count"> · {answerNote}</span>}
           </span>
-          {onOpenAsked && <button type="button" className="simple-link composer-ask-open" onClick={onOpenAsked}>Open cut</button>}
+          {onOpenAsked && !askedSubject?.onOpen && !askedTimeline?.fallback && <button type="button" className="simple-link composer-ask-open" onClick={onOpenAsked}>Open cut</button>}
           {/* A spoken message stays where it was said until it is out: aiming the box elsewhere would drop it. */}
           <button type="button" className="composer-ask-clear" disabled={recording || heard} aria-label={newEditInstead}
             title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={11} /></button>
         </div>
-        <p className="composer-ask-text">{asked.question}</p>
+        <p className="composer-ask-text"><QuestionText text={asked.question ?? ""} timeline={askedTimeline} /></p>
         {choices && <div className="composer-ask-choices">
           {choices.map(choice => <button key={choice} type="button" className="composer-ask-choice" disabled={busy || speech.busy || recording || heard}
             onClick={() => void submitChoice(choice)}>{choice}</button>)}

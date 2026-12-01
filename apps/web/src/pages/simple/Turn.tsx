@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import type { Change } from "@scarlet/timeline";
+import type { Change, TimeRange } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
+import { QuestionText } from "../../components/agent/QuestionText";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
 import { editGroups, useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
@@ -618,8 +619,18 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       // time, in the order asked: Answer is on the one the message box will answer, and moves on once that is sent.
       // While the box is already answering it (its tag says Answer), the link is left out: it comes back whenever the
       // box is aimed elsewhere.
-      else if (e.kind === "question") said.push(<p key={i} className={e.answered ? "req-say is-quiet" : "req-say"}>{e.text}
-        {!e.answered && (!leadQuestionId || leadQuestionId === e.taskId) && actions.answering !== e.taskId && <button type="button" className="simple-link is-warn" onClick={() => actions.reply(thread, e.task)}>Answer</button>}</p>);
+      else if (e.kind === "question") {
+        const qTaskId = !e.answered ? (e.taskId ?? leadQuestionId ?? thread.question?.id) : undefined;
+        const qTimeline = qTaskId && actions.showQuestionRange && actions.questionDuration
+          ? {
+              duration: actions.questionDuration,
+              activeRange: actions.activeQuestionSpot?.taskId === qTaskId ? actions.activeQuestionSpot.range : undefined,
+              onJump: (range: TimeRange) => actions.showQuestionRange!(thread, qTaskId, range),
+            }
+          : undefined;
+        said.push(<p key={i} className={e.answered ? "req-say is-quiet" : "req-say"}><QuestionText text={e.text} timeline={qTimeline} />
+          {!e.answered && (!leadQuestionId || leadQuestionId === e.taskId) && actions.answering !== e.taskId && <button type="button" className="simple-link is-warn" onClick={() => actions.reply(thread, e.task)}>Answer</button>}</p>);
+      }
       // The editor's answer is their message: two lines at most, and a click opens the rest.
       else if (e.kind === "answer") said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
       // An applied change is on the card's last row. A suggestion still says what it is and how to play it. A pass's
