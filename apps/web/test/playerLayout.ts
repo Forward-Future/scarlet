@@ -86,7 +86,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
     near(layout.timelineTop - viewport.bottom, 8, "gutter above timeline");
-    // The picture floats: no monitor box backing behind it, so the ambient light shows through.
+    // The picture floats: no monitor box backing behind it.
     const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
     expect(opacity, `${context}: no monitor backing`).toBe(0);
     // Play, playback speed and full screen sit just below the video window, visible without hover and never overlapping.

@@ -13940,7 +13940,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
   const zoomText = () => container.querySelector<HTMLElement>(".timeline-zoom-level")?.textContent;
   expect(container.contains(transport)).toBe(true);
   expect(container.querySelector(".picture-mark-tools")).not.toBeNull();
-  expect(container.querySelector(".ambient-light")).not.toBeNull();
+  expect(container.querySelector(".ambient-light")).toBeNull();
 
   // Start marking and place a mark on the frame so full screen hiding `.picture-marks` is non-vacuous.
   await press("m");
@@ -13963,7 +13963,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     expect(container.contains(transport)).toBe(true);
     expect(editPanel()).not.toBeNull();
     expect(container.querySelector(".timeline-panel")).not.toBeNull();
-    // Ambient light, drawing tools and drawn marks step aside, marking stops, and M does nothing.
+    // Drawing tools and drawn marks step aside, marking stops, and M does nothing.
     expect(container.querySelector(".ambient-light")).toBeNull();
     expect(container.querySelector(".picture-mark-tools")).toBeNull();
     expect(container.querySelector(".picture-marks")).toBeNull();
@@ -13999,7 +13999,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(stage.dataset.idle).toBe("true");
 
-    // Leaving full screen brings the drawing tools, ambient light and resting mark back, and timeline zoom + M work again.
+    // Leaving full screen brings the drawing tools and resting mark back, and timeline zoom + M work again.
     await click(container.querySelector('button[aria-label="Exit full screen"]')!);
     await act(async () => {});
     expect(stage.dataset.expanded).toBeUndefined();
@@ -14008,7 +14008,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     expect(editPanel()).not.toBeNull();
     expect(container.querySelector(".timeline-panel")).not.toBeNull();
     expect(container.querySelector(".picture-mark-tools")).not.toBeNull();
-    expect(container.querySelector(".ambient-light")).not.toBeNull();
+    expect(container.querySelector(".ambient-light")).toBeNull();
     // Marking ended on unmount, while the drawn mark resting on the frame returns.
     expect(usePictureMarksStore.getState().marking).toBeNull();
     expect(container.querySelector(".picture-marks")).not.toBeNull();
