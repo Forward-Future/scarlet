@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -821,7 +821,8 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       );
       expect(cap.format).toBe("srt");
       expect(cap.preview).toContain("Hello");
-      expect(cap.path.startsWith(tmpDir)).toBe(true);
+      // Exports come back by the folder's real path: /private/var on macOS, the long name of a short one on Windows.
+      expect(cap.path.startsWith(await realpath(tmpDir))).toBe(true);
       expect(await readFile(cap.path, "utf8")).toContain("Hello");
 
       expect(jsonOf(await ok(c, "export_manage", { action: "youtube_chapters" }))).toMatchObject({ valid: true });
