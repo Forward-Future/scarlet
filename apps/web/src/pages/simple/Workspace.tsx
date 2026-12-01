@@ -2471,7 +2471,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const shownMarker = !!reviewingEdit?.marker;
   const shownKind = reviewingEdit && (shownMarker ? "To do" : reviewingEdit.onlyCheck ? (reviewRange ? undefined : "Check") : openContinuousBroll ? "B-roll"
     : (reviewingEdit.kind === "transition" ? editTransitionWord(reviewingEdit, shownChange ?? threadTimeline.originalChange, timeline) : undefined) ?? editKindWord(reviewingEdit));
-  // The card's first line says exactly what the edit did: a cut's words, struck, or for any other edit what its steps
+  // The card's first line says exactly what the edit did: a cut's words in red (with no strikethrough), or for any other edit what its steps
   // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
   // spot marked for the editor changed nothing, so neither has one.
   const editDid = !reviewingEdit || threadTimeline.selectedMoment || shownMarker ? undefined

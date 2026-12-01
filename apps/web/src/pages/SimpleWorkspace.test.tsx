@@ -7356,7 +7356,7 @@ it("revises just the applied edit that's showing, even with a pass waiting, and 
   expect(buttonIn(bar, "Apply")).toBeUndefined();
   expect(reviewDock()!.querySelector(".simple-pass-list button.is-on .simple-pass-value")?.textContent).toBe("Cut");
   expect(container.textContent).toContain("Cut · 2.4 s");
-  // It quotes what the cut took out, struck through, and plays on the version before it: the timeline shades what came out
+  // It quotes what the cut took out, in red without strikethrough, and plays on the version before it: the timeline shades what came out
   // and After steps over it.
   expect(beforeTimeline).toHaveBeenCalledWith(PRJ, "v_before");
   expect(container.querySelector(".simple-timeline-band")?.textContent).toBe("Cut · 2.4 s");

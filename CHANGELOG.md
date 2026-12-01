@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Cut words on edit cards now show in red without a strikethrough.
 - Rows in Working now keep their timestamps and progress labels visible, and the Stop and Remove buttons on hover no longer overlap the edit title.
 - Dragging a cut's edge now marks on the timeline where it will stop and says why once it gets there ("Up to the cut before", "Up to the start of the video"), and a cut whose edge you drag onto the cut beside it stays open on the card as the one cut they make, instead of vanishing.
 - The welcome glow around the message box no longer leaves a faint rectangular smear as it moves.
