@@ -6,6 +6,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Captions Scarlet makes now default to the lengths the captions skill asks for: up to two lines a caption, on screen long enough to read, and ending with their sentence.
+- When Scarlet evens out a video's loudness without a target, it now aims for about -14 LUFS, the level for online video, as the levels skill says, instead of -16.
+- Models that can't see pictures can now crop, punch in or place a camera inset: the edit is saved and says where nobody could check what the picture shows.
+- Voice cleanup, when you ask for it, now keeps about a third of the original sound by default, as the clean-up skill suggests, so voices sound more natural.
+- A screen recording's browser tabs and address bar are no longer always cropped out: whether they show is now up to your framing skill.
 - The play, playback speed, and full screen buttons now sit directly below the video window instead of floating at the bottom of the player area.
 - Settings → Shortcuts now lets you customize timeline scrolling (including Option/Alt + scroll to zoom and normal scroll to move along the timeline) and rebind timeline zoom, suggestion/to-do, and frame-marking keys.
 - To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.

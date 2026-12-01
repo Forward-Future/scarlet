@@ -164,11 +164,14 @@ const ASKS_AT_ONCE = 12;
  * all of it, and ten looks at once all said so (29 of one pass's 48 looks were at its camera, 2026-11-17). Once two
  * looks have both said the whole picture and none has said otherwise, asking `again` starts no more.
  */
-export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: number[]; taskId: string; waitMs: number; again?: boolean }): Promise<{ asked: number; answered: number; waiting: number }> {
+export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: number[]; taskId: string; waitMs: number; again?: boolean }): Promise<{ asked: number; answered: number; waiting: number; cannotLook?: true }> {
   const asker = ctx.repos.tasks.get(opts.taskId);
-  if (!asker || asker.projectId !== media.projectId || asker.agent === "api" || asker.kind === "area_check"
-    || !agentCapabilities(asker.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS, asker.model).images) {
+  if (!asker || asker.projectId !== media.projectId || asker.agent === "api" || asker.kind === "area_check") {
     return { asked: 0, answered: 0, waiting: 0 };
+  }
+  // A model that can't see pictures can't look at a frame. Said so, the save goes ahead and reports what no area covers.
+  if (!agentCapabilities(asker.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS, asker.model).images) {
+    return { asked: 0, answered: 0, waiting: 0, cannotLook: true };
   }
   const deadline = Date.now() + opts.waitMs;
   let state = await showArea(ctx, media, { waitMs: Math.min(opts.waitMs, 240_000) });
