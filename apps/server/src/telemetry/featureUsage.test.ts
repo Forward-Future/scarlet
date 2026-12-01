@@ -125,6 +125,7 @@ const NOT_FEATURES = new Set([
   "POST /changes/:x/cut-assessments", "POST /projects/:x/changes/:x/cut-assessments", "POST /notes/:x/reply",
   "POST /projects/:x/notes/:x/reply", "POST /tasks/:x/question", "POST /projects/:x/tasks/:x/question",
   "POST /tasks/:x/events", "POST /projects/:x/tasks/:x/events", "POST /tasks/:x/usage", "POST /projects/:x/tasks/:x/usage",
+  "POST /projects/:x/marks",
 ]);
 
 it("counts every request that changes something, unless it is listed as not an editor's choice", () => {

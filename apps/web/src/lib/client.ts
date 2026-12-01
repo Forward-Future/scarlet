@@ -66,8 +66,8 @@ export async function readLoggedBody<T>(response: Response, read: () => Promise<
   return body;
 }
 
-/** Writes the engine makes in the course of playback, logged like reads: only when slow or failed. */
-const ROUTINE_WRITE = /\/renders(\?|$)/;
+/** Writes the engine makes in the course of playback or live editor state, logged like reads: only when slow or failed. */
+const ROUTINE_WRITE = /\/(renders|marks)(\?|$)/;
 
 /** Changes, failures and slow reads, with an ID the engine can log alongside the same request. */
 export const loggedFetch: typeof fetch = async (input, init) => {

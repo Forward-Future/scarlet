@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -12,16 +12,17 @@ import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttem
 import { badRequest, conflict, notFound } from "../errors.js";
 import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { serveFile } from "../files.js";
+import { throttledLog } from "../logText.js";
+import { ensureProjectHead } from "../services/timeline.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
 import { AnalysisCache } from "../services/analysisCache.js";
-import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePriority } from "../services/pictureWork.js";
-import { previewPictures } from "../services/previewPictures.js";
+import { extractTimelineFrameJpeg } from "../services/frameExtraction.js";
+import { framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, type Loudness } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
-import { transitionPackFileMap } from "../services/transitions.js";
 
 /** How long a still's caption font lookups are reused before the font folders are searched again. */
 const FRAME_FONT_RECHECK_MS = 2000;
@@ -145,51 +146,9 @@ export function renderRoutes(ctx: Ctx) {
     const { read, transitions } = sourcesAt;
     const key = frameKey([project.id, version, frame, size, inputs, await read(range)], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
-    return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
-      const time = frame / fps;
-      const targetHeight = Math.min(height, ctx.settings().render.previewHeight, Math.ceil(size * height / Math.max(width, height)));
-      const preview = await ctx.renders.withSources(project.id, version, () => ctx.renders.coveringPreview(project, version, range, targetHeight));
-      const file = preview?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), preview.path);
-      if (preview && file) {
-        try {
-          const local = time - (preview.range?.start ?? 0);
-          // The middle of the frame: its start can round either side of `local` in the preview's clock.
-          return await extractFrame(file, Math.max(0, local + 0.5 / fps), {
-            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps,
-          });
-        } catch (error) {
-          signal.throwIfAborted();
-          retried(`cached-frame/${preview.id}`, `[render] frame_fallback render=${logId(preview.id)} project=${logId(project.id)} version=${version} reason=cached_preview frame=${frame}: ${clip((error as Error)?.message ?? String(error))}`);
-        }
-      }
-      const root = ctx.paths.media(project.id);
-      const lutRoots = ctx.paths.lutRoots;
-      const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-      const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
-      const pictures = previewPictures(root, { signal });
-      let usedProxy = false;
-      const accel = ctx.settings().render.hwaccel;
-      // The editor waits on this picture: the CPU decodes it while the machine has room (`timelinePreviewDecoder`).
-      const decoder = timelinePreviewDecoder(accel, await pictureDecoder(accel), !machineBusy());
-      try {
-        return await renderTimelineFrame(project, timeline, range, root, signal, size, {
-          decoder,
-          lutRoots,
-          fontDirs,
-          chromePath,
-          transitionPacks: transitionPackFileMap(ctx),
-          pictureSource: async (asset, ...args) => {
-            const picture = await pictures(asset, ...args);
-            if (picture) usedProxy = true;
-            return picture;
-          },
-        });
-      } catch (error) {
-        if ((!usedProxy && !decoder) || signal.aborted) throw error;
-        retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
-      }
-    }, sameFormat ? `"${key}"` : undefined);
+    return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store",
+      signal => extractTimelineFrameJpeg(ctx, project, timeline, range, size, signal, { onFallback: retried }),
+      sameFormat ? `"${key}"` : undefined);
   });
 
   const requireRender = (renderId: string, projectId?: string) => requireScoped(ctx.repos.renders, "render", renderId, projectId);

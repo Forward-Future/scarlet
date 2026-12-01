@@ -85,6 +85,9 @@ export function dispatchWsEvent(ev: WsEvent) {
     case "notification":
       // The window shows no list of notifications.
       return;
+    case "marks.updated":
+      // Live editor marks are synced from this window; nothing in the project store needs to react.
+      return;
     default:
       useProjectStore.getState().applyEvent(ev);
   }

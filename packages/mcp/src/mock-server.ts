@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Change, Note, Project, Timeline, Transcript } from "@scarlet/timeline";
 import { applyOps, createProject, timelineDuration, type TimelineOp } from "@scarlet/timeline";
-import { applyWordFix, countReviewDecisions, type ProjectDetail, type Skill, type TaskEvent, type WaveformResponse } from "@scarlet/shared";
+import { applyWordFix, countReviewDecisions, type EditorMarksState, type ProjectDetail, type Skill, type TaskEvent, type UpdateEditorMarksRequest, type WaveformResponse } from "@scarlet/shared";
 
 export interface RecordedRequest {
   method: string;
@@ -31,6 +31,8 @@ export interface MockState {
   changes: Change[];
   events: TaskEvent[];
   frame: Buffer;
+  marks: EditorMarksState;
+  markedFrameImage?: { mimeType: string; data: Buffer } | null;
   /** Extra route handler for test-specific endpoints. Return true when handled. */
   extra?: (req: RecordedRequest, res: ServerResponse) => boolean | Promise<boolean>;
 }
@@ -62,6 +64,7 @@ export function makeState(partial: Partial<MockState> = {}): MockState {
     changes: [],
     events: [],
     frame: Buffer.from("ffd8ffe000104a46494600", "hex"),
+    marks: { markedFrame: null, position: null, selectedRange: null },
     ...partial,
   };
 }
@@ -130,6 +133,31 @@ export async function startMockServer(state: MockState = makeState()): Promise<M
         return send(res, 200, detail);
       }
       if (rec.method === "GET" && (mm = m(/^\/projects\/([^/]+)\/media$/))) return send(res, 200, { media: state.project.media });
+      if (rec.method === "GET" && (mm = m(/^\/projects\/([^/]+)\/marks$/))) {
+        if (mm[1] !== state.project.id) return notFound(res, "project");
+        return send(res, 200, state.marks);
+      }
+      if (rec.method === "POST" && (mm = m(/^\/projects\/([^/]+)\/marks$/))) {
+        if (mm[1] !== state.project.id) return notFound(res, "project");
+        const patch = (body ?? {}) as UpdateEditorMarksRequest;
+        state.marks = {
+          markedFrame: patch.markedFrame === undefined ? state.marks.markedFrame : patch.markedFrame,
+          position: patch.position === undefined ? state.marks.position : patch.position,
+          selectedRange: patch.selectedRange === undefined ? state.marks.selectedRange : patch.selectedRange,
+          updatedAt: new Date().toISOString(),
+        };
+        return send(res, 200, state.marks);
+      }
+      if (rec.method === "GET" && (mm = m(/^\/projects\/([^/]+)\/marks\/image$/))) {
+        if (mm[1] !== state.project.id) return notFound(res, "project");
+        if (state.markedFrameImage === null || (!state.markedFrameImage && !state.marks.markedFrame?.marks.length)) {
+          res.writeHead(204).end();
+          return;
+        }
+        const img = state.markedFrameImage ?? { mimeType: "image/png", data: state.frame };
+        res.writeHead(200, { "content-type": img.mimeType });
+        return res.end(img.data);
+      }
       if (rec.method === "POST" && (mm = m(/^\/projects\/([^/]+)\/media$/))) {
         const media = { id: `m_up${state.project.media.length + 1}`, kind: "video", name: "upload.mp4", path: "upload.mp4", duration: 3.5 };
         state.project.media.push(media as Project["media"][number]);

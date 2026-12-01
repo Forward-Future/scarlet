@@ -31,6 +31,7 @@ import { ExportSheet } from "../../components/review/ExportVideo";
 import { useThreadTimeline } from "../../components/review/useThreadTimeline";
 import { Loading } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
+import { setEditorMarksTarget, startEditorMarksSync } from "../../lib/syncEditorMarks";
 import { appLog } from "../../lib/appLog";
 import { clock as clockLabel, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
 import { editPlaybackRange } from "../../lib/editPlaybackRange";
@@ -3180,6 +3181,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return () => showingWorkingCut(false);
   }, [onWorkingClock]);
   const playerVersion = previewVersion ?? timeline?.version ?? head ?? undefined;
+  const marksVersion = source ? undefined : playerVersion;
+  const marksMediaId = source?.id;
+  useEffect(() => startEditorMarksSync(current.id), [current.id]);
+  useEffect(() => {
+    setEditorMarksTarget(current.id, {
+      ...(marksVersion ? { version: marksVersion } : {}),
+      ...(marksMediaId ? { mediaId: marksMediaId } : {}),
+    });
+    return () => setEditorMarksTarget(current.id, undefined);
+  }, [current.id, marksVersion, marksMediaId]);
   const seekFromMessage = useRef<((time: number) => void) | null>(null);
   const previewTimeline = appliedCut ? beforeTimeline : callView ? callView.timeline : pinnedCallVersion ? callTimeline : draft;
   const messageTimeline = previewVersion ? previewTimeline : timeline?.version === head ? timeline : undefined;

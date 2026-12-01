@@ -67,6 +67,11 @@
  *   PATCH  /notes/:noteId           UpdateNoteRequest    → { note: Note }
  *   POST   /notes/:noteId/reply     { text }             → { note: Note }     (agent → human reply thread)
  *
+ *  Editor marks (live player marks, playhead position and selected timeline range)
+ *   GET    /projects/:id/marks                           → EditorMarksState
+ *   POST   /projects/:id/marks     UpdateEditorMarksRequest → EditorMarksState
+ *   GET    /projects/:id/marks/image?width=<px>          → image/png | image/jpeg (204/404 when no markedFrame)
+ *
  *  Renders
  *   POST   /projects/:id/renders    RenderRequest        → { render: Render }
  *   GET    /exports                                      → { renders: Render[] }  exports not yet saved or released

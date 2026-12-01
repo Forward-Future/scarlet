@@ -16,6 +16,8 @@ import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
 import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
+import type { CompleteTaskRequest, CreateTaskRequest, EditorMarksState, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft, UpdateEditorMarksRequest } from "./tasks.js";
+import type { BatchSummariesRequest, BatchSummariesResponse, KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import type { CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
@@ -538,6 +540,35 @@ export class ScarletClient extends ClientTransport {
   /** `author` is the agent replying. Left out, the reply is the signed-in person's. */
   replyNote(noteId: string, text: string, author?: Author) {
     return this.withResource("notes", noteId, path => this.post<{ note: Note }>(`${path}/reply`, { text, author }));
+  }
+
+  // Editor marks
+  /** Live player marks, playhead position, and selected timeline range for a project. */
+  editorMarks(projectId: string): Promise<EditorMarksState> {
+    return this.get<EditorMarksState>(`/projects/${apiPathId(projectId)}/marks`);
+  }
+  /** Update the project's live editor marks state (omitted fields stay unchanged; `null` clears). */
+  setEditorMarks(projectId: string, body: UpdateEditorMarksRequest): Promise<EditorMarksState> {
+    return this.post<EditorMarksState>(`/projects/${apiPathId(projectId)}/marks`, body);
+  }
+  /** Annotated frame image for the project's current `markedFrame`, or `null` on 404/204 when none is set. */
+  async editorMarkedFrameImage(projectId: string, opts?: { width?: number }): Promise<{ mimeType: string; data: Uint8Array } | null> {
+    try {
+      const image = await this.request<{ mimeType: string; data: Uint8Array } | undefined>(
+        "GET",
+        withQuery(`/projects/${apiPathId(projectId)}/marks/image`, { width: opts?.width }),
+        undefined,
+        {},
+        (data, response) => {
+          const mimeType = (response.headers.get("Content-Type") ?? "").split(";")[0]!.trim().toLowerCase() || "application/octet-stream";
+          return { mimeType, data: new Uint8Array(data) };
+        },
+      );
+      return image ?? null;
+    } catch (error) {
+      if (error instanceof ScarletApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   // Renders

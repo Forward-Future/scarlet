@@ -18,6 +18,7 @@ import { authRoutes } from "./routes/auth.js";
 import { changeRoutes } from "./routes/changes.js";
 import { hostRoutes } from "./routes/hosts.js";
 import { inspectionRoutes } from "./routes/inspection.js";
+import { markRoutes } from "./routes/marks.js";
 import { mediaRoutes } from "./routes/media.js";
 import { noteRoutes } from "./routes/notes.js";
 import { projectRoutes } from "./routes/projects.js";
@@ -331,6 +332,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", mediaRoutes(ctx));
   api.route("/", perceptionRoutes(ctx));
   api.route("/", inspectionRoutes(ctx));
+  api.route("/", markRoutes(ctx));
   api.route("/", changeRoutes(ctx));
   api.route("/", noteRoutes(ctx));
   api.route("/", renderRoutes(ctx));

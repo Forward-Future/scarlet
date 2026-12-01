@@ -222,6 +222,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         : ctx.task?.kind === "listen_check"
         ? `Scarlet exposes the tool for ${ctx.task.context.watchCheck ? "watching one stretch of video" : "playing one passage of a recording"}; an empty MCP resource list is normal.`
         : allowProjectSwitch
+        ? "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, active editor marks (markedFrame, editorPosition, selectedRange), and refreshes to the latest project when following latest. Use project_list to see all projects and project_select to switch projects or follow the latest project. Transcript and waveform tools prepare missing data on demand."
+        : "Scarlet exposes project context and editing operations as tools; an empty MCP resource list is normal. project_get returns the current edit, the editor’s selection, and any active markedFrame, editorPosition, and selectedRange. Transcript and waveform tools prepare missing data on demand.",
         ? "Scarlet exposes its projects, their context and editing operations as tools; an empty MCP resource list is normal."
         : "Scarlet exposes a project's context and editing operations as tools; an empty MCP resource list is normal.",
     },
