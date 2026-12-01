@@ -207,15 +207,18 @@ export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFai
       setBusy(false);
     }
   }
+  const applyBinding = useShortcutsStore(s => s.bindings.applySuggestion);
+  const applyLabel = shortKeyLabel(applyBinding);
   useHotkeys(event => {
-    if (busy || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== "a" || inFullScreen()) return;
+    if (busy || event.repeat || !matchesShortcut(event, "applySuggestion") || inFullScreen()) return;
     event.preventDefault();
     void add();
   });
   return <>
     {error && <span className="simple-error" role="alert">{error}</span>}
-    <button type="button" className="btn-primary" data-key="A" data-log-control="add-todo" aria-keyshortcuts="A" aria-busy={busy || undefined}
-      title="Have Scarlet add it (A)" disabled={busy} onClick={e => { blurOnPointerClick(e); void add(); }}>Add</button>
+    <button type="button" className="btn-primary" data-key={applyLabel || undefined} data-log-control="add-todo"
+      aria-keyshortcuts={ariaKeyShortcut(applyBinding)} aria-busy={busy || undefined}
+      title={applyLabel ? `Have Scarlet add it (${applyLabel})` : "Have Scarlet add it"} disabled={busy} onClick={e => { blurOnPointerClick(e); void add(); }}>Add</button>
   </>;
 }
 

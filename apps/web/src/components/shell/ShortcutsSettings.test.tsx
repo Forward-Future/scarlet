@@ -183,3 +183,39 @@ it("says Shift + a step key is taken by that step, and records a macOS Option de
   expect(useShortcutsStore.getState().bindings.markFrame).toBe("Alt+E");
   expect(keyBtn("markFrame").textContent).not.toContain("Press keys");
 });
+
+it("customizes timeline scrolling (Alt/Option + scroll to zoom, normal scroll to pan) and newly unlocked keys", async () => {
+  await mount();
+  const zoomTrigger = el.querySelector<HTMLButtonElement>("#timeline-wheel-zoom")!;
+  const panTrigger = el.querySelector<HTMLButtonElement>("#timeline-wheel-pan")!;
+  expect(zoomTrigger.textContent).toBe("Scroll");
+  expect(panTrigger.textContent).toBe("Sideways or Shift + scroll");
+
+  // Picking Alt/Option + scroll for Zoom automatically switches Scroll along timeline to Normal scroll.
+  await selectOption(zoomTrigger, /(Option|Alt) \+ scroll/);
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
+  expect(panTrigger.textContent).toBe("Normal scroll");
+
+  // Reset scroll button appears and restores wheel defaults cleanly.
+  const resetScroll = [...el.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Reset scroll")!;
+  await click(resetScroll);
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "scroll", wheelPan: "shift" });
+  expect(panTrigger.textContent).toBe("Sideways or Shift + scroll");
+
+  // Rebind timeline zoom and frame-marking shortcuts, and check they are reflected in the ? modal.
+  const keyBtn = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!.querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
+  await click(keyBtn("zoomFit"));
+  await pressKey("f");
+  expect(useShortcutsStore.getState().bindings.zoomFit).toBe("F");
+
+  await click(keyBtn("markDraw"));
+  await pressKey("w");
+  expect(useShortcutsStore.getState().bindings.markDraw).toBe("W");
+
+  await selectOption(zoomTrigger, /(Option|Alt) \+ scroll/);
+  await act(async () => useUiStore.setState({ shortcutsOpen: true }));
+  const dialog = el.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("F to fit");
+  expect(dialog.textContent).toContain("Scroll along the timeline");
+  expect(dialog.textContent).toContain("Draw freehand");
+});

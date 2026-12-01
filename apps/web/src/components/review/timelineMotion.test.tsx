@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TimelineScrubber, type TimelineDot } from "./TimelineScrubber";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
@@ -267,6 +268,69 @@ it("keeps two-finger horizontal scrolling and pinch zoom separate instead of zoo
     expect(zoomLevel()).toBe(afterVerticalZoom);
     expect(playheadLeft()).toBeCloseTo(zoomedLeft);
   } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("supports Alt + scroll to zoom and normal scroll to pan along the timeline, plus custom zoom keys (#942)", async () => {
+  resetShortcutsStore();
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+  try {
+    useShortcutsStore.getState().setWheelZoom("alt");
+    expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
+
+    await act(async () => root.render(<TimelineScrubber activeShortcuts duration={100} playhead={50} frameAt={() => undefined} onSeek={() => {}} />));
+    const track = container.querySelector<HTMLElement>(".timeline-track")!;
+    vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 80));
+    const zoomLevel = () => parseInt(container.querySelector<HTMLElement>(".timeline-zoom-level")!.dataset.zoom!, 10);
+    const playheadLeft = () => parseFloat(container.querySelector<HTMLElement>(".timeline-playhead")!.style.transform.slice("translate3d(".length));
+    const wheel = (deltaX: number, deltaY: number, opts?: { altKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; clientX?: number }) => act(async () => {
+      const event = new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, cancelable: true });
+      Object.defineProperties(event, {
+        altKey: { value: opts?.altKey ?? false },
+        ctrlKey: { value: opts?.ctrlKey ?? false },
+        shiftKey: { value: opts?.shiftKey ?? false },
+        clientX: { value: opts?.clientX ?? 200 },
+      });
+      track.dispatchEvent(event);
+    });
+
+    // Tooltip reflects the active wheel zoom modifier.
+    expect(container.querySelector<HTMLElement>(".timeline-zoom-row")!.title).toMatch(/(Option|Alt) \+ scroll or pinch/);
+
+    // Alt + scroll zooms in cleanly.
+    expect(zoomLevel()).toBe(100);
+    await wheel(0, -100, { altKey: true });
+    const zoomed = zoomLevel();
+    expect(zoomed).toBeGreaterThan(150);
+
+    // Normal vertical scroll moves along the timeline without changing zoom.
+    const beforePan = playheadLeft();
+    await wheel(0, 60);
+    expect(zoomLevel()).toBe(zoomed);
+    expect(playheadLeft()).toBeLessThan(beforePan);
+    await wheel(0, -60);
+    expect(zoomLevel()).toBe(zoomed);
+    expect(playheadLeft()).toBeCloseTo(beforePan, 1);
+
+    // Trackpad pinch (ctrl+wheel) still zooms cleanly.
+    await wheel(0, -40, { ctrlKey: true });
+    expect(zoomLevel()).toBeGreaterThan(zoomed);
+
+    // Custom keyboard zoom keys (e.g. zoomFit rebound to F, zoomIn rebound to Z) work live.
+    await act(async () => {
+      useShortcutsStore.getState().setBinding("zoomFit", "F");
+      useShortcutsStore.getState().setBinding("zoomIn", "Z");
+    });
+    expect(container.querySelector<HTMLElement>('[aria-label="Zoom in"]')!.title).toBe("Zoom in (Z)");
+    expect(container.querySelector<HTMLElement>('[aria-label="Zoom"]')!.title).toBe("Zoom (F to fit)");
+
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", bubbles: true, cancelable: true })); });
+    expect(zoomLevel()).toBe(100);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", bubbles: true, cancelable: true })); });
+    expect(zoomLevel()).toBeGreaterThan(150);
+  } finally {
+    resetShortcutsStore();
     vi.restoreAllMocks();
   }
 });
