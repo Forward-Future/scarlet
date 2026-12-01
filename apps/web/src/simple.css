@@ -727,6 +727,8 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-unchecked { color: var(--color-muted); }
 /* Over the note, one bright line says exactly what the edit did, and Scarlet's reason reads under it as a caption. */
 .edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 3px; }
+.edit-card-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.edit-card-checks li { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
 .edit-card-what { margin: 0; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
 .edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }

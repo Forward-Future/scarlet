@@ -8,6 +8,14 @@ import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSpl
 import { playsSame } from "./playsSame.js";
 
 export interface EditRef { changeId: string; spot: number }
+export interface EditCheck {
+  check: string;
+  reviewRange?: TimeRange;
+  reviewSays?: string;
+}
+
+type SavedCheck = Pick<NonNullable<Change["flags"]>[number], "check" | "location"> & { at?: string };
+
 export interface ThreadEdit extends EditRef {
   label: string;
   range: TimeRange;
@@ -30,6 +38,8 @@ export interface ThreadEdit extends EditRef {
   priorMarkers?: number;
   /** What the editor should look or listen for before keeping this edit. */
   check?: string;
+  /** All the cues when this edit has several. The latest also supplies the edit-level check and Keep identity. */
+  checks?: EditCheck[];
   /** Where to preview a localized review check in the version currently playing. */
   reviewRange?: TimeRange;
   /**
@@ -120,8 +130,8 @@ export function editVersion(edit: Pick<ThreadEdit, "previous" | "priorMarkers">)
 
 export interface SavedEdit extends ThreadEdit {
   version: string;
-  /** The later review check's location in the version where Scarlet found it. */
-  reviewLocation?: { version: string; range: TimeRange };
+  /** The review cues before their passages have been placed on the working cut. */
+  savedChecks?: SavedCheck[];
   /** Scarlet named this edit itself, in the list it saved with its change, as against a cut read from what was removed. */
   named?: boolean;
   /** Named at a point where its own save neither took footage out nor put any back. */
@@ -394,20 +404,31 @@ function isExcerptRebuild(
   return false;
 }
 
+/** A Keep settles every flag on this edit through the one the editor saw last. */
+export function editFlagGroup(change: Change, spot: number, belongs: (taskId: string) => boolean) {
+  const flags = change.flags?.filter(f => f.spot === spot && belongs(f.taskId)) ?? [];
+  const kept = new Set(change.kept?.filter(k => k.spot === spot).map(k => k.recheck));
+  const latest = flags.at(-1);
+  const previous = flags.findLastIndex(f => f.at !== latest?.at && kept.has(f.at));
+  return { flags: flags.slice(previous + 1), kept: !!latest && kept.has(latest.at), includesNamed: previous < 0 && !kept.has(undefined) };
+}
+
 /** Project the conversation's changes into distinct edit identities before translating their times. */
 export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread, "tasks" | "flagged">>, visible: (version: string) => boolean, read?: (version: string) => Timeline | undefined, fps = 30, media?: ProjectFiles, projectChanges?: readonly Change[]) {
   const edits: SavedEdit[] = [];
-  // The latest doubt this request's runs raised about an edit already in the video (`Change.flags`).
+  // The doubts this request's runs raised about an edit already in the video (`Change.flags`).
   const runs = new Set(thread.tasks?.map(t => t.id));
   // A change that put a rejected edit back: the engine's own says so, and one Scarlet made was asked for by the ×.
   const rejections = new Set(thread.tasks?.filter(isRejectRequest).map(t => t.id));
   const rejects = (change: Change) => !!change.rejects || (!!change.taskId && rejections.has(change.taskId));
-  const flagOn = (change: Change, spot: number) => change.flags?.findLast(f => f.spot === spot && runs.has(f.taskId));
-  const raise = (edit: SavedEdit, flag: NonNullable<Change["flags"]>[number] | undefined) => {
-    if (!flag) return;
-    edit.check = flag.check;
-    edit.recheck = flag.at;
-    edit.reviewLocation = flag.location;
+  const flagsOn = (change: Change, spot: number) => change.flags?.length ? editFlagGroup(change, spot, id => runs.has(id)) : undefined;
+  const raise = (edit: SavedEdit, group: ReturnType<typeof flagsOn>, own = true) => {
+    const latest = group?.flags.at(-1);
+    if (!group || !latest) return;
+    const named = own && group.includesNamed && edit.check && !group.flags.some(f => f.check === edit.check) ? [{ check: edit.check }] : [];
+    edit.savedChecks = [...named, ...group.flags];
+    edit.check = latest.check;
+    edit.recheck = latest.at;
   };
   let projectById: Map<string, Change> | undefined;
   const getById = () => {
@@ -446,9 +467,9 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     for (const edit of savedEdits({ changes: [change] }, visible, read, fps, media, projectChanges)) {
       const replaces = change.timelineEdits?.[edit.spot]?.replaces;
       const prior = replaces ? edits.findIndex(e => matchesEdit(e, replaces)) : -1;
-      const flag = flagOn(change, edit.spot);
-      if (prior < 0 && !flag) continue;
-      raise(edit, flag);
+      const group = flagsOn(change, edit.spot);
+      if (prior < 0 && !group?.flags.length) continue;
+      raise(edit, group, false);
       edit.elsewhere = true;
       if (prior < 0) {
         edits.push(edit);
@@ -567,7 +588,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       if (summary) edit.summary = summary;
       const reason = item.reason ?? cut?.reason ?? change.reason;
       if (reason) edit.reason = reason;
-      raise(edit, flagOn(change, spot));
+      raise(edit, flagsOn(change, spot));
       // Two things Scarlet named on the one join are one cut: its row says both, and the footage is counted once.
       const shared = built && !joined && kinds[spot] === "cut" && taken ? taken.find(cut => shown.has(cut) &&
         cut.range.start >= item.range.start - NAMED_SLACK && cut.range.start <= item.range.end + NAMED_SLACK) : undefined;
@@ -633,7 +654,11 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
         if (!isRejected && change.author.type === "human") {
           if (replaced.reason && !edit.reason) edit.reason = replaced.reason;
           if (replaced.summary && !edit.summary) edit.summary = replaced.summary;
-          if (replaced.check) edit.check = replaced.check;
+          if (replaced.check && !edit.savedChecks) {
+            edit.check = replaced.check;
+            edit.savedChecks = replaced.savedChecks;
+            edit.recheck = replaced.recheck;
+          }
           if (replaced.kind && (!edit.kind || edit.kind === "other")) edit.kind = replaced.kind;
         }
         // A rejected edit keeps its own words on its row, which then says it was rejected: nothing is left to check.
@@ -647,6 +672,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
           if (replaced.reason) edit.reason = replaced.reason; else delete edit.reason;
           if (replaced.check || replaced.wasCheck) edit.wasCheck = true;
           delete edit.check;
+          delete edit.savedChecks;
         }
         edits[prior] = edit;
       } else {
@@ -694,7 +720,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
         const edit: SavedEdit = { changeId: change.id, spot: spot++, label: LEFT_OUT, range: cut.range, version: change.toVersion, previous: [],
           beforeCut: { version: beforeVersion, removed: cut.removed }, kind: "cut", ...(change.reason && { reason: change.reason }),
           ...(found && { resaved: true }) };
-        raise(edit, flagOn(change, edit.spot));
+        raise(edit, flagsOn(change, edit.spot));
         edits.push(edit);
       }
     }
@@ -895,7 +921,8 @@ export function filterSupersededEdits(
 
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
 const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
-  markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, reviewLocation: _reviewLocation, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> => edit;
+  markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
+  savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check }) => ({ check })) } : edit;
 
 /** The edits one applied change made, in its own clock, as History lists them under its version. */
 export function changeEdits(change: Change): Omit<ThreadEdit, "at">[] {

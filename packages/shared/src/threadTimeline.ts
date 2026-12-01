@@ -200,14 +200,14 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       return;
     }
   };
-  const placeReview = (edit: ThreadEdit, location?: SavedEdit["reviewLocation"], placedClips?: SavedEdit["placedClips"]) => {
-    if (!edit.check || edit.at !== undefined || edit.beforeCut || edit.kind === "cut" || edit.marker) return;
-    const saved = location ?? (edit.recheck && legacyLocation(edit.check, edit.recheck));
+  const placeReview = (edit: ThreadEdit, { check, at, location }: NonNullable<SavedEdit["savedChecks"]>[number], placedClips?: SavedEdit["placedClips"]) => {
+    if (edit.at !== undefined || edit.beforeCut || edit.kind === "cut" || edit.marker) return;
+    const saved = location ?? (at && legacyLocation(check, at));
     if (!saved) return;
     const map = mapFrom(saved.version);
     if (!map) return;
     // The editor checks what the words point at, and the card says where that is now.
-    const named = location && namedSpan(edit.check, location.range);
+    const named = location && namedSpan(check, location.range);
     const flagged = named?.range ?? saved.range;
     // A check on the overlay itself travels with its clip. The general map follows the underlying shot,
     // which can stay put when a title, graphic or music cue is moved independently.
@@ -297,6 +297,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
         first.recheck = later.recheck;
         if (first.at === undefined && !first.beforeCut && first.kind !== "cut" && !first.marker) first.reviewRange = later.reviewRange;
       }
+      if (later.checks || changed || later.recheck) first.checks = later.checks;
       first.check = later.check;
       if (later.reviewSays) first.reviewSays = later.reviewSays;
       else delete first.reviewSays;
@@ -376,13 +377,26 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     return typeof start === "number" && typeof end === "number" && start <= removed.start + 0.5 / fps && end >= removed.end - 0.5 / fps;
   });
   // Where each reason to look was raised, for a flag whose cut has since left the video (see the end).
-  const flaggedAt = new Map<string, NonNullable<SavedEdit["reviewLocation"]>>();
+  const flaggedAt = new Map<string, NonNullable<NonNullable<Change["flags"]>[number]["location"]>>();
+  const placeChecks = (placed: ThreadEdit, savedChecks: SavedEdit["savedChecks"], placedClips?: SavedEdit["placedClips"]) => {
+    if (!savedChecks?.length) return;
+    const checks = savedChecks.map(cue => {
+      const review = placeReview(placed, cue, placedClips);
+      return { check: cue.check, ...(review && { reviewRange: review.range }), ...(review?.says && { reviewSays: review.says }) };
+    });
+    if (checks.length > 1) placed.checks = checks;
+    const latest = checks.at(-1)!;
+    if (latest.reviewRange) placed.reviewRange = latest.reviewRange;
+    if (latest.reviewSays) placed.reviewSays = latest.reviewSays;
+    const location = savedChecks.at(-1)?.location;
+    if (location) flaggedAt.set(latest.check, location);
+  };
   const adrift: Omit<ThreadEdit, "at">[] = [];
   /** Cuts named on a join their save re-made (`resaved`): that save moved a cut already there, and may have taken nothing out. */
   const reshaped = new Set<ThreadEdit>();
   /** Places of a save Scarlet named no edit for where the video plays as it did (`quiet`): they finished other edits. */
   const quietly = new Set<ThreadEdit>();
-  for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, reviewLocation, quiet, ...edit } of edits) {
+  for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, savedChecks, quiet, ...edit } of edits) {
     let placedClips = descendants;
     const map = mapFrom(version);
     if (!map) continue;
@@ -395,6 +409,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       // Footage put back on the left of a join leaves the join at its end, and on the right at its start.
       const trimmed = revised(edit, [back.end, back.start], back);
       if (trimmed) {
+        placeChecks(edit, savedChecks, placedClips);
         note(trimmed, edit);
         continue;
       }
@@ -437,17 +452,17 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     const end = opening ? 0 : mapped;
     if (opening) start = 0;
     // A cut with no frame left either side of it: later cuts took those out too. Its footage is still out (see `adrift`).
-    if (point && edit.beforeCut && !edit.rejected && start === null) adrift.push(edit);
+    if (point && edit.beforeCut && !edit.rejected && start === null) {
+      placeChecks(edit, savedChecks, placedClips);
+      adrift.push(edit);
+    }
     if (start === null || end === null || start > end + 1e-6 || start > duration) continue;
     if (edit.range.end > edit.range.start && end <= start) continue;
     const mappedRange = { start: Math.max(0, start), end: Math.min(duration, Math.max(start, end)) };
     const range = (!edit.rejected && !edit.beforeCut && !edit.marker && placedSpan ? currentClipSpan(placedClips) : undefined) ?? mappedRange;
     // A removal has a join but no surviving frames of its own. Audition the join with context.
     const placed: ThreadEdit = range.end === range.start ? { ...edit, at: range.start, range: withHandles(range, 1.5, duration) } : { ...edit, range };
-    const review = placeReview(placed, reviewLocation, placedClips);
-    if (review) placed.reviewRange = review.range;
-    if (review?.says) placed.reviewSays = review.says;
-    if (placed.check && reviewLocation) flaggedAt.set(placed.check, reviewLocation);
+    placeChecks(placed, savedChecks, placedClips);
     // A rejected edit is listed where it was, as it was: it is no part of another edit.
     if (placed.rejected) {
       result.push(placed);
@@ -494,6 +509,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       other.at >= flagged.start - NAMED_SLACK && other.at <= flagged.end + NAMED_SLACK);
     if (there) {
       there.check = cut.check;
+      there.checks = cut.checks;
       if (cut.recheck) there.recheck = cut.recheck;
       if (cut.reviewSays) there.reviewSays = cut.reviewSays;
       there.reviewRef = cut.reviewRef ?? { changeId: cut.changeId, spot: cut.spot };
@@ -676,6 +692,11 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   /** `from`'s reason to look, on `into`, kept under `from`'s identity so keeping `into` before doesn't settle it. */
   const takeDoubt = (into: ThreadEdit, from: ThreadEdit) => {
     if (!from.check) return;
+    if (into.checks || from.checks) {
+      const cues = [...(into.checks ?? (into.check ? [{ check: into.check }] : [])), ...(from.checks ?? [{ check: from.check }])];
+      into.checks = cues.filter((cue, i) => cues.findIndex(c => c.check === cue.check &&
+        c.reviewRange?.start === cue.reviewRange?.start && c.reviewRange?.end === cue.reviewRange?.end) === i);
+    }
     into.check = into.check && into.check !== from.check ? `${into.check}${/[.!?]$/.test(into.check) ? " " : ". "}${from.check}` : from.check;
     if (from.recheck) into.recheck = from.recheck;
     if (from.reviewSays) into.reviewSays = from.reviewSays;
@@ -687,7 +708,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     const reason = into.reason && from.reason && !into.reason.includes(from.reason)
       ? `${into.reason}${/[.!?]$/.test(into.reason) ? " " : ". "}${from.reason}` : into.reason ?? from.reason;
     if (reason) into.reason = reason;
-    if (from.check && from.check !== into.check) takeDoubt(into, from);
+    if (from.check && (from.check !== into.check || from.checks)) takeDoubt(into, from);
   };
   // The cuts at one join share the footage missing there. Each has what the join still skips of its own, the earliest
   // save first and a save that only reshaped a cut already there last. One left with nothing took nothing of its own

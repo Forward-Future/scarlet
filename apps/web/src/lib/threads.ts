@@ -218,7 +218,7 @@ function failureText(t: Task, hasEdit: boolean) {
 const agentAuthor = (task: Task): Author => ({ type: "agent", id: task.agent, name: task.agent, model: task.model });
 
 /** Saved conversation entries in chronological order. */
-export function threadConversation(thread: Thread, notes: Note[], events: Record<string, TaskEvent[]> = {}, firstCuts?: Map<string, FirstCutDelivery>) {
+export function threadConversation(thread: Thread, notes: Note[], events: Record<string, TaskEvent[]> = {}, firstCuts?: Map<string, FirstCutDelivery>, handOffs?: readonly Task[]) {
   const out: ThreadEntry[] = [];
   const dialogueTasks = new Set(thread.changes.filter(c => dialogueReceipt(c)).map(c => c.taskId));
   const attempt = new Map(thread.changes.map((c, i) => [c.id, i + 1]));
@@ -280,6 +280,18 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
         const text = editConfirmation(reply, requested) ?? full;
         out.push({ kind: "agent", at: t.finishedAt ?? t.createdAt ?? "", text, fullText: full === text ? undefined : full,
           author: agentAuthor(t) });
+      }
+    }
+    if (t.state === "done" && !t.retryTaskId) {
+      const warnings = new Set(t.repeatAudit?.unavailable);
+      for (const helper of handOffs ?? []) {
+        if (helper.kind !== "hand_off" || helper.context.checksTaskId !== t.id || helper.state !== "done" || !helper.repeatAudit) continue;
+        // A later check by the request supersedes what its helper could not verify.
+        if (t.repeatAudit && (t.repeatAudit.checkedAt ?? t.finishedAt ?? "") >= (helper.repeatAudit.checkedAt ?? helper.finishedAt ?? "")) continue;
+        for (const reason of helper.repeatAudit.unavailable ?? []) warnings.add(reason);
+      }
+      for (const text of warnings) {
+        out.push({ kind: "system", at: t.finishedAt ?? t.createdAt ?? "", text, tone: "warn" });
       }
     }
     // The pass finished and its closing check for repeats couldn't run. The pass stands; the check can be run again.

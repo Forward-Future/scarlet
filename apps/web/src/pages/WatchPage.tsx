@@ -68,6 +68,7 @@ interface ThreadTimelineView {
   cutReview?: { cuts: ThreadEdit[] };
   framing?: { beforeVersion: string; cue?: number };
   request: number;
+  checkIndex?: number;
   paused?: boolean;
   loading?: boolean;
   error?: string;
@@ -448,6 +449,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const [beforeOf, setBeforeOf] = useState<string>();
   const before = !!selectedKey && !original.unavailable && beforeOf === selectedKey;
   useLayoutEffect(() => { setBeforeOf(undefined); }, [selectedKey]);
+  useLayoutEffect(() => {
+    if (threadView?.checkIndex !== undefined) setBeforeOf(undefined);
+  }, [threadView?.checkIndex, threadView?.request]);
   // With no edit chosen, a passage stretched by a click outside the last one is gone too.
   // The next edit can carry the same request number, so a stretch left behind would play as its passage.
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);

@@ -142,7 +142,7 @@ it("names only the recording it couldn't hear where a recording in another langu
   expect(found.unavailable).toBeUndefined();
 });
 
-it.each(["auto", "en-US"])("hears every join with the language set to %s", async language => {
+it.each(["auto", "en-US"])("records missing playback coverage even when the source alignment in %s found nothing", async language => {
   const { ctx } = workspace;
   recording("mic");
   await quietEmissions("mic");
@@ -153,7 +153,10 @@ it.each(["auto", "en-US"])("hears every join with the language set to %s", async
   expect(found.unheardJoins).toBeUndefined();
   expect(found.unavailable).toBeUndefined();
   expect(scan.detect).not.toHaveBeenCalled();
-  expect(ctx.repos.tasks.get(task.id)?.repeatAudit).toMatchObject({ noFindings: true });
+  expect(found.readBackUnread).toBe("No transcription is set up to read the edit back.");
+  const warning = `Scarlet couldn’t check playback at every join. ${found.readBackUnread}`;
+  expect(await complete(task, "Finished the edit.")).toMatchObject({ state: "done", repeatAudit: { remaining: 0, noFindings: false, unavailable: [warning] } });
+  expect(ctx.repos.tasks.get(task.id)?.repeatAudit?.unavailable).toEqual([warning]);
 });
 
 it("leaves out a join the selection doesn't reach, or cuts short on one side", async () => {
@@ -177,6 +180,7 @@ it("leaves a join inside a cut staged for review to the review", async () => {
   ctx.repos.settings.update({ transcription: { language: "es" } });
   const task = pass();
   const version = assemble(task, [["one", "voz", 0, 4, 0], ["two", "voz", 8.3, 15, 4]]);
+  expect((await check(task, version)).readBackUnread).toBeTruthy();
   const staged = await workspace.app.request(`/api/projects/${project.id}/dialogue-cuts`, { method: "POST",
     headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", "X-Scarlet-Task": task.id,
       "X-Scarlet-Task-Started-At": ctx.repos.tasks.get(task.id)!.startedAt! },
@@ -185,7 +189,8 @@ it("leaves a join inside a cut staged for review to the review", async () => {
   const head = ctx.repos.projects.header(project.id)!.head!;
   const found = await check(task, head);
   expect(found.unheardJoins).toBeUndefined();
-  expect(ctx.repos.tasks.get(task.id)?.repeatAudit).toMatchObject({ noFindings: true });
+  expect(found.readBackUnread).toBeUndefined();
+  expect(ctx.repos.tasks.get(task.id)?.repeatAudit).toMatchObject({ noFindings: true, unavailable: [] });
 });
 
 it("finishes a pass whose check couldn't read a recording in another language, with what it couldn't read on record", async () => {
@@ -215,5 +220,9 @@ it("checks repeats for a running Cutting hand-off and saves the receipt on it", 
   const version = assemble(request, [["one", "mic", 0, 4, 0], ["two", "mic", 8.3, 15, 4]]);
   const found = await check(handOff, version);
   expect(found).toMatchObject({ version, remaining: 0 });
-  expect(ctx.repos.tasks.get(handOff.id)?.repeatAudit).toMatchObject({ version, noFindings: true });
+  expect(found.readBackUnread).toBeTruthy();
+  expect(ctx.repos.tasks.get(handOff.id)?.repeatAudit).toMatchObject({ version, noFindings: false, unavailable: [expect.stringContaining(found.readBackUnread)] });
+  await complete(handOff, "Finished cutting.");
+  const reopened = await workspace.app.request(`/api/projects/${project.id}/tasks`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+  expect((await reopened.json()).handOffs).toEqual([expect.objectContaining({ id: handOff.id, state: "done", repeatAudit: expect.objectContaining({ noFindings: false }) })]);
 });

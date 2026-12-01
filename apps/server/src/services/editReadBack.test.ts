@@ -11,7 +11,7 @@ import { getReadBackProvider, type TranscribeInput, type TranscriptionProvider }
 import { bundledWhisperModel } from "../transcribe/localModel.js";
 import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import { proposeChange } from "./changes.js";
-import { compareReadBack, matchWords, readBackJoins, type ExpectedWord, type ReadBackSide } from "./editReadBack.js";
+import { compareReadBack, matchWords, readBackJoins, unreadPlaybackReason, type ExpectedWord, type ReadBackSide } from "./editReadBack.js";
 import { emissionStore } from "./recordingAudio.js";
 import { createTask } from "./tasks.js";
 
@@ -111,7 +111,7 @@ describe("reading the finished edit back", () => {
     const capped = await readBackJoins(ctx, fullProject, many, [], new AbortController().signal, { provider: mockProvider, budgetMs: 0 });
     expect(calls).toHaveLength(2); // Exactly 1 batch ran before budget cut off batch 2.
     expect(capped.read).toBeLessThan(12);
-    expect(capped.unread).toMatch(/time cap/);
+    expect(unreadPlaybackReason(capped.unread)).toMatch(/time cap/);
   });
 
   it("confirms multi-join batch mismatches solo to drop Whisper hallucination loops while keeping real mismatches", async () => {

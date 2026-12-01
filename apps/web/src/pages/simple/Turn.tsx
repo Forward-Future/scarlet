@@ -167,6 +167,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
   // The project's requests (no transcription is one), the same list while they are: a transcription's progress ticks
   // about once a second and doesn't draw the chat again.
+  const handOffs = useProjectStore(s => s.current?.handOffs);
   const allTasks = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind !== "transcribe")));
   // Finished transcriptions, for the one place a task of any kind counts: whether a request was asked again and done.
   const doneTranscriptions = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind === "transcribe" && t.state === "done")));
@@ -221,7 +222,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const passTasks = useMemo(() => new Set([...firstCuts.keys()]), [firstCuts]);
   const hasDecidedCalls = thread.changes.some(c => c.state === "approved" && !!c.cutChoices?.length);
   const summed = passTasks.size > 0 || pendingPass || hasDecidedCalls;
-  const { entries } = useMemo(() => threadConversation(thread, notesStillAsked(notes, allTasks), events, firstCuts), [thread, notes, allTasks, events, firstCuts]);
+  const { entries } = useMemo(() => threadConversation(thread, notesStillAsked(notes, allTasks), events, firstCuts, handOffs), [thread, notes, allTasks, events, firstCuts, handOffs]);
   // Why a press on one of this thread's requests failed (Stop, Resume, Retry), and which request. The line is that
   // request's own: it reads at the end of its block and goes where the block goes, above the message box too.
   const [failed, setFailed] = useState<{ run: string; text: string }>();

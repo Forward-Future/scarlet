@@ -36,7 +36,6 @@ import { api, errorMessage } from "../../lib/client";
 import { appLog } from "../../lib/appLog";
 import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
-import { editPlaybackRange } from "../../lib/editPlaybackRange";
 import { listMoments, momentRange } from "../../lib/editMoments";
 import { inListOrder, reviewStops, rowAfter, rowBeside, rowNext, rowPlace, rowsOfTab, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
 import { sectionStops } from "./beta/reviewTabsBeta";
@@ -1362,7 +1361,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const shownEdit = actions.showing;
   const reviewed = useReviewed(current.id, focusThread);
   const revisingEdit = useRevising(focusThread);
-  const reviewRange = shownEdit?.check && !reviewed(shownEdit) && !revisingEdit(shownEdit) ? shownEdit.reviewRange : undefined;
+  const reviewRange = shownEdit?.check && !reviewed(shownEdit) && !revisingEdit(shownEdit)
+    ? shownEdit.checks?.[threadTimeline.checkIndex ?? -1]?.reviewRange ?? shownEdit.reviewRange ?? shownEdit.checks?.findLast(c => c.reviewRange)?.reviewRange
+    : undefined;
   const shownAt = shownEdit && (shownEdit.at ?? shownEdit.range.start);
   // The applied edit on screen, so Revise is about it and not a proposal still waiting.
   // An edit another request made is open here when this request flagged it (`Thread.flagged`).
@@ -2791,11 +2792,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     }
     closeEdit();
   };
-  const playCheck = () => {
-    if (!reviewRange) return;
-    player.seek(editPlaybackRange(reviewRange, cutDuration ?? 0).start, true);
-    player.play();
-  };
   // A rejected edit opened again from its row shows where it was and says so: nothing of it is left to keep, revise or reject.
   const rejectedCard = reviewingEdit && reviewingEdit.rejected && focusThread
     ? <RejectedEditCard edit={reviewingEdit} /> : undefined;
@@ -2807,7 +2803,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
         editPlace={editPlace} flaggedCount={flaggedCount} editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
-        shownKind={shownKind} shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={playCheck} visiting={visiting}
+        shownKind={shownKind} shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}
         onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSource={shownSource} sourceKey={sourceKey}

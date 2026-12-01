@@ -202,7 +202,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   shownKind?: string;
   shownMarker: boolean;
   reviewRange?: TimeRange;
-  onPlayCheck(): void;
+  onPlayCheck(index: number): void;
   visiting?: { at: string };
   beforeCut?: NonNullable<ThreadEdit["beforeCut"]>;
   cutBeforeTimeline?: Timeline | null;
@@ -248,6 +248,12 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   asking?: { run: Task; answer?(): void };
 }) {
   const restored = useRestored(projectId, editKey(reviewingEdit));
+  const checks = reviewingEdit.checks;
+  const hasSeveral = !!checks && checks.length > 1;
+  const note = <EditNote key={editKey(reviewingEdit)} text={editNote(hasSeveral ? { ...reviewingEdit, check: undefined } : reviewingEdit, !!reviewRange)} />;
+  const checkButton = (range: TimeRange, index: number, cue?: string) =>
+    <button type="button" className="edit-card-length is-check" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
+      title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>Check</button>;
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
@@ -256,16 +262,18 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
       {editPlace >= 0 && <span className="edit-card-count" title="Edits still to check">{editPlace + 1} of {flaggedCount}</span>}
       {/* The note explains the choice and includes any cue for the editor to check. */}
       {/* It's on up to two lines, so an edit with a short note is a single line. A clipped note opens on a click. */}
-      {editDid ? <div className="edit-card-text">{editDid}<EditNote key={editKey(reviewingEdit)} text={editNote(reviewingEdit, !!reviewRange)} /></div>
-        : <EditNote key={editKey(reviewingEdit)} text={editNote(reviewingEdit, !!reviewRange)} />}
+      {editDid || hasSeveral ? <div className="edit-card-text">{editDid}{note}
+        {hasSeveral && <ul className="edit-card-checks" aria-label="Warnings on this edit">{checks.map((cue, i) =>
+          <li key={i}><span><Linked text={cue.reviewSays ?? cue.check} /></span>
+            {reviewRange && cue.reviewRange && checkButton(cue.reviewRange, i, cue.reviewSays ?? cue.check)}</li>)}</ul>}
+      </div> : note}
       {/* A moment of a pass's list is its edits together: the pill says how many, and names them on hover. */}
       {selectedMoment ? <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>
         {selectedMoment.edits.length} edits</span>
         : !beforeCut && shownKind && <span className={reviewingEdit.kind === "restore" ? "edit-card-length is-added" : "edit-card-length is-kind"}>{shownKind}</span>}
       {/* Scarlet asks the editor to look or listen at a part of the video, which the timeline marks. It is a pill like the
           edit's kind, in amber: a press plays just that part, and its times are on hover. */}
-      {reviewRange && <button type="button" className="edit-card-length is-check" onClick={e => { blurOnPointerClick(e); onPlayCheck(); }}
-        title={`Play the part to check, ${checkSpan(reviewRange)}`}>Check</button>}
+      {reviewRange && !hasSeveral && checkButton(reviewRange, 0)}
       {madeBy && <MadeBy by={madeBy} />}
     </div>
     {/* A cut reads from the version before it. Until that arrives the mark stands alone and says the words are on their

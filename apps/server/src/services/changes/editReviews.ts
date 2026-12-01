@@ -1,4 +1,4 @@
-import { namedTimelineEdits, threadTimeline, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
+import { editFlagGroup, namedTimelineEdits, threadTimeline, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
 import { timelineDuration, type Change } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
@@ -190,7 +190,8 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
   const flags = change.flags ?? [];
   // A resumed run is a new task of the same run: the doubt it flags again is the one its earlier attempt flagged.
   const sameRun = ofRun(ctx, task);
-  const existing = flags.find(f => f.spot === found!.edit.spot && f.check === check && sameRun(f.taskId));
+  const existing = flags.find(f => f.spot === found!.edit.spot && f.check === check && sameRun(f.taskId) &&
+    (!location || !f.location || (location.version === f.location.version && location.range.start === f.location.range.start && location.range.end === f.location.range.end)));
   if (!existing) {
     saveChange(ctx, { ...change, flags: [...flags, { spot: found!.edit.spot, check: check, taskId: task.id, at: now(), location }] });
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "change.flagged",
@@ -230,10 +231,10 @@ function withdrawFlags(ctx: Ctx, projectId: string, task: Task, changeId: string
 }
 
 /** A doubt the run raised with edit_flag that still holds the edit in Needs review. */
-export interface OpenFlag { changeId: string; spot: number; check: string; label?: string }
+export type OpenFlag = NonNullable<RepeatAuditResult["openFlags"]>[number];
 
 /**
- * The doubts this run raised with edit_flag that still hold: the latest on each edit, less the ones the editor kept.
+ * The doubts this run raised with edit_flag that still hold: each cue raised since the editor last kept its edit.
  * The closing check reports them so a run that went on to fix a flagged spot can take its doubt back.
  */
 export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
@@ -242,10 +243,12 @@ export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: re
   for (const change of changes) {
     if (change.state !== "approved" || !change.flags?.length) continue;
     for (const spot of new Set(change.flags.map(f => f.spot))) {
-      const flag = change.flags.findLast(f => f.spot === spot)!;
-      if (!sameRun(flag.taskId) || change.kept?.some(k => k.spot === spot && k.recheck === flag.at)) continue;
+      const group = editFlagGroup(change, spot, sameRun);
+      if (group.kept) continue;
       const label = change.timelineEdits?.[spot]?.label ?? change.cutReasons?.[spot]?.summary;
-      open.push({ changeId: change.id, spot, check: flag.check, ...(label && { label }) });
+      for (const flag of group.flags) {
+        open.push({ changeId: change.id, spot, check: flag.check, ...(label && { label }), ...(flag.location && { location: flag.location }) });
+      }
     }
   }
   return open;
