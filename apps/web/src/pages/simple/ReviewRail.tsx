@@ -303,7 +303,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
     };
     return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
-      {rows.map((row, i) => {
+      {rows.map(row => {
         const leaving = !!row.leaving;
         const arriving = !!row.arriving;
         const lingerKind = row.lingerFrom
@@ -330,12 +330,7 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightThreadId ? undefined : row.threadIds.includes(spotlightThreadId) ? "match" : "dim";
-        // Safe edits go newest request first, each request's by time, so the times start again at each request: a
-        // faint line there says so (the editor asked on 2026-12-01, after 16:13 ran on into 1:59 and the cut at 1:59
-        // couldn't be found among them).
-        const requestStart = key === "low" && i > 0 && rows[i - 1]!.latestThreadOrder !== row.latestThreadOrder;
         return <li key={row.key} className={itemClass}
-          data-request-start={requestStart ? "" : undefined}
           data-run={key === "working" ? row.workingRunId : undefined}
           data-lingering={lingerKind}
           data-working={workingState}

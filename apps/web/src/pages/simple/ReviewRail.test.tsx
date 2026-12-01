@@ -297,35 +297,3 @@ it("spotlights matching thread rows and dims unrelated rows when spotlightThread
     store.dispose();
   }
 });
-
-it("draws a faint line in Safe edits where the next request's edits start, since each request's times start again", async () => {
-  const store = new RailStore();
-  try {
-    store.report("t1", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0, listLoaded: true,
-      rows: [graphic(0, 107, "Cut false start 'and why'"), graphic(1, 113, "Cut 14-second pause")],
-    });
-    store.report("t2", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true,
-      rows: [graphic(2, 119.6, "Cut the repeated false start", { threadId: "t2", threadOrder: 1 })],
-    });
-    store.report("t3", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 2, listLoaded: true,
-      rows: [graphic(3, 0, "Reduce mic noise", { threadId: "t3", threadOrder: 2 }), graphic(4, 973, "Punch-ins in closing", { threadId: "t3", threadOrder: 2 })],
-    });
-    await show(store);
-    const items = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
-    expect(items.map(li => [li.querySelector(".simple-pass-time")?.textContent, li.hasAttribute("data-request-start")])).toEqual([
-      ["0:00", false], ["16:13", false],
-      ["1:59", true],
-      ["1:47", true], ["1:53", false],
-    ]);
-    // Only Safe edits goes by request: the other lists go by time and draw no such line.
-    expect(container.querySelectorAll(".review-rail-list > :not(.review-low-body) li[data-request-start]")).toHaveLength(0);
-    const { readFileSync } = await import("node:fs");
-    expect(readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8"))
-      .toMatch(/\.review-low-body :is\(\.simple-pass-list, \.simple-edits\) > li\[data-request-start\] \{[^}]*border-top: 1px solid var\(--color-seam\)/);
-  } finally {
-    store.dispose();
-  }
-});
