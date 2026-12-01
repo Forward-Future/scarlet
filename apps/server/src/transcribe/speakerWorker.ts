@@ -21,7 +21,7 @@ export function speakerGpuRuntime(env: NodeJS.ProcessEnv = process.env): string 
 // The synchronous native inference runs in a child process. Cancelling a project
 // or closing the app can stop it without blocking playback or the engine's API.
 // A process loads one runtime, so the CPU fallback after a GPU failure is a fresh worker with `cpuOnly`.
-export async function runSpeakerWorker(wav: string, segmentation: string, embedding: string, onProgress: (p: SpeakerProgress) => void, cpuOnly = false) {
+export async function runSpeakerWorker(wav: string, segmentation: string, embedding: string, onProgress: (p: SpeakerProgress) => void, cpuOnly = false, minDurationOn = .25) {
   const require = createRequire(import.meta.url);
   const bin = dirname(process.execPath);
   const packaged = [join(bin, "speaker-runtime"), join(bin, "../Resources/speaker-runtime")];
@@ -41,7 +41,7 @@ export async function runSpeakerWorker(wav: string, segmentation: string, embedd
   const handle = addon.createOfflineSpeakerDiarization({
     segmentation: { pyannote: { model: segmentation, windowShiftRatio: .25 }, numThreads, provider },
     embedding: { model: embedding, numThreads, provider },
-    clustering: { numClusters: -1, threshold: .55 }, minDurationOn: .25, minDurationOff: .3,
+    clustering: { numClusters: -1, threshold: .55 }, minDurationOn, minDurationOff: .3,
   });
   let last: SpeakerProgress | undefined;
   function report(phase: SpeakerProgress["phase"], percent?: number) {

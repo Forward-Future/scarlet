@@ -9,6 +9,26 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Before it finishes a dialogue cut, Scarlet now transcribes a few seconds either side of every join in the finished edit and sends back any join whose playback doesn't match the words it expected.
 - Scarlet now catches a sentence cut in half where it moves a piece of footage (such as your sponsor read placed ahead of your sign-off) or hands off between dialogue tracks, reading from the scan's corrected timings.
 - Where a recording's transcript squeezed a burst of retakes into the wrong place, Scarlet reads that stretch again when it transcribes, so cuts land on the words you actually said.
+- `/b-roll` and `/motion-graphics` now keep text and visual details big, uncluttered, and easy to read at normal video viewing sizes (including smaller player windows and phones), trimming crowded layouts and cropping web captures tightly onto the focal point.
+- Dragging an edit's edge on the timeline no longer opens frame-by-frame zoom when you pause: drag up to open a smaller close-up with its zoomed waveform above the timeline (leaving the timeline waveform and cut edge uncovered), and drag back down to exit.
+- Cut words on edit cards now show in red without a strikethrough.
+- Rows in Working now keep their timestamps and progress labels visible, and the Stop and Remove buttons on hover no longer overlap the edit title.
+- Dragging a cut's edge now marks on the timeline where it will stop and says why once it gets there ("Up to the cut before", "Up to the start of the video"), and a cut whose edge you drag onto the cut beside it stays open on the card as the one cut they make, instead of vanishing.
+- The welcome glow around the message box no longer leaves a faint rectangular smear as it moves.
+- Drawn graphics now save static frames as lossless PNGs and full-screen opaque animations as full-quality MP4s instead of huge ProRes files, Settings › Usage › Storage now shows drive free space, clears finished renders, playback proxies, and unused graphic drafts (even while Scarlet is waiting on an answer), trims stale caches automatically when space gets low, and lets you move Scarlet’s library folder to another drive.
+- The timeline waveform now draws a single loudness curve with clean headroom instead of a second peak outline behind it, and highlights only bars that genuinely clip in red.
+- Running out of disk space while drawing motion graphics, fetching web videos, or saving changes now reports a clear out-of-space message right away instead of stalling or failing mid-edit, and Scarlet keeps its background database checkpoints running once space is freed.
+- Motion graphics now render one at a time instead of piling up in parallel, and picture-cut scans stay responsive so Scarlet stays smooth while working through many requests.
+- Speaker detection now recovers automatically from very short speech clips that previously crashed it, and waits longer between retries instead of retrying every five minutes.
+- Edits that reference a missing LUT file are now caught before saving instead of breaking playback frames and renders.
+- Note cleanup with Gemini now uses a current Flash model (with automatic fallback) instead of the retired Gemini 2.5 Flash model.
+- Captions Scarlet makes now default to the lengths the captions skill asks for: up to two lines a caption, on screen long enough to read, and ending with their sentence.
+- When Scarlet evens out a video's loudness without a target, it now aims for about -14 LUFS, the level for online video, as the levels skill says, instead of -16.
+- Models that can't see pictures can now crop, punch in or place a camera inset: the edit is saved and says where nobody could check what the picture shows.
+- Voice cleanup, when you ask for it, now keeps about a third of the original sound by default, as the clean-up skill suggests, so voices sound more natural.
+- A screen recording's browser tabs and address bar are no longer always cropped out: whether they show is now up to your framing skill.
+- The play, playback speed, and full screen buttons now sit directly below the video window instead of floating at the bottom of the player area.
+- Settings → Shortcuts now lets you customize timeline scrolling (including Option/Alt + scroll to zoom and normal scroll to move along the timeline) and rebind timeline zoom, suggestion/to-do, and frame-marking keys.
 - To-dos you add at the same time no longer hold each other up: each one's edit goes straight into the video instead of being made again.
 - An added to-do is now replaced in the list by what Scarlet made for it and ticked off, instead of by a separate "to-do resolved" edit that changed nothing.
 - `/b-roll` and `/motion-graphics` now plan across complete analogies and multi-part explanations with ranged To dos (preserving their full span instead of collapsing to 3-second pins), vary lengths naturally to match the narration, and keep visuals actively animated in sync with speech.

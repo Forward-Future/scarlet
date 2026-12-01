@@ -35,8 +35,26 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
+import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
+
+/** Wait for background prep work unless the render is cancelled or preempted first. */
+async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  let onAbort!: () => void;
+  try {
+    await Promise.race([
+      work.catch(() => undefined),
+      new Promise<void>(resolve => {
+        onAbort = resolve;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 enum Priority { Playback, Requested, Preparation, FullCache }
 
 /**
@@ -631,6 +649,11 @@ export class RenderQueue {
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
       if (render.kind === "full" || render.kind === "export") {
+        // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
+        if (isLibraryDiskCritical(this.ctx)) {
+          await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
+          if (signal.aborted) return;
+        }
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,

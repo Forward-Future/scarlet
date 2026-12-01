@@ -280,7 +280,7 @@ it("removes the copied original and rolls back its library row if saving the imp
   const { projects } = workspace.ctx.repos;
   vi.spyOn(projects, "touch").mockImplementationOnce(() => { throw new Error("database or disk is full"); });
   answers();
-  expect((await importUrl("https://media.example/clip.png")).status).toBe(500);
+  expect(await importUrl("https://media.example/clip.png")).toMatchObject({ status: 507, body: { error: { code: "insufficient_space" } } });
   expect(stored()).toEqual([]);
   expect(projects.listMedia(project.id)).toEqual([]);
   answers();

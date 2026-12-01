@@ -1,10 +1,10 @@
-import type { StorageProject } from "@scarlet/shared";
+import type { StorageDisk, StorageProject } from "@scarlet/shared";
 import { api, IS_DESKTOP } from "./client";
 import { desktop, type StorageSize } from "./desktop";
 import { fmtBytes } from "./format";
 
-export type MeasuredProject = Omit<StorageProject, "segments"> & StorageSize;
-export interface StorageScan { projects: MeasuredProject[]; at: number }
+export type MeasuredProject = Omit<StorageProject, "segments" | "renders" | "proxies" | "unusedGraphics"> & StorageSize;
+export interface StorageScan { projects: MeasuredProject[]; disk?: StorageDisk; at: number }
 let current: StorageScan | undefined;
 let pending: Promise<StorageScan> | undefined;
 let owner: typeof api | undefined;
@@ -22,7 +22,7 @@ export function invalidateStorageScan() {
   current = undefined;
 }
 
-export function scanStorage(catalog?: StorageProject[]): Promise<StorageScan> {
+export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDisk): Promise<StorageScan> {
   if (owner !== api) {
     owner = api;
     invalidateStorageScan();
@@ -30,14 +30,15 @@ export function scanStorage(catalog?: StorageProject[]): Promise<StorageScan> {
   if (pending) return pending;
   const client = api;
   const job = (async () => {
-    const projects = catalog ?? (await client.storage()).projects;
+    const response = catalog ? { projects: catalog, disk: diskOverride } : await client.storage();
+    const { projects, disk } = response;
     const sizes = await desktop.measureProjectStorage(projects);
     const rows = projects.map(({ id, name, deletedAt, purgeAt, busy, missingSource }) => {
       const size = sizes[id];
       if (!size) throw new Error("Project storage changed. Rescan to refresh.");
       return { id, name, deletedAt, purgeAt, busy, missingSource, ...size };
     });
-    return { at: Date.now(), projects: rows };
+    return { at: Date.now(), projects: rows, ...(disk && { disk }) };
   })();
   pending = job;
   // Settled here before any caller waiting on the job carries on, so a scan asked for right after one is a new one.
@@ -60,8 +61,8 @@ export function scheduleStorageScan() {
     const scan = () => {
       const client = api;
       if (pending || document.hidden) return;
-      void client.storage().then(({ projects }) => {
-        if (client === api && !projects.some(p => p.busy)) return scanStorage(projects);
+      void client.storage().then(({ projects, disk }) => {
+        if (client === api && !projects.some(p => p.busy)) return scanStorage(projects, disk);
       }).catch(() => {});
     };
     if (window.requestIdleCallback) idle = window.requestIdleCallback(scan);

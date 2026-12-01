@@ -60,3 +60,24 @@ it("sends a report of what stopped Scarlet in one press", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("offers to switch back to the default library when a custom library drive is disconnected", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const change = vi.spyOn(desktop, "changeLibraryLocation").mockResolvedValue("/default/data");
+  vi.spyOn(desktop, "engineStatus").mockResolvedValue({ state: "starting", url: null, error: null } as never);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <StartupRecovery title="Scarlet couldn’t start" detail="Could not prepare the Scarlet workspace: Custom library folder unavailable: /Volumes/SSD/Scarlet Library" showLogs />,
+    ));
+    const resetBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "Use default library")!;
+    expect(resetBtn.className).toBe("btn-primary");
+    await act(async () => resetBtn.click());
+    expect(change).toHaveBeenCalledWith("", "reset");
+  } finally {
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

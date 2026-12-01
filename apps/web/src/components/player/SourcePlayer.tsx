@@ -22,7 +22,7 @@ export function SourcePlayer({ id, name, duration, autoPlay, hidden, original }:
     return () => { player.detach(); session.dispose(); };
   }, [id, duration, original]);
   useLayoutEffect(() => { if (autoPlay) player.play(); }, [id, autoPlay]);
-  return <div hidden={hidden} className="absolute inset-0 bg-black">
+  return <div hidden={hidden} className="absolute inset-0 rounded-[inherit] bg-black">
     {/* A section being prepared is marked on the video. The monitor's play button shows the wait, in place of its icon. */}
     <FramedVideo ref={ref} poster={poster} aria-label={name} playsInline preload={hidden ? "none" : "metadata"} data-waiting={state === "loading" || undefined}
       onClick={() => player.toggle()} />

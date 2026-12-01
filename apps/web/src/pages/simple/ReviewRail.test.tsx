@@ -71,3 +71,115 @@ it("says what the empty column is for, and draws no arrow on a section with noth
   expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
   store.dispose();
 });
+
+it("shows Stop all and per-row Stop/Remove controls in an expanded Working section with timestamps and handed-off model labels", async () => {
+  const store = new RailStore();
+  const onStopWorking = vi.fn();
+  store.report("t1", {
+    you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+    rows: [
+      graphic(0, 80, "Online payment checkout", {
+        place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
+        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tipDetail: "Looking through your edits",
+      }),
+      graphic(1, 343, "A plain message and its scrambled text", {
+        place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Opus 5.5",
+        workingTaskIds: ["task_1"], workingRunId: "task_1", isCardAction: true,
+      }),
+      graphic(2, 661, "Public key exchange diagram", {
+        place: "working", pending: true, busy: false, word: "Up next", workingStatus: "Up next",
+        workingTaskIds: ["task_2"], workingRunId: "task_2", isCardAction: true,
+      }),
+    ],
+  });
+  await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
+
+  const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
+  expect(stopAll?.textContent).toBe("Stop all");
+  const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+  expect(rows.map(li => [
+    li.dataset.run,
+    li.querySelector(".simple-pass-time")?.textContent,
+    li.querySelector(".simple-pass-words")?.textContent,
+    li.querySelector(".simple-edit-check")?.textContent,
+    !!li.querySelector(".review-work-spin"),
+    li.querySelector(".simple-stop")?.textContent,
+  ])).toEqual([
+    ["task_0", "1:20", "Online payment checkout", "Adding…", true, "Stop"],
+    ["task_1", "5:43", "A plain message and its scrambled text", "Opus 5.5", true, "Stop"],
+    ["task_2", "11:01", "Public key exchange diagram", "Up next", false, "Remove"],
+  ]);
+  expect(rows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
+
+  await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_0"], false);
+  await act(async () => rows[2]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_2"], true);
+  await act(async () => stopAll.click());
+  expect(onStopWorking).toHaveBeenLastCalledWith(["task_0", "task_1", "task_2"], false);
+  store.dispose();
+});
+
+it("keeps Working timestamps and trailing status visible and places Stop/Remove in the trailing subgrid column so it cannot overlap the title", async () => {
+  const { readFileSync } = await import("node:fs");
+  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
+  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${betaCss}`;
+  document.head.appendChild(styleEl);
+
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 0, working: 2, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 80, "Marked where to drop in browser lock icon", {
+          place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
+          workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true,
+        }),
+        graphic(1, 661, "Public key exchange diagram with a very long title", {
+          place: "working", pending: true, busy: false, word: "Up next", workingStatus: "Up next",
+          workingTaskIds: ["task_1"], workingRunId: "task_1", isCardAction: true,
+        }),
+      ],
+    });
+    await act(async () => root.render(
+      <div data-new-layout="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
+      </div>,
+    ));
+
+    const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+    expect(rows).toHaveLength(2);
+
+    const busyRow = rows[0]!;
+    const busyBtn = busyRow.querySelector<HTMLButtonElement>("button.simple-edit")!;
+    const busyTime = busyRow.querySelector<HTMLElement>(".edit-row-time")!;
+    const busyCheck = busyRow.querySelector<HTMLElement>(".simple-edit-check")!;
+    const busyStop = busyRow.querySelector<HTMLElement>(".simple-row-stop")!;
+
+    // Working overrides the inline-revision spinner rule: timestamp stays visible and trailing status displays beside its compact spinner.
+    expect(getComputedStyle(busyTime).color).toBe("rgb(146, 146, 146)");
+    expect(getComputedStyle(busyCheck).display).toBe("inline-flex");
+    expect(busyCheck.classList.contains("working-text")).toBe(false);
+    expect(busyCheck.querySelector(".working-text")?.textContent).toBe("Adding…");
+    // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers
+    // (CSS Selectors Level 4 gives `:is()` the max specificity of its branches, whereas happy-dom does not).
+    expect(betaCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-edit-check/);
+    expect(betaCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
+
+    // Stop / Remove share the trailing subgrid track on row 1 instead of floating absolutely over the title text.
+    expect(getComputedStyle(busyBtn).gridRow).toMatch(/^1\b/);
+    expect(getComputedStyle(busyStop).position).not.toBe("absolute");
+    expect(getComputedStyle(busyStop).gridColumn).toBe("-2 / -1");
+    expect(getComputedStyle(busyStop).gridRow).toMatch(/^1\b/);
+
+    const queuedStop = rows[1]!.querySelector<HTMLElement>(".simple-row-stop")!;
+    expect(getComputedStyle(queuedStop).position).not.toBe("absolute");
+    expect(getComputedStyle(queuedStop).gridColumn).toBe("-2 / -1");
+    expect(getComputedStyle(queuedStop).gridRow).toMatch(/^1\b/);
+  } finally {
+    store.dispose();
+    styleEl.remove();
+  }
+});

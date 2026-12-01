@@ -1,13 +1,14 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
+import type { TimeRange } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import {
   audioSpans,
-  barsPath,
   cachedPeaks,
   NO_SPANS,
   readPeaks,
   useStableSpans,
   waveformBars,
+  waveformPaths,
   waveformScale,
   type Span,
   type WaveformMedia,
@@ -34,6 +35,20 @@ export interface WaveformLensLayout {
   frameWidthPx: number;
 }
 
+/** Pick the zoomed audio window span (1.0 s or 0.5 s), or null when the timeline already matches or beats that density. */
+export function waveformZoomSpan({ span, start, end, width, lensWidth }: {
+  span: number; start: number; end: number; width: number; lensWidth: number;
+}): number | null {
+  const total = end - start;
+  if (!(width > 0) || !(lensWidth > 0) || !(span > 0) || !(total > 0)) return null;
+  const ratio = width / lensWidth;
+  let targetSpan: number;
+  if (span > ratio * LENS_WIDE_SPAN * MIN_MAGNIFICATION) targetSpan = LENS_WIDE_SPAN;
+  else if (span > ratio * LENS_TIGHT_SPAN * MIN_MAGNIFICATION) targetSpan = LENS_TIGHT_SPAN;
+  else return null;
+  return Math.min(targetSpan, Math.max(0.25, total));
+}
+
 /**
  * Compute where the inline waveform magnifier sits and what slice of audio it zooms to.
  * Returns null when the timeline itself is already zoomed close enough to show full audio detail.
@@ -44,13 +59,9 @@ export function waveformLensLayout({ time, at, span, start, end, width, fps }: {
   const total = end - start;
   if (!(width > 0) || !(span > 0) || !(total > 0) || !Number.isFinite(time)) return null;
   const lensWidth = Math.min(300, Math.min(width, Math.max(180, width * 0.52)));
-  const ratio = width / lensWidth;
-  let targetSpan: number;
-  if (span > ratio * LENS_WIDE_SPAN * MIN_MAGNIFICATION) targetSpan = LENS_WIDE_SPAN;
-  else if (span > ratio * LENS_TIGHT_SPAN * MIN_MAGNIFICATION) targetSpan = LENS_TIGHT_SPAN;
-  else return null;
+  const lensSpan = waveformZoomSpan({ span, start, end, width, lensWidth });
+  if (lensSpan === null) return null;
 
-  const lensSpan = Math.min(targetSpan, Math.max(0.25, total));
   const atPx = clamp((at / 100) * width, 0, width);
   const leftPx = clamp(atPx - lensWidth / 2, 0, Math.max(0, width - lensWidth));
   const cursorPx = clamp(atPx - leftPx, 0, lensWidth);
@@ -86,23 +97,16 @@ export function hasZoomableAudio(waveform: WaveformMedia | undefined, time: numb
   return audioSpans({ ...waveform, timeline: waveform.audioFrom ?? waveform.timeline }, from, to).length > 0;
 }
 
-export interface WaveformZoomLensProps {
+/** Shared buffered high-res waveform peak reader and stable chunk-wide loudness scale. */
+function useWaveformZoomBars({ waveform, time, start, end, windowStart, lensSpan, lensWidth }: {
   waveform: WaveformMedia;
   time: number;
-  at: number;
-  span: number;
   start: number;
   end: number;
-  width: number;
-  fps: number;
-}
-
-/**
- * Magnified audio lens rendered directly over the timeline's waveform lane while scrubbing frame-by-frame
- * or holding on a range or cut edge. Keeps the floating picture loupe compact while exposing fine word boundaries.
- */
-export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time, at, span, start, end, width, fps }: WaveformZoomLensProps) {
-  const layout = waveformLensLayout({ time, at, span, start, end, width, fps });
+  windowStart: number;
+  lensSpan: number;
+  lensWidth: number;
+}) {
   const { from: chunkFrom, to: chunkTo } = waveformZoomChunk(time, start, end);
   const chunkDuration = Math.max(0, chunkTo - chunkFrom);
   const { timeline, source, media, mediaPaused, original, scaleWith, audioFrom } = waveform;
@@ -142,32 +146,91 @@ export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time,
   // Compute one stable amplitude scale across the surrounding chunk so silence stays flat and heights never pump.
   const scale = useMemo(() => {
     if (!activeWaves?.size || !(chunkDuration > 0)) return undefined;
-    const chunkBars = waveformBars(shown, activeWaves, chunkFrom, chunkDuration, 320).peaks;
-    const refBars = reference.length ? waveformBars(reference, activeWaves, chunkFrom, chunkDuration, 320).peaks : undefined;
+    const chunkBars = waveformBars(shown, activeWaves, chunkFrom, chunkDuration, 320).body;
+    const refBars = reference.length ? waveformBars(reference, activeWaves, chunkFrom, chunkDuration, 320).body : undefined;
     return waveformScale(chunkBars, refBars);
   }, [activeWaves, shown, reference, chunkFrom, chunkDuration]);
 
-  const barCount = layout ? Math.max(64, Math.min(180, Math.round(layout.lensWidth / 2.2))) : 0;
+  const barCount = lensWidth > 0 && lensSpan > 0 ? Math.max(64, Math.min(180, Math.round(lensWidth / 2.2))) : 0;
   const paths = useMemo(() => {
-    if (!layout || !activeWaves?.size || !scale || !barCount) return undefined;
-    const { peaks, body } = waveformBars(shown, activeWaves, layout.windowStart, layout.lensSpan, barCount);
-    return {
-      peak: barsPath(peaks, scale),
-      body: body.some(sample => sample > 0) ? barsPath(body, scale) : undefined,
-    };
-  }, [layout, activeWaves, shown, scale, barCount]);
+    if (!activeWaves?.size || !scale || !barCount || !(lensSpan > 0)) return undefined;
+    const { body, clipped } = waveformBars(shown, activeWaves, windowStart, lensSpan, barCount);
+    return waveformPaths(body, scale, clipped);
+  }, [activeWaves, shown, scale, barCount, windowStart, lensSpan]);
 
-  if (!layout || !shown.length) return null;
+  return { shown, barCount, paths };
+}
 
+function WaveformZoomSvg({ barCount, start, end, windowStart, windowEnd, lensSpan, paths }: {
+  barCount: number;
+  start: number;
+  end: number;
+  windowStart: number;
+  windowEnd: number;
+  lensSpan: number;
+  paths?: { bars: string; clips?: string };
+}) {
   const ticks: { x: number; whole: boolean }[] = [];
-  const firstTick = Math.ceil(Math.max(start, layout.windowStart) * 4) / 4;
-  const lastTick = Math.min(end, layout.windowEnd);
+  const firstTick = Math.ceil(Math.max(start, windowStart) * 4) / 4;
+  const lastTick = Math.min(end, windowEnd);
   for (let t = firstTick; t <= lastTick + 1e-6; t += 0.25) {
-    const x = ((t - layout.windowStart) / layout.lensSpan) * barCount;
+    const x = ((t - windowStart) / lensSpan) * barCount;
     if (x >= 0 && x <= barCount) ticks.push({ x, whole: Math.abs(t - Math.round(t)) < 1e-4 });
   }
-  const lineStart = clamp(((start - layout.windowStart) / layout.lensSpan) * barCount, 0, barCount);
-  const lineEnd = clamp(((end - layout.windowStart) / layout.lensSpan) * barCount, 0, barCount);
+  const lineStart = clamp(((start - windowStart) / lensSpan) * barCount, 0, barCount);
+  const lineEnd = clamp(((end - windowStart) / lensSpan) * barCount, 0, barCount);
+
+  return (
+    <svg width="100%" height="100%" viewBox={`0 0 ${barCount} 100`} preserveAspectRatio="none">
+      {ticks.map((tick, i) => (
+        <line
+          key={i}
+          x1={tick.x.toFixed(2)}
+          x2={tick.x.toFixed(2)}
+          y1={tick.whole ? 76 : 86}
+          y2={100}
+          stroke="currentColor"
+          opacity={tick.whole ? ".28" : ".14"}
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
+      {lineEnd > lineStart && (
+        <line x1={lineStart} x2={lineEnd} y1="50" y2="50" stroke="currentColor" opacity=".24" vectorEffect="non-scaling-stroke" />
+      )}
+      {paths?.bars && <path d={paths.bars} stroke="currentColor" strokeWidth={0.78} />}
+      {paths?.clips && <path className="waveform-clip" d={paths.clips} stroke="var(--color-bad)" strokeWidth={0.78} />}
+    </svg>
+  );
+}
+
+export interface WaveformZoomLensProps {
+  waveform: WaveformMedia;
+  time: number;
+  at: number;
+  span: number;
+  start: number;
+  end: number;
+  width: number;
+  fps: number;
+}
+
+/**
+ * Magnified audio lens rendered directly over the timeline's waveform lane while scrubbing frame-by-frame
+ * or holding on a marked range end. Keeps the floating picture loupe compact while exposing fine word boundaries.
+ */
+export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time, at, span, start, end, width, fps }: WaveformZoomLensProps) {
+  const layout = waveformLensLayout({ time, at, span, start, end, width, fps });
+  const { shown, barCount, paths } = useWaveformZoomBars({
+    waveform,
+    time,
+    start,
+    end,
+    windowStart: layout?.windowStart ?? time,
+    lensSpan: layout?.lensSpan ?? 0,
+    lensWidth: layout?.lensWidth ?? 0,
+  });
+
+  if (!layout || !shown.length) return null;
 
   return <>
     <div
@@ -183,28 +246,102 @@ export const WaveformZoomLens = memo(function WaveformZoomLens({ waveform, time,
       } as CSSProperties}
     >
       <span className="waveform-zoom-frame" />
-      <svg width="100%" height="100%" viewBox={`0 0 ${barCount} 100`} preserveAspectRatio="none">
-        {ticks.map((tick, i) => (
-          <line
-            key={i}
-            x1={tick.x.toFixed(2)}
-            x2={tick.x.toFixed(2)}
-            y1={tick.whole ? 76 : 86}
-            y2={100}
-            stroke="currentColor"
-            opacity={tick.whole ? ".28" : ".14"}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {lineEnd > lineStart && (
-          <line x1={lineStart} x2={lineEnd} y1="50" y2="50" stroke="currentColor" opacity=".24" vectorEffect="non-scaling-stroke" />
-        )}
-        {paths?.peak && <path d={paths.peak} stroke="currentColor" strokeWidth={0.78} opacity={paths.body ? ".38" : "1"} />}
-        {paths?.body && <path d={paths.body} stroke="currentColor" strokeWidth={0.78} />}
-      </svg>
+      <WaveformZoomSvg
+        barCount={barCount}
+        start={start}
+        end={end}
+        windowStart={layout.windowStart}
+        windowEnd={layout.windowEnd}
+        lensSpan={layout.lensSpan}
+        paths={paths}
+      />
       <span className="waveform-zoom-needle" />
       <span className="waveform-zoom-mask-l" />
       <span className="waveform-zoom-mask-r" />
     </div>
   </>;
+});
+
+export interface EmbeddedWaveformZoomProps {
+  waveform: WaveformMedia;
+  time: number;
+  span: number;
+  start: number;
+  end: number;
+  width: number;
+  stripWidth: number;
+  fps: number;
+  /** The live cut/edit range so the cut side is shaded right on the magnified waveform. */
+  band?: TimeRange;
+  tone?: "cut" | "call" | "edit";
+  /** Original edge position before the drag began, drawn as a faint dashed reference when in view. */
+  origEdge?: number;
+}
+
+/**
+ * Centered zoomed audio strip embedded inside the compact cut-edge precise loupe above the timeline,
+ * so the timeline's own waveform and cut edge remain completely uncovered underneath.
+ */
+export const EmbeddedWaveformZoom = memo(function EmbeddedWaveformZoom({
+  waveform, time, span, start, end, width, stripWidth, fps, band, tone = "cut", origEdge,
+}: EmbeddedWaveformZoomProps) {
+  const lensWidth = Math.max(160, stripWidth);
+  const lensSpan = waveformZoomSpan({ span, start, end, width, lensWidth });
+  const windowStart = lensSpan ? time - lensSpan / 2 : time;
+  const windowEnd = lensSpan ? time + lensSpan / 2 : time;
+  const { shown, barCount, paths } = useWaveformZoomBars({
+    waveform,
+    time,
+    start,
+    end,
+    windowStart,
+    lensSpan: lensSpan ?? 0,
+    lensWidth: lensSpan ? lensWidth : 0,
+  });
+
+  if (!lensSpan || !shown.length || !Number.isFinite(time)) return null;
+
+  const safeFps = fps > 0 && Number.isFinite(fps) ? fps : 30;
+  const frameWidthPx = clamp((1 / safeFps) / lensSpan * lensWidth, 6, lensWidth * 0.25);
+  const toPercent = (t: number) => ((t - windowStart) / lensSpan) * 100;
+  const bandLeft = band && band.end > band.start ? clamp(toPercent(band.start), 0, 100) : 0;
+  const bandRight = band && band.end > band.start ? clamp(toPercent(band.end), 0, 100) : 0;
+  const showOrigin = origEdge !== undefined && origEdge >= windowStart && origEdge <= windowEnd
+    && Math.abs(origEdge - time) >= 0.5 / safeFps;
+
+  return (
+    <span
+      className={`waveform-zoom-inline is-${tone}`}
+      aria-hidden="true"
+      data-span={lensSpan}
+      data-time={time.toFixed(3)}
+      style={{
+        "--lens-cursor": "50%",
+        "--lens-frame-width": `${frameWidthPx}px`,
+      } as CSSProperties}
+    >
+      {bandRight > bandLeft && (
+        <span
+          className={`waveform-zoom-band is-${tone}`}
+          style={{ left: `${bandLeft}%`, width: `${bandRight - bandLeft}%` }}
+        />
+      )}
+      {showOrigin && (
+        <i className="waveform-zoom-origin" style={{ left: `${toPercent(origEdge!)}%` }} />
+      )}
+      <span className="waveform-zoom-frame" />
+      <WaveformZoomSvg
+        barCount={barCount}
+        start={start}
+        end={end}
+        windowStart={windowStart}
+        windowEnd={windowEnd}
+        lensSpan={lensSpan}
+        paths={paths}
+      />
+      <span className="waveform-zoom-needle" />
+      <span className="waveform-zoom-mask-l" />
+      <span className="waveform-zoom-mask-r" />
+    </span>
+  );
 });

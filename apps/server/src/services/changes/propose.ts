@@ -1,3 +1,4 @@
+import { resolveLutFile } from "@scarlet/render";
 import { boundedRippleOps, cutAnchorOn, cutScope, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOps,
@@ -57,6 +58,57 @@ export interface ProposeResult {
 }
 
 const WITHDRAWN = "Replaced by a later option from the same request.";
+
+const LUT_INTERPOLATIONS = new Set(["nearest", "trilinear", "tetrahedral", "pyramid", "prism", "0", "1", "2", "3", "4"]);
+
+function enabledLutEffects(timeline: Timeline): Array<{ file?: string; interp?: unknown }> {
+  const out: Array<{ file?: string; interp?: unknown }> = [];
+  const collect = (effects?: Timeline["tracks"][number]["effects"]) => {
+    for (const effect of effects ?? []) {
+      if (effect.enabled === false || effect.type !== "lut") continue;
+      const p = effect.params ?? {};
+      const file = typeof p.file === "string" ? p.file : typeof p.path === "string" ? p.path : undefined;
+      out.push({ file, interp: p.interp });
+    }
+  };
+  for (const track of timeline.tracks) {
+    collect(track.effects);
+    for (const clip of track.clips) if ("effects" in clip) collect(clip.effects);
+  }
+  return out;
+}
+
+/**
+ * Reject newly introduced `lut` effects whose `.cube`/`.3dl` file cannot be resolved in the project's media,
+ * saved LUT library, or style guides. Keeps a single broken LUT proposal from poisoning every frame and render.
+ * Pre-existing broken LUTs on `base` are tolerated so unrelated edits can still proceed or remove them.
+ */
+function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Timeline) {
+  const nextLuts = enabledLutEffects(next);
+  if (!nextLuts.length) return;
+  const mediaRoot = ctx.paths.media(projectId);
+  const lutRoots = ctx.paths.lutRoots;
+  const inheritedBroken = new Set<string>();
+  for (const lut of enabledLutEffects(base)) {
+    if (lut.file && !resolveLutFile(lut.file, mediaRoot, lutRoots)) inheritedBroken.add(lut.file);
+  }
+  for (const lut of nextLuts) {
+    if (lut.interp !== undefined) {
+      const mode = typeof lut.interp === "number" ? String(lut.interp) : lut.interp;
+      if (!(typeof mode === "string" && LUT_INTERPOLATIONS.has(mode))) {
+        throw badRequest("invalid_lut", `Invalid LUT interpolation "${String(lut.interp)}".`, { interp: lut.interp });
+      }
+    }
+    if (!lut.file) continue;
+    if (!resolveLutFile(lut.file, mediaRoot, lutRoots) && !inheritedBroken.has(lut.file)) {
+      throw badRequest(
+        "invalid_lut",
+        `LUT file "${lut.file}" was not found in the project's media, saved LUTs, or style guides. Import the .cube/.3dl file first or use a saved LUT path.`,
+        { file: lut.file },
+      );
+    }
+  }
+}
 
 function assertMediaExists(ctx: Ctx, timeline: Timeline) {
   const clips = new Map<string, string>();
@@ -235,6 +287,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     throw badRequest("missing_change", "provide `ops` or `timeline`");
   }
   assertMediaExists(ctx, next);
+  assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
     const anchor = sourceTask.context;
     const original = anchorOriginal(ctx, project, anchor, base);

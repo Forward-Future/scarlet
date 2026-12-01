@@ -29,6 +29,17 @@ export function workingModel(
   return own ? taskModelName(hosts, own) : undefined;
 }
 
+/** The short name of the model a request has actively handed off to (e.g. "Opus 5.5"), or undefined when working directly. */
+export function handedOffModel(
+  request: Pick<Task, "id" | "state"> | undefined,
+  handOffs: readonly Pick<Task, "agent" | "model" | "state" | "context" | "kind">[],
+  hosts: Parameters<typeof taskModelName>[0],
+): string | undefined {
+  if (!request || !isWorkingTask(request.state)) return undefined;
+  const handedTo = handOffs.filter(h => h.kind === "hand_off" && h.context.checksTaskId === request.id && isActiveTask(h.state)).at(-1);
+  return handedTo ? taskModelName(hosts, handedTo) : undefined;
+}
+
 /** `workingModel`, read from the open project and the models signed in. */
 export function useWorkingModel() {
   const tasks = useProjectStore(s => s.current?.tasks);
@@ -36,4 +47,12 @@ export function useWorkingModel() {
   const hosts = useHostsStore(s => s.hosts);
   return useCallback((request: Pick<Task, "id" | "state"> | undefined) =>
     workingModel(request, tasks ?? [], handOffs ?? [], hosts), [tasks, handOffs, hosts]);
+}
+
+/** `handedOffModel`, read from the open project and the models signed in. */
+export function useHandedOffModel() {
+  const handOffs = useProjectStore(s => s.current?.handOffs);
+  const hosts = useHostsStore(s => s.hosts);
+  return useCallback((request: Pick<Task, "id" | "state"> | undefined) =>
+    handedOffModel(request, handOffs ?? [], hosts), [handOffs, hosts]);
 }

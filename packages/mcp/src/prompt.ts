@@ -98,8 +98,6 @@ export interface PromptContext {
   areaCheck?: { mediaId: string; at: number };
   /** What a listen_check task hears for a request whose model can't. Such a task edits no video, so its prompt is about one passage. */
   listenCheck?: { mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
-  /** A grouped batch of edits to summarize into one short title for the edits rail. */
-  batchSummary?: { key: string; prompt: string };
   /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
   watchCheck?: { mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string };
   /** The editor's setting for which of a pass's cuts they are asked to check. Omitted = balanced. */
@@ -458,20 +456,10 @@ function buildAreaCheckPrompt(check: { mediaId: string; at: number }, prefix: st
     "# You are looking at one frame of a screen recording for Scarlet, a video editor",
     `Look at the frame of recording \`${check.mediaId}\` at ${check.at} s: call \`${prefix}media_frame\` with \`t\` ${check.at} and \`width\` 1920. Call it yourself and look at the picture it returns.`,
     "The recording was made for a video. The presenter is showing viewers one application window. Other things are on screen too: the desktop, a taskbar or dock, a recording app, a video call, other windows behind it, and bars or controls that float over it.",
-    "Decide the box that holds only the window being presented, so that nothing else shows when the video is cropped to it. For a web browser, that is the page, without its tabs and toolbars. Where the window runs off the picture, the box ends at the picture's edge. When the whole picture is what viewers should see (a camera, a full-screen app), the box is the whole picture.",
+    "Decide the box that holds only the window being presented, so that nothing else shows when the video is cropped to it. Keep the window whole, with its own bars and tabs: how much of it the video shows is decided when it is framed. Where the window runs off the picture, the box ends at the picture's edge. When the whole picture is what viewers should see (a camera, a full-screen app), the box is the whole picture.",
     `Save it with \`${prefix}screen_area\`: one area in \`set\`, at ${check.at}, for \`${check.mediaId}\`, as [left, top, right, bottom] in percent of the picture to one decimal place, with \`pictures\` 0. Then stop: no other frames, no edits, no reply beyond a few words naming the window.`,
   ].join("\n\n");
 }
-
-/** Shared system prompt for AI-authored short titles summarizing any grouped batch of edits (used by direct HTTP calls and CLI side-checks). */
-export const BATCH_SUMMARY_SYSTEM = `You write one short, plain-English title for a grouped batch of video edits (cuts, graphics, zooms, reframes, captions, audio/music dips, B-roll, transitions, or other edits) shown on a single line in Scarlet's edits list.
-
-Rules:
-- Write ONE short phrase (about 3 to 7 words, max 52 characters) that captures what all the edits in the batch do together.
-- Include the edit count when helpful (examples: "110 dialogue cuts: pauses & retakes", "3 model title cards", "4 zooms on key demo screens", "5 B-roll cutaways on workflow", "3 music dips under speech", "2 cuts: false start & tangent").
-- Always say "cut" or "cuts" for cuts (never "removed", "trimmed", or "took out").
-- Never quote a single speech fragment or copy only the first edit's name as the title for a whole batch.
-- Reply with the title only: no quotes around it, no trailing period, no preamble, no tools.`;
 
 function buildListenCheckPrompt(check: NonNullable<PromptContext["listenCheck"]>, caps: AgentCapabilities): string {
   const prefix = caps.toolPrefix ?? "";
@@ -601,7 +589,6 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckPrompt(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
-  if (ctx.batchSummary) return BATCH_SUMMARY_SYSTEM;
   const parts: string[] = [SCARLET_INTRO];
   // Only a caller that says the run has the tool is asked: a harness's default says what it can do, not how this run was launched.
   if (ctx.capabilities?.plan) parts.push(PLAN_STEPS);

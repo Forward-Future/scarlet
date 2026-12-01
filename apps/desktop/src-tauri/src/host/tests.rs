@@ -33,10 +33,10 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         connected: AtomicBool::new(false),
         wake: Notify::new(),
         subscriptions_changed: Notify::new(),
-        paths: Paths {
-            config_file: work_root.join("desktop.json"), work_dir: work_root.to_owned(), home: work_root.join("home"),
-            data_dir: work_root.join("data"), log_dir: work_root.join("logs"), resource_dir: None,
-        },
+        paths: Paths::new(
+            work_root.join("desktop.json"), work_root.join("data"), work_root.join("data"),
+            work_root.to_owned(), work_root.join("logs"), None, work_root.join("home"),
+        ),
         // Claude Code's own folder under the test's home, whatever the machine running the tests has set.
         claude_dir: Some(work_root.join("home").join(".claude")),
         mcp: McpLauncher { program: "scarlet-engine".into(), prefix_args: vec![] },

@@ -72,11 +72,17 @@ impl McpLauncher {
             let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(12)).await;
             if result.code != Some(0) {
                 let prefix = format!("[models] {}: ", a.id);
+                let detail_prefix = format!("[models] {} detail: ", a.id);
                 let reason = result.stderr.lines().filter_map(|line| line.strip_prefix(&prefix))
                     .find(|reason| matches!(*reason, "initialize_failed" | "request_failed" | "invalid_response" | "repeated_cursor" |
                         "timed_out" | "process_failed" | "incomplete_response"))
                     .unwrap_or(if result.stderr.trim() == "timed out" { "timed_out" } else { "process_failed" });
-                log::warn!("[host] model-catalog provider={} reason={reason}", a.id);
+                let detail = result.stderr.lines().find_map(|line| line.strip_prefix(&detail_prefix)).map(str::trim).filter(|s| !s.is_empty());
+                if let Some(detail) = detail {
+                    log::warn!("[host] model-catalog provider={} reason={reason} ({detail})", a.id);
+                } else {
+                    log::warn!("[host] model-catalog provider={} reason={reason}", a.id);
+                }
                 return None;
             }
             let catalog = serde_json::from_str::<Catalog>(&result.stdout)
@@ -118,11 +124,20 @@ impl McpLauncher {
             let probe_env = detect::runner_env(&a.id, std::slice::from_ref(a), env);
             let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(18)).await;
             if result.code != Some(0) {
-                log::debug!("[host] subscription-quota provider={} code={:?}", a.id, result.code);
+                let detail = result.stderr.trim();
+                if detail.is_empty() {
+                    log::debug!("[host] subscription-quota provider={} code={:?}", a.id, result.code);
+                } else {
+                    log::debug!("[host] subscription-quota provider={} code={:?} ({detail})", a.id, result.code);
+                }
                 return None;
             }
             let trimmed = result.stdout.trim();
             if trimmed.is_empty() || trimmed == "null" {
+                let detail = result.stderr.trim();
+                if !detail.is_empty() {
+                    log::debug!("[host] subscription-quota provider={} empty ({detail})", a.id);
+                }
                 return None;
             }
             let quota = serde_json::from_str::<SubscriptionQuota>(trimmed).ok()?;

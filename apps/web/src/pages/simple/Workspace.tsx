@@ -45,7 +45,7 @@ import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
 import { buildThreads, firstCutDeliveries, isRecheck, isRedo, reuseThreads, revisionTarget, stagedCuts, type Thread } from "../../lib/threads";
 import { runIsActive } from "../../lib/taskRun";
-import { aboutOne, lastAttempt, laterAttempts, notesStillAsked, redoWords, requestRoots, stagingTask, takenFromQueue, threadRuns, waitingToStart } from "../../lib/requestRuns";
+import { aboutOne, aimOf, lastAttempt, laterAttempts, notesStillAsked, redoWords, requestRoots, stagingTask, takenFromQueue, threadRuns, waitingToStart } from "../../lib/requestRuns";
 import { callRevisions, decidedPassCalls, isOpenPass, keepGoesTo, noRevisions, openPass, passForYouOrder, passRevision, reviewCalls, revisedFrom, revisionCut, savedChoices,
   type Call, type CutChoice, type PassForYouItem } from "../../lib/passCalls";
 import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/carriedCuts";
@@ -289,6 +289,19 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const railWorkingCount = railView.display.working;
   const railDoneCount = railView.display.done;
   const railLowCount = railView.optional + railView.display.sections.low.length;
+  const railHasCardActionWorking = railView.display.hasCardActionWorking;
+  const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches);
+  const cardActionsInRail = beta && !compact;
+  // Remember if the editor manually folded Working during the current batch, so auto-opening for card clicks doesn't fight them.
+  const workingFoldedByUser = useRef(false);
+  useEffect(() => {
+    if (railWorkingCount === 0) workingFoldedByUser.current = false;
+  }, [railWorkingCount, current.id]);
+  useEffect(() => {
+    if (cardActionsInRail && railHasCardActionWorking && !workingFoldedByUser.current && !railOpen.working) {
+      setRailOpen(was => was.working ? was : { ...was, working: true });
+    }
+  }, [cardActionsInRail, railHasCardActionWorking, railOpen.working]);
   useEffect(() => {
     setRailOpen(was => (was.working && railWorkingCount === 0) || (was.done && railDoneCount === 0) || (was.low && railLowCount === 0)
       ? { ...was, ...(railWorkingCount === 0 && { working: false }), ...(railDoneCount === 0 && { done: false }), ...(railLowCount === 0 && { low: false }) }
@@ -2438,13 +2451,15 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         ?? (waitingPass ? runs.find(r => !aboutOne(r) && r.attempts.some(t => t.id === waitingPass.taskId)) ?? runs.find(r => !aboutOne(r)) : undefined)
         ?? runs.find(r => !aboutOne(r));
       for (const run of runs) {
+        const aim = aimOf(run);
+        if (cardActionsInRail && (isAddRequest(aim) || isRejectRequest(aim))) continue;
         if (run !== owner && aboutOne(run) && !isRecheck(run.task)) {
           items.push({ kind: "revision", runId: run.root, at: parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt) });
         }
       }
     });
     return items.sort((a, b) => a.at - b.at);
-  }, [beta, ordered, tasks]);
+  }, [beta, cardActionsInRail, ordered, tasks]);
 
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
   // happen in one place. It is one row: how many still wait, Scarlet's note as a small caption, then the controls. Its
@@ -2456,7 +2471,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const shownMarker = !!reviewingEdit?.marker;
   const shownKind = reviewingEdit && (shownMarker ? "To do" : reviewingEdit.onlyCheck ? (reviewRange ? undefined : "Check") : openContinuousBroll ? "B-roll"
     : (reviewingEdit.kind === "transition" ? editTransitionWord(reviewingEdit, shownChange ?? threadTimeline.originalChange, timeline) : undefined) ?? editKindWord(reviewingEdit));
-  // The card's first line says exactly what the edit did: a cut's words, struck, or for any other edit what its steps
+  // The card's first line says exactly what the edit did: a cut's words in red (with no strikethrough), or for any other edit what its steps
   // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
   // spot marked for the editor changed nothing, so neither has one.
   const editDid = !reviewingEdit || threadTimeline.selectedMoment || shownMarker ? undefined
@@ -2977,7 +2992,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return wait?.kind === "review" ? "Waits for your calls" : wait?.kind === "question" ? "Answer Scarlet first" : undefined;
   };
 
-  const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches);
   // In the beta layout, when an open edit or call is sent to Working and stays selected, keep its highlight visible
   // briefly once it lands in Working and then clear the selection automatically unless the editor clicks it or starts
   // typing/speaking.
@@ -3418,14 +3432,33 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     return run ? { ...item, steer: task.steeringInto === run.id ? "steering" as const : "ready" as const } : item;
   });
   const steer = (id: string) => void queueAction(steerTask(id)).catch(() => {});
+  const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {
+    for (const id of taskIds) void queueAction(cancelTask(id, queuedOnly)).catch(() => {});
+  };
+  // In the 3-column desktop view, card-triggered Add / Reject actions live in the Edits column's Working section
+  // instead of appearing as queued "Add it" / "Reject edit" bubbles in chat.
+  const chatQueued = useMemo(() => cardActionsInRail
+    ? queued.filter(t => !isAddRequest(t) && !isRejectRequest(t))
+    : queued, [cardActionsInRail, queued]);
+  const chatQueuedIds = useMemo(() => new Set(chatQueued.map(t => t.id)), [chatQueued]);
+  const chatSteerItems = useMemo(() => cardActionsInRail
+    ? steerItems.filter(item => chatQueuedIds.has(item.id))
+    : steerItems, [cardActionsInRail, steerItems, chatQueuedIds]);
+  const chatQueueHint = !editingPaused && chatQueued[0] ? waitHint(chatQueued[0]) : undefined;
+  const chatQueueWaitsOn = !editingPaused && chatQueued[0] ? waitsOnEditor(chatQueued[0]) : undefined;
+  const chatQueueAsked = useMemo(() => {
+    const wait = !editingPaused && chatQueued[0] ? waitOf(chatQueued[0]) : undefined;
+    if (wait?.kind !== "question") return undefined;
+    return threads.find(t => t.question?.id === wait.task.id) ?? threads.find(t => !!t.question && t.tasks.some(x => x.id === wait.task.id));
+  }, [editingPaused, chatQueued, waitOf, threads]);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
-  const queueRows = beta && (queuedItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={steerItems} onSteer={steer} hint={queueHint} waits={queueWaitsOn} rewording={rewordingItem?.id}
-      onWaits={queueAsked ? () => replyToThread(queueAsked) : undefined}
+  const queueRows = beta && (chatSteerItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={chatSteerItems} onSteer={steer} hint={chatQueueHint} waits={chatQueueWaitsOn} rewording={rewordingItem?.id}
+      onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}
       // The editor's calls are theirs to put off: the request they hold back can start without them.
-      onStart={!editingPaused && queued[0] && waitFor(queued[0])?.kind === "review" ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}
+      onStart={!editingPaused && chatQueued[0] && waitFor(chatQueued[0])?.kind === "review" ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}
       // The pencil of the request whose words are in the box puts them back as they were.
       onReword={id => {
         // A message being spoken is the box's until it is out: it would be saved over this request's words.
@@ -3532,7 +3565,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
                 : ordered.length ? (beta ? chatFeed.map(item => item.kind === "thread"
                   ? <TurnBeta key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
                     pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
-                    askingRowKey={askedInfo?.rowKey}
+                    askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail}
                     reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
                       ? reportReviewMarkers : undefined} />
                   : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />)
@@ -3585,9 +3618,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         </ChatRail>
         {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
         {beta && <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode}
-          open={railOpen} onOpen={(section, open) => setRailOpen(was => ({ ...was, [section]: open }))}
+          open={railOpen} onOpen={(section, open) => {
+            if (section === "working") workingFoldedByUser.current = !open;
+            setRailOpen(was => ({ ...was, [section]: open }));
+          }}
           selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined} quietWorking={quietWorking}
-          onDoneLow={keepLowRisk} onHover={lightMark} />}
+          onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}

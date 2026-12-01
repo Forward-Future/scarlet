@@ -41,6 +41,8 @@ export type PictureFinding = {
   shows?: string[]; before?: string[]; after?: string[];
   /** For `brief`: ends of it that are cuts in the recording itself, as `briefPictures` gives them. */
   recordingCuts?: BriefPicture["recordingCuts"];
+  /** For `brief`: true when an upper-track graphic or overlay faded out to reveal the picture beneath and another faded back in. */
+  throughFade?: true;
   /** Recording whose picture the finding is about. */
   mediaId?: string;
   /** For `offPicture` and `blankScreen`: lines of text shown there. */
@@ -109,7 +111,7 @@ export function pictureFindings(tl: Timeline, brief: readonly BriefPicture[], fr
     const key = clip && at >= clip.timelineIn && at <= clipEnd(clip)
       ? `${clip.mediaId}@${(clip.sourceIn + (at - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}` : `${b.from.toFixed(1)}`;
     out.push({ id: uniqueId(`picture-brief:${key}`), kind: "brief", from: b.from, to: b.to, shows: b.shows, before: b.before, after: b.after,
-      ...(b.recordingCuts?.length && { recordingCuts: b.recordingCuts }) });
+      ...(b.recordingCuts?.length && { recordingCuts: b.recordingCuts }), ...(b.throughFade && { throughFade: true }) });
   }
 
   const off: PictureFinding[] = [];

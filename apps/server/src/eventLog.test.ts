@@ -201,8 +201,8 @@ it("logs a request that held its caller for half a minute, and whether the calle
   const { project } = await api.createProject({ name: "Slow" });
   lines.length = 0;
   // The time passes inside the request, as it does while media work holds it.
-  const read = workspace.ctx.repos.projects.get.bind(workspace.ctx.repos.projects);
-  const held = (ms: number) => vi.spyOn(workspace.ctx.repos.projects, "get").mockImplementationOnce(id => { vi.setSystemTime(Date.now() + ms); return read(id); });
+  const read = workspace.ctx.repos.projects.header.bind(workspace.ctx.repos.projects);
+  const held = (ms: number) => vi.spyOn(workspace.ctx.repos.projects, "header").mockImplementationOnce(id => { vi.setSystemTime(Date.now() + ms); return read(id); });
   held(31_000);
   expect((await request("GET", `/projects/${project.id}`)).status).toBe(200);
   held(45_000);
@@ -218,7 +218,7 @@ it("logs a request that held its caller for half a minute, and whether the calle
   // A slow request says how busy the computer was as it ended: its cores, its free memory and the background work beside it.
   const busy = / (?:cpu_busy=\d+ )?free_gb=\d+\.\d background=0 yielding=0/;
   expect(lines.filter(line => line.includes("slow request")).every(line => busy.test(line))).toBe(true);
-  expect(lines.map(line => withoutCorrelation(line.replace(busy, "")))).toEqual([
+  expect(lines.filter(line => line.startsWith("[http]")).map(line => withoutCorrelation(line.replace(busy, "")))).toEqual([
     `[http] slow request: GET /api/projects/${project.id} → 200 after 31s`,
     `[http] slow request: GET /api/projects/${project.id} → 200 after 45s; the caller had already disconnected`,
     `[http] GET /api/projects/${project.id} → 200 in 31s`,
@@ -228,7 +228,7 @@ it("logs a request that held its caller for half a minute, and whether the calle
 
 it("correlates a slow expected failure with its operation and refuses an untrusted request ID", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.spyOn(workspace.ctx.repos.projects, "get").mockImplementationOnce(() => {
+  vi.spyOn(workspace.ctx.repos.projects, "header").mockImplementationOnce(() => {
     vi.setSystemTime(Date.now() + 31_000);
     return null;
   });
@@ -236,7 +236,7 @@ it("correlates a slow expected failure with its operation and refuses an untrust
   const missing = await request("GET", "/projects/prj_slow_missing", undefined, { headers: { [REQUEST_ID_HEADER]: requestId } });
   expect(missing.status).toBe(404);
   expect(missing.headers.get(REQUEST_ID_HEADER)).toBe(requestId);
-  expect(lines).toEqual([expect.stringContaining(`after 31s request=${requestId} route=/api/projects/:id code=not_found`)]);
+  expect(lines.filter(line => line.startsWith("[http]"))).toEqual([expect.stringContaining(`after 31s request=${requestId} route=/api/projects/:id code=not_found`)]);
 
   const untrusted = await request("GET", "/projects/prj_other_missing", undefined, { headers: { [REQUEST_ID_HEADER]: "private-edit-name" } });
   const replacement = untrusted.headers.get(REQUEST_ID_HEADER);

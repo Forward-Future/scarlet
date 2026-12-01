@@ -3,6 +3,8 @@ import { isComposing } from "../../lib/hotkeys";
 import {
   ACTION_BY_ID,
   bindingTokens,
+  DEFAULT_WHEEL_PAN,
+  DEFAULT_WHEEL_ZOOM,
   eventToBinding,
   FIXED_SHORTCUTS,
   formatBinding,
@@ -10,11 +12,14 @@ import {
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUPS,
   SHORTCUT_PRESETS,
+  timelineScrollSummary,
   useShortcutsStore,
   validateBinding,
   type ShortcutActionId,
   type ShortcutGroup,
   type ShortcutPresetId,
+  type WheelPanBinding,
+  type WheelZoomBinding,
 } from "../../stores/shortcuts";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { Kbd } from "../ui/primitives";
@@ -34,12 +39,33 @@ const PRESET_OPTIONS: { value: ShortcutPresetId; label: string; detail: string }
   { value: "jkl", label: SHORTCUT_PRESETS.jkl.label, detail: SHORTCUT_PRESETS.jkl.detail },
 ];
 
+function wheelZoomOptions(mac: boolean): { value: WheelZoomBinding; label: string; detail: string }[] {
+  return [
+    { value: "scroll", label: "Scroll", detail: "Normal vertical scroll zooms the timeline" },
+    { value: "alt", label: mac ? "Option + scroll" : "Alt + scroll", detail: "Premiere / DaVinci style · normal scroll moves along timeline" },
+    { value: "mod", label: mac ? "⌘ + scroll" : "Ctrl + scroll", detail: "Hold primary modifier while scrolling to zoom" },
+    { value: "shift", label: "Shift + scroll", detail: "Hold Shift while scrolling to zoom" },
+    { value: "off", label: "Pinch only", detail: "Only trackpad pinch zooms" },
+  ];
+}
+
+function wheelPanOptions(mac: boolean): { value: WheelPanBinding; label: string; detail: string }[] {
+  return [
+    { value: "shift", label: "Sideways or Shift + scroll", detail: "Scarlet default · two-finger sideways or Shift + wheel" },
+    { value: "scroll", label: "Normal scroll", detail: "Scroll up/down or sideways to move along the timeline" },
+    { value: "alt", label: mac ? "Sideways or Option + scroll" : "Sideways or Alt + scroll", detail: "Hold modifier while scrolling to move along the timeline" },
+    { value: "mod", label: mac ? "Sideways or ⌘ + scroll" : "Sideways or Ctrl + scroll", detail: "Hold primary modifier while scrolling to move along the timeline" },
+    { value: "sideways", label: "Sideways only", detail: "Only horizontal scrolling moves along the timeline" },
+  ];
+}
+
 const CATEGORIES: { id: CategoryFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "playback", label: "Playback" },
   { id: "chat", label: "While typing" },
   { id: "review", label: "Review" },
   { id: "project", label: "Timeline" },
+  { id: "marks", label: "Marking" },
   { id: "fixed", label: "Fixed" },
 ];
 
@@ -52,14 +78,28 @@ function KeyboardIcon() {
   );
 }
 
+function ScrollWheelIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="4" y="1.75" width="8" height="12.5" rx="4" />
+      <path d="M8 4.5v2.75" />
+    </svg>
+  );
+}
+
 export function ShortcutsSettings() {
   const preset = useShortcutsStore(s => s.preset);
   const overrides = useShortcutsStore(s => s.overrides);
   const bindings = useShortcutsStore(s => s.bindings);
+  const wheelZoom = useShortcutsStore(s => s.wheelZoom);
+  const wheelPan = useShortcutsStore(s => s.wheelPan);
   const setPreset = useShortcutsStore(s => s.setPreset);
   const setBinding = useShortcutsStore(s => s.setBinding);
   const swapBindings = useShortcutsStore(s => s.swapBindings);
   const replaceBinding = useShortcutsStore(s => s.replaceBinding);
+  const setWheelZoom = useShortcutsStore(s => s.setWheelZoom);
+  const setWheelPan = useShortcutsStore(s => s.setWheelPan);
+  const resetTimelineScroll = useShortcutsStore(s => s.resetTimelineScroll);
   const resetOne = useShortcutsStore(s => s.resetOne);
   const resetAll = useShortcutsStore(s => s.resetAll);
 
@@ -69,7 +109,9 @@ export function ShortcutsSettings() {
   const [notice, setNotice] = useState<RowNotice | null>(null);
 
   const mac = isMacPlatform();
-  const customized = Object.keys(overrides).length > 0;
+  const keysCustomized = Object.keys(overrides).length > 0;
+  const wheelCustomized = wheelZoom !== DEFAULT_WHEEL_ZOOM || wheelPan !== DEFAULT_WHEEL_PAN;
+  const customized = keysCustomized || wheelCustomized;
   const presetInfo = SHORTCUT_PRESETS[preset];
 
   useEffect(() => {
@@ -168,7 +210,7 @@ export function ShortcutsSettings() {
             <PreferenceSelect
               id="shortcut-preset"
               value={preset}
-              valueLabel={customized ? `${presetInfo.label} (Custom)` : undefined}
+              valueLabel={keysCustomized ? `${presetInfo.label} (Custom)` : undefined}
               options={PRESET_OPTIONS}
               onChange={next => {
                 setPreset(next);
@@ -179,6 +221,48 @@ export function ShortcutsSettings() {
           </div>
         </div>
         <p className="transcription-status text-muted">{presetInfo.summary}</p>
+      </section>
+
+      <section className="card transcription-preferences shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
+        <div className="shortcuts-scroll-top">
+          <div className="transcription-heading">
+            <span className="transcription-glyph"><ScrollWheelIcon /></span>
+            <div>
+              <h2 id="shortcuts-scroll-heading">Timeline scrolling</h2>
+              <p>Choose how scrolling and modifier keys zoom or move along the timeline.</p>
+            </div>
+          </div>
+          {wheelCustomized && (
+            <button
+              type="button"
+              className="btn-ghost shortcuts-inline-btn"
+              onClick={resetTimelineScroll}
+            >
+              Reset scroll
+            </button>
+          )}
+        </div>
+        <div className="shortcuts-scroll-fields">
+          <div className="min-w-0">
+            <label className="label" htmlFor="timeline-wheel-zoom">Zoom timeline</label>
+            <PreferenceSelect
+              id="timeline-wheel-zoom"
+              value={wheelZoom}
+              options={wheelZoomOptions(mac)}
+              onChange={setWheelZoom}
+            />
+          </div>
+          <div className="min-w-0">
+            <label className="label" htmlFor="timeline-wheel-pan">Scroll along timeline</label>
+            <PreferenceSelect
+              id="timeline-wheel-pan"
+              value={wheelPan}
+              options={wheelPanOptions(mac)}
+              onChange={setWheelPan}
+            />
+          </div>
+        </div>
+        <p className="transcription-status text-muted">{timelineScrollSummary(wheelZoom, wheelPan, mac)}</p>
       </section>
 
       <section className="card shortcuts-editor-card" aria-label="Shortcut bindings">

@@ -313,7 +313,7 @@
 .playback-speed button:focus-visible { outline-offset: -2px; }
 .playback-speed-panel {
   position: absolute; bottom: calc(100% + 4px); right: 0; display: flex; flex-direction: column; align-items: stretch;
-  width: max-content; min-width: 178px; max-width: calc(100cqw - 12px); padding: 4px; border: 1px solid var(--color-line); border-radius: 10px;
+  width: max-content; min-width: 178px; max-width: min(260px, calc(100vw - 24px)); padding: 4px; border: 1px solid var(--color-line); border-radius: 10px;
   background: var(--color-panel); box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 .playback-speed-stepper { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 0 2px 3px; }
@@ -337,7 +337,7 @@
   background: var(--color-line);
 }
 @container (max-width: 280px) {
-  .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
+  .cut-preview[data-expanded="true"] .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
 }
 .mic-ready {
   background: var(--color-raised);
@@ -2402,6 +2402,20 @@
 .usage-row-action { min-height: 28px; padding: 4px 10px; font-size: 12px; }
 .usage-clean-note { margin-top: 8px; font-size: 12px; color: var(--color-dim); }
 .usage-trash-note { margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--color-muted); }
+.usage-disk-line { margin-top: 6px; font-size: 12px; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.usage-disk-warn {
+  margin-top: 12px; padding: 8px 11px; border-radius: 7px;
+  background: color-mix(in srgb, var(--color-warn) 8%, var(--color-bg));
+  border: 1px solid color-mix(in srgb, var(--color-warn) 32%, transparent);
+  font-size: 12px; line-height: 1.45; color: var(--color-fg);
+}
+.usage-lib-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
+.usage-lib-path {
+  display: block; margin-top: 8px;
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--color-fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.usage-lib-note { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--color-muted); }
 .usage-dev { overflow: hidden; }
 .usage-dev-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -2424,7 +2438,15 @@
   .usage-storage-row { flex-wrap: wrap; gap: 6px 12px; }
 }
 
-/* Settings → Shortcuts: preset picker + click-to-rebind key table in Scarlet's achromatic studio palette. */
+/* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */
+.shortcuts-scroll-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 18px 20px 14px;
+}
+.shortcuts-scroll-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  padding: 0 20px 16px;
+}
 .shortcuts-editor-card { overflow: hidden; }
 .shortcuts-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -2500,6 +2522,7 @@
   font-size: 12px; color: var(--color-dim);
 }
 @media (max-width: 640px) {
+  .shortcuts-scroll-fields { grid-template-columns: minmax(0, 1fr); }
   .shortcuts-row-where, .shortcuts-group-detail { display: none; }
   .shortcuts-row-keys { min-width: auto; }
 }

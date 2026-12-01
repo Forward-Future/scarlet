@@ -26,6 +26,8 @@ const after = name => args[args.indexOf(name) + 1];
 const url = args.at(-1);
 if (args.includes("-J")) {
   if (url.includes("gone")) { console.error("ERROR: [youtube] gone: Video unavailable. This video is private"); process.exit(1); }
+  if (url.includes("pyi-full")) { console.error("[PYI-22852:ERROR] Failed to extract entry: Cryptodome\\\\Cipher\\\\_raw_aes.pyd"); process.exit(1); }
+  if (url.includes("enospc")) { console.error("ERROR: unable to write data: [Errno 28] No space left on device"); process.exit(1); }
   if (url.includes("list")) { console.log(JSON.stringify({ _type: "playlist", entries: [] })); process.exit(0); }
   if (url.includes("inside")) { console.log(JSON.stringify({ title: "Inside", webpage_url: url, formats: [{ url: "http://192.168.1.20/video.mp4" }] })); process.exit(0); }
   console.log(JSON.stringify({ title: "Agents at work", channel: "The Ledger", duration: url.includes("long") ? 7200 : 90, upload_date: "20261102", license: "Creative Commons Attribution license (reuse allowed)",
@@ -146,12 +148,37 @@ describe("videos from the web", () => {
       return [res.status, error.code, error.message];
     };
     expect(await said({ url: "https://example.com/watch?v=gone" })).toEqual([502, "video_failed", "Couldn't read that video: Video unavailable. This video is private"]);
+    expect((await said({ url: "https://example.com/watch?v=enospc" })).slice(0, 2)).toEqual([507, "insufficient_space"]);
     expect(await said({ url: "https://example.com/list" })).toEqual([400, "bad_url", "That address is a list of videos. Give the address of one video."]);
     expect(await said({ url: "https://example.com/live" })).toEqual([400, "bad_url", "That video is live. Only a finished video can be used."]);
     expect((await said({ url: "https://example.com/inside" })).slice(0, 2)).toEqual([400, "bad_url"]);
     expect(await said({ url: "https://example.com/watch?v=agents", from: 100, to: 120 })).toEqual([400, "bad_range", "That part is past the video's end: it is 90 seconds long."]);
     expect(await said({ url: "https://example.com/watch?v=agents", from: 10 })).toEqual([400, "bad_range", "Give both `from` and `to`, in seconds of the video."]);
     expect(await said({ url: "https://example.com/watch?v=long", from: 0, to: 700 })).toEqual([400, "bad_range", "One call saves up to 10 minutes. Ask for a shorter part, or for the parts one at a time."]);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("reports HTTP 507 insufficient_space when the temp drive is too full to read a web video", async () => {
+    const lowDiskDir = mkdtempSync(join(tmpdir(), "scarlet-web-video-lowdisk-"));
+    const standIn = join(directory, "yt-dlp-stand-in");
+    const lowDisk = createApp({
+      dataDir: join(lowDiskDir, "data"),
+      skillsSeedDir: join(lowDiskDir, "empty-seed"),
+      env: { YT_DLP_PATH: standIn, CALLS: join(directory, "calls.jsonl"), FFMPEG: resolveFfmpeg(), SCARLET_MIN_FREE_BYTES: "9999999999999999" },
+      log: () => {},
+    });
+    try {
+      const p = lowDisk.ctx.repos.projects.insert(createProject("LowDisk"));
+      const res = await lowDisk.app.request(`/api/projects/${p.id}/web-videos`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken(lowDisk.ctx)}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ url: "https://example.com/watch?v=pyi-full" }),
+      });
+      expect(res.status).toBe(507);
+      expect(await res.json()).toMatchObject({ error: { code: "insufficient_space" } });
+    } finally {
+      await lowDisk.ctx.close();
+      rmSync(lowDiskDir, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("reads the captions for one caller when another who asked at the same time gives up", async () => {

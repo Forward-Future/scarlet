@@ -4,11 +4,16 @@ import { playbackClock } from "../../lib/format";
 import { appLog } from "../../lib/appLog";
 import type { ScrubRelease } from "../../lib/player";
 import { DimMs } from "../ui/primitives";
-import { HOLD_MS, LOUPE_PX_PER_FRAME, RangeLoupe, lastFrameBefore, type LoupeSheet } from "./TimelineRange";
+import { LOUPE_PX_PER_FRAME, RangeLoupe, compactLoupeStripWidth, lastFrameBefore, type LoupeSheet } from "./TimelineRange";
+import type { WaveformMedia } from "./TimelineWaveform";
+import { EmbeddedWaveformZoom } from "./WaveformZoomLens";
 
 /** How far the pointer must move off an edge handle before a press becomes a drag (matches TimelineRange). */
 const HOLD_SLOP_PX = 4;
-const STILL_SLOP_PX = 2;
+/** Dragging upward this far enters frame-by-frame precision (matches TimelineScrubber drag-up scrubbing). */
+export const CUT_PRECISE_UP_PX = 24;
+/** Dragging back down within this distance of the start exits frame-by-frame precision with hysteresis. */
+export const CUT_PRECISE_DOWN_PX = 12;
 /** How near a dragged edge comes to the cut beside it before it meets it. */
 const MEET_PX = 8;
 
@@ -31,6 +36,11 @@ export interface CutAdjustOptions {
    * then it goes where it's dragged, and stops at `short` instead of meeting the cut.
    */
   meets?: { start?: CutMeet; end?: CutMeet };
+  /**
+   * What each edge can't pass (`at`, its bound) and what is there, said as the readout says it ("Up to the cut before").
+   * While an edge is dragged its stop is marked on the timeline, so the editor sees where it ends before it gets there.
+   */
+  stops?: { start?: CutStop; end?: CutStop };
   /** Visual tone matching the open band: coral for an applied cut, amber for a waiting call, light for a timed edit. */
   tone?: "cut" | "call" | "edit";
   /** Prefix for the live band duration pill while dragging ("Took out", "Takes out", or the edit kind like "Text" / "Zoom"). */
@@ -47,6 +57,8 @@ export interface CutAdjustOptions {
 
 export interface CutMeet { at: number; short: number; sliver: number }
 
+export interface CutStop { at: number; why: string }
+
 interface CutTrimInputs {
   slider: RefObject<HTMLDivElement | null>;
   drag: RefObject<object | null>;
@@ -62,6 +74,7 @@ interface CutTrimInputs {
   nudged: RefObject<NudgedEdge | undefined>;
   nudgedOf: string;
   edges: readonly number[];
+  waveform?: WaveformMedia;
   frameAt?(time: number, exact?: boolean): string | undefined;
   sheet?: LoupeSheet;
   pictureAspect?: number;
@@ -83,11 +96,12 @@ interface Gesture {
   left: number;
   width: number;
   x0: number;
+  y0: number;
   x: number;
+  y: number;
   moved: boolean;
-  stillX: number;
-  still?: number;
-  hold?: number;
+  /** Time offset preserved when exiting frame mode back to coarse drag so the edge never jumps. */
+  coarseOffset: number;
   at: number;
   last: TimeRange;
   precise?: { time: number; x: number; at: number };
@@ -102,11 +116,12 @@ const clampTime = (time: number, lo: number, hi: number) => Math.max(lo, Math.mi
 
 /**
  * Quiet, hover-only edge handles on an open cut's band. Invisible at rest; hovering either edge reveals a slim grip
- * to pull clipped footage back in or trim further. Dragging seeks the player to the exact edge frame, shows a compact
- * word/time readout, and holding still opens Scarlet's frame-step close-up (`RangeLoupe`). Releasing commits once.
+ * to pull clipped footage back in or trim further. Dragging seeks the player to the exact edge frame and shows a compact
+ * word/time readout. Dragging up opens a compact frame-step close-up above the timeline (never on pause) without
+ * covering the timeline waveform or cut edge, and dragging back down exits back to normal dragging smoothly.
  */
 export function useCutTrim({
-  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth,
+  slider, drag, from, span, start, end, fps, band, leaving, cutAdjust, nudged, nudgedOf, edges, waveform, frameAt, sheet, pictureAspect = 16 / 9, containerWidth,
   onSeek, onScrubStart, beforeGesture,
 }: CutTrimInputs) {
   const [live, setLive] = useState<{
@@ -115,6 +130,7 @@ export function useCutTrim({
     range: TimeRange;
     at: number;
     precise?: number;
+    free?: boolean;
   }>();
   const gesture = useRef<Gesture>(undefined);
   const now = useRef({ band, cutAdjust, fps, start, end, onSeek });
@@ -164,22 +180,27 @@ export function useCutTrim({
     return Math.abs(from - meet.at) <= 0.5 / rate ? meet.sliver : meet.at;
   };
 
+  const resolveEdge = (g: Gesture) => {
+    const { cutAdjust: adj, fps: rate, start: lo, end: hi } = now.current;
+    if (!adj) return undefined;
+    const perPixel = g.width > 0 ? g.span / g.width : 0;
+    const raw = g.precise
+      ? g.precise.time + (g.x - g.precise.x) / LOUPE_PX_PER_FRAME / rate
+      : g.from + (g.x - g.left) * perPixel + g.coarseOffset;
+    return clampEdge(g.edge, raw, g.orig, adj, rate, lo, hi, g.edge === "start" ? g.orig.start : g.orig.end, g.precise ? 0 : MEET_PX * perPixel, g.free);
+  };
+
   const place = (g: Gesture) => {
     if (g.paint !== undefined) cancelAnimationFrame(g.paint);
     g.paint = undefined;
     if (gesture.current !== g) return;
-    const { cutAdjust: adj, fps: rate, start: lo, end: hi, onSeek: seek } = now.current;
-    if (!adj) return;
-    const perPixel = g.width > 0 ? g.span / g.width : 0;
-    const raw = g.precise
-      ? g.precise.time + (g.x - g.precise.x) / LOUPE_PX_PER_FRAME / rate
-      : g.from + (g.x - g.left) * perPixel;
-    const at = clampEdge(g.edge, raw, g.orig, adj, rate, lo, hi, g.edge === "start" ? g.orig.start : g.orig.end, g.precise ? 0 : MEET_PX * perPixel, g.free);
+    const at = resolveEdge(g);
+    if (at === undefined) return;
     g.at = at;
     const next: TimeRange = g.edge === "start" ? { start: at, end: g.orig.end } : { start: g.orig.start, end: at };
     g.last = next;
-    setLive({ edge: g.edge, orig: g.orig, range: next, at, precise: g.precise?.at });
-    seek(at);
+    setLive({ edge: g.edge, orig: g.orig, range: next, at, precise: g.precise?.at, free: g.free });
+    now.current.onSeek(at);
   };
 
   const begin = (e: PointerEvent<HTMLElement>, edge: "start" | "end") => {
@@ -196,29 +217,42 @@ export function useCutTrim({
     const orig = { start: band.start, end: band.end };
     const startAt = edge === "start" ? orig.start : orig.end;
     const g: Gesture = {
-      id, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, x: e.clientX,
-      moved: false, stillX: e.clientX, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
-    };
-
-    const holdStill = () => {
-      clearTimeout(g.still);
-      g.stillX = g.x;
-      g.still = window.setTimeout(() => {
-        if (gesture.current !== g || g.precise) return;
-        g.precise = { time: g.at, x: g.x, at: (g.at - g.from) / g.span * 100 };
-        place(g);
-      }, HOLD_MS);
+      id, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
+      moved: false, coarseOffset: 0, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
     };
 
     const move = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== id) return;
       g.x = event.clientX;
+      g.y = event.clientY;
       g.free = event.shiftKey;
       if (!g.precise && Math.abs(g.x - g.x0) > HOLD_SLOP_PX) {
         g.moved = true;
-        clearTimeout(g.hold);
       }
-      if (g.moved && !g.precise && Math.abs(g.x - g.stillX) > STILL_SLOP_PX) holdStill();
+      const lifted = g.y0 - g.y;
+      const rate = now.current.fps;
+      if (!g.precise && lifted >= CUT_PRECISE_UP_PX && rate > 0 && Number.isFinite(rate)) {
+        // Carry the latest coarse position into frame mode so lifting the pointer never jumps backward.
+        if (g.moved) {
+          const current = resolveEdge(g);
+          if (current !== undefined) g.at = current;
+        }
+        const anchorAt = Math.max(0, Math.min(100, (g.at - g.from) / g.span * 100));
+        g.precise = { time: g.at, x: g.x, at: anchorAt };
+        g.moved = true;
+        g.paint ??= requestAnimationFrame(() => place(g));
+        return;
+      }
+      if (g.precise && lifted <= CUT_PRECISE_DOWN_PX) {
+        // Dragging back down leaves frame mode cleanly without jumping the edge.
+        const current = resolveEdge(g);
+        if (current !== undefined) g.at = current;
+        const perPixel = g.width > 0 ? g.span / g.width : 0;
+        g.coarseOffset = g.at - (g.from + (g.x - g.left) * perPixel);
+        g.precise = undefined;
+        g.paint ??= requestAnimationFrame(() => place(g));
+        return;
+      }
       if (g.moved || g.precise) g.paint ??= requestAnimationFrame(() => place(g));
     };
 
@@ -260,8 +294,6 @@ export function useCutTrim({
       if (gesture.current !== g) return;
       gesture.current = undefined;
       el.removeAttribute("data-escape-owner");
-      clearTimeout(g.hold);
-      clearTimeout(g.still);
       if (g.paint !== undefined) cancelAnimationFrame(g.paint);
       document.removeEventListener("pointermove", move, true);
       document.removeEventListener("pointerup", up, true);
@@ -286,12 +318,6 @@ export function useCutTrim({
     window.addEventListener("keydown", key, true);
     window.addEventListener("keyup", key, true);
     window.addEventListener("blur", lost);
-
-    g.hold = window.setTimeout(() => {
-      if (gesture.current !== g || g.moved) return;
-      g.precise = { time: startAt, x: g.x, at: (startAt - g.from) / g.span * 100 };
-      place(g);
-    }, HOLD_MS);
     return true;
   };
 
@@ -321,8 +347,9 @@ export function useCutTrim({
       || cutAdjust.bounds.maxStart > (live?.orig.start ?? shown.start) + halfFrame;
     const canMoveEnd = cutAdjust.bounds.minEnd < (live?.orig.end ?? shown.end) - halfFrame
       || cutAdjust.bounds.maxEnd > (live?.orig.end ?? shown.end) + halfFrame;
-    const toneClass = cutAdjust.tone === "call" ? " is-call" : cutAdjust.tone === "edit" ? " is-edit" : "";
-    const subject = cutAdjust.tone === "edit" ? "edit" : "cut";
+    const tone = cutAdjust.tone ?? "cut";
+    const toneClass = tone === "call" ? " is-call" : tone === "edit" ? " is-edit" : "";
+    const subject = tone === "edit" ? "edit" : "cut";
     const visEps = Math.max(1e-6, span * 1e-6);
     const handle = (edge: "start" | "end") => {
       if (edge === "start" ? !canMoveStart : !canMoveEnd) return null;
@@ -339,7 +366,7 @@ export function useCutTrim({
           className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
           aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${playbackClock(time)}`}
-          title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · hold for frame steps · ← → one frame`}
+          title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · drag up for frame steps · ← → one frame`}
           data-cut-handle={edge}
           data-no-scrub-preview=""
           onPointerDown={e => {
@@ -359,16 +386,30 @@ export function useCutTrim({
       );
     };
 
-    const readout = live && live.precise === undefined
+    // Where the dragged edge stops, marked from the moment it moves: on the cut beside it, short of it with Shift held,
+    // or at its bound. Got there, the readout says what is there, unless it says the edge joins the cut beside it.
+    const liveMeet = live && (live.edge === "start" ? cutAdjust.meets?.start : cutAdjust.meets?.end);
+    const liveStop = live && (live.edge === "start" ? cutAdjust.stops?.start : cutAdjust.stops?.end);
+    const stopAt = live && (liveMeet ? (live.free ? liveMeet.short : liveMeet.at) : liveStop?.at);
+    const joining = !!liveMeet && !live?.free && Math.abs(live.at - liveMeet.at) <= 1e-6;
+    const stopped = !!live && stopAt !== undefined && Math.abs(live.at - stopAt) <= halfFrame;
+    const described = live
       ? cutAdjust.describeEdge?.(live.edge, live.edge === "start" ? live.orig.start : live.orig.end, live.at, live.range)
       : undefined;
+    const readout: CutEdgeReadout | undefined = live && stopped && !joining && liveStop
+      ? { text: liveStop.why, tone: "neutral", ...described?.delta && { delta: described.delta } }
+      : described;
     const origEdge = live ? (live.edge === "start" ? live.orig.start : live.orig.end) : undefined;
     const readoutAt = live ? Math.max(0, Math.min(100, percent(live.at))) : 50;
+    const stripWidth = compactLoupeStripWidth(pictureAspect, containerWidth);
 
     layer = (
       <>
         {origEdge !== undefined && origEdge >= from && origEdge <= from + span && (
           <i aria-hidden="true" className="timeline-cut-origin" style={{ left: `${percent(origEdge)}%` }} />
+        )}
+        {stopAt !== undefined && stopAt >= from - visEps && stopAt <= from + span + visEps && (
+          <i aria-hidden="true" className={`timeline-cut-stop${toneClass}${stopped ? " is-reached" : ""}`} style={{ left: `${percent(stopAt)}%` }} />
         )}
         {handle("start")}
         {handle("end")}
@@ -385,6 +426,9 @@ export function useCutTrim({
         )}
         {live?.precise !== undefined && (
           <RangeLoupe
+            compact
+            className={`is-cut-trim${toneClass}`}
+            tone={tone}
             time={live.at}
             at={live.precise}
             fps={fps}
@@ -397,20 +441,35 @@ export function useCutTrim({
             sheet={sheet}
             pictureAspect={pictureAspect}
             containerWidth={containerWidth}
+            headExtra={(readout?.text || readout?.delta) && <>
+              {readout.text && <span className={`timeline-cut-readout-text is-${readout.tone}`}>{readout.text}</span>}
+              {readout.delta && <span className="timeline-cut-readout-delta">{readout.delta}</span>}
+            </>}
+            below={waveform && (
+              <EmbeddedWaveformZoom
+                waveform={waveform}
+                time={live.at}
+                span={span}
+                start={start}
+                end={end}
+                width={containerWidth ?? 0}
+                stripWidth={stripWidth}
+                fps={fps}
+                band={live.range}
+                tone={tone}
+                origEdge={origEdge}
+              />
+            )}
+            hint="Drag down to exit · let go to set"
           />
         )}
       </>
     );
   }
 
-  const precise = live?.precise !== undefined
-    ? { time: live.at, at: Math.max(0, Math.min(100, percent(live.at))) }
-    : undefined;
-
   return {
     layer,
     liveBand: live?.range,
     active: !!live,
-    precise,
   };
 }

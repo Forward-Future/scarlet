@@ -32,7 +32,6 @@ import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js"
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
-import { finishBatchSummaryTask } from "./batchSummaries.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
@@ -473,8 +472,6 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   });
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
-  // A silent batch summary finishes by caching its title and updating the edits rail live.
-  if (isBatchSummary(saved)) finishBatchSummaryTask(ctx, saved);
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.

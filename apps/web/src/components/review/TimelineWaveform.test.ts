@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { TimelineWaveform, sourcePeaks, waveformBars, waveformScale } from "./TimelineWaveform";
+import { TimelineWaveform, CLIP_THRESHOLD, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
 
 it("projects clipped, retimed source peaks into the selected window with gain, fades and gaps", () => {
   const wave = { mediaId: "take", from: 3, to: 7, peaks: [1, .5, .25, .75], rms: [.5, .25, 0, .5] };
@@ -26,16 +26,17 @@ it("keeps a cut inside one pixel from creating an artificial spike", () => {
 });
 
 it("draws Before and After on one scale, so a level change shows as a change in height", () => {
-  const wave = { mediaId: "take", from: 0, to: 2, peaks: [.6, .6], rms: [.3, .3] };
+  const wave = { mediaId: "take", from: 0, to: 2, peaks: [.8, .8], rms: [.2, .2] };
   const span = { id: "take", start: 0, end: 2, sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0 };
   const waves = new Map([["take", wave]]);
-  const after = waveformBars([span], waves, 0, 2, 2).peaks;
-  const before = waveformBars([{ ...span, gain: .5 }], waves, 0, 2, 2).peaks;
-  // On its own, each side fills the lane and the 6 dB difference disappears.
-  expect(before[0]! * waveformScale(before)).toBeCloseTo(after[0]! * waveformScale(after));
+  const after = waveformBars([span], waves, 0, 2, 2).body;
+  const before = waveformBars([{ ...span, gain: .5 }], waves, 0, 2, 2).body;
+  // On its own, each side scales to the same headroom ceiling (36 / 50) and the 6 dB difference disappears.
+  expect(after[0]! * waveformScale(after)).toBeCloseTo(36);
+  expect(before[0]! * waveformScale(before)).toBeCloseTo(36);
   // Sharing the louder side's scale, Before draws at half the height.
   expect(before[0]! * waveformScale(before, after)).toBeCloseTo(after[0]! * waveformScale(after, before) / 2);
-  expect(waveformScale(new Float32Array([.01]))).toBe(46 / .25);
+  expect(waveformScale(new Float32Array([.01]))).toBe(36 / .25);
 });
 
 it("draws a clip's keyed level as the render plays it, so a level edit shows on the lane and in Before/After", () => {
@@ -63,6 +64,42 @@ it("draws two sounds that play as loud as tall, whatever their peaks", () => {
   // The body never stands over the peak.
   const loud = waveformBars([{ ...span, id: "x" }], new Map([["x", { mediaId: "x", from: 0, to: 1, peaks: [.05], rms: [.04] }]]), 0, 1, 1);
   expect(loud.body[0]).toBeCloseTo(.05);
+});
+
+it("flags only genuine digital clipping and falls back cleanly for peak-only waveforms", () => {
+  const span = { id: "take", start: 0, end: 3, sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0 };
+  // Bar 0: -1 dBFS mastered limiter (0.89), Bar 1: -0.5 dBFS (0.94), Bar 2: true full-scale clip (0.995).
+  const wave = { mediaId: "take", from: 0, to: 3, peaks: [.89, .94, .995], rms: [.15, .16, .2] };
+  const waves = new Map([["take", wave]]);
+  const bars = waveformBars([span], waves, 0, 3, 3);
+  expect([...bars.clipped]).toEqual([0, 0, 1]);
+  const paths = waveformPaths(bars.body, waveformScale(bars.body), bars.clipped);
+  expect(paths.bars).toBeTruthy();
+  expect(paths.clips).toBe("M2.5,4v7M2.5,89v7");
+
+  // Lowering a clipped recording clears the clip marker; boosting a hot clip past full scale sets it.
+  expect([...waveformBars([{ ...span, gain: .5 }], waves, 0, 3, 3).clipped]).toEqual([0, 0, 0]);
+  expect([...waveformBars([{ ...span, gain: 1.2 }], waves, 0, 3, 3).clipped]).toEqual([1, 1, 1]);
+
+  // A quiet background track under healthy dialogue does not fabricate false clips from summed bucket maxes.
+  const music = { mediaId: "bed", from: 0, to: 1, peaks: [.18], rms: [.05] };
+  const mixed = waveformBars(
+    [{ ...span, end: 1 }, { ...span, id: "bed", end: 1 }],
+    new Map([["take", { mediaId: "take", from: 0, to: 1, peaks: [.85], rms: [.15] }], ["bed", music]]),
+    0, 1, 1,
+  );
+  expect(CLIP_THRESHOLD).toBeGreaterThan(0.95);
+  expect([...mixed.clipped]).toEqual([0]);
+
+  // Legacy peak-only waveforms without RMS still populate `body` rather than going blank.
+  const legacy = waveformBars(
+    [{ ...span, end: 2 }],
+    new Map([["take", { mediaId: "take", from: 0, to: 2, peaks: [.8, 0, 0, 0, .4, .4, .4, .4] }]]),
+    0, 2, 2,
+  );
+  expect([...legacy.rms]).toEqual([0, 0]);
+  expect(legacy.body[0]).toBeCloseTo(.4);
+  expect(legacy.body[1]).toBeCloseTo(.4);
 });
 
 it("answers a window from one read already that holds it as finely, and reads again only when it can't", async () => {
@@ -247,5 +284,27 @@ describe("TimelineWaveform", () => {
     await resize(480);
     expect(barCount()).toBe("200");
     expect(drawn()).not.toBe(initialPath);
+  });
+
+  it("draws a single loudness path for healthy audio and adds clip tips only where peaks actually clip", async () => {
+    vi.mocked(api.waveform).mockImplementation(async (mediaId, from, to, points = 100) => ({
+      mediaId, from, to,
+      peaks: Array.from({ length: points }, () => .88),
+      rms: Array.from({ length: points }, () => .14),
+    }));
+    const healthy = timelineOf("wave_healthy_single");
+    await act(async () => root.render(createElement(TimelineWaveform, { timeline: healthy, media: [asset("wave_healthy_single")], start: 0, duration: 20 })));
+    expect(container.querySelectorAll(".timeline-waveform svg path")).toHaveLength(1);
+    expect(container.querySelector(".timeline-waveform .waveform-clip")).toBeNull();
+
+    vi.mocked(api.waveform).mockImplementation(async (mediaId, from, to, points = 100) => ({
+      mediaId, from, to,
+      peaks: Array.from({ length: points }, (_, i) => i === 50 ? .995 : .75),
+      rms: Array.from({ length: points }, () => .14),
+    }));
+    const clipped = timelineOf("wave_clipped_tips");
+    await act(async () => root.render(createElement(TimelineWaveform, { timeline: clipped, media: [asset("wave_clipped_tips")], start: 0, duration: 20 })));
+    expect(container.querySelectorAll(".timeline-waveform svg path")).toHaveLength(2);
+    expect(container.querySelector(".timeline-waveform .waveform-clip")?.getAttribute("d")).toBeTruthy();
   });
 });

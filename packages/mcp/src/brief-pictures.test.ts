@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, emptyTimeline, type MediaAsset, type Timeline } from "@scarlet/timeline";
-import { newBriefPictures, briefPictures, edgesOntoRecordingCuts, flashesOntoCuts, CUT_GRID, cutShareOf, type RecordingCut } from "./brief-pictures.js";
+import {
+  BRIEF_FADE_NEXT,
+  BRIEF_PICTURES_NEXT,
+  briefPictures,
+  briefPicturesNext,
+  CUT_GRID,
+  cutShareOf,
+  edgesOntoRecordingCuts,
+  flashesOntoCuts,
+  newBriefPictures,
+  type RecordingCut,
+} from "./brief-pictures.js";
 
 const canvas = { width: 3840, height: 2160 };
 const media = [
@@ -252,5 +263,128 @@ describe("edgesOntoRecordingCuts", () => {
     expect(edgesOntoRecordingCuts(base, laid(70, 76, 100, 1), media, canvas, late, all).met).toEqual([]);
     expect(edgesOntoRecordingCuts(base, laid(70, 76, 100), media, canvas, late, id => id !== "inset").met).toEqual([]);
     expect(edgesOntoRecordingCuts(laid(70, 76, 100), laid(70, 76, 100), media, canvas, late, all).met).toEqual([]);
+  });
+});
+
+describe("briefPictures across full-screen graphics and fades over A-roll", () => {
+  const gfxMedia = [
+    { id: "camera", kind: "video", width: 1920, height: 1080, hasAlpha: false },
+    { id: "g1", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/g1/index.html", fullFrame: true } },
+    { id: "g2", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/g2/index.html", fullFrame: true } },
+    { id: "g3", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/g3/index.html", fullFrame: true } },
+    { id: "g4", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/g4/index.html", fullFrame: true } },
+    { id: "css1", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/css1/index.html", fullFrame: true, fadesOut: true } },
+    { id: "css2", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/css2/index.html", fullFrame: true, fadesIn: true } },
+    { id: "lt1", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/lt1/index.html" } },
+    { id: "lt2", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/lt2/index.html" } },
+  ] as MediaAsset[];
+  const hd = { width: 1920, height: 1080 };
+
+  const overAroll = (ops: object[]): Timeline => applyOps(emptyTimeline("p"), [
+    { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+    { op: "addClip", trackId: "v1", clip: { id: "aroll", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 30, timelineIn: 0 } },
+    ...ops,
+  ] as never);
+
+  it("flags fading out of one full-screen graphic, flashing A-roll briefly, and fading into another", () => {
+    const shortGap = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 10.4, videoFadeIn: 0.3 } },
+    ]);
+    const found = briefPictures(shortGap, gfxMedia, hd);
+    expect(found).toEqual([
+      { from: 10, to: 10.4, seconds: 0.4, shows: ["aroll"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+    ]);
+    expect(briefPicturesNext(found)).toContain(BRIEF_FADE_NEXT);
+    expect(briefPicturesNext([{ from: 1, to: 1.2, seconds: 0.2, shows: ["aroll"], before: ["a"], after: ["b"] }])).toBe(BRIEF_PICTURES_NEXT);
+
+    // Still flagged at 1.2 s of bare A-roll between two fading full-screen graphics, and cleared once A-roll holds for 1.6 s.
+    const oneTwo = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 11.2, videoFadeIn: 0.3 } },
+    ]);
+    expect(briefPictures(oneTwo, gfxMedia, hd)).toEqual([
+      { from: 10, to: 11.2, seconds: 1.2, shows: ["aroll"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+    ]);
+    const deliberate = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 11.6, videoFadeIn: 0.3 } },
+    ]);
+    expect(briefPictures(deliberate, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("flags back-to-back touching full-screen graphics that fade out/in through A-roll, via clip fades or CSS alpha fades", () => {
+    const clipFadeDip = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 10, videoFadeIn: 0.3 } },
+    ]);
+    expect(briefPictures(clipFadeDip, gfxMedia, hd)).toEqual([
+      { from: 10, to: 10, seconds: 0, shows: ["aroll"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+    ]);
+
+    const cssFadeDip = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "css1", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "css2", sourceIn: 0, sourceOut: 5, timelineIn: 10 } },
+    ]);
+    expect(briefPictures(cssFadeDip, gfxMedia, hd)).toEqual([
+      { from: 10, to: 10, seconds: 0, shows: ["aroll"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+    ]);
+
+    // Trimming past the CSS fade-out/fade-in edges produces a clean straight cut between graphics.
+    const trimmed = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "css1", sourceIn: 0, sourceOut: 4, timelineIn: 6 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "css2", sourceIn: 1, sourceOut: 5, timelineIn: 10 } },
+    ]);
+    expect(briefPictures(trimmed, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("allows direct cuts or transitions between full-screen graphics and ignores transparent overlays on A-cam", () => {
+    const straightCut = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 10 } },
+    ]);
+    expect(briefPictures(straightCut, gfxMedia, hd)).toEqual([]);
+
+    const directDissolve = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 10, transitionIn: { type: "dissolve", duration: 0.4 } } },
+    ]);
+    expect(briefPictures(directDissolve, gfxMedia, hd)).toEqual([]);
+
+    // Transparent lower thirds keep A-roll visible the whole time, so fading between them is not an A-roll flash.
+    const overlays = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "l1", kind: "media", mediaId: "lt1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "l2", kind: "media", mediaId: "lt2", sourceIn: 0, sourceOut: 5, timelineIn: 10.3, videoFadeIn: 0.3 } },
+    ]);
+    expect(briefPictures(overlays, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("catches fading graphics across separate tracks and across a camera framing cut inside the brief A-roll gap", () => {
+    const tl = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Gfx 1", clips: [] } },
+      { op: "addTrack", track: { id: "v3", kind: "video", name: "Gfx 2", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "wide", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10.4, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "punch", kind: "media", mediaId: "camera", sourceIn: 10.4, sourceOut: 30, timelineIn: 10.4, transform: tight } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v3", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 0, sourceOut: 5, timelineIn: 10.9, videoFadeIn: 0.3 } },
+    ] as never);
+    expect(briefPictures(tl, gfxMedia, hd)).toEqual([
+      { from: 10, to: 10.9, seconds: 0.9, shows: ["wide", "punch"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
+    ]);
+  });
+
+  it("does not auto-snap throughFade dips in flashesOntoCuts and reports each new touching fade dip separately", () => {
+    const base = overAroll([
+      { op: "addClip", trackId: "v2", clip: { id: "gfx1", kind: "media", mediaId: "g1", sourceIn: 0, sourceOut: 4, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx2", kind: "media", mediaId: "g2", sourceIn: 1, sourceOut: 5, timelineIn: 9, videoFadeIn: 0.3 } },
+    ]);
+    const withSecond = applyOps(base, [
+      { op: "addClip", trackId: "v2", clip: { id: "gfx3", kind: "media", mediaId: "g3", sourceIn: 0, sourceOut: 4, timelineIn: 16, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "gfx4", kind: "media", mediaId: "g4", sourceIn: 1, sourceOut: 5, timelineIn: 20, videoFadeIn: 0.3 } },
+    ] as never);
+    expect(flashesOntoCuts(overAroll([]), base, gfxMedia, hd, () => true).met).toEqual([]);
+    expect(newBriefPictures(base, withSecond, gfxMedia, hd)).toEqual([
+      { from: 20, to: 20, seconds: 0, shows: ["aroll"], before: ["gfx3"], after: ["gfx4"], throughFade: true },
+    ]);
   });
 });

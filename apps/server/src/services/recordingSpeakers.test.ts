@@ -8,7 +8,7 @@ import * as ffmpeg from "../render/ffmpeg.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { speakerAnalysisVersion } from "../transcribe/speakerLabels.js";
 import * as speakerWorker from "../transcribe/speakerWorker.js";
-import { speakersAtOnce, speakersRunBeside } from "./recordingSpeakers.js";
+import { speakerRetryDelayMs, speakersAtOnce, speakersRunBeside } from "./recordingSpeakers.js";
 
 /** An engine that finds a GPU speaker runtime bundled. The decode, the model downloads and the worker program are faked. */
 async function speakerFixture() {
@@ -330,4 +330,46 @@ it("cancels a queued speaker analysis on pause without backing off after resume"
   workers.at(-1)!();
   await resumed;
   expect(ctx.repos.projects.getMedia("queued")?.transcriptId).not.toBe("trs_queued");
+});
+
+it("retries short-segment sherpa-onnx crashes with higher minDurationOn without disabling the GPU runtime", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-short-"));
+  const logs: string[] = [];
+  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: line => logs.push(line) });
+  onTestFinished(async () => {
+    await ctx.close();
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const project = ctx.repos.projects.insert(createProject("ShortSegment"));
+  ctx.paths.ensureProject(project.id);
+  vi.spyOn(speakerWorker, "speakerGpuRuntime").mockReturnValue(join(dir, "speaker-gpu"));
+  ctx.speakers.beside = false;
+  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
+  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
+  const seenArgs: string[][] = [];
+  vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
+    seenArgs.push([...args]);
+    if (!args.includes("--min-duration-on=1")) {
+      throw new Error("sherpa-onnx/csrc/offline-speaker-diarization-pyannote-impl.h:ComputeEmbeddings:565 This segment is too short");
+    }
+    return Buffer.from("[]");
+  });
+  const media = ctx.repos.projects.putMedia(project.id, { id: "med_short", name: "short", path: "short.wav", kind: "audio" }, "ready");
+  await writeFile(join(ctx.paths.media(project.id), media.path), "short");
+  expect(await ctx.speakers.turns(ctx, project.id, media)).toEqual([]);
+  // Tried default (0.25s), then 0.5s, then 1s — all on GPU, never falling back to CPU.
+  expect(seenArgs).toHaveLength(3);
+  expect(seenArgs.every(a => !a.includes("cpu"))).toBe(true);
+  expect(seenArgs[0]).not.toContain("--min-duration-on=0.5");
+  expect(seenArgs[1]).toContain("--min-duration-on=0.5");
+  expect(seenArgs[2]).toContain("--min-duration-on=1");
+  expect(logs.join("\n")).not.toContain("runs again on the CPU");
+});
+
+it("backs off repeated speaker analysis failures from 5m to 30m to 6h", () => {
+  expect(speakerRetryDelayMs(1)).toBe(5 * 60_000);
+  expect(speakerRetryDelayMs(2)).toBe(30 * 60_000);
+  expect(speakerRetryDelayMs(3)).toBe(6 * 60 * 60_000);
+  expect(speakerRetryDelayMs(8)).toBe(6 * 60 * 60_000);
 });

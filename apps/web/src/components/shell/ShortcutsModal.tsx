@@ -5,8 +5,12 @@ import {
   bindingTokens,
   isMacPlatform,
   useShortcutsStore,
+  wheelPanTokens,
+  wheelZoomTokens,
   type BindingMap,
   type ShortcutActionId,
+  type WheelPanBinding,
+  type WheelZoomBinding,
 } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { Kbd, Modal } from "../ui/primitives";
@@ -18,7 +22,13 @@ interface ModalRow {
   where: string;
 }
 
-function buildRows(bindings: BindingMap, mac: boolean, speedUpRate: SpeedUpRate): ModalRow[] {
+function buildRows(
+  bindings: BindingMap,
+  wheelZoom: WheelZoomBinding,
+  wheelPan: WheelPanBinding,
+  mac: boolean,
+  speedUpRate: SpeedUpRate,
+): ModalRow[] {
   const platformKey = mac ? "⌘" : "Ctrl";
   const single = (id: ShortcutActionId, what: string, where: string): ModalRow[] => {
     const tokens = bindingTokens(bindings[id], mac);
@@ -41,6 +51,23 @@ function buildRows(bindings: BindingMap, mac: boolean, speedUpRate: SpeedUpRate)
     if (up) rows.push({ key: "speedUp", tokens: bindingTokens(up, mac), what: `Speed up playback to ${speedUpRate}× (again for 1×)`, where: "Preview" });
     return rows;
   };
+  const zoomRow = (): ModalRow[] => {
+    const tOut = bindingTokens(bindings.zoomOut, mac);
+    const tIn = bindingTokens(bindings.zoomIn, mac);
+    const fit = bindingTokens(bindings.zoomFit, mac).join(mac ? " " : "+");
+    const rows: ModalRow[] = [];
+    if (tOut.length || tIn.length) {
+      rows.push({
+        key: "zoom",
+        tokens: [...tOut, ...tIn],
+        what: fit ? `Zoom the timeline out / in (${fit} to fit)` : "Zoom the timeline out / in",
+        where: "Timeline",
+      });
+    } else if (fit) {
+      rows.push({ key: "zoomFit", tokens: bindingTokens(bindings.zoomFit, mac), what: "Fit whole timeline", where: "Timeline" });
+    }
+    return rows;
+  };
 
   return [
     { key: "settings", tokens: [platformKey, ","], what: "Open Settings", where: "Everywhere" },
@@ -49,7 +76,8 @@ function buildRows(bindings: BindingMap, mac: boolean, speedUpRate: SpeedUpRate)
     { key: "clear-sel", tokens: ["Esc"], what: "Clear the selection", where: "Projects" },
     { key: "skills", tokens: ["/"], what: "Choose an editing skill", where: "Start of an edit message" },
     ...single("voiceHold", "Hold to talk", "In a project"),
-    { key: "apply", tokens: ["A"], what: "Apply the suggestion on screen", where: "Suggestion" },
+    ...single("applySuggestion", "Apply the suggestion on screen (or Add to-do)", "Suggestion or to-do"),
+    ...single("markDone", "Mark to-do done", "To-do card"),
     ...single("revise", "Revise what is on screen", "Edit, call or suggestion"),
     ...single("keep", "Keep the edit or call on screen", "Edit or call card"),
     ...single("reject", "Reject the edit or call on screen", "Edit or call card"),
@@ -64,10 +92,15 @@ function buildRows(bindings: BindingMap, mac: boolean, speedUpRate: SpeedUpRate)
     ...single("chatBack", "Rewind while typing", "Chat box"),
     ...single("chatPause", "Play / pause while typing", "Chat box"),
     ...single("chatForward", "Play forward while typing", "Chat box"),
-    { key: "zoom", tokens: ["−", "+"], what: "Zoom the timeline out / in (0 to fit)", where: "Timeline" },
+    ...zoomRow(),
+    { key: "wheelZoom", tokens: wheelZoomTokens(wheelZoom, mac), what: "Zoom the timeline (pinch always zooms)", where: "Timeline" },
+    { key: "wheelPan", tokens: wheelPanTokens(wheelPan, mac), what: "Scroll along the timeline", where: "Timeline" },
     ...single("clearRange", "Clear the marked range (also Esc or Delete)", "Timeline"),
     ...single("aimChat", "Type a message at the playhead", "In a project"),
     ...single("markFrame", "Mark the current frame", "Preview"),
+    ...single("markDraw", "Draw freehand", "Frame marking"),
+    ...single("markBox", "Draw a box", "Frame marking"),
+    ...single("markPoint", "Drop a point", "Frame marking"),
     { key: "close-card", tokens: ["Esc"], what: "Close what is on screen", where: "Edit, call or suggestion" },
     { key: "close-pop", tokens: ["Esc"], what: "Close a popover or leave Settings", where: "Everywhere" },
     { key: "help", tokens: ["?"], what: "This list", where: "Everywhere" },
@@ -94,6 +127,8 @@ export function ShortcutsModal() {
   const open = useUiStore((s) => s.shortcutsOpen);
   const setOpen = useUiStore((s) => s.setShortcutsOpen);
   const bindings = useShortcutsStore((s) => s.bindings);
+  const wheelZoom = useShortcutsStore((s) => s.wheelZoom);
+  const wheelPan = useShortcutsStore((s) => s.wheelPan);
   const speedUpRate = usePlayerStore((s) => s.speedUpRate);
   const inRouter = useInRouterContext();
 
@@ -112,7 +147,7 @@ export function ShortcutsModal() {
 
   // The list names the keys of the computer it is on.
   const mac = isMacPlatform();
-  const rows = buildRows(bindings, mac, speedUpRate);
+  const rows = buildRows(bindings, wheelZoom, wheelPan, mac, speedUpRate);
 
   return (
     <Modal

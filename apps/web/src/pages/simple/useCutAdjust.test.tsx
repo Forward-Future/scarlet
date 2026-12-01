@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import type { Call } from "../../lib/passCalls";
-import { meetingCuts, useCutAdjust } from "./useCutAdjust";
+import { footageEnds, meetingCuts, useCutAdjust } from "./useCutAdjust";
 import { cutsOnVersion } from "./useCallListen";
 
 vi.mock("../../components/transcript/useTranscriptWindow", () => ({ useTranscriptWindow: () => ({ transcripts: [] }) }));
@@ -125,6 +125,22 @@ describe("an applied cut's edges", () => {
     expect(adjust?.meets?.end).toBeUndefined();
     expect(adjust?.describeEdge?.("start", 13, adjust.meets!.start!.at, { start: adjust.meets!.start!.at, end: 20 })?.text).toBe("Joins the cut before");
     expect(adjust?.describeEdge?.("start", 13, 12.5, { start: 12.5, end: 20 })?.text).toBe("Cut");
+    // Each edge says what stops it: the cut it meets before it, and after it the end of the video, past the rest of the take.
+    expect(adjust?.stops?.start).toEqual({ at: adjust!.bounds.minStart, why: "Up to the cut before" });
+    expect(adjust?.stops?.end).toEqual({ at: adjust!.bounds.maxEnd, why: "Up to the end of the video" });
+  });
+
+  it("say what stops an edge that has no cut beside it: the start of the video, or another edit", async () => {
+    // The pause's start runs back to the start of the video; its end meets the tangent's join.
+    await act(async () => root.render(<Applied removed={{ start: 10, end: 12 }} at={10} otherCuts={[{ start: 13, end: 20 }]} />));
+    expect(adjust?.stops?.start?.why).toBe("Up to the start of the video");
+    expect(adjust?.stops?.end?.why).toBe("Up to the cut after");
+    // A zoom split the take at 0:05: the pause's footage before its join runs back only that far.
+    const zoomed: Timeline = { ...head, tracks: head.tracks.map(t => t.kind === "video" ? { ...t, clips: [
+      makeMediaClip("med_a", 0, 5, 0, { id: "clip_z" }), { ...t.clips[0]!, id: "clip_rest", timelineIn: 5, sourceIn: 5 }, ...t.clips.slice(1)] } : t) };
+    expect(footageEnds(zoomed, 10, FPS)).toEqual({ start: "Up to the edit before", end: "Up to the edit after" });
+    expect(footageEnds(head, 10, FPS).start).toBe("Up to the start of the video");
+    expect(footageEnds(head, 11, FPS).end).toBe("Up to the end of the video");
   });
 
   it("keep the edge they share with a cut they met, and move the other", async () => {

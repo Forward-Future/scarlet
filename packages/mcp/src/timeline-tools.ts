@@ -357,7 +357,7 @@ ${OPS_DOC}`,
 
   tool(
     "timeline_crossfade_audio",
-    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, from the skill; two project frames when omitted. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
+    "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, two project frames when omitted; your skill says which. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
     {
       intent: intentInput,
       joins: z.array(z.object({ leftClipId: z.string(), rightClipId: z.string() })).min(1),
@@ -382,7 +382,7 @@ ${OPS_DOC}`,
       intent: intentInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
-      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join"),
+      duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join; each type's own length when omitted. Your skill says which."),
       direction: TransitionDirection.optional().describe("push, slide, whip, wipe: left/right/up/down; spin: left/right; zoom: in/out"),
       color: z.string().optional().describe("dip: the colour it passes through, default black"),
       packId: z.string().optional().describe("pack: id of an imported transition pack"),
@@ -479,14 +479,14 @@ ${OPS_DOC}`,
 
   tool(
     "version_create",
-    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix asynchronously (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). When `instruction` is passed, this tool returns immediately while the new mix is still being edited and NOT ready yet — even if its head changes mid-run, its run may still be checking audio/frames and polishing edits. Do not wait for, poll `project_get` for, or inspect the new mix from this run (its own run builds and verifies it), and never tell the editor it is ready or finished; say it is still being built in Mixes. Pass `skills` (such as `[\"add-captions\"]`) to load specific skills for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
+    "Create a new independent mix of the project (such as a clip, vertical short, or alternate cut) starting from the current timeline or a chosen timeline version, without switching the editor away from the mix they are viewing. Each mix gets its own timeline, aspect ratio, chat, and edits list while sharing all footage, transcripts, and style guides. Pass `instruction` to start an independent Scarlet edit run on the new mix asynchronously (runs in parallel with other mixes; the editor sees a live Editing badge in the Mixes menu). When `instruction` is passed, this tool returns immediately while the new mix is still being edited and NOT ready yet — even if its head changes mid-run, its run may still be checking audio/frames and polishing edits. Do not wait for, poll `project_get` for, or inspect the new mix from this run (its own run builds and verifies it), and never tell the editor it is ready or finished; say it is still being built in Mixes. Pass `skills` to load specific installed skills by name for that mix's run, and `message` for the short chat heading shown when the editor opens that mix.",
     {
       name: z.string().trim().min(1).max(80).describe("Unique plain-English mix name shown in the Mixes menu (e.g. 'Clip 1 - Hot take on agents')"),
       aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional().describe("Video shape for the new mix (e.g. '16:9' for horizontal or '9:16' for vertical). Defaults to the source mix's shape."),
       fromVersion: z.string().min(1).optional().describe("Timeline version id to branch from; defaults to the current mix's head."),
       instruction: z.string().trim().min(1).max(16000).optional().describe("Complete, self-contained edit brief to run automatically on the new mix. Include exact timestamps/words, framing guidance, and caption/style instructions; the new mix's run does not see this chat."),
       message: z.string().trim().min(1).max(400).optional().describe("Short plain-English request heading shown in the new mix's chat (defaults to instruction)."),
-      skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("Optional skill names to activate on the new mix's run (e.g. ['add-captions'])."),
+      skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("Optional skill names to activate on the new mix's run (from the available skills list)."),
     },
     async ({ name, aspect, fromVersion, instruction, message, skills }) => {
       const res = await client.createBranch(projectId, {
