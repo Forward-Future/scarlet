@@ -2098,9 +2098,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   const editRevision = reviewingEdit ? revisingEdit(reviewingEdit) : undefined;
   const editRevisionTask = editRevision ? tasks.find(t => t.id === editRevision.id) : undefined;
   const editSentBack = !!editRevision;
-  // In the new layout a revision that stops to ask the editor something is answered from its edit's card.
-  const answeringEdit = beta && !!reviewingEdit && editRevisionTask?.state === "waiting_for_user" && !!editRevisionTask.question;
-  const activeReview = workspaceActive && !source && !editSentBack;
+  // A revision that stopped to ask the editor something keeps its edit's card up, with the question on it. The edit is
+  // still in the video as it was, so it plays and compares as before; only its decisions wait for the answer.
+  const editAsks = editRevisionTask?.state === "waiting_for_user" && editRevisionTask.question ? editRevisionTask : undefined;
+  // In the new layout that question is answered in the message box while its edit is open.
+  const answeringEdit = beta && !!reviewingEdit && !!editAsks;
+  const activeReview = workspaceActive && !source && (!editSentBack || !!editAsks);
   const [priorityRow, setPriorityRow] = useState<HoveredReviewRow>();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -2741,7 +2744,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // A rejected edit opened again from its row shows where it was and says so: nothing of it is left to keep, revise or reject.
   const rejectedCard = reviewingEdit && reviewingEdit.rejected && focusThread
     ? <RejectedEditCard edit={reviewingEdit} /> : undefined;
-  const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && !editSentBack
+  // Needs your answer on the card puts the message box on the question, bringing along anything written. Answering is
+  // in the chat. The two-column layout's box answers a request's first question, so it offers that only when it's this one.
+  const answerEdit = !editAsks || !focusThread ? undefined
+    : beta ? () => settleAim.current("take")
+    : focusThread.question?.id === editAsks.id ? () => actions.reply(focusThread) : undefined;
+  const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
         editPlace={editPlace} flaggedCount={flaggedCount} editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
         shownKind={shownKind} shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={playCheck} visiting={visiting}
@@ -2751,7 +2759,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={keepShown} madeBy={shownChange.handedOff}
+        onKeep={keepShown} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.

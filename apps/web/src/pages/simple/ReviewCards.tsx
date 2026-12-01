@@ -56,6 +56,14 @@ function CallStanding({ run, answer }: { run?: Task; answer?(): void }) {
 }
 
 /**
+ * Scarlet's question about this cut or edit, on its card, so it shows where the editor is looking. It is answered in
+ * the chat's message box, never here: Needs your answer, where the decisions were, puts the box on it.
+ */
+function ScarletAsks({ question }: { question: string }) {
+  return <p className="edit-card-ask" role="note"><span className="edit-card-ask-label">Scarlet asks</span> <Linked text={question} /></p>;
+}
+
+/**
  * A call's decisions and their keys, the same as an applied edit's card: Keep (K) makes the change Scarlet proposed,
  * Reject (X) leaves it out, and the chosen one stays pressed. A revision that left the cut's footage in
  * proposes keeping it, so there Keep keeps it and Reject edit cuts as first staged. Revise (R) aims the message box at this call, so feedback on it goes ahead of
@@ -179,7 +187,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -229,6 +237,11 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   onSentReject(sent: { task?: Task; version?: string }): void;
   /** The task model that made it, when the chat's model handed it off. */
   madeBy?: Change["handedOff"];
+  /**
+   * The request about this edit has stopped to ask the editor something. The card stays up with the question, and
+   * Needs your answer stands where the decisions were until they answer in the chat.
+   */
+  asking?: { run: Task; answer?(): void };
 }) {
   const restored = useRestored(projectId, editKey(reviewingEdit));
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
@@ -257,6 +270,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
       ? <EditPassage key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={beforeCut.removed} length={lengthLabel(removedLength)} others={otherCuts} />
       : <PassageWaiting length={lengthLabel(removedLength)} error={cutBeforeError} retry={onRetryCutBefore} />}</div>}
     {sourceOpen && shownSource && <SourceRow key={sourceKey} file={shownSource} />}
+    {asking?.run.question && <ScarletAsks question={asking.run.question} />}
     {/* The controls are a row of their own under the note: Before/After and the transcript at the left, the decisions at
         the right, the same on every card. */}
     <div className="edit-card-controls">
@@ -269,7 +283,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         {/* B-roll from the web says where it came from behind an icon in the same place. */}
         {sourceKey && <SourceLink open={sourceOpen} toggle={onToggleSource} />}
       </span>
-      <span className="edit-card-acts">
+      {/* While Scarlet waits on the editor's answer, nothing about this version is theirs to decide. */}
+      {asking ? <CallStanding run={asking.run} answer={asking.answer} /> : <span className="edit-card-acts">
         {/* A to-do marker changed nothing in the video, so there is nothing to keep: Add (A) asks Scarlet to make or
             find what it says to add, Revise (R) aims the message box at it to change what it proposes, Done (D) says the
             editor has it in hand (later, or outside Scarlet) and files it under Done as a good call, not a rejection,
@@ -285,7 +300,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         {appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread} target={rejectTarget}
           edits={rejectedEdits} editsOn={appliedTarget.version}
           onEngine={onEngineReject} onSent={onSentReject} />}
-      </span>
+      </span>}
     </div>
   </section>;
 }
@@ -346,6 +361,7 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
       <EditPassage key={callKey} current={conflict} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} />
       {!conflict && <OtherTakes projectId={projectId} timeline={callWords.timeline} media={media} range={callWords.range} />}
     </> : <PassageWaiting length={callLength} error={placing ? stagedOnError : undefined} retry={onRetryStagedOn} />}</div>}
+    {openCallBack && callRun?.state === "waiting_for_user" && callRun.question && <ScarletAsks question={callRun.question} />}
     <div className="edit-card-controls">
       <span className="edit-card-side">
         {/* Until the cut is placed on the working cut there is nothing to play it on, as with an applied cut. */}

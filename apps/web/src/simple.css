@@ -789,6 +789,9 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 /* Where the decisions were, on a call that's with Scarlet. */
 .edit-card-status { margin-left: auto; padding: 0 4px; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; }
 .edit-card-status.is-ask { color: var(--color-warn); }
+/* Scarlet's question on a card while it waits on the editor: their words to read, answered in the chat. */
+.edit-card-ask { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--color-fg); overflow-wrap: anywhere; white-space: pre-wrap; }
+.edit-card-ask-label { color: var(--color-warn); }
 .edit-card .review-actions button[data-key][aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--color-fg); color: var(--color-fg); }
 
 /* The player's clock says where the playhead is. The exact time on the timeline shows while the pointer is on it or it has focus. */
