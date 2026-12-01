@@ -87,7 +87,6 @@ function captureFrame(video: HTMLVideoElement | undefined): HTMLCanvasElement | 
   } catch {
     return undefined;
   }
-  canvas.dataset.ambientSource = "true";
   return canvas;
 }
 
@@ -372,7 +371,6 @@ export function MonitorLoadOverlay({
           draggable={false}
           className="monitor-load-still"
           data-loaded={stillLoaded || undefined}
-          data-ambient-source={stillLoaded ? "true" : undefined}
           onLoad={() => setStillLoaded(true)}
           onError={() => setStillLoaded(false)}
           aria-hidden="true"

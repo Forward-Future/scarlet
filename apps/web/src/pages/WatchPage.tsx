@@ -29,7 +29,6 @@ import { useCutAudio } from "../components/player/useCutAudio";
 import { usePlaybackCache } from "../components/player/usePlaybackCache";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
-import { AmbientLight } from "../components/player/AmbientLight";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
@@ -706,7 +705,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {!expanded && <AmbientLight stage={stage} monitor={monitor} />}
       {(showMarkTools || showVersionSwitcher) ? (
         <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
           {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}

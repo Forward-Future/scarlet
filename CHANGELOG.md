@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## November 30, 2026
 
+- Removed the colored ambient glow outside the video player.
 - Scarlet's dialogue cuts that play a word twice at a join, or take a word nobody says again, are now made as Scarlet chose and it is told exactly what the join plays, instead of having the cut sent back unsaved.
 - Shortening a pause next to words the transcript missed now works, as long as the part taken out is silent.
 - Scarlet's notes on its calls are saved even when two share the same words or quote a nearby line; Scarlet is told, so it can reword them.
