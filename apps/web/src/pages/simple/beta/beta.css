@@ -122,8 +122,40 @@
 /* Scarlet's reply reads on up to four lines before it folds (the editor's ask, 2026-11-28). */
 [data-new-layout] .req-say.said:not(.is-yours),
 [data-new-layout] .simple-msg.from-scarlet .said { -webkit-line-clamp: 4; }
+/* Unclipped replies carrying an inline jump pill switch to block layout after measuring so WebKit's line-clamp
+   doesn't count the button's internal line box and paint a phantom ellipsis on 4-line replies. */
+[data-new-layout] .said.is-fit { display: block; }
 /* The one sentence Scarlet said before it began still folds at three. */
 [data-new-layout] .req-lead .req-say.said { -webkit-line-clamp: 3; }
+
+/* Inline jump pill at the end of Scarlet's finished reply: quiet monochrome chip with a play mark,
+   showing the edit's timestamp (`▶ 3:23`) or count (`▶ 4 edits`). Kept compact inside Scarlet's 1.6 line box
+   so WebKit -webkit-line-clamp never adds a phantom ellipsis on 4-line replies. */
+[data-new-layout] .reply-jump-pill {
+  display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline;
+  margin-left: 5px; padding: 0 7px 0 5.5px;
+  border: 1px solid rgb(255 255 255 / 12%); border-radius: 999px;
+  background: rgb(255 255 255 / 5%); color: var(--color-muted);
+  font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums;
+  white-space: nowrap; user-select: none; -webkit-user-select: none; cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+[data-new-layout] .reply-jump-pill:is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 11%); border-color: rgb(255 255 255 / 22%); color: var(--color-fg);
+}
+[data-new-layout] .reply-jump-pill:focus-visible { outline: 2px solid var(--color-muted); outline-offset: 2px; }
+[data-new-layout] .reply-jump-pill.is-active {
+  background: rgb(255 255 255 / 13%); border-color: rgb(255 255 255 / 26%); color: var(--color-fg);
+}
+[data-new-layout] .reply-jump-play { width: 8px; height: 8px; flex: none; opacity: .78; }
+[data-new-layout] .reply-jump-pill:is(:hover, :focus-visible, .is-active) .reply-jump-play { opacity: 1; }
+[data-new-layout] .said-trail { margin-top: 6px; }
+[data-new-layout] .req-said > .said-trail { margin-top: 0; }
+[data-new-layout] .said-trail > .reply-jump-pill,
+[data-new-layout] .simple-pass-line > .reply-jump-pill { margin-left: 0; }
+@media (prefers-reduced-motion: reduce) {
+  [data-new-layout] .reply-jump-pill { transition: none; }
+}
 
 /* Numbered pass calls short list. */
 [data-new-layout] .simple-pass-list.is-short > li > .subunit { margin-left: 16px; padding-left: 16px; }
@@ -222,6 +254,38 @@
 [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li:has(> button.is-asking) > .subunit { display: none; }
 [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li > button.is-asking-current:not(.is-on) { background: rgba(255, 255, 255, .07); border-radius: 8px; }
 [data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-time.is-need, .simple-pass-value.is-need) { border-color: var(--color-dim); background: none; color: var(--color-dim); }
+/* Multi-edit chat reply spotlight: keep the full Edits column in place, gently highlight rows from the clicked reply,
+   and dim unrelated rows until another reply/edit is opened or Esc clears it. */
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight] { transition: opacity .15s ease; }
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"] { opacity: .34; }
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"]:is(:hover, :focus-within) { opacity: .72; }
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] { position: relative; }
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"]::before {
+  content: ""; position: absolute; left: -5px; top: 5px; bottom: 5px; width: 2px; border-radius: 999px;
+  background: rgb(255 255 255 / 32%); pointer-events: none;
+}
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"]:has(> button.is-on)::before {
+  background: rgb(255 255 255 / 85%);
+}
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button,
+[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button {
+  color: var(--color-fg);
+}
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on),
+[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button:not(.is-on) {
+  background: rgb(255 255 255 / 3.5%);
+  border-radius: 8px;
+}
+[data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on):is(:hover, :focus-visible),
+[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button:not(.is-on):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 7.5%);
+}
+[data-new-layout] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button :is(.simple-pass-value, .simple-edit-value, .simple-pass-time, .simple-pass-check, .simple-edit-check, .edit-version, .edit-row-time):not(.is-need) {
+  color: var(--color-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-new-layout] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight] { transition: none; }
+}
 [data-new-layout] .review-rail .simple-review-empty { padding: 8px 6px; }
 [data-new-layout] .review-rail-end { margin: 24px 0 8px; text-align: center; font-size: 12px; color: var(--color-dim); }
 [data-new-layout] .review-rail :is(.simple-pass-list, .simple-edits) { max-height: none; overflow: visible; margin: 0; border-top: 0; }

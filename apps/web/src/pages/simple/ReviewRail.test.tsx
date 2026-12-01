@@ -250,3 +250,50 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
     styleEl.remove();
   }
 });
+
+it("spotlights matching thread rows and dims unrelated rows when spotlightThreadId is set", async () => {
+  const { readFileSync } = await import("node:fs");
+  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 12, "Move segue", { threadId: "t1", threadOrder: 0 }),
+        graphic(1, 48, "Trim intro", { threadId: "t1", threadOrder: 0 }),
+      ],
+    });
+    store.report("t2", {
+      you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true,
+      rows: [
+        graphic(2, 24, "Swap B-roll", { threadId: "t2", threadOrder: 1 }),
+      ],
+    });
+    await act(async () => root.render(
+      <div data-new-layout="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} spotlightThreadId="t1" />
+      </div>,
+    ));
+
+    const items = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
+    expect(items.map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight])).toEqual([
+      ["Swap B-roll", "dim"],
+      ["Move segue", "match"],
+      ["Trim intro", "match"],
+    ]);
+
+    // Clearing spotlight removes data-spotlight attributes from every row.
+    await act(async () => root.render(
+      <div data-new-layout="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />
+      </div>,
+    ));
+    expect([...container.querySelectorAll<HTMLLIElement>("li[data-spotlight]")]).toHaveLength(0);
+
+    // beta.css defines spotlight dimming and brightens matched Safe edit rows above .review-low-body muting.
+    expect(betaCss).toMatch(/li\[data-spotlight="dim"\]\s*\{\s*opacity:/);
+    expect(betaCss).toMatch(/\.review-low-body\s+:is\(\.simple-pass-list,\s*\.simple-edits\)\s*>\s*li\[data-spotlight="match"\]:not\(\[data-lingering\]\)\s*>\s*button/);
+  } finally {
+    store.dispose();
+  }
+});

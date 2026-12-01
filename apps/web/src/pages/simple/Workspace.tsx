@@ -279,6 +279,22 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   useEffect(() => () => rail.dispose(), [rail]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
   const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
+  // Thread whose edits are spotlighted in the middle Edits column after clicking a multi-edit chat reply pill.
+  const [spotlightThreadId, setSpotlightThreadId] = useState<string>();
+  const spotlightThreadRef = useRef(spotlightThreadId);
+  spotlightThreadRef.current = spotlightThreadId;
+  const clearSpotlightIfOutside = (threadId?: string, row?: UnifiedRailRow) => {
+    const cur = spotlightThreadRef.current;
+    if (!cur) return;
+    if (threadId === cur || row?.threadIds.includes(cur)) return;
+    spotlightThreadRef.current = undefined;
+    setSpotlightThreadId(undefined);
+  };
+  const clearSpotlight = () => {
+    if (!spotlightThreadRef.current) return;
+    spotlightThreadRef.current = undefined;
+    setSpotlightThreadId(undefined);
+  };
   // Stable key of an open edit or call just sent to Working so its highlight clears itself after a few seconds in beta.
   const [autoClearWorking, setAutoClearWorking] = useState<{ key: string; seq: number }>();
   if (beta) {
@@ -408,7 +424,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The editor's presses on a suggestion's line in the chat, counted: each plays it. A card that comes back by itself,
   // after an apply the engine refused, comes back paused.
   const [reviewPlays, setReviewPlays] = useState(0);
-  const closeReview = () => { player.pause(); setReviewId(undefined); setListening(undefined); };
+  const closeReview = () => { clearSpotlight(); player.pause(); setReviewId(undefined); setListening(undefined); };
   // What the editor is on now: the change whose call or suggestion is open, or something that is no change waiting on
   // them (`other`): an applied edit's card, a clip from Media.
   const onScreen = useRef<{ other: boolean; change?: string }>({ other: false });
@@ -556,6 +572,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // it, and going back returns the cut to where it was left.
   const cutPlace = useRef<number>(undefined);
   function previewSource(id: string, play: boolean) {
+    clearSpotlight();
     player.pause();
     // With an applied cut open the player is on the version before it, and its time isn't one on the working cut.
     // The place to come back to is that cut's join, where closing it goes.
@@ -889,6 +906,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   function listenCall(change: Change, a: CutAssessment) {
     const paused = openingPaused.current;
+    clearSpotlightIfOutside(passThread?.id, beta && passThread ? rail.view().findForCall(passThread.id, a.index) : undefined);
     setAutoClearWorking(undefined);
     if (!beta && passThread) unfold(passThread);
     // The same call opened again while it's open keeps its words where they are.
@@ -915,6 +933,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setListening(undefined);
   }
   function playChange(thread: Thread, change: Change) {
+    clearSpotlightIfOutside(thread.id);
     setAutoClearWorking(undefined);
     // The request's line pressed again while its edit is open plays that edit again as its row does: on the side it
     // was on, with its words left open. The message box is aimed at it again, as on any press of the line.
@@ -931,6 +950,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   function playEdit(edit: ThreadEdit, single?: boolean) {
     const paused = openingPaused.current;
+    clearSpotlightIfOutside(focusThread?.id, beta && focusThread ? rail.view().findForEdit(focusThread.id, edit) : undefined);
     setAutoClearWorking(undefined);
     leaveForEdit();
     threadTimeline.choose(edit, "chat", single, paused);
@@ -938,6 +958,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   }
   function openEdit(thread: Thread, ref: EditRef, from?: string, single?: boolean) {
     const paused = openingPaused.current;
+    const railRow = beta ? rail.view().findForEdit(thread.id, ref) : undefined;
+    clearSpotlightIfOutside(thread.id, railRow);
     setAutoClearWorking(undefined);
     if (!beta) unfold(thread);
     // The edit that's open, pressed again, plays again from the top: its card and the timeline's zoom stay. A cut
@@ -946,6 +968,12 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // the moment's row, or the moment picked again from its row, is opened anew.
     const sameWay = threadTimeline.single === !!single;
     if (showing && !threadTimeline.leaving && matchesEdit(showing, ref) && thread.id === focus?.threadId && sameWay) {
+      if (beta && railRow) {
+        const sec = rail.view().display.sectionOf(railRow.key) ?? railRow.section;
+        if (sec === "low" || sec === "working" || sec === "done") {
+          setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
+        }
+      }
       setOpenedFrom(from ? { run: from, ref: { changeId: ref.changeId, spot: ref.spot } } : undefined);
       player.pause();
       // Choosing it again takes the aim off an empty message box, so the box is aimed at the cut or edit again.
@@ -990,6 +1018,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     hoveredRow.setState(row, true);
   };
   function stopShowing() {
+    clearSpotlight();
     setOpenedFrom(undefined);
     player.pause();
     threadTimeline.clear();
@@ -999,6 +1028,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     if (beta) setFocus(undefined);
   }
   function reviewSuggestion(change: Change) {
+    clearSpotlight();
     player.pause();
     setSourceChoice({ id: "", play: false });
     threadTimeline.clear();
@@ -1736,7 +1766,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       : passIsFocus ? waitingPassForYouEdits.findIndex(item => matchesEdit(item.edit, reviewingEdit)) : flaggedRows.indexOf(editsByRow[shownRow]!))
     : -1;
   const flaggedCount = railWaits ? railWaits.length : passIsFocus ? waitingPassForYouEdits.length : flaggedRows.length;
-  const closeEdit = () => { player.pause(); threadTimeline.clear(); if (beta) setFocus(undefined); };
+  const closeEdit = () => { clearSpotlight(); player.pause(); threadTimeline.clear(); if (beta) setFocus(undefined); };
   // Every row of a request's lists is under exactly one tab (`rowPlace`), and the stops below are those rows as ↑ ↓
   // and Keep go through them: the chat draws its tabs by the same rule, so both agree on a tab's rows. A request that
   // asks the editor a question about a cut or an edit waits on them, so its row is Needs review's.
@@ -2397,7 +2427,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   useEditCardShortcuts(workspaceActive && !!reviewingEdit, stepEdit, closeEdit);
 
   // ↑ and ↓ step through the pass's Needs review items (calls and flagged edits), one at a time.
-  const stopListening = () => { player.pause(); setListening(undefined); };
+  const stopListening = () => { clearSpotlight(); player.pause(); setListening(undefined); };
   function stepCut(delta: number) {
     // In the new layout ↑ and ↓ step through the column of edits, one row at a time.
     if (beta) return stepInRail(delta > 0 ? 1 : -1);
@@ -2430,6 +2460,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // With nothing else for Esc to close, it lets go of the picked request, as a second press on its band does.
   const escLetsGo = !beta && workspaceActive && !!focusThread && !transcript && !reviewingEdit && !listening && !suggestion && !showing;
   useEscapeCloses(escLetsGo, () => { if (focusThread) letGo(focusThread.id); });
+  // In the three-column layout, Esc with no card open clears a multi-edit chat reply spotlight.
+  const escClearsSpotlight = beta && workspaceActive && !!spotlightThreadId && !transcript && !reviewingEdit && !listening && !suggestion;
+  useEscapeCloses(escClearsSpotlight, clearSpotlight);
   // In Notes mode, Esc goes back to the video, as the heading's button does. The Transcript beside it takes Esc first.
   useEscapeCloses(workspaceActive && notesMode && !transcript, backToVideo);
 
@@ -3172,7 +3205,48 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const words = editingPaused ? undefined : waitsOnEditor(task);
     return words ? { words, startNow: waitFor(task)?.kind === "review" ? () => void queueAction(startBeforeCalls(task.id)).catch(() => {}) : undefined } : undefined;
   };
-  const chatActionsNow: ChatActions = { ...actions, waitsOn, ...(nextQueuedId && { nextQueuedId }) };
+  function openThreadEdits(thread: Thread, fallbackEdits?: readonly EditRef[]) {
+    const view = rail.view();
+    const sections: RailSection[] = ["you", "low", "working", "done"];
+    const matches: { section: RailSection; row: UnifiedRailRow }[] = [];
+    for (const sec of sections) {
+      for (const row of view.display.sections[sec]) {
+        if (row.threadIds.includes(thread.id) && row.open) matches.push({ section: sec, row });
+      }
+    }
+    if (!matches.length) {
+      clearSpotlight();
+      if (fallbackEdits?.length) openEdit(thread, fallbackEdits[0]!);
+      return;
+    }
+    const unfoldLow = matches.some(m => m.section === "low");
+    const unfoldWorking = matches.some(m => m.section === "working");
+    const unfoldDone = matches.some(m => m.section === "done");
+    if (unfoldLow || unfoldWorking || unfoldDone) {
+      setRailOpen(was => {
+        const next = {
+          working: was.working || unfoldWorking,
+          done: was.done || unfoldDone,
+          low: was.low || unfoldLow,
+        };
+        return next.working === was.working && next.done === was.done && next.low === was.low ? was : next;
+      });
+    }
+    const already = spotlightThreadRef.current === thread.id;
+    const currentRow = (reviewingEdit && focusThread ? view.findForEdit(focusThread.id, reviewingEdit) : undefined)
+      ?? (openCall && passThread ? view.findForCall(passThread.id, openCall.index) : undefined)
+      ?? (reviewingEdit || openCall ? view.findOpen() : undefined);
+    const curIdx = currentRow ? matches.findIndex(m => m.row.key === currentRow.key) : -1;
+    const target = already && curIdx >= 0 && matches.length > 1
+      ? matches[(curIdx + 1) % matches.length]!.row
+      : matches[0]!.row;
+    const nextSpotlight = matches.length > 1 ? thread.id : undefined;
+    spotlightThreadRef.current = nextSpotlight;
+    setSpotlightThreadId(nextSpotlight);
+    target.open?.();
+  }
+  const chatActionsNow: ChatActions = { ...actions, waitsOn, ...(nextQueuedId && { nextQueuedId }),
+    ...(beta && { spotlightThreadId, openThreadEdits }) };
   // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
   // (for a request in line) and `cutName` (for a request about one cut or edit) answer for the requests there are.
   const chatActions = useStableChatActions(chatActionsNow, [
@@ -3287,6 +3361,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     clampRestored.current = undefined;
     rail.resetLinger();
     setRailOpen({ working: false, done: false, low: false });
+    clearSpotlight();
     leftCut.current = undefined;
     leftCallView.current = undefined;
     cutPlace.current = undefined;
@@ -3655,7 +3730,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             if (section === "working") workingFoldedByUser.current = !open;
             setRailOpen(was => ({ ...was, [section]: open }));
           }}
-          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined} quietWorking={quietWorking}
+          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : undefined}
+          spotlightThreadId={spotlightThreadId} quietWorking={quietWorking}
           onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>

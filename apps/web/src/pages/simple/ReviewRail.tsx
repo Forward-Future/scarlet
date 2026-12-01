@@ -69,13 +69,15 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
+export function ReviewRail({ projectId, store, open, onOpen, selected, spotlightThreadId, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
   onOpen(section: "working" | "done" | "low", open: boolean): void;
   /** What is open on the card, so its row is kept in view. */
   selected?: string;
+  /** Thread whose rows are spotlighted after clicking a multi-edit chat reply pill. */
+  spotlightThreadId?: string;
   /** The open edit's row in Working has been lit a moment: it stops standing out, and the edit stays open. */
   quietWorking?: boolean;
   /** Keep all confident edits at once. */
@@ -157,10 +159,11 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
     prev.count = working;
   }, [projectId, nothing, working]);
 
-  // The row of the cut or edit that's open stays in view as Keep or ↑ ↓ reveals it.
+  const openRowKey = view.findOpen()?.key;
+  // The row of the cut or edit that's open stays in view as Keep, ↑ ↓, or a chat reply jump reveals it.
   useEffect(() => {
-    if (selected) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [selected, open.working, open.done, open.low]);
+    if (selected && openRowKey) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [selected, openRowKey, open.working, open.done, open.low]);
 
   // Show Scarlet's own dark floating tooltip with the full line on hover or keyboard focus of any edit row.
   useEffect(() => {
@@ -326,11 +329,13 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, quietWork
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
+        const spotlight = !spotlightThreadId ? undefined : row.threadIds.includes(spotlightThreadId) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
           data-run={key === "working" ? row.workingRunId : undefined}
           data-lingering={lingerKind}
           data-working={workingState}
-          data-paused={workingState === "pending" && paused ? "" : undefined}>
+          data-paused={workingState === "pending" && paused ? "" : undefined}
+          data-spotlight={spotlight}>
           <button type="button"
             className={["simple-edit", row.on && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={row.on || undefined}

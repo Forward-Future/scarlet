@@ -12,7 +12,7 @@ import { useUiStore } from "../../stores/ui";
 import type { MediaAsset } from "@scarlet/timeline";
 import { TranscriptLine } from "../media/TranscriptionAction";
 import { UsageSettings } from "../shell/UsageSettings";
-import { RequestMetrics, RunBundle, runEnded } from "./RunBundle";
+import { RequestMetrics, RunBundle, runEnded, Said } from "./RunBundle";
 
 const task: Task = {
   id: "tsk_1", projectId: "prj_1", kind: "edit", agent: "claude", model: "opus", instruction: "Tighten the intro",
@@ -779,4 +779,42 @@ it("leaves Scarlet's opening sentence out of a request under a row: the row says
   expect([!!own.host.querySelector(".req-lead"), !!own.host.querySelector(".req-now")]).toEqual([true, true]);
   expect([!!under.host.querySelector(".req-lead"), !!under.host.querySelector(".req-now")]).toEqual([false, true]);
   own.unmount(); under.unmount();
+});
+
+it("keeps a reply trail inline when unclipped, moves it below when clipped, and does not fold on trail clicks", () => {
+  const onJump = vi.fn();
+  const pill = <button type="button" className="reply-jump-pill" onClick={onJump}>3:23</button>;
+
+  // Unclipped reply: trail stays inline inside <p class="said">.
+  const short = render(<Said text="Moved the sponsor lead-in." trail={pill} />);
+  expect(short.host.querySelector("p.said .reply-jump-pill")).not.toBeNull();
+  expect(short.host.querySelector(".said-trail")).toBeNull();
+  short.unmount();
+
+  // Clipped reply: trail moves into .said-trail below <p class="said"> so line-clamp never hides it,
+  // and expanding the reply puts it back inline without button clicks toggling collapse.
+  const tooLong = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(240);
+  try {
+    const long = render(<Said text="A long reply that runs past four lines." trail={pill} />);
+    expect(long.host.querySelector("p.said.is-clipped")).not.toBeNull();
+    expect(long.host.querySelector("p.said .reply-jump-pill")).toBeNull();
+    const belowBtn = long.host.querySelector<HTMLButtonElement>(".said-trail .reply-jump-pill")!;
+    expect(belowBtn).not.toBeNull();
+    act(() => belowBtn.click());
+    expect(onJump).toHaveBeenCalledOnce();
+    expect(long.host.querySelector("p.said.is-open")).toBeNull();
+
+    // Expanding the paragraph moves the trail inline; clicking the pill inside does not collapse it back.
+    act(() => long.host.querySelector<HTMLElement>("p.said")!.click());
+    expect(long.host.querySelector("p.said.is-open")).not.toBeNull();
+    expect(long.host.querySelector(".said-trail")).toBeNull();
+    const inlineBtn = long.host.querySelector<HTMLButtonElement>("p.said.is-open .reply-jump-pill")!;
+    expect(inlineBtn).not.toBeNull();
+    act(() => inlineBtn.click());
+    expect(onJump).toHaveBeenCalledTimes(2);
+    expect(long.host.querySelector("p.said.is-open")).not.toBeNull();
+    long.unmount();
+  } finally {
+    tooLong.mockRestore();
+  }
 });

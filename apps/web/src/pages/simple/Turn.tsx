@@ -2,12 +2,12 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement, type
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
-import { useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
+import { editGroups, useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
@@ -22,10 +22,12 @@ import { runAim, runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, RECHECK_WORDS, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
+import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
 import type { PassSummary as PassSummaryBeta, ThreadResult as ThreadResultBeta } from "./beta/PassSummaryBeta";
 import { useChatSlots } from "./beta/chatSlots";
+import { ReplyJumpPill } from "./beta/ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./beta/RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
 import { useReviewRailReporter } from "./railStore";
@@ -197,6 +199,10 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const { listed, rejected, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, !!dock || inView || !!passList[0] || actions.marked === thread.id
     || (!!pinned && thread.tasks.some(t => t.id === pinned)) || !!rail || (!!reportReviewMarkers && (!!reportEvery || asksForALook.current)));
   asksForALook.current = listed.some(edit => !!edit.check);
+  const { timeline: shownTimeline } = useShownCut();
+  const brollSections = useMemo(() => beta && shownTimeline && listed.some(e => e.kind === "broll")
+    ? continuousBrollSections(shownTimeline, media) : undefined, [beta, shownTimeline, media, listed]);
+  const ownerGroups = useMemo(() => beta ? editGroups(listed, brollSections) : [], [beta, listed, brollSections]);
   const reviewed = useReviewed(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
@@ -287,7 +293,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   useEffect(() => setFailed(undefined), [runStates]);
 
   /** Something that belongs to no run: a note left on a change, a decision the engine recorded. Part of the request's own conversation. */
-  const loose = (entry: ThreadEntry, i: number) => {
+  const loose = (entry: ThreadEntry, i: number, trail?: ReactNode) => {
     switch (entry.kind) {
       // The editor's words keep to two lines, as a request's do, and a click opens the rest.
       case "request":
@@ -296,7 +302,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       case "answer":
         return <div key={i} className="simple-msg from-you"><span className="simple-who">You</span><Said text={entry.text} /></div>;
       case "agent":
-        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} /></div>;
+        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} trail={trail} /></div>;
       case "change":
         // An applied change with no request behind it says what it did once: in the sentence over its edits.
         if (entry.change.state === "approved" && (hasRows || !listLoaded)) return null;
@@ -414,11 +420,12 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
 
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
-  const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; laterRuns: number }) => {
+  const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; laterRuns: number; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
     const shared = { projectId, thread, edits: listed, rejected, actions, list: passList, listedNeed: passListed, linger, lastOpen, listLoaded,
       ...more && { aside: more.aside, working: more.working, nests: more.nests, spent } };
-    if (beta) return summed ? <beta.PassSummary {...shared} threadOrder={threadOrder} askingRowKey={askingRowKey} />
-      : <beta.ThreadResult {...shared} {...more && { wasShowing }} threadOrder={threadOrder} askingRowKey={askingRowKey} />;
+    if (beta) return summed
+      ? <beta.PassSummary {...shared} threadOrder={threadOrder} askingRowKey={askingRowKey} replyHasPill={more?.replyHasPill} fallbackPill={more?.fallbackPill} />
+      : <beta.ThreadResult {...shared} {...more && { wasShowing }} threadOrder={threadOrder} askingRowKey={askingRowKey} replyHasPill={more?.replyHasPill} fallbackPill={more?.fallbackPill} />;
     const later = laterRequests + (more?.laterRuns ?? 0);
     return summed ? <PassSummary {...shared} onTabs={setTabbed} laterRequests={later} />
       : <ThreadResult {...shared} {...more && { wasShowing }} onTabs={setTabbed} laterRequests={later} />;
@@ -484,10 +491,124 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const listing = !rail && !dock && run === owner && hasRows && passList[0] === "all" && !tabbed;
     // Scarlet's recheck of a cut the editor approved, under that cut's row: its reason is its heading, not a line under its work.
     const autoHeading = inside && isRecheck(task);
+    const final = finalOf(run);
+    // The arrow at the band's left folds the request to its heading, on one line, and opens it again. What is under the
+    // band stays mounted, so Scarlet's work goes on being read while it is out of sight. The new layout doesn't fold.
+    const shut = !beta && !inside && !!request && !!actions.collapsed?.has(run.root);
+    // A request about one cut or edit says what it did there, and its row opens that cut or edit on the timeline.
+    const isRevision = isUserRevision(run);
+    const aimTask = aimOf(run);
+    const target = targets.get(run.root);
+    const pass = actions.pass?.threadId === thread.id ? actions.pass : undefined;
+    const call = target && !target.edit && pass?.change.id === target.changeId
+      ? pass!.calls.find(c => c.index === target.call && c.state !== "revising") : undefined;
+    const anyCall = isRevision && pass && !target?.edit
+      ? (pass.calls.find(c => !!c.run && run.attempts.some(t => t.id === c.run!.id))
+        ?? (target?.call !== undefined && target.changeId === pass.change.id ? pass.calls.find(c => c.index === target.call) : undefined))
+      : undefined;
+    const aimed = target?.edit;
+    const savedEdit = isRevision && !aimed && aimTask.context.changeId && aimTask.context.editIndex !== undefined
+      ? savedEdits.find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
+      : undefined;
+    // The same edit can be open from the list on the request that made it. Then this card isn't the one that's open.
+    const showingIt = aimed ? actions.showingFrom === run.root && !!actions.showing && matchesEdit(actions.showing, aimed)
+      : !!call && actions.listening?.changeId === pass!.change.id && actions.listening.index === call.index;
+    const showingTarget = isRevision && (aimed ? !!actions.showing && matchesEdit(actions.showing, aimed)
+      : !!anyCall && actions.listening?.changeId === pass!.change.id && actions.listening.index === anyCall.index);
+    const open = aimed ? () => actions.openEdit(thread, aimed, isRevision ? undefined : run.root) : anyCall ? () => pass!.openCall(anyCall.index)
+      : call ? () => pass!.openCall(call.index)
+      : final?.state === "approved" && run !== owner ? () => actions.play(thread, final) : undefined;
+    // Inline jump pill (`▶ 3:23` or `▶ N edits`) attached to the end of Scarlet's finished reply in the three-column layout.
+    const displayTimeOf = (edit: Omit<ThreadEdit, "at">) =>
+      (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
+    const jumpPill: ReactNode = !beta || inside || runIsActive(task) ? null : (() => {
+      if (run === owner) {
+        const openCalls = pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
+        if (openCalls.length > 0 && ownerGroups.length === 0) {
+          if (openCalls.length === 1) {
+            const c = openCalls[0]!;
+            const active = actions.listening?.changeId === pass!.change.id && actions.listening.index === c.index;
+            return <ReplyJumpPill count={1} time={c.start} active={active} onClick={() => pass!.openCall(c.index)} />;
+          }
+          return <ReplyJumpPill count={openCalls.length} active={actions.spotlightThreadId === thread.id}
+            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread) : pass!.openCall(openCalls[0]!.index)} />;
+        }
+        const total = ownerGroups.length + openCalls.length;
+        if (total === 1 && ownerGroups.length === 1) {
+          const g = ownerGroups[0]!;
+          const active = !!actions.showing && g.members.some(m => matchesEdit(actions.showing!, m.edit));
+          const shown = (actions.showing && g.members.find(m => matchesEdit(actions.showing!, m.edit))?.edit) ?? g.members[0]!.edit;
+          const time = g.continuousBroll
+            ? Math.min(...g.members.map(m => (m.edit as ThreadEdit).at ?? m.edit.range.start))
+            : displayTimeOf(shown);
+          return <ReplyJumpPill count={1} time={time} active={active} onClick={() => actions.openEdit(thread, shown)} />;
+        }
+        if (total > 1) {
+          const refs = ownerGroups.map(g => g.members[0]!.edit);
+          return <ReplyJumpPill count={total} active={actions.spotlightThreadId === thread.id}
+            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, refs) : refs[0] ? actions.openEdit(thread, refs[0]) : openCalls[0] && pass?.openCall(openCalls[0].index)} />;
+        }
+        if (rejected.length === 1) {
+          const e = rejected[0]!;
+          const active = !!actions.showing && (matchesEdit(actions.showing, e) || matchesEdit(e as ThreadEdit, actions.showing));
+          return <ReplyJumpPill count={1} time={(e as ThreadEdit).at ?? e.range.start} active={active} onClick={() => actions.openEdit(thread, e)} />;
+        }
+        if (rejected.length > 1) {
+          return <ReplyJumpPill count={rejected.length} active={actions.spotlightThreadId === thread.id}
+            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, rejected) : actions.openEdit(thread, rejected[0]!)} />;
+        }
+        return null;
+      }
+      if (final?.state === "approved") {
+        const runChangeIds = new Set([...run.attempts.flatMap(t => t.changeIds), final.id]);
+        const runEdits = listed.filter(e => runChangeIds.has(e.changeId) || e.previous.some(p => runChangeIds.has(p.changeId)));
+        const runGroups = editGroups(runEdits, brollSections);
+        if (runGroups.length === 1) {
+          const g = runGroups[0]!;
+          const active = !!actions.showing && g.members.some(m => matchesEdit(actions.showing!, m.edit));
+          const shown = (actions.showing && g.members.find(m => matchesEdit(actions.showing!, m.edit))?.edit) ?? g.members[0]!.edit;
+          const time = g.continuousBroll
+            ? Math.min(...g.members.map(m => (m.edit as ThreadEdit).at ?? m.edit.range.start))
+            : displayTimeOf(shown);
+          return <ReplyJumpPill count={1} time={time} active={active} onClick={() => actions.openEdit(thread, shown)} />;
+        }
+        if (runGroups.length > 1) {
+          const refs = runGroups.map(g => g.members[0]!.edit);
+          return <ReplyJumpPill count={runGroups.length} active={actions.spotlightThreadId === thread.id}
+            onClick={() => actions.openThreadEdits ? actions.openThreadEdits(thread, refs) : actions.openEdit(thread, refs[0]!)} />;
+        }
+        const runRejected = rejected.filter(e => runChangeIds.has(e.changeId) || e.previous.some(p => runChangeIds.has(p.changeId)));
+        if (runRejected.length === 1) {
+          const e = runRejected[0]!;
+          const active = !!actions.showing && (matchesEdit(actions.showing, e) || matchesEdit(e as ThreadEdit, actions.showing));
+          return <ReplyJumpPill count={1} time={(e as ThreadEdit).at ?? e.range.start} active={active} onClick={() => actions.openEdit(thread, e)} />;
+        }
+        if (isRevision && (aimed || anyCall)) {
+          const at = aimed ? displayTimeOf(aimed) : anyCall?.start;
+          return <ReplyJumpPill count={1} time={at} active={!!showingTarget}
+            onClick={() => aimed ? actions.openEdit(thread, aimed) : anyCall && pass?.openCall(anyCall.index)} />;
+        }
+      }
+      return null;
+    })();
+    const closingEntries = listing || shut ? [] : entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
+    let lastInlineAgentIdx = -1;
+    if (!closingEntries.length) {
+      mine.forEach((e, i) => {
+        if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
+        if (e.kind === "agent" && !quiet && !(e.onNote && closed) && !listing) lastInlineAgentIdx = i;
+      });
+    }
+    const pillOnReply = !!jumpPill && (closingEntries.length > 0 || lastInlineAgentIdx >= 0);
     mine.forEach((e, i) => {
       if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
-      // All of what Scarlet said: folded it keeps to two lines (three in the new layout), and a click opens the rest.
-      if (e.kind === "agent") { if (!quiet && !(e.onNote && closed)) { told = true; if (!listing) said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} />); } }
+      // All of what Scarlet said: folded it keeps to two lines (four in the new layout), and a click opens the rest.
+      if (e.kind === "agent") {
+        if (!quiet && !(e.onNote && closed)) {
+          told = true;
+          if (!listing) said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} />);
+        }
+      }
       // In the new layout a question still waiting isn't in the chat: it sits on top of the message box, which answers
       // it, and the band's dot says it waits (the editor's choice, 2026-11-24). Once answered it stays, quiet, so the
       // history still reads.
@@ -526,40 +647,13 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
         if (action && !redone) recovery = { label: action.label === "Resume agent" ? "Resume" : "Retry", run: () => attempt(run.root, retryTask(action.taskId)) };
       }
     });
-    const final = finalOf(run);
-    // The arrow at the band's left folds the request to its heading, on one line, and opens it again. What is under the
-    // band stays mounted, so Scarlet's work goes on being read while it is out of sight. The new layout doesn't fold.
-    const shut = !beta && !inside && !!request && !!actions.collapsed?.has(run.root);
     // The requests about one of this block's cuts or edits, each drawn under its row.
     // One that asks a question, or stopped early and offers its one action, itself waits on the editor.
     const below = !inside && run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({ key, node: unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
       ...beta && { version: nestVersion(about) } }));
     const laterRuns = owner && !beta ? runs.filter(r => r !== owner && !settled(r) && !nested.has(r.root)).length : 0;
-    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, laterRuns }) : undefined;
-    // A request about one cut or edit says what it did there, and its row opens that cut or edit on the timeline.
-    const isRevision = isUserRevision(run);
-    const aimTask = aimOf(run);
-    const target = targets.get(run.root);
-    const pass = actions.pass?.threadId === thread.id ? actions.pass : undefined;
-    const call = target && !target.edit && pass?.change.id === target.changeId
-      ? pass!.calls.find(c => c.index === target.call && c.state !== "revising") : undefined;
-    const anyCall = isRevision && pass && !target?.edit
-      ? (pass.calls.find(c => !!c.run && run.attempts.some(t => t.id === c.run!.id))
-        ?? (target?.call !== undefined && target.changeId === pass.change.id ? pass.calls.find(c => c.index === target.call) : undefined))
-      : undefined;
-    const aimed = target?.edit;
-    const savedEdit = isRevision && !aimed && aimTask.context.changeId && aimTask.context.editIndex !== undefined
-      ? savedEdits.find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
-      : undefined;
-    // The same edit can be open from the list on the request that made it. Then this card isn't the one that's open.
-    const showingIt = aimed ? actions.showingFrom === run.root && !!actions.showing && matchesEdit(actions.showing, aimed)
-      : !!call && actions.listening?.changeId === pass!.change.id && actions.listening.index === call.index;
-    const showingTarget = isRevision && (aimed ? !!actions.showing && matchesEdit(actions.showing, aimed)
-      : !!anyCall && actions.listening?.changeId === pass!.change.id && actions.listening.index === anyCall.index);
-    const open = aimed ? () => actions.openEdit(thread, aimed, isRevision ? undefined : run.root) : anyCall ? () => pass!.openCall(anyCall.index)
-      : call ? () => pass!.openCall(call.index)
-      : final?.state === "approved" && run !== owner ? () => actions.play(thread, final) : undefined;
+    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, laterRuns, replyHasPill: pillOnReply, fallbackPill: pillOnReply ? undefined : jumpPill }) : undefined;
     // The block holds the place above the message box while Scarlet is on it, or on a request drawn inside it. With the
     // fixed bottom review dock, every request stays in .simple-chat above the lists.
     const isPinned = !dock && !inside && (pinned === run.root || (!!pinned && nests.length > 0 && nested.has(pinned)));
@@ -777,7 +871,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     </div>;
     // Scarlet's closing words on what it applied read under the block and go where it goes: above the message box
     // with it, and out of the chat with a request about one cut or edit that has left. The open list takes their place.
-    const replies = listing || shut ? [] : entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [loose(e, i)] : []);
+    const replies = closingEntries.map(({ e, i }, idx) => loose(e, i, idx === closingEntries.length - 1 ? jumpPill : undefined));
     // Always the same shape, so the block isn't mounted anew when its replies give way to its list and come back.
     const node = <Fragment key={run.root}>{block}{replies}</Fragment>;
     const slot = isRevision && !isPinned ? chatSlots?.host(run.root) : null;

@@ -2710,4 +2710,165 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       useHostsStore.setState(prevHosts, true);
     }
   });
+
+  it("shows an inline jump pill on finished chat replies in the beta layout, jumps/unfolds on click, spotlights and cycles multi-edit replies, and skips question-only replies", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const baseTimeline = structuredClone(db.timelines[project.head!]!);
+    const leadClip = baseTimeline.tracks[0]!.clips[0]!;
+    if (leadClip.kind === "media") leadClip.sourceOut = leadClip.sourceIn + 300;
+    const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
+
+    const singleChange = {
+      ...baseApproved,
+      id: "chg_single_pill",
+      state: "approved" as const,
+      taskId: "task_single_pill",
+      threadId: "thr_single_pill",
+      appliedVersion: project.head!,
+      appliedReview: undefined,
+      approvedSpots: undefined,
+      cutChoices: undefined,
+      noteIds: [],
+      createdAt: "2026-12-01T10:00:00.000Z",
+      description: "Moved the Kotlin sponsor lead-in to 3:23.",
+    };
+    const multiChange = {
+      ...baseApproved,
+      id: "chg_multi_pill",
+      state: "approved" as const,
+      taskId: "task_multi_pill",
+      threadId: "thr_multi_pill",
+      appliedVersion: project.head!,
+      appliedReview: undefined,
+      approvedSpots: undefined,
+      cutChoices: undefined,
+      noteIds: [],
+      createdAt: "2026-12-01T10:02:00.000Z",
+      description: "Swapped the Argonne and NREL shots.",
+    };
+    const singleTask = Task.parse({
+      id: "task_single_pill", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Move the integration segue into the first 40% of the video",
+      state: "done", createdBy: { type: "human", name: "Editor" },
+      context: { threadId: "thr_single_pill" },
+      changeIds: [singleChange.id],
+      summary: "Moved the Kotlin sponsor lead-in right after the Riemann beat.",
+      createdAt: "2026-12-01T10:00:00.000Z", finishedAt: "2026-12-01T10:00:10.000Z",
+    });
+    const multiTask = Task.parse({
+      id: "task_multi_pill", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Swap the Argonne and NREL shots",
+      state: "done", createdBy: { type: "human", name: "Editor" },
+      context: { threadId: "thr_multi_pill" },
+      changeIds: [multiChange.id],
+      summary: "Swapped the two lab B-roll shots so each matches the spoken line.",
+      createdAt: "2026-12-01T10:02:00.000Z", finishedAt: "2026-12-01T10:02:12.000Z",
+    });
+    const qaTask = Task.parse({
+      id: "task_qa_pill", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Is this copyright free video?",
+      state: "done", createdBy: { type: "human", name: "Editor" },
+      context: { threadId: "thr_qa_pill" },
+      changeIds: [],
+      summary: "Yes, it is public domain NASA footage.",
+      createdAt: "2026-12-01T10:04:00.000Z", finishedAt: "2026-12-01T10:04:05.000Z",
+    });
+    const changes = [singleChange, multiChange];
+    const tasks = [singleTask, multiTask, qaTask];
+    const data: ProjectData = {
+      id: PRJ,
+      project,
+      timeline: baseTimeline,
+      media: project.media,
+      changes,
+      notes: [],
+      renders: db.renders,
+      tasks,
+      taskEvents: {},
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
+      version: project.head!,
+      edits: id === "thr_single_pill" ? [
+        { changeId: singleChange.id, spot: 0, label: "Move Kotlin sponsor segue to 3:23", range: { start: 203, end: 226 }, kind: "insert", previous: [] },
+      ] : id === "thr_multi_pill" ? [
+        { changeId: multiChange.id, spot: 0, label: "Argonne lab shot", range: { start: 60, end: 68 }, kind: "broll", previous: [] },
+        { changeId: multiChange.id, spot: 1, label: "NREL lab shot", range: { start: 120, end: 128 }, kind: "broll", previous: [] },
+      ] : [],
+    }));
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const turnOf = (tid: string) => container.querySelector<HTMLElement>(`.simple-turn[data-thread="${tid}"]`)!;
+    const singlePill = turnOf("thr_single_pill").querySelector<HTMLButtonElement>(".reply-jump-pill")!;
+    const multiPill = turnOf("thr_multi_pill").querySelector<HTMLButtonElement>(".reply-jump-pill")!;
+    expect(singlePill?.textContent).toBe("3:23");
+    expect(multiPill?.textContent).toBe("2 edits");
+    // No duplicate standalone "See edit" button when the inline jump pill is shown.
+    expect([...turnOf("thr_single_pill").querySelectorAll("button")].some(b => b.textContent?.trim() === "See edit")).toBe(false);
+    // Question-only reply has no jump pill.
+    expect(turnOf("thr_qa_pill").querySelector(".reply-jump-pill")).toBeNull();
+
+    // Safe edits starts folded. Clicking the 1-edit pill opens that edit, unfolds Safe edits, and leaves rows un-dimmed.
+    const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
+    expect(lowBody.hidden).toBe(true);
+    await act(async () => singlePill.click());
+    await act(async () => {});
+    expect(lowBody.hidden).toBe(false);
+    expect(singlePill.classList.contains("is-active")).toBe(true);
+    expect(container.querySelector(".edit-card")?.textContent).toContain("Move Kotlin sponsor segue to 3:23");
+    expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
+
+    // Clicking the multi-edit pill opens the first edit of that reply, spotlights both its rows, and dims the unrelated row.
+    await act(async () => multiPill.click());
+    await act(async () => {});
+    expect(multiPill.classList.contains("is-active")).toBe(true);
+    expect(container.querySelector(".edit-card")?.textContent).toContain("Argonne lab shot");
+    const spotlightState = () => [...lowBody.querySelectorAll<HTMLLIElement>("ol > li")]
+      .map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight, li.querySelector("button")?.classList.contains("is-on")]);
+    expect(spotlightState()).toEqual([
+      ["Argonne lab shot", "match", true],
+      ["NREL lab shot", "match", false],
+      ["Move Kotlin sponsor segue to 3:23", "dim", false],
+    ]);
+
+    // Clicking the multi-edit pill again cycles to the second edit of that reply while keeping the spotlight.
+    await act(async () => multiPill.click());
+    await act(async () => {});
+    expect(container.querySelector(".edit-card")?.textContent).toContain("NREL lab shot");
+    expect(spotlightState()).toEqual([
+      ["Argonne lab shot", "match", false],
+      ["NREL lab shot", "match", true],
+      ["Move Kotlin sponsor segue to 3:23", "dim", false],
+    ]);
+
+    // Pressing Esc closes the card and clears the spotlight.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => {});
+    expect(container.querySelector(".edit-card")).toBeNull();
+    expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
+    expect(multiPill.classList.contains("is-active")).toBe(false);
+
+    // Switching back to Classic layout hides the beta inline jump pills.
+    await act(async () => useUiStore.getState().setNewLayout(false));
+    await act(async () => {});
+    expect(container.querySelectorAll(".reply-jump-pill")).toHaveLength(0);
+  });
 });
