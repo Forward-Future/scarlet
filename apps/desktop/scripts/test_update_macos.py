@@ -719,6 +719,45 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(exchange(offer.address, "restart " + commit), "stale")
         self.assertEqual(exchange(offer.address, "ready"), commit)
 
+    def test_build_passes_local_youtube_secret_only_to_build_sea(self):
+        root = updater.CACHE.resolve()
+        origin, source = root / "upstream", root / "source"
+
+        def git(*args, cwd=origin):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
+                                           cwd=cwd, stderr=subprocess.DEVNULL, text=True).strip()
+
+        origin.mkdir()
+        git("init", "-b", "main")
+        git("commit", "--allow-empty", "-m", "Init")
+        head = git("rev-parse", "HEAD")
+        git("clone", origin.as_uri(), str(source))
+        secret_file = root / "youtube-client-secret"
+        secret_file.write_text("test-youtube-client-secret\n", encoding="utf-8")
+        seen = []
+
+        def fake_run_step(args, transcript, attend, limit=updater.BUILD_STEP_TIMEOUT, **options):
+            seen.append((args, options.get("env", {}).get("SCARLET_YOUTUBE_CLIENT_SECRET")))
+            if args[0] == "git":
+                subprocess.run(args, cwd=source, check=True, stdout=subprocess.DEVNULL)
+
+        def fake_assemble(run, progress, commit, candidate):
+            run("pnpm", "install", "--frozen-lockfile")
+            run("pnpm", "--filter", "@scarlet/server", "build:sea", "--out", str(root / "engine"))
+            run("pnpm", "desktop:ffmpeg")
+
+        with patch.multiple(updater, REPO=origin.as_uri(), SOURCE=source, YOUTUBE_CLIENT_SECRET=secret_file,
+                            node_bin=lambda: source, run_step=fake_run_step, assemble=fake_assemble), \
+                patch.dict(os.environ, {}, clear=False), \
+                (root / "build.log").open("w") as transcript:
+            os.environ.pop("SCARLET_YOUTUBE_CLIENT_SECRET", None)
+            updater.build(transcript, head, lambda seconds: time.sleep(min(0.02, seconds)))
+
+        by_step = {args[0] if "build:sea" not in args else "build:sea": secret for args, secret in seen if args[0] != "git"}
+        self.assertEqual(by_step["build:sea"], "test-youtube-client-secret")
+        self.assertIsNone(by_step["pnpm"])
+
 
 if __name__ == "__main__":
     unittest.main()

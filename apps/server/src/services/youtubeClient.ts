@@ -1,14 +1,19 @@
 /**
- * Scarlet's own Google app for YouTube sign-in, built into the packaged app so that connecting a channel is one press
+ * Scarlet's own Google app for YouTube sign-in, built into packaged builds so that connecting a channel is one press
  * ("Connect YouTube") with nothing for the editor to set up.
  *
- * A Desktop-app OAuth client ID is public by design: Google's installed-app flow has no confidential client, the value
- * ships inside every copy of the app, and the sign-in itself is protected by PKCE and the loopback redirect. The
- * "client secret" Google issues beside a Desktop client is not a secret in that sense either, and is optional.
+ * Google's OAuth token endpoint requires a Desktop app's client secret when exchanging or refreshing tokens, even with
+ * PKCE. To keep the secret out of the public repository, `DEFAULT_YOUTUBE_CLIENT_SECRET` is empty in source and
+ * `apps/server/scripts/build-sea.mjs` injects `SCARLET_YOUTUBE_CLIENT_SECRET` at build time when packaging the engine.
  *
- * The maintainer supplies both values (Google Cloud Console → Credentials → OAuth client ID → Desktop app, with the
- * YouTube Data API v3 enabled). While the ID is empty this build has no app of its own: `SCARLET_YOUTUBE_CLIENT_ID`
- * or the editor's own Google app, saved in Settings, is used instead, and those two still come first when set.
+ * When the built-in secret is absent (for example in a plain source build), `resolveClientConfig` skips the built-in
+ * app so Scarlet asks for the editor's own Google app in Settings instead of failing after Google sign-in.
+ * `SCARLET_YOUTUBE_CLIENT_ID` or the editor's own Google app saved in Settings still come first when set.
  */
+declare const __SCARLET_BUILT_IN_YOUTUBE_CLIENT_SECRET__: string | undefined;
+
 export const DEFAULT_YOUTUBE_CLIENT_ID = "875651898644-gg3gf3hpuou1chbt3l95eujchiul2h3j.apps.googleusercontent.com";
-export const DEFAULT_YOUTUBE_CLIENT_SECRET = "";
+export const DEFAULT_YOUTUBE_CLIENT_SECRET =
+  typeof __SCARLET_BUILT_IN_YOUTUBE_CLIENT_SECRET__ === "string"
+    ? __SCARLET_BUILT_IN_YOUTUBE_CLIENT_SECRET__
+    : "";

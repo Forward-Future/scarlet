@@ -263,8 +263,19 @@ it("signs in with the Google app built into the build when nothing else is set, 
   expect(refused.status).toBe(400);
   expect(JSON.stringify(refused.json)).toContain("This build can’t sign in to YouTube by itself yet.");
 
-  // A build with its own app is ready at once, and reads as Scarlet's own, as the environment's does.
+  // A built-in client ID without its built-in secret (e.g., a plain source build) is treated as unconfigured so
+  // Connect doesn't send the editor through Google sign-in only to fail at token exchange.
   builtIn.id = "builtin-client-0123456789.apps.googleusercontent.com";
+  builtIn.secret = "";
+  expect(getYouTubeStatus(makeApp({}).ctx)).toMatchObject({ configured: false, configSource: "none" });
+  const envSecretOnly = makeApp({ SCARLET_YOUTUBE_CLIENT_SECRET: "dev-env-secret" });
+  expect(getYouTubeStatus(envSecretOnly.ctx)).toMatchObject({
+    configured: true,
+    configSource: "env",
+    clientIdHint: "builtin-…sercontent.com",
+  });
+
+  // A build with both its own ID and secret is ready at once, and reads as Scarlet's own, as the environment's does.
   builtIn.secret = "builtin-secret";
   const app = makeApp({});
   expect(getYouTubeStatus(app.ctx)).toMatchObject({ configured: true, configSource: "env", clientIdHint: "builtin-…sercontent.com", hasCustomClientId: false });
@@ -347,6 +358,17 @@ it("tells the editor when Google rejects the OAuth client", async () => {
   expect(res.html).toContain(message);
   expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "error", error: message });
   expect(logs).toContain("[youtube] oauth token exchange failed: youtube_invalid_client");
+});
+
+it("explains when Google rejects a sign-in for a missing client secret", async () => {
+  const app = makeApp();
+  reply = google({ token: () => json(400, { error: "invalid_request", error_description: "client_secret is missing." }) });
+  const { redirectUri, state } = await startSignIn(app);
+  const res = await callback(redirectUri, `code=c&state=${state}`);
+  const message = "Google requires this app’s Client secret to finish sign-in. Paste both the Client ID and Client secret in Settings and try again.";
+  expect(res.html).toContain(message);
+  expect(getYouTubeStatus(app.ctx)).toMatchObject({ state: "error", error: message });
+  expect(logs).toContain("[youtube] oauth token exchange failed: youtube_missing_client_secret");
 });
 
 it("asks to connect again when the code exchange fails in any other way", async () => {

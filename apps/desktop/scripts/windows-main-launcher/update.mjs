@@ -17,14 +17,24 @@ const installed = path.join(root, 'installed.json'), ready = path.join(cache, 'r
 const stampFile = path.join(cache, 'build-version.json');
 const versionScript = 'apps/desktop/scripts/release-version.mjs';
 const tools = JSON.parse(fs.readFileSync(path.join(root, 'tools.json'), 'utf8').replace(/^\uFEFF/, ''));
+const youtubeSecretFile = path.join(root, 'youtube-client-secret');
 const logFile = path.join(root, 'launch.log');
 // A local build of main is soon replaced: thin LTO across parallel codegen units, not the installers' whole-program pass.
 const env = { ...process.env, GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never', CI:'true', CARGO_TARGET_DIR:target,
   CARGO_PROFILE_RELEASE_LTO:'thin', CARGO_PROFILE_RELEASE_CODEGEN_UNITS:'16' };
+const youtubeSecretEnv = env.SCARLET_YOUTUBE_CLIENT_SECRET?.trim() || '';
+delete env.SCARLET_YOUTUBE_CLIENT_SECRET;
 const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'Path';
 env[pathKey] = [path.dirname(process.execPath),path.dirname(tools.git),path.dirname(tools.pnpm),path.join(homedir(),'.cargo','bin'),env[pathKey]].join(';');
 if (tools.cmake && fs.existsSync(tools.cmake)) env.CMAKE_COMMAND = tools.cmake;
 fs.mkdirSync(cache, {recursive:true});
+
+function readYouTubeClientSecret() {
+  if (youtubeSecretEnv) return youtubeSecretEnv;
+  try {
+    return fs.existsSync(youtubeSecretFile) ? fs.readFileSync(youtubeSecretFile, 'utf8').trim() : '';
+  } catch { return ''; }
+}
 
 function log(text) { fs.appendFileSync(logFile, new Date().toISOString()+' '+text+'\n'); }
 function write(file, contents) {
@@ -36,10 +46,11 @@ function manifest(file) {
   if (!fs.existsSync(file)) return null;
   try { return JSON.parse(fs.readFileSync(file,'utf8')); } catch { return null; }
 }
-function run(exe,args,cwd=root,output=false,timeout=3600000) {
+function run(exe,args,cwd=root,output=false,timeout=3600000,extraEnv=undefined) {
   const fd = fs.openSync(logFile,'a');
   try {
-    const p = spawnSync(exe,args,{cwd,env,windowsHide:true,shell:false,encoding:'utf8',timeout,stdio:['ignore',output?'pipe':fd,fd]});
+    const stepEnv = extraEnv ? { ...env, ...extraEnv } : env;
+    const p = spawnSync(exe,args,{cwd,env:stepEnv,windowsHide:true,shell:false,encoding:'utf8',timeout,stdio:['ignore',output?'pipe':fd,fd]});
     if (p.error || p.status !== 0) throw Error(path.basename(exe)+' failed: '+(p.error?.message || 'exit '+p.status));
     return output ? p.stdout.trim() : '';
   } finally { fs.closeSync(fd); }
@@ -145,7 +156,8 @@ function buildInstaller(rev) {
   status('Building the Scarlet engine…');
   run(tools.pnpm,['--filter','@scarlet/server...','run','build'],src);
   const bins=path.join(src,'apps/desktop/src-tauri/binaries');
-  run(tools.pnpm,['--filter','@scarlet/server','build:sea','--','--out',path.join(bins,'scarlet-engine-'+triple+'.exe')],src);
+  const ytSecret = readYouTubeClientSecret();
+  run(tools.pnpm,['--filter','@scarlet/server','build:sea','--','--out',path.join(bins,'scarlet-engine-'+triple+'.exe')],src,false,3600000,ytSecret ? { SCARLET_YOUTUBE_CLIENT_SECRET: ytSecret } : undefined);
   run(process.execPath,['apps/desktop/scripts/fetch-ffmpeg.mjs','--target',triple],src);
   run(process.execPath,['apps/desktop/scripts/fetch-chrome.mjs','--target',triple],src);
   status('Building the Windows app and installer. This can take several minutes…');

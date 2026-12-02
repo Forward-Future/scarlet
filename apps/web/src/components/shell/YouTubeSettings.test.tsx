@@ -93,7 +93,7 @@ describe("YouTubeSettings", () => {
       configSource: "custom",
       clientIdHint: "12345678…googleusercontent.com",
       hasCustomClientId: true,
-      hasCustomClientSecret: false,
+      hasCustomClientSecret: true,
     };
     const connecting: YouTubeConnectionStatus = {
       ...configured,
@@ -121,12 +121,19 @@ describe("YouTubeSettings", () => {
     // The one button opens the own-app form here, since there is nothing to sign in with yet.
     await act(async () => buttonByText("Connect YouTube")!.click());
     expect(startConnect).not.toHaveBeenCalled();
-    expect(el.textContent).toContain("This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID below.");
+    expect(el.textContent).toContain("This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID and Client secret below.");
     const idField = el.querySelector<HTMLInputElement>('input[aria-label="Client ID"]')!;
+    const secretField = el.querySelector<HTMLInputElement>('input[aria-label="Client secret"]')!;
     expect(idField.className).not.toContain("border");
     await typeInto(idField, "123456789-abc.apps.googleusercontent.com");
+    expect(buttonByText("Save")!.disabled).toBe(true);
+    await typeInto(secretField, "test-client-secret");
+    expect(buttonByText("Save")!.disabled).toBe(false);
     await act(async () => buttonByText("Save")!.click());
-    expect(saveConfig).toHaveBeenCalledWith({ clientId: "123456789-abc.apps.googleusercontent.com" });
+    expect(saveConfig).toHaveBeenCalledWith({
+      clientId: "123456789-abc.apps.googleusercontent.com",
+      clientSecret: "test-client-secret",
+    });
     expect(el.querySelector("input")).toBeNull();
 
     // Remove saved client asks first.

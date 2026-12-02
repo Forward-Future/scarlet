@@ -15,6 +15,9 @@ on:
       version:
         required: true
         type: string
+    secrets:
+      SCARLET_YOUTUBE_CLIENT_SECRET:
+        required: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -94,6 +97,8 @@ jobs:
       # Node SEA embeds the running node binary, so this runs on the target's architecture.
       - name: Build the engine sidecar (Node SEA)
         shell: bash
+        env:
+          SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           EXT=""; [ "$RUNNER_OS" = "Windows" ] && EXT=".exe"

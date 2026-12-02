@@ -31,6 +31,7 @@ CACHE = LIBRARY / "Caches" / (LABEL + ".noindex")
 SOURCE = CACHE / "source"
 PENDING = CACHE / "pending"
 HELPER = LIBRARY / "Application Support" / LABEL / "update-macos.py"
+YOUTUBE_CLIENT_SECRET = HELPER.parent / "youtube-client-secret"
 AGENT = LIBRARY / "LaunchAgents" / (LABEL + ".plist")
 LOG = LIBRARY / "Logs" / LABEL
 GUI = f"gui/{os.getuid()}"
@@ -239,6 +240,18 @@ def node_bin():
     return prefix / "bin"
 
 
+def read_youtube_client_secret():
+    """Optional local YouTube OAuth secret baked into the engine sidecar at build time, never stored in git."""
+    if os.environ.get("SCARLET_YOUTUBE_CLIENT_SECRET"):
+        return os.environ["SCARLET_YOUTUBE_CLIENT_SECRET"].strip()
+    try:
+        if YOUTUBE_CLIENT_SECRET.is_file():
+            return YOUTUBE_CLIENT_SECRET.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return ""
+
+
 def build(transcript, head, attend):
     # Only this private clone is disposable. Keep the media tools whose hashes
     # are rechecked by fetch-ffmpeg.mjs, fetch-chrome.mjs and build-whisper.mjs on every build.
@@ -252,10 +265,13 @@ def build(transcript, head, attend):
         raise ValueError("Expected the updater's private checkout")
 
     env = dict(os.environ, PATH=str(node_bin()) + ":" + os.environ["PATH"])
+    env.pop("SCARLET_YOUTUBE_CLIENT_SECRET", None)
+    youtube_secret = read_youtube_client_secret()
     progress = Progress(head)
 
     def run(*args):
-        run_step(args, transcript, attend, cwd=SOURCE, env=env)
+        step_env = dict(env, SCARLET_YOUTUBE_CLIENT_SECRET=youtube_secret) if youtube_secret and "build:sea" in args else env
+        run_step(args, transcript, attend, cwd=SOURCE, env=step_env)
 
     try:
         progress.start("source")

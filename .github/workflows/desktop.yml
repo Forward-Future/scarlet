@@ -70,6 +70,8 @@ jobs:
       platform_signing: ${{ needs.version.outputs.signing == 'true' }}
       version: ${{ needs.version.outputs.version }}
       early_access: ${{ github.event_name == 'workflow_dispatch' && inputs.early_access_version != '' }}
+    secrets:
+      SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
 
   # Ubuntu builds the same version beside them. Early Access has no Ubuntu edition.
   linux:
@@ -78,6 +80,8 @@ jobs:
     uses: ./.github/workflows/linux-desktop.yml
     with:
       version: ${{ needs.version.outputs.version }}
+    secrets:
+      SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
 
   publish:
     needs: [version, build, linux, ci]
