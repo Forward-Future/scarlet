@@ -236,6 +236,65 @@ input[type="range"] {
     @apply absolute right-0 top-full mt-1 w-max max-w-[260px] rounded-md border border-line bg-panel px-2.5 py-1.5 text-[12px] leading-snug text-muted;
     box-shadow: 0 6px 18px #0006;
   }
+  /* Export-finished strip at the bottom of the window: tinted in Scarlet's completion green (--color-ok) so a
+     finished export stands out clearly from the neutral dark workspace. */
+  .export-notice {
+    @apply flex shrink-0 items-center gap-2.5 px-4 py-2 text-fg;
+    border-top: 1px solid color-mix(in srgb, var(--color-ok) 58%, transparent);
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--color-ok) 26%, #091813),
+      color-mix(in srgb, var(--color-ok) 19%, #091612) 55%,
+      color-mix(in srgb, var(--color-ok) 23%, #091813)
+    );
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-ok) 18%, transparent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .export-notice {
+      animation: export-notice-in 180ms ease-out;
+    }
+    @keyframes export-notice-in {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  }
+  .export-notice-badge {
+    @apply inline-flex size-5 shrink-0 items-center justify-center rounded-full;
+    background: var(--color-ok);
+    color: #081812;
+  }
+  .export-notice-meta {
+    color: color-mix(in srgb, var(--color-fg) 76%, var(--color-ok));
+  }
+  .export-notice-error {
+    @apply truncate text-bad;
+  }
+  .export-notice-action {
+    @apply inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium leading-none whitespace-nowrap text-fg transition-colors select-none;
+    background: color-mix(in srgb, var(--color-ok) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-ok) 46%, transparent);
+  }
+  .export-notice-action:hover {
+    background: color-mix(in srgb, var(--color-ok) 34%, transparent);
+    border-color: color-mix(in srgb, var(--color-ok) 64%, transparent);
+  }
+  .export-notice-secondary {
+    @apply inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium leading-none whitespace-nowrap text-fg transition-colors select-none bg-transparent;
+  }
+  .export-notice-secondary:hover {
+    background: color-mix(in srgb, var(--color-ok) 18%, transparent);
+  }
+  .export-notice-dismiss {
+    @apply inline-flex shrink-0 items-center justify-center rounded-md size-8 transition-colors;
+    color: color-mix(in srgb, var(--color-fg) 74%, var(--color-ok));
+  }
+  .export-notice-dismiss:hover {
+    color: var(--color-fg);
+    background: color-mix(in srgb, var(--color-ok) 18%, transparent);
+  }
+  .export-notice button {
+    outline-color: var(--color-ok);
+  }
   .eyebrow {
     @apply text-[10px] font-mono font-medium uppercase tracking-[0.12em] text-dim;
   }
