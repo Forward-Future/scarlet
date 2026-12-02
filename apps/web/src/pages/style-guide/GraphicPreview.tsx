@@ -35,6 +35,16 @@ function cornerClass(graphic: StyleGuideGraphic): string {
   return "";
 }
 
+function speakerAlignClass(graphic: StyleGuideGraphic): string {
+  const p = graphic.placement?.toLowerCase() ?? "";
+  if (!p) return "";
+  if (p.includes("left split")) return "is-speaker-right";
+  if (p.includes("right rail") || p.includes("right split") || p.includes("top right") || p.includes("bottom right")) {
+    return "is-speaker-left";
+  }
+  return "";
+}
+
 /** Shows a saved style guide graphic, overlay, sting, intro or outro in the 16:9 stage picture. */
 export function GraphicPreview({
   guide,
@@ -86,10 +96,11 @@ export function GraphicPreview({
 
   const opaqueBackdrop = graphic.hasAlpha === false || graphic.kind === "intro" || graphic.kind === "outro";
   const corner = cornerClass(graphic);
+  const speakerAlign = opaqueBackdrop ? "" : speakerAlignClass(graphic);
 
   return (
     <div
-      className={`sg-graphic-stage ${opaqueBackdrop ? "is-opaque" : ""}`}
+      className={`sg-graphic-stage ${opaqueBackdrop ? "is-opaque" : ""} ${speakerAlign}`.trim()}
       role="img"
       aria-label={`${graphic.name} preview`}
     >

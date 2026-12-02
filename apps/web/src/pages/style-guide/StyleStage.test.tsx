@@ -393,3 +393,34 @@ it("shows the Graphics group with thumbnails, sting transition chips, stage prev
   await act(async () => inDialog("Remove").click());
   expect(onSave).toHaveBeenCalledExactlyOnceWith({ graphics: [sting, bug, intro] });
 });
+
+it("aligns the preview speaker opposite right-rail, right-split, and left-split transparent graphics", async () => {
+  const rail: StyleGuideGraphic = {
+    id: "gfx_rail", name: "Side-rail tweet", kind: "graphic", html: "<div>Tweet</div>", editableText: true,
+    duration: 6, width: 1920, height: 1080, hasAlpha: true, placement: "right rail", usageRule: "Right rail",
+  };
+  const splitRight: StyleGuideGraphic = {
+    id: "gfx_split_right", name: "2/3–1/3 split card", kind: "graphic", html: "<div>Split right</div>", editableText: true,
+    duration: 7, width: 1920, height: 1080, hasAlpha: true, placement: "1/3 right split", usageRule: "1/3 graphic right, 2/3 camera left",
+  };
+  const splitLeft: StyleGuideGraphic = {
+    id: "gfx_split_left", name: "Left split card", kind: "graphic", html: "<div>Split left</div>", editableText: true,
+    duration: 7, width: 1920, height: 1080, hasAlpha: true, placement: "1/3 left split", usageRule: "1/3 graphic left",
+  };
+  const full: StyleGuideGraphic = {
+    id: "gfx_full", name: "Full-screen tweet", kind: "graphic", html: "<div>Full</div>", editableText: true,
+    duration: 7, width: 1920, height: 1080, hasAlpha: false, placement: "full screen", usageRule: "Full",
+  };
+  await show({ guide: { ...base, graphics: [rail, splitRight, splitLeft, full] } });
+  await press("Side-rail tweet");
+  expect(picture().querySelector(".sg-graphic-stage")!.classList.contains("is-speaker-left")).toBe(true);
+  await press("2/3–1/3 split card");
+  expect(picture().querySelector(".sg-graphic-stage")!.classList.contains("is-speaker-left")).toBe(true);
+  await press("Left split card");
+  expect(picture().querySelector(".sg-graphic-stage")!.classList.contains("is-speaker-right")).toBe(true);
+  await press("Full-screen tweet");
+  const fullStage = picture().querySelector(".sg-graphic-stage")!;
+  expect(fullStage.classList.contains("is-opaque")).toBe(true);
+  expect(fullStage.classList.contains("is-speaker-left")).toBe(false);
+  expect(fullStage.classList.contains("is-speaker-right")).toBe(false);
+});

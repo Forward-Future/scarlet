@@ -404,15 +404,16 @@ it("shows the compact Styles header above Built-in styles when empty and lets ed
     expect(el.querySelectorAll('a[href="/settings/styles/new"]')).toHaveLength(1);
     expect(el.textContent).toContain("Your default style applies automatically.");
     expect(el.textContent).toContain("Import file");
-    // Built-in styles cover captions, lower thirds, callout boxes, and graphics, each with its own distinct specimen layout.
+    // Built-in styles cover captions, lower thirds, callout boxes, graphics, and tweets & articles, each with its own distinct specimen layout.
     expect(el.textContent).toContain("Built-in styles");
     expect(el.textContent).toContain("@clean-captions");
     expect(el.textContent).toContain("@editorial-lower-thirds");
     expect(el.textContent).toContain("@tech-callouts");
     expect(el.textContent).toContain("@bold-creator");
+    expect(el.textContent).toContain("@newsroom-cards");
     const variants = [...el.querySelectorAll<HTMLElement>(".style-guide-starter .style-specimen")]
       .map(node => node.getAttribute("data-style-variant"));
-    expect(variants).toEqual(["clean", "editorial", "tech", "bold"]);
+    expect(variants).toEqual(["clean", "editorial", "tech", "bold", "newsroom"]);
 
     // Each built-in style validates against the API contract and defines distinct typography, transitions, sounds, and color look.
     for (const preset of BUILTIN_STYLE_GUIDES) {
@@ -422,6 +423,7 @@ it("shows the compact Styles header above Built-in styles when empty and lets ed
         instructions: preset.instructions,
         captionStyle: preset.captionStyle,
         transitions: preset.transitions,
+        ...(preset.graphics?.length ? { graphics: preset.graphics } : {}),
         sounds: preset.sounds,
         colorLook: preset.colorLook,
       })).not.toThrow();
@@ -442,6 +444,66 @@ it("shows the compact Styles header above Built-in styles when empty and lets ed
       colorLook: expect.objectContaining({ name: "Neutral Studio" }),
     }));
     expect(el.textContent).toContain("Opened Builtin Editor");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("seeds the @newsroom-cards built-in style with its six dynamic tweet and article HTML graphic templates", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+  const createSpy = vi.spyOn(api, "createStyleGuide").mockImplementation(async body => ({
+    styleGuide: sampleGuide({
+      id: "sg_newsroom",
+      name: body.name,
+      description: body.description ?? "",
+      instructions: body.instructions ?? "",
+      captionStyle: body.captionStyle,
+      graphics: body.graphics ?? [],
+      transitions: body.transitions ?? [],
+      sounds: body.sounds ?? [],
+      colorLook: body.colorLook,
+      preview: undefined,
+    }),
+  }));
+
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Opened Newsroom Editor</p> },
+  ], { initialEntries: ["/settings/styles"] });
+
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const btn = [...el.querySelectorAll<HTMLButtonElement>(".style-guide-starter")]
+      .find(b => b.textContent?.includes("@newsroom-cards"))!;
+    expect(btn.textContent).toContain("Tweets & articles");
+    await act(async () => btn.click());
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: "newsroom-cards",
+      transitions: [expect.objectContaining({ type: "push", isDefault: true })],
+      sounds: expect.arrayContaining([
+        expect.objectContaining({ source: "builtin", builtInId: "paper-flip" }),
+        expect.objectContaining({ source: "builtin", builtInId: "marker-swipe" }),
+      ]),
+      graphics: expect.arrayContaining([
+        expect.objectContaining({ id: "gfx_ff_rail_tweet", editableText: true, hasAlpha: true }),
+        expect.objectContaining({ id: "gfx_ff_full_tweet", editableText: true, hasAlpha: false }),
+        expect.objectContaining({ id: "gfx_ff_rail_article", editableText: true, hasAlpha: true }),
+        expect.objectContaining({ id: "gfx_ff_full_article", editableText: true, hasAlpha: false }),
+        expect.objectContaining({ id: "gfx_ff_split_card", editableText: true, hasAlpha: true }),
+        expect.objectContaining({ id: "gfx_ff_pip_card", editableText: true, hasAlpha: true }),
+      ]),
+      colorLook: expect.objectContaining({ name: "Broadcast Neutral" }),
+    }));
+    expect(el.textContent).toContain("Opened Newsroom Editor");
   } finally {
     await act(async () => root.unmount());
     el.remove();

@@ -157,6 +157,77 @@ function BoldSpecimen() {
   );
 }
 
+function NewsroomSpecimen() {
+  const tickerRows = [
+    "FORWARD FUTURE // BENCHMARKS // FORWARD FUTURE",
+    "BENCHMARKS // FORWARD FUTURE // BENCHMARKS",
+    "FORWARD FUTURE // BENCHMARKS // FORWARD FUTURE",
+    "BENCHMARKS // FORWARD FUTURE // BENCHMARKS",
+    "FORWARD FUTURE // BENCHMARKS // FORWARD FUTURE",
+    "BENCHMARKS // FORWARD FUTURE // BENCHMARKS",
+    "FORWARD FUTURE // BENCHMARKS // FORWARD FUTURE",
+    "BENCHMARKS // FORWARD FUTURE // BENCHMARKS",
+  ];
+  return (
+    <div className="style-specimen-canvas sg-spec-newsroom">
+      <div className="sg-nr-studio">
+        <div className="sg-nr-head" />
+        <div className="sg-nr-shoulders" />
+        <div className="sg-nr-desk" />
+      </div>
+
+      <div className="sg-nr-rail">
+        <div className="sg-nr-ticker">
+          {tickerRows.map((line, i) => (
+            <div key={i} className={`sg-nr-ticker-row ${i % 2 === 0 ? "is-light is-scroll-l" : "is-violet is-scroll-r"}`}>
+              <span className="sg-nr-ticker-track">
+                <span>{line}</span>
+                <span>{line}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="sg-nr-steps" />
+      </div>
+
+      <div className="sg-nr-card">
+        <div className="sg-nr-masthead">
+          <div className="sg-nr-mast-left">
+            <svg className="sg-nr-x" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+            </svg>
+            <span className="sg-nr-date">DEC. 2, 2026 // 09:14 ET</span>
+          </div>
+          <span className="sg-nr-tag">
+            <span className="sg-nr-dot" />
+            <span>POST</span>
+          </span>
+        </div>
+
+        <div className="sg-nr-rule" />
+
+        <div className="sg-nr-author">
+          <span className="sg-nr-avatar">AR</span>
+          <div className="sg-nr-author-lines">
+            <span className="sg-nr-name">Alex Rivera</span>
+            <span className="sg-nr-handle">@arivera</span>
+          </div>
+        </div>
+
+        <div className="sg-nr-body">
+          <span>Open Compute Review is now live. </span>
+          <span className="sg-nr-hl">Every test ran locally on one desktop.</span>
+        </div>
+
+        <div className="sg-nr-foot">
+          <span className="sg-nr-link">opencompute.org</span>
+          <span>2.4M VIEWS</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Miniature 16:9 visual specimen rendered with each built-in style's own layout and typography. */
 export function StyleSpecimen({ preset }: { preset: BuiltinStyleGuide }) {
   return (
@@ -165,6 +236,7 @@ export function StyleSpecimen({ preset }: { preset: BuiltinStyleGuide }) {
       {preset.variant === "editorial" && <EditorialSpecimen />}
       {preset.variant === "tech" && <TechSpecimen />}
       {preset.variant === "bold" && <BoldSpecimen />}
+      {preset.variant === "newsroom" && <NewsroomSpecimen />}
     </div>
   );
 }
