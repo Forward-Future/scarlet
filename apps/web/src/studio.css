@@ -1794,8 +1794,10 @@
   left: 0;
   right: 0;
   bottom: 0;
+  z-index: 3;
   height: 2px;
   background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
 }
 .sg-ab-progress-fill {
   height: 100%;
@@ -1973,6 +1975,25 @@
   height: 100%;
   object-fit: contain;
   display: block;
+}
+.sg-graphic-html-host {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.sg-graphic-frame {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border: 0;
+  display: block;
+  background: transparent;
+  color-scheme: light;
+  transform-origin: center center;
+  pointer-events: none;
 }
 .sg-graphic-corner {
   position: absolute;
