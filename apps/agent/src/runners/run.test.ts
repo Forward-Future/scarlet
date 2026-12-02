@@ -109,7 +109,7 @@ rl.on("line", line => {
   if (method === "session/new" || method === "session/resume") {
     const failTimes = Number(process.env.FAKE_ACP_FAIL_AUTH_TIMES || "0");
     if (failTimes > 0) {
-      const countFile = dir + "/auth-attempts";
+      const countFile = join(dir, "auth-attempts");
       let n = 0;
       try { n = Number(readFileSync(countFile, "utf8")) || 0; } catch {}
       n += 1;
@@ -1138,6 +1138,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
   });
 
   it("waits and retries when agy reports Authentication required while offline, and reports plain errors when offline or signed out", async () => {
+    const geminiBin = bins.get(runGemini) ?? bin;
     // 1. Offline auth error recorded in agy's log -> emits connection notice, waits, retries, succeeds.
     let probes = 0;
     const recovered = await run(
@@ -1149,7 +1150,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         probe: async () => ++probes >= 2,
       }),
       { acp: true, lines: [upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered." } })] },
-      { agent: "gemini", env: { FAKE_ACP_FAIL_AUTH_TIMES: "1", FAKE_ACP_LOG_OFFLINE_AUTH: "1" } },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "1", FAKE_ACP_LOG_OFFLINE_AUTH: "1" } },
     );
     expect(recovered.result).toMatchObject({ ok: true, summary: "Recovered." });
     expect(recovered.events).toContainEqual({
@@ -1169,7 +1170,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         probe: async () => false,
       }),
       { acp: true },
-      { agent: "gemini", env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
     );
     expect(stayedOffline.result).toMatchObject({ ok: false, error: GEMINI_OFFLINE_ERROR });
     expect(stayedOffline.events).toContainEqual({ type: "error", text: GEMINI_OFFLINE_ERROR });
@@ -1185,7 +1186,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         probe: async () => { onlineProbes++; return true; },
       }),
       { acp: true },
-      { agent: "gemini", env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
     );
     expect(signedOut.result).toMatchObject({ ok: false, error: GEMINI_NOT_SIGNED_IN_ERROR });
     expect(onlineProbes).toBe(1);
@@ -1202,7 +1203,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         probe: async () => ++resumeProbes >= 2,
       }),
       { acp: true, lines: [upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Resumed ok." } })] },
-      { agent: "gemini", resumeSession: "g1", env: { FAKE_ACP_FAIL_AUTH_TIMES: "1" } },
+      { agent: "gemini", bin: geminiBin, resumeSession: "g1", env: { FAKE_ACP_FAIL_AUTH_TIMES: "1" } },
     );
     expect(resumedOffline.result).toMatchObject({ ok: true, summary: "Resumed ok.", sessionId: "g1" });
     expect(resumedOffline.result.resumeFailed).toBeUndefined();
@@ -1225,7 +1226,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
         probe: async () => false,
       }),
       { acp: true },
-      { agent: "gemini", signal: ac.signal, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+      { agent: "gemini", bin: geminiBin, signal: ac.signal, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
     );
     expect(cancelled.result.aborted).toBe(true);
     expect(cancelled.result.error).toBe("cancelled");
