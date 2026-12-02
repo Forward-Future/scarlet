@@ -130,15 +130,17 @@ function cli(status: { code?: number; stdout?: string; stderr?: string } | "thro
 describe("sign-in detection without a status command to trust", () => {
   const base = async (exec: ExecFn, env: NodeJS.ProcessEnv = {}) => ({ find: async (name: string) => `/bin/${name}`, exec, env, home: await tempDir() });
 
-  it("claude: falls back to its credential files, then the environment, and assumes signed in when it can't tell", async () => {
+  it("claude: falls back to its credential files, then the environment, and reports signed out when nothing confirms a login", async () => {
     // Status printed as text rather than JSON.
     expect(await detectClaude(await base(cli({ stdout: "Logged in as matt@example.com" })))).toEqual({ id: "claude", installed: true, version: "3.4.5-beta.1", loggedIn: true });
-    const unknown = cli({ code: 1, stdout: "Not logged in" });
+    const unknown = cli({ code: 1, stdout: "error: unknown command 'auth'" });
 
     const credentials = await base(unknown);
     await mkdir(join(credentials.home, ".claude"));
     await writeFile(join(credentials.home, ".claude", ".credentials.json"), "{}");
     expect(await detectClaude(credentials)).toMatchObject({ loggedIn: true, auth: "subscription" });
+    // Plain-text "Not logged in" wins over a stale credentials file.
+    expect(await detectClaude({ ...credentials, exec: cli({ code: 1, stdout: "Not logged in · Please run /login" }) })).toMatchObject({ loggedIn: false });
 
     const account = await base(cli("throws"));
     await writeFile(join(account.home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "matt@example.com" } }));
@@ -146,7 +148,7 @@ describe("sign-in detection without a status command to trust", () => {
 
     const noAccount = await base(unknown);
     await writeFile(join(noAccount.home, ".claude.json"), JSON.stringify({ numStartups: 3 }));
-    expect(await detectClaude(noAccount)).toEqual({ id: "claude", installed: true, version: "3.4.5-beta.1", loggedIn: true });
+    expect(await detectClaude(noAccount)).toEqual({ id: "claude", installed: true, version: "3.4.5-beta.1", loggedIn: false });
 
     expect(await detectClaude(await base(unknown, { CLAUDE_CODE_OAUTH_TOKEN: "oauth" }))).toMatchObject({ loggedIn: true, auth: "subscription" });
     expect(await detectClaude(await base(unknown, { ANTHROPIC_AUTH_TOKEN: "gateway" }))).toMatchObject({ loggedIn: true, auth: "api_key" });

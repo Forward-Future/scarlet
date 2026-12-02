@@ -245,7 +245,7 @@ pub(super) fn is_mxc_unavailable(message: &str) -> bool {
 /// Errors returned by Codex App Server that indicate an account/model/limit or host-sandbox rejection rather than
 /// an App Server startup or protocol incompatibility, so falling back to `codex exec` would only repeat the failure.
 pub(super) fn is_terminal_codex_error(message: &str) -> bool {
-    if is_mxc_unavailable(message) {
+    if is_mxc_unavailable(message) || super::task_runner::is_auth_error(message) {
         return true;
     }
     let lower = message.to_ascii_lowercase();
@@ -257,7 +257,6 @@ pub(super) fn is_terminal_codex_error(message: &str) -> bool {
         || lower.contains("not have access")
         || lower.contains("rate limit")
         || lower.contains("usage limit")
-        || lower.contains("401 unauthorized")
 }
 
 fn log_fallback(opts: &RunOptions, reason: &str) {

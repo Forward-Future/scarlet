@@ -192,7 +192,11 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
                 }
                 "error" => {
                     let text = item.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| brief_input(Some(item), 400));
-                    if is_retry_notice(&text) {
+                    if crate::host::task_runner::is_auth_error(&text) {
+                        st.failed = Some(text.clone());
+                        st.should_stop = true;
+                        events.push(RunnerEvent::new("error", text));
+                    } else if is_retry_notice(&text) {
                         events.push(RunnerEvent::with("log", text, json!({"kind":"connection"})));
                     } else {
                         events.push(RunnerEvent::new("error", text));
@@ -230,7 +234,12 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
         }
         "error" => {
             let err = msg.get("message").or_else(|| msg.pointer("/error/message")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| brief_input(Some(msg), 400));
-            if msg["willRetry"] == true || is_retry_notice(&err) {
+            // A 401 or sign-out error never succeeds on reconnect retries: fail immediately instead of spinning for 20 s.
+            if crate::host::task_runner::is_auth_error(&err) {
+                st.failed = Some(err.clone());
+                st.should_stop = true;
+                events.push(RunnerEvent::new("error", err));
+            } else if msg["willRetry"] == true || is_retry_notice(&err) {
                 st.retry_notice = Some(err.clone());
                 events.push(RunnerEvent::with("log", err, json!({"kind":"connection"})));
             } else {

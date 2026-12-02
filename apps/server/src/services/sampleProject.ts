@@ -103,9 +103,9 @@ async function makeSampleProject(ctx: Ctx, user: User): Promise<SampleProject> {
       ctx.repos.projects.update(project.id, { head: whole.version });
 
       const { message } = sample.request;
-      // Already done, and its words already read: no host claims it and no rule is looked for in it.
+      // Already done, and its words already read: no host claims it, no rule is looked for in it, and it is not an editor request.
       return createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: message, context: { message },
-        createdBy: { type: "human", id: user.id, name: user.name }, state: "running", wordsRead: true });
+        createdBy: { type: "human", id: user.id, name: user.name }, state: "running", wordsRead: true, skipTelemetry: true });
     }, "immediate")();
     // The engine lands removals on whole frames. Put them there first, so each name sits on the join its cut leaves.
     const fps = project.settings.fps;

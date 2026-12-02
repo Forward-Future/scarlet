@@ -292,13 +292,15 @@ describe("choosing a transcription provider", () => {
   it("says in plain words that a recording couldn't be transcribed when ffmpeg or whisper-cli fails on it, and logs what they said", async () => {
     const plain = "Scarlet couldn’t transcribe this recording.";
     const local = engine({ provider: "whispercpp" }, { whisperCli: "/app/whisper-cli" });
-    vi.spyOn(ffmpeg, "run").mockRejectedValue(new ffmpeg.FfmpegError("/app/whisper-cli exited with code 3: error: failed to read audio data as wav", [], "error: failed to read audio data as wav"));
-    await expect(getTranscriptionProvider(local.ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} })).rejects.toMatchObject({ message: plain });
+    const whisperErr = new ffmpeg.FfmpegError("/app/whisper-cli exited with code 3: error: failed to read audio data as wav", [], "error: failed to read audio data as wav");
+    vi.spyOn(ffmpeg, "run").mockRejectedValue(whisperErr);
+    await expect(getTranscriptionProvider(local.ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} })).rejects.toMatchObject({ message: plain, cause: whisperErr });
     expect(local.ctx.log).toHaveBeenCalledWith("[transcribe] whispercpp failed: /app/whisper-cli exited with code 3: error: failed to read audio data as wav");
     // The audio of a recording sent to OpenAI is decoded first.
     const cloud = engine({ provider: "openai" }, { openaiKey: "key-for-tests" });
-    vi.spyOn(ffmpeg, "extractWav").mockRejectedValue(new ffmpeg.FfmpegError("/app/ffmpeg exited with code 1: /data/voice.webm: Invalid data found when processing input", [], ""));
-    await expect(getTranscriptionProvider(cloud.ctx)!.transcribe({ path: join(dir, "voice.webm"), duration: 3, tmpDir: dir })).rejects.toMatchObject({ message: plain });
+    const ffmpegErr = new ffmpeg.FfmpegError("/app/ffmpeg exited with code 1: /data/voice.webm: Invalid data found when processing input", [], "");
+    vi.spyOn(ffmpeg, "extractWav").mockRejectedValue(ffmpegErr);
+    await expect(getTranscriptionProvider(cloud.ctx)!.transcribe({ path: join(dir, "voice.webm"), duration: 3, tmpDir: dir })).rejects.toMatchObject({ message: plain, cause: ffmpegErr });
     expect(cloud.ctx.log).toHaveBeenCalledWith("[transcribe] openai failed: /app/ffmpeg exited with code 1: /data/voice.webm: Invalid data found when processing input");
   });
 

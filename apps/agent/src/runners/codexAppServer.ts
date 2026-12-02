@@ -4,7 +4,7 @@
  */
 import { stripVars } from "../detect.js";
 import { parseCodexQuota } from "../quota.js";
-import { COMPACTED, COMPACTING, DEFAULT_STALL_MS, nextPlanEvent, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
+import { COMPACTED, COMPACTING, DEFAULT_STALL_MS, isAuthError, nextPlanEvent, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
 import { asRecord, jsonLine, runnerLog, spawnLines } from "./spawn.js";
 import { clip } from "../logText.js";
 import { codexUsage, createUsageReporter, tokenCount } from "./usage.js";
@@ -285,10 +285,26 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
   // Startup can fail on older CLIs. Never retry a turn that may already have edited the project.
   if (!turnRequested && !outcome.aborted && !outcome.timedOut) {
     if (!withoutMxc && (isMxcUnavailable(startupMessage) || isMxcUnavailable(outcome.stderr))) return "mxc_unavailable";
+    if (isTerminalCodexError(startupMessage)) return { ok: false, summary: "", error: startupMessage, exitCode: outcome.code };
     opts.onCodexFallback?.(startupFailure ?? "app_server_unavailable");
     // A thread that can't be resumed, here or by `codex exec`, which keeps none: the host starts a fresh run.
     if (opts.resumeSession) return { ok: false, summary: "", resumeFailed: true, error: `Codex could not resume its thread (${startupFailure ?? "app_server_unavailable"})` };
     return undefined;
   }
   return codexResult(state, outcome, state.lastMessage, model, state.turnCompleted, threadId);
+}
+
+/** Errors from Codex App Server that indicate an account/auth/model/limit rejection rather than protocol incompatibility. */
+export function isTerminalCodexError(message: string | undefined): boolean {
+  if (!message) return false;
+  if (isMxcUnavailable(message) || isAuthError(message)) return true;
+  const lower = message.toLowerCase();
+  return lower.includes("not supported when using codex")
+    || lower.includes("model_not_found")
+    || lower.includes("unsupported model")
+    || lower.includes("unknown model")
+    || lower.includes("does not exist")
+    || lower.includes("not have access")
+    || lower.includes("rate limit")
+    || lower.includes("usage limit");
 }

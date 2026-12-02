@@ -133,13 +133,17 @@ pub async fn detect_claude<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
             }
             plan = j.get("subscriptionType").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         }
-        Err(_) if st.code == Some(0) => {
-            let lower = st.stdout.to_lowercase();
-            if lower.contains("logged in") && !lower.contains("not logged in") {
+        Err(_) => {
+            let out = format!("{}\n{}", st.stdout, st.stderr).to_lowercase();
+            let signed_out = ["not logged in", "not signed in", "not authenticated", "unauthenticated", "run /login"]
+                .iter()
+                .any(|needle| out.contains(needle));
+            if signed_out {
+                logged_in = Some(false);
+            } else if st.code == Some(0) && out.contains("logged in") {
                 logged_in = Some(true);
             }
         }
-        Err(_) => {}
     }
     if logged_in.is_none() {
         if io.exists(&o.home.join(".claude").join(".credentials.json")) {
@@ -168,7 +172,7 @@ pub async fn detect_claude<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
         id: "claude".into(),
         installed: true,
         version,
-        logged_in: Some(logged_in.unwrap_or(true)),
+        logged_in: Some(logged_in.unwrap_or(false)),
         auth,
         plan,
         ..Default::default()
@@ -480,9 +484,12 @@ mod tests {
         assert_eq!(sign_in(&account), (Some(true), Some(SUBSCRIPTION)));
         for text in [r#"{"oauthAccount":null}"#, r#"{"oauthAccount":false}"#, "{}", "not json"] {
             let nothing = detect_claude(&with(unknown, vec![(home.join(".claude.json"), text)]), &o).await;
-            // Nothing says it is signed out either, so it is offered: the run itself will say.
-            assert_eq!(sign_in(&nothing), (Some(true), None), "{text}");
+            // Without a positive status, credential file, or environment key, treat Claude as signed out so Settings offers sign-in.
+            assert_eq!(sign_in(&nothing), (Some(false), None), "{text}");
         }
+        // Plain-text "Not logged in" wins over stale credential files.
+        let plain_out = detect_claude(&with((1, "Not logged in · Please run /login"), vec![(home.join(".claude").join(".credentials.json"), "{}")]), &o).await;
+        assert_eq!(sign_in(&plain_out), (Some(false), None));
         // An older CLI that answers in words.
         assert_eq!(sign_in(&detect_claude(&with((0, "Logged in as e@example.com"), vec![]), &o).await), (Some(true), None));
 
@@ -516,7 +523,7 @@ mod tests {
 
         assert_eq!(sign_in(&detect_codex(&with(vec![(auth.clone(), r#"{"tokens":{"id_token":"x"}}"#)]), &o).await), (Some(true), Some(SUBSCRIPTION)));
         assert_eq!(sign_in(&detect_codex(&with(vec![(auth.clone(), r#"{"tokens":null,"OPENAI_API_KEY":"sk-x"}"#)]), &o).await), (Some(true), Some(API_KEY)));
-        // No tokens, an empty key, a broken file or no file: signed out, unlike Claude, whose default is to try.
+        // No tokens, an empty key, a broken file or no file: signed out.
         for text in [r#"{"tokens":null,"OPENAI_API_KEY":""}"#, "{}", "not json"] {
             assert_eq!(sign_in(&detect_codex(&with(vec![(auth.clone(), text)]), &o).await), (Some(false), None), "{text}");
         }

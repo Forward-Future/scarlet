@@ -312,6 +312,21 @@ describe("codex exec --json parser", () => {
     feed([`{"type":"error","message":"Reconnecting... 5/5 (${drop})"}`, `{"type":"turn.failed","error":{"message":"${drop}"}}`], gaveUp, parseCodexLine);
     expect(gaveUp.failed).toBe(drop);
   });
+  it("stops immediately on auth errors instead of waiting for Codex reconnect retries", () => {
+    const msg = "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)";
+    const st = newCodexState();
+    const evs = feed([JSON.stringify({ type: "error", message: msg })], st, parseCodexLine);
+    expect(evs).toEqual([{ type: "error", text: msg }]);
+    expect(st.failed).toBe(msg);
+    expect(st.shouldStop).toBe(true);
+
+    const st2 = newCodexState();
+    const itemMsg = "unexpected status 401 Unauthorized";
+    const evs2 = feed([JSON.stringify({ type: "item.completed", item: { id: "e1", type: "error", message: itemMsg } })], st2, parseCodexLine);
+    expect(evs2).toEqual([{ type: "error", text: itemMsg }]);
+    expect(st2.failed).toBe(itemMsg);
+    expect(st2.shouldStop).toBe(true);
+  });
   it("passes on the plan Codex keeps, once for each change", () => {
     // Recorded from codex-cli 0.166.0-alpha.5.1 run with tools.update_plan.enabled=true: the whole list each time, and
     // the last one again as the turn ends. A step is finished or not; nothing says which is under way.

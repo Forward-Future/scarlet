@@ -8,7 +8,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { humanDuration, logId } from "../logText.js";
-import { extractWav } from "../render/ffmpeg.js";
+import { extractWav, FfmpegError } from "../render/ffmpeg.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { recordTaskFinished } from "../telemetry/events.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
@@ -511,8 +511,16 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     ctx.log(`[transcribe] ${asset.id} ${interrupted.aborted ? "interrupted" : "failed"} after ${humanDuration(Date.now() - started)}: ${message}`);
     const running = ctx.repos.tasks.get(task.id)?.state === "running";
     if (running) {
+      const cause = e instanceof Error ? e.cause : undefined;
+      const errorDetail = cause instanceof FfmpegError
+        ? [cause.message, cause.stderr].filter(Boolean).join("\n")
+        : cause instanceof Error
+          ? cause.message
+          : e instanceof FfmpegError
+            ? e.stderr || undefined
+            : undefined;
       recordTaskFinished(ctx, saveTask(ctx, { ...currentTask, state: "failed", interrupted: interrupted.aborted || undefined,
-        error: interrupted.aborted ? "Transcription was interrupted." : message, finishedAt: now() }));
+        error: interrupted.aborted ? "Transcription was interrupted." : message, finishedAt: now() }), errorDetail);
     }
     // An interruption keeps the cursor. Any other ending leaves nobody to finish the
     // alignment, so the transcript keeps the times it has.

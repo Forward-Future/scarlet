@@ -1445,3 +1445,47 @@ it("logs and falls back to the task state if cancelling fails after an abort", a
     .resolves.toMatchObject({ id: task.id, state: "running" });
   expect(logs.some(line => line.includes("could not cancel task"))).toBe(true);
 });
+
+it("rewrites auth failures into a plain sign-in prompt and immediately marks the agent signed out", async ({ signal }) => {
+  const srv = await startServer();
+  srv.queue[0] = { ...task, agent: "codex" };
+  const logs: string[] = [];
+  const client = new ScarletClient({ baseUrl: srv.server.url, token: "t" });
+  const host = new AgentHost({
+    client,
+    config: { server: srv.server.url, token: "t", hostId: "host_1" },
+    workRoot,
+    runner: async () => ({
+      ok: false,
+      summary: "",
+      error: "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)",
+    }),
+    detect: async () => [{
+      id: "codex",
+      installed: true,
+      loggedIn: true,
+      auth: "subscription",
+      quota: { provider: "codex", windows: [], fetchedAt: "2026-12-01T00:00:00.000Z" },
+    }],
+    ws: false,
+    heartbeatMs: 60_000,
+    claimWaitSeconds: 1,
+    idlePollMs: 5,
+    log: line => logs.push(line),
+  });
+  await startHostAndWait(host, once(srv.events, "complete", { signal }));
+  expect(srv.completes).toMatchObject([{
+    state: "failed",
+    error: "Not signed in to Codex. Sign in to Codex in Settings, then try again.",
+  }]);
+  expect(srv.taskEvents).toContainEqual(expect.objectContaining({
+    type: "error",
+    text: "Not signed in to Codex. Sign in to Codex in Settings, then try again.",
+  }));
+  const heartbeats = srv.server.requests.filter(r => r.path === "/hosts/host_1/heartbeat");
+  expect(heartbeats.length).toBeGreaterThanOrEqual(1);
+  const lastAgents = (heartbeats.at(-1)?.body as { agents?: Array<{ id: string; loggedIn?: boolean; quota?: unknown }> }).agents;
+  expect(lastAgents).toEqual([expect.objectContaining({ id: "codex", loggedIn: false })]);
+  expect(lastAgents?.[0]?.quota).toBeUndefined();
+  expect(logs).toContain("[host] auth-invalidated provider=codex");
+});

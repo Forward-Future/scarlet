@@ -23,7 +23,7 @@ import { codexHomeDir } from "./runners/codex.js";
 import { geminiDir } from "./runners/geminiAcp.js";
 import { addUsage } from "./runners/usage.js";
 import { errMsg, mcpEnv, nodeExecutable, resolveMcpCliPath } from "./runners/spawn.js";
-import { DEFAULT_STALL_MS, type McpSpec, type RunAgentFn, type RunAgentResult, type RunnerEvent, type Workspace } from "./runners/types.js";
+import { DEFAULT_STALL_MS, isAuthError, plainAuthError, type McpSpec, type RunAgentFn, type RunAgentResult, type RunnerEvent, type Workspace } from "./runners/types.js";
 import { promptTimeLimit, stalledReason, timedOutReason } from "./runLimits.js";
 import { claudeConfigDir, pruneTaskDirs, removeClaudeSessions, removeControlFiles, removeTokenFiles } from "./taskDirs.js";
 import { createEventForwarder, createLiveUsageReporter } from "./taskReports.js";
@@ -446,6 +446,28 @@ export class AgentHost {
     void this.heartbeat();
   }
 
+  /**
+   * When a run fails because the provider's sign-in expired or was revoked, immediately mark that provider signed out
+   * locally and push a heartbeat so Scarlet prompts for sign-in instead of letting more runs fail on the same credentials.
+   */
+  private async markAgentSignedOut(agentId: AgentId): Promise<void> {
+    if (!(CLI_AGENTS as readonly string[]).includes(agentId)) return;
+    let changed = false;
+    this.agents = this.agents.map((agent) => {
+      if (agent.id !== agentId) return agent;
+      if (agent.loggedIn !== false || agent.quota) {
+        changed = true;
+        this.lastQuotaAt.delete(agentId);
+        const { quota: _drop, ...rest } = agent;
+        return { ...rest, loggedIn: false };
+      }
+      return agent;
+    });
+    if (!changed) return;
+    this.log(`[host] auth-invalidated provider=${agentId}`);
+    if (!this.stopped) await this.heartbeat().catch(() => {});
+  }
+
   // -- websocket wake-ups ---------------------------------------------------
 
   private connectWs(): void {
@@ -769,8 +791,11 @@ export class AgentHost {
     }
     if (result.ok) return complete("done", result.summary || "Done.");
     // Say why the host stopped it: a bare "timed out" reads like a stalled tool or network call.
-    const error = result.stalled ? stalledReason(stallMs)
+    const rawError = result.stalled ? stalledReason(stallMs)
       : result.timedOut && timeoutMs !== undefined ? timedOutReason(timeoutMs) : result.error ?? "agent failed";
+    const authFailed = isAuthError(rawError);
+    const error = plainAuthError(task.agent, rawError) ?? rawError;
+    if (authFailed) await this.markAgentSignedOut(task.agent);
     await events.post({ type: "error", text: error });
     return complete("failed", result.summary || undefined, error, !!result.timedOut);
   }

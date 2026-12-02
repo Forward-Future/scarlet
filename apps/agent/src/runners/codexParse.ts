@@ -2,7 +2,7 @@
  * Codex's event stream, as `codex exec --json` writes it and the App Server's notifications are turned into it, and
  * the result a Codex run ends with.
  */
-import { briefInput, COMPACTED, COMPACTING, isQuestionTool, nextPlanEvent, questionText, type RunAgentResult, type RunnerEvent } from "./types.js";
+import { briefInput, COMPACTED, COMPACTING, isAuthError, isQuestionTool, nextPlanEvent, questionText, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { asRecord, earlyResult, exitError, jsonLine, tailSummary, type SpawnOutcome } from "./spawn.js";
 import { addUsage, codexUsage, usageWithModel } from "./usage.js";
@@ -148,7 +148,13 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
         }
         case "error": {
           const text = item.message ?? briefInput(item, 400);
-          events.push(isRetryNotice(text) ? { type: "log", text, data: { kind: "connection" } } : { type: "error", text });
+          if (isAuthError(text)) {
+            st.failed = text;
+            st.shouldStop = true;
+            events.push({ type: "error", text });
+          } else {
+            events.push(isRetryNotice(text) ? { type: "log", text, data: { kind: "connection" } } : { type: "error", text });
+          }
           break;
         }
         default:
@@ -170,7 +176,12 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
     }
     case "error": {
       const err = (msg.message as string | undefined) || briefInput(msg, 400);
-      if (isRetryNotice(err)) {
+      // A 401 or sign-out error never succeeds on reconnect retries: fail immediately instead of spinning for 20 s.
+      if (isAuthError(err)) {
+        st.failed = err;
+        st.shouldStop = true;
+        events.push({ type: "error", text: err });
+      } else if (isRetryNotice(err)) {
         st.retryNotice = err;
         events.push({ type: "log", text: err, data: { kind: "connection" } });
       } else {

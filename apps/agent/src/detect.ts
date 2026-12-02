@@ -183,7 +183,12 @@ export async function detectClaude(o: DetectCtx): Promise<AgentAvailability> {
       else if (j.authMethod && j.authMethod !== "none") auth = API_KEY;
       if (j.subscriptionType) plan = j.subscriptionType;
     } catch {
-      if (st.code === 0 && /logged in/i.test(st.stdout) && !/not logged in/i.test(st.stdout)) loggedIn = true;
+      const out = `${st.stdout}\n${st.stderr}`.toLowerCase();
+      if (/not logged in|not signed in|not authenticated|unauthenticated|run \/login/.test(out)) {
+        loggedIn = false;
+      } else if (st.code === 0 && out.includes("logged in")) {
+        loggedIn = true;
+      }
     }
   }
   if (loggedIn === undefined) {
@@ -211,7 +216,7 @@ export async function detectClaude(o: DetectCtx): Promise<AgentAvailability> {
       auth = API_KEY;
     }
   }
-  return { id: "claude", installed: true, version, loggedIn: loggedIn ?? true, ...(auth ? { auth } : {}), ...(plan ? { plan } : {}) };
+  return { id: "claude", installed: true, version, loggedIn: loggedIn ?? false, ...(auth ? { auth } : {}), ...(plan ? { plan } : {}) };
 }
 
 export async function detectCodex(o: DetectCtx): Promise<AgentAvailability> {

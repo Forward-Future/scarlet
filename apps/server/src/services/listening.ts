@@ -4,7 +4,8 @@ import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
 import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
-import { FINISHED_TASK, createTask } from "./tasks.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, createTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
@@ -65,6 +66,24 @@ const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.ver
 const answered = (task: Task) => task.state !== "done" || "answer" in heardAnswer(task.summary);
 
 /**
+ * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
+ * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it.
+ */
+function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string): string | undefined {
+  const recent = ctx.repos.tasks.select(
+    "project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ? AND agent = ? AND state IN ('done', 'failed')",
+    [asker.projectId, asker.id, helper.agent],
+    "created_at DESC, rowid DESC",
+  );
+  const latest = recent[0];
+  if (!latest || latest.state !== "failed") return undefined;
+  const reason = taskFailureReason(latest);
+  if (!ASSISTANT_UNAVAILABLE_REASONS.has(reason)) return undefined;
+  if (reason === "model_unavailable" && latest.model && helper.model && latest.model !== helper.model) return undefined;
+  return latest.error?.trim() || fallback;
+}
+
+/**
  * Have a model that hears listen to a passage for a request whose own model can't, and wait up to `waitMs` for what it
  * heard. The listening is a short run of its own (a listen_check), beside the request and outside the project's queue,
  * that plays the passage and answers the question in words. Asked again for the same passage and question, the request
@@ -95,6 +114,8 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   // the request asks `again` because what came back doesn't hold up.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
   if (!check) {
+    const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
+    if (blocked) return { state: "unavailable", reason: blocked };
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
@@ -107,8 +128,17 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
-    if (!now || now.state === "cancelled") return { state: "failed", error: "The listening was stopped.", by };
-    if (now.state === "failed") return { state: "failed", error: now.error ?? "The model that listens couldn't finish.", by };
+    if (!now || now.state === "cancelled") {
+      const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
+      if (blocked) return { state: "unavailable", reason: blocked };
+      return { state: "failed", error: "The listening was stopped.", by };
+    }
+    if (now.state === "failed") {
+      if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(now))) {
+        return { state: "unavailable", reason: now.error?.trim() || "The model that listens isn't available right now." };
+      }
+      return { state: "failed", error: now.error ?? "The model that listens couldn't finish.", by };
+    }
     if (now.state === "done") {
       const heard = heardAnswer(now.summary);
       return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
@@ -191,6 +221,8 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   // request asks `again`.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
   if (!check) {
+    const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
+    if (blocked) return { state: "unavailable", reason: blocked };
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
@@ -203,8 +235,17 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
-    if (!now || now.state === "cancelled") return { state: "failed", error: "The watching was stopped.", by };
-    if (now.state === "failed") return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
+    if (!now || now.state === "cancelled") {
+      const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
+      if (blocked) return { state: "unavailable", reason: blocked };
+      return { state: "failed", error: "The watching was stopped.", by };
+    }
+    if (now.state === "failed") {
+      if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(now))) {
+        return { state: "unavailable", reason: now.error?.trim() || "The model that watches video isn't available right now." };
+      }
+      return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
+    }
     if (now.state === "done") {
       const seen = heardAnswer(now.summary);
       return "answer" in seen ? { state: "seen", answer: seen.answer, by } : { state: "failed", error: seen.error, by };
