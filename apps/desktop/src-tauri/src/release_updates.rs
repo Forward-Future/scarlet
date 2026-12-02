@@ -1,6 +1,7 @@
 //! Updates for an installed release: Scarlet checks the release manifest it was built with, downloads a newer
-//! release in the background, verifies its signature and offers to restart into it. Quitting installs it too, except
-//! on Ubuntu, where installing a package takes the editor's password: there only Restart to update installs it.
+//! release in the background, verifies its signature and offers to restart into it. Quitting installs it silently on
+//! macOS; on Windows and Ubuntu, where installing shows an installer or password prompt, only Restart to update
+//! installs it.
 //!
 //! Only a release build has a manifest to check: CI writes `plugins.updater` (the manifest's address and the public
 //! key releases are signed with) into the build's configuration. A build made from source has none, and is updated the
@@ -276,13 +277,17 @@ fn apt_install(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+fn install_failure_for_os(os: &str, error: &str) -> String {
+    match os {
+        "macos" => "Couldn’t install the update. Try again, or quit Scarlet to install it.".into(),
+        "linux" if error == LINUX_CANCELED => LINUX_CANCELED.into(),
+        _ => "Couldn’t install the update. Try again.".into(),
+    }
+}
+
 /// What the window says when a release didn't install.
 fn install_failure(error: &str) -> String {
-    if cfg!(target_os = "linux") {
-        if error == LINUX_CANCELED { LINUX_CANCELED.into() } else { "Couldn’t install the update. Try again.".into() }
-    } else {
-        "Couldn’t install the update. Try again, or quit Scarlet to install it.".into()
-    }
+    install_failure_for_os(std::env::consts::OS, error)
 }
 
 /// The editor asked whether there is an update. Answers with the newest version there is, which then downloads if it
@@ -329,6 +334,9 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
         match offered {
             Some(ready) => {
                 inner.installing = true;
+                if cfg!(windows) {
+                    inner.relaunch = true;
+                }
                 ready
             }
             None => {
@@ -341,7 +349,6 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
     if cfg!(windows) {
         // The installer replaces the engine too, so it runs once the exit has stopped the host and engine. The exit
         // ends in `install_on_quit`, which starts it and reopens Scarlet when it's done.
-        updates.inner.lock().unwrap().relaunch = true;
         app.exit(0);
         return Ok(());
     }
@@ -365,6 +372,7 @@ const WINDOWS_UPDATE_HELPER_EXES: &[&str] = &[
     "scarlet-engine.exe",
     "whisper-cli.exe",
     "chrome-headless-shell.exe",
+    "scarlet-net.exe",
 ];
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -447,34 +455,47 @@ fn stop_install_dir_helpers() {
     unsafe { CloseHandle(snapshot); }
 }
 
-/// Quitting installs a release that is ready, and leaves Scarlet closed unless the editor chose Restart to update.
-/// Called on exit, once the host and engine have stopped.
-pub fn install_on_quit(app: &AppHandle) {
-    // On Ubuntu, Restart to update installed it already, and a password prompt as Scarlet closes would be a surprise.
-    if cfg!(target_os = "linux") {
-        return;
+/// Whether exiting Scarlet should run the staged release installer on a given target OS.
+///
+/// - macOS replaces the app bundle silently in the background on quit unless Restart to update already ran it.
+/// - Windows launches an NSIS or MSI installer window (with Cancel disabled in passive mode), so only an explicit
+///   Restart to update (`relaunch`) installs it; closing Scarlet normally just quits.
+/// - Ubuntu runs `pkexec apt-get install` during Restart to update and skips exit installs so closing Scarlet
+///   never pops up an unexpected password prompt.
+fn should_install_on_exit(os: &str, relaunch: bool, installing: bool) -> bool {
+    match os {
+        "macos" => !installing,
+        "windows" => relaunch,
+        _ => false,
     }
+}
+
+/// Called on exit, once the host and engine have stopped.
+/// On macOS, quitting installs a ready release silently in the background. On Windows, only Restart to update
+/// runs the installer so closing Scarlet never pops up Scarlet Setup unexpectedly. On Ubuntu, Restart to update
+/// already installed it before exiting.
+pub fn install_on_quit(app: &AppHandle) {
     let Some(updates) = app.try_state::<ReleaseUpdates>() else { return };
     let (update, file, relaunch) = {
         let mut inner = updates.inner.lock().unwrap();
         let relaunch = inner.relaunch;
-        // On a Mac, Restart to update installed it already.
-        if inner.installing && !relaunch {
+        if !should_install_on_exit(std::env::consts::OS, relaunch, inner.installing) {
             return;
         }
-        let Some((update, file)) = inner.ready.clone() else { return };
+        let Some((update, file)) = inner.ready.take() else { return };
         inner.installing = true;
         (update, file, relaunch)
     };
     let version = update.version.clone();
+    let why = if relaunch { "restart" } else { "quit" };
     #[cfg(windows)]
     stop_install_dir_helpers();
     // On Windows a successful install ends the app here, and the installer reopens it when the editor asked to restart.
     let installed = install(update.restart_after_install(relaunch), &file);
     match installed {
-        Ok(()) => log::info!("release update: installed {version} on quit"),
+        Ok(()) => log::info!("release update: installed {version} on {why}"),
         Err(error) => {
-            log::error!("release update: installing {version} on quit failed: {error}");
+            log::error!("release update: installing {version} on {why} failed: {error}");
             if relaunch {
                 // The editor asked to come back: they come back to the version they had.
                 tauri::process::restart(&app.env());
@@ -544,13 +565,27 @@ mod tests {
     }
 
     #[test]
+    fn exit_only_installs_on_quit_on_macos_and_on_explicit_restart_on_windows() {
+        // macOS replaces the app bundle silently on normal quit, unless Restart to update already installed it.
+        assert!(should_install_on_exit("macos", false, false));
+        assert!(!should_install_on_exit("macos", false, true));
+        // Windows never runs Scarlet Setup on normal quit; only Restart to update sets relaunch = true.
+        assert!(!should_install_on_exit("windows", false, false));
+        assert!(!should_install_on_exit("windows", false, true));
+        assert!(should_install_on_exit("windows", true, true));
+        // Ubuntu installs via pkexec during Restart to update and never installs on exit.
+        assert!(!should_install_on_exit("linux", false, false));
+        assert!(!should_install_on_exit("linux", false, true));
+        assert!(!should_install_on_exit("linux", true, true));
+    }
+
+    #[test]
     fn a_failed_install_says_what_to_do_on_each_system() {
-        if cfg!(target_os = "linux") {
-            assert_eq!(install_failure(LINUX_CANCELED), LINUX_CANCELED);
-            assert_eq!(install_failure("apt-get install ended with exit status: 100"), "Couldn’t install the update. Try again.");
-        } else {
-            assert!(install_failure("anything").contains("quit Scarlet to install it"));
-        }
+        assert!(install_failure_for_os("macos", "anything").contains("quit Scarlet to install it"));
+        assert_eq!(install_failure_for_os("windows", "anything"), "Couldn’t install the update. Try again.");
+        assert_eq!(install_failure_for_os("linux", LINUX_CANCELED), LINUX_CANCELED);
+        assert_eq!(install_failure_for_os("linux", "apt-get install ended with exit status: 100"), "Couldn’t install the update. Try again.");
+        assert_eq!(install_failure("anything"), install_failure_for_os(std::env::consts::OS, "anything"));
     }
 
     #[test]
@@ -559,6 +594,7 @@ mod tests {
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-engine.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"\\?\C:\Users\ed\AppData\Local\Scarlet\whisper-gpu\whisper-cli.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\chrome-headless-shell\chrome-headless-shell.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-net.exe")));
         // Never matches the desktop app itself, unrelated binaries, or another copy (such as a review build).
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-desktop.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet Review\scarlet-engine.exe")));

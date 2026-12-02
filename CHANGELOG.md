@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Closing Scarlet on Windows no longer pops up the Scarlet Setup installer automatically; updates now install only when you choose Restart to update.
 - Scarlet's chat summaries now show in full without collapsing (and the model aims for 4 lines max, or 5 if needed), with the edits jump button sitting cleanly below the text with extra breathing room above it.
 - Sign in under Your other computers in Settings › General on each of your computers to see all their projects in one list, edit a project on another computer as if it were here, at home or away, move a project to another computer with its footage and edits, and keep your skills, styles, LUTs and transitions the same on each.
 - Codex installed on its own (the way Scarlet installs it, or with OpenAI's installer) can now be updated from Scarlet when a newer version is out, so its newest models keep showing up in the model selector.
