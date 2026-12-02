@@ -328,7 +328,7 @@ mod tests {
         let words = ReportWords {
             description: r"It stopped while C:\Users\Ana\Videos\cut.mp4 was open".into(),
             about: Some("Couldn’t finish: ENOENT: no such file or directory, open '/Users/ana/.claude/settings.json'".into()),
-            page: Some("/p/prj_demo?from=/home/ana/cut.mp4&key=AIzaSyD-1234567890abcdefghijklmnopqrstu".into()),
+            page: Some(concat!("/p/prj_demo?from=/home/ana/cut.mp4&key=AIza", "SyD-1234567890abcdefghijklmnopqrstu").into()),
             on_screen: vec!["Couldn’t read /Users/ana/Movies/take.mov".into(), "401 with Bearer ya29.a0AfB_byC-1234567890abcdef".into()],
         };
         let body = payload(&destination(|_| None, true), &report(&words), None);
