@@ -561,7 +561,7 @@ mod tests {
     /// A report carried a Google key, a sign-in token or a `Bearer` value whole: only keys that start `sk-` and the like were looked for.
     #[test]
     fn redacts_google_keys_sign_in_tokens_and_bearer_values() {
-        assert_eq!(redact("400 from ?key=AIzaSyD-1234567890abcdefghijklmnopqrstu: rejected", None), "400 from ?key=[redacted]: rejected");
+        assert_eq!(redact(concat!("400 from ?key=AIza", "SyD-1234567890abcdefghijklmnopqrstu: rejected"), None), "400 from ?key=[redacted]: rejected");
         assert_eq!(redact("token ya29.a0AfB_byC-1234567890abcdef.ghij expired.", None), "token [redacted] expired.");
         assert_eq!(redact("id_token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpM_x-y expired", None), "id_token [redacted] expired");
         assert_eq!(redact("Authorization: Bearer abcdefghijklmnop1234 was refused", None), "Authorization: [redacted] was refused");
