@@ -314,7 +314,13 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
     expect(splitSlider).not.toBeNull();
     expect(stage.querySelector(".style-guide-preview-frame")).toBeNull();
     expect(stage.textContent).toContain("Warmth +24");
+    // A second click on the same item keeps it selected, and clicking in the chat keeps the preview up.
     await act(async () => lookRow.click());
+    expect(stage.querySelector(".style-guide-preview-frame")).toBeNull();
+    await act(async () => el.querySelector<HTMLElement>(".skill-chat")!.click());
+    expect(stage.querySelector(".style-guide-preview-frame")).toBeNull();
+    // Clicking outside of an item in the preview pane deselects it.
+    await act(async () => (stage as HTMLElement).click());
     expect(stage.querySelector(".style-guide-preview-frame")).not.toBeNull();
 
     // A row's × takes it out of the style.

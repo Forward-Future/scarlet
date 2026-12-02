@@ -39,10 +39,13 @@ function cornerClass(graphic: StyleGuideGraphic): string {
 export function GraphicPreview({
   guide,
   graphic,
+  playNonce = 0,
   onEnded,
 }: {
   guide: StyleGuideRecord;
   graphic: StyleGuideGraphic;
+  /** Incremented when the active video graphic is clicked again to replay from the start. */
+  playNonce?: number;
   onEnded(): void;
 }) {
   const isVideo = isVideoGraphic(guide, graphic);
@@ -75,6 +78,14 @@ export function GraphicPreview({
       if (raf === null) raf = requestAnimationFrame(tick);
     };
     el.addEventListener("play", start);
+    if (playNonce > 0) {
+      try {
+        el.currentTime = 0;
+      } catch {
+        // Ignore if media is not seekable yet.
+      }
+      setProgress(0);
+    }
     const p = el.play?.();
     if (p && typeof p.catch === "function") p.catch(() => undefined);
     if (!el.paused) start();
@@ -82,7 +93,7 @@ export function GraphicPreview({
       el.removeEventListener("play", start);
       if (raf !== null) cancelAnimationFrame(raf);
     };
-  }, [isVideo, videoFailed, graphic.hasAudio, graphic.volumeDb, graphic.duration, mediaUrl]);
+  }, [isVideo, videoFailed, graphic.hasAudio, graphic.volumeDb, graphic.duration, mediaUrl, playNonce]);
 
   const opaqueBackdrop = graphic.hasAlpha === false || graphic.kind === "intro" || graphic.kind === "outro";
   const corner = cornerClass(graphic);

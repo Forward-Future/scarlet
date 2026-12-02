@@ -128,25 +128,28 @@ it("plays a transition in the picture with its sound, then goes back to the grap
   expect(row("Section push").classList.contains("is-active")).toBe(false);
 });
 
-it("plays a sound on a press and stops it on the next", async () => {
+it("plays a sound on a press, replays on a second press without deselecting, and stops when clicking outside", async () => {
   await show();
   await press("Subtle pop");
   expect(player.play).toHaveBeenCalledExactlyOnceWith("sfx_pop");
   expect(picture().querySelector(".graphics")).not.toBeNull();
   await show({ player: { ...player, playingId: "sfx_pop" } });
   expect(row("Subtle pop").classList.contains("is-active")).toBe(true);
-  expect(row("Subtle pop").querySelector(".sg-item-main")!.getAttribute("title")).toBe("Stop");
+  expect(row("Subtle pop").querySelector(".sg-item-main")!.getAttribute("title")).toBe("Play this sound");
   await press("Subtle pop");
-  expect(player.stop).toHaveBeenCalled();
-  expect(player.play).toHaveBeenCalledTimes(1);
-  // Once it has played out, a press plays it again.
+  expect(player.stop).not.toHaveBeenCalled();
+  expect(player.play).toHaveBeenCalledTimes(2);
+  expect(row("Subtle pop").classList.contains("is-active")).toBe(true);
+  // Clicking outside of an item stops and deselects it.
+  await act(async () => container.querySelector<HTMLElement>(".sg-stage-list")!.click());
+  expect(player.stop).toHaveBeenCalledTimes(1);
   await show();
   expect(row("Subtle pop").classList.contains("is-active")).toBe(false);
   await press("Subtle pop");
-  expect(player.play).toHaveBeenCalledTimes(2);
+  expect(player.play).toHaveBeenCalledTimes(3);
 });
 
-it("shows the color look before and after in the picture with what it changes, and goes back on a second press", async () => {
+it("shows the color look before and after in the picture, keeps it selected on a second press, and deselects only when clicking outside", async () => {
   await show();
   await press("Warm studio");
   expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
@@ -154,13 +157,26 @@ it("shows the color look before and after in the picture with what it changes, a
   expect(row("Warm studio").classList.contains("is-active")).toBe(true);
   expect(row("Warm studio").querySelector(".sg-item-main")!.getAttribute("aria-pressed")).toBe("true");
   expect(rules("Warm studio")).toEqual(["Keep skin natural.", "Exposure +0.50 EV · Warmth -30"]);
+  // A second click on the same item does not deselect it.
+  await press("Warm studio");
+  expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
+  expect(row("Warm studio").classList.contains("is-active")).toBe(true);
+  expect(row("Warm studio").querySelector(".sg-item-main")!.getAttribute("aria-pressed")).toBe("true");
+  // Clicking or dragging out from the before/after slider keeps the look selected.
+  const colorStage = picture().querySelector<HTMLElement>(".sg-color-stage")!;
+  await act(async () => {
+    colorStage.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    container.querySelector<HTMLElement>(".sg-stage-shell")!.click();
+  });
+  expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
   // A transition takes the picture while it plays, and the look has it back after.
   await press("Soft fade");
   expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
   expect(picture().querySelector(".sg-color-stage")).toBeNull();
   await advance(250 + 500 + 700 + 100);
   expect(picture().querySelector(".sg-color-stage")).not.toBeNull();
-  await press("Warm studio");
+  // Clicking outside of an item deselects it and returns to the default preview.
+  await act(async () => container.querySelector<HTMLElement>(".sg-item-group-name")!.click());
   expect(picture().querySelector(".graphics")).not.toBeNull();
   expect(rules("Warm studio")).toEqual(["Keep skin natural."]);
   expect(row("Warm studio").querySelector(".sg-item-main")!.getAttribute("aria-pressed")).toBe("false");
@@ -344,19 +360,49 @@ it("shows the Graphics group with thumbnails, sting transition chips, stage prev
   expect(row("Logo sting").querySelector(".sg-item-thumb.is-alpha")).not.toBeNull();
   expect(row("Intro").querySelector(".sg-item-thumb.is-alpha")).toBeNull();
 
-  // Clicking a graphic previews it in the stage picture and toggles back on the second press.
+  // Clicking a graphic previews it in the stage picture, keeps it selected on a second press, and deselects only on an outside click.
   await press("Lower third");
   expect(picture().querySelector(".sg-graphic-stage")).not.toBeNull();
   expect(picture().querySelector(".graphics")).toBeNull();
   expect(row("Lower third").classList.contains("is-active")).toBe(true);
   await press("Lower third");
+  expect(picture().querySelector(".sg-graphic-stage")).not.toBeNull();
+  expect(picture().querySelector(".graphics")).toBeNull();
+  expect(row("Lower third").classList.contains("is-active")).toBe(true);
+  // Clicking the graphic preview itself or the search box keeps it selected.
+  await act(async () => picture().querySelector<HTMLElement>(".sg-graphic-stage")!.click());
+  expect(row("Lower third").classList.contains("is-active")).toBe(true);
+  await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="Search this style"]')!.click());
+  expect(row("Lower third").classList.contains("is-active")).toBe(true);
+  // Clicking outside of an item deselects it.
+  await act(async () => container.querySelector<HTMLElement>(".sg-stage-list")!.click());
   expect(picture().querySelector(".sg-graphic-stage")).toBeNull();
   expect(picture().querySelector(".graphics")).not.toBeNull();
+  expect(row("Lower third").classList.contains("is-active")).toBe(false);
 
-  // Clicking a sting transition plays it over clip A -> B with the sting overlay.
+  // Clicking a video graphic a second time replays it from the start instead of deselecting it.
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+  await press("Intro");
+  const video = picture().querySelector<HTMLVideoElement>("video")!;
+  expect(video).not.toBeNull();
+  video.currentTime = 1.5;
+  const callsAfterFirst = playSpy.mock.calls.length;
+  await press("Intro");
+  expect(row("Intro").classList.contains("is-active")).toBe(true);
+  expect(video.currentTime).toBe(0);
+  expect(playSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+  await act(async () => container.querySelector<HTMLElement>(".sg-stage-list")!.click());
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  playSpy.mockRestore();
+
+  // Clicking a sting transition plays it over clip A -> B with the sting overlay; clicking outside stops it immediately.
   await press("Topic change");
   expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
   expect(picture().querySelector(".sg-sting-overlay")).not.toBeNull();
+  await act(async () => container.querySelector<HTMLElement>(".sg-stage-list")!.click());
+  expect(picture().querySelector(".sg-ab-stage")).toBeNull();
+  expect(picture().querySelector(".graphics")).not.toBeNull();
+  await press("Topic change");
   await advance(250 + 800 + 700 + 100);
   expect(picture().querySelector(".graphics")).not.toBeNull();
 
