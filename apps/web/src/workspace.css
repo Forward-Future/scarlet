@@ -285,7 +285,20 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 /* On a small fullscreen monitor the overlaid controls sit at its foot, so the note sits just over them. Outside full
    screen the controls live below the video window and never share the picture's foot. */
 @container (max-width: 640px) { .cut-preview[data-expanded="true"] .watch-monitor :is(.caught-up-notice, .monitor-status-notice) { bottom: 50px; } }
-.watch-monitor:has(> .cut-load-error) .undo-notice { top: 46px; }
+.watch-monitor:has(> .cut-load-error) .undo-notice,
+.watch-monitor:has(> .cut-fallback-notice) .undo-notice { top: 48px; }
+/* When a later edit changed the footage around a cut, After plays the current video directly under a quiet frosted
+   pill explaining why and offering a one-click jump to Before. */
+.cut-fallback-notice { position: absolute; top: 12px; left: 50%; translate: -50% 0; z-index: 16; display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100% - 24px); padding: 6px 13px; border-radius: 999px; white-space: nowrap;
+  background: rgb(20 20 20 / 88%); border: 1px solid rgb(255 255 255 / 14%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 45%); color: var(--color-muted); font: 400 12.5px/1.25 var(--font-sans); }
+.cut-fallback-notice > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cut-fallback-notice > button { flex: none; padding: 0; border: 0; background: none; font: 500 12.5px/1.25 var(--font-sans); color: var(--color-fg);
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgb(255 255 255 / 35%); cursor: pointer; }
+.cut-fallback-notice > button:hover { text-decoration-color: rgb(255 255 255 / 70%); }
+.cut-preview[data-expanded="true"] .cut-fallback-notice { display: none; }
+@media (prefers-reduced-motion: no-preference) { .cut-fallback-notice { animation: monitor-load-rise .18s cubic-bezier(.22, .61, .36, 1); } }
 @media (prefers-reduced-motion: reduce) { .caught-up-frame, .monitor-status-notice { transition: none; } .caught-up-notice, .monitor-status-notice { animation: none; } }
 /* ⌘Z on the picture, at the middle of its top: "Undoing reject…" with a turning ring from the press, then "Undid
    reject · Cut 0:25", which fades a moment later. A dark frosted pill, as the player's own notes are. */

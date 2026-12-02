@@ -202,4 +202,19 @@ describe("which edits still play on the working cut", () => {
     f.save("Reset right", at(10, 30), [zoom("right", 1)], "later");
     expect(f.rows()).toEqual([]);
   });
+
+  it.each(["replaced", "trimmed-opening", "swallowed"])("retires an earlier cut whose surrounding section was later %s by another request", mode => {
+    const f = fixture();
+    f.save("Cut the pause", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request");
+    expect(f.rows()).toMatchObject([{ kind: "cut", at: 10 }]);
+    if (mode === "replaced") {
+      const replacement = { ...timelineFromKeepRanges("project", "camera", [at(60, 90)]), version: "replaced" };
+      f.save("Use second take", at(0, 30), replacement, "later");
+    } else if (mode === "trimmed-opening") {
+      f.save("Trim opening", at(0), [{ op: "rippleDelete", start: 0, end: 18 }], "later");
+    } else {
+      f.save("Remove whole section", at(5), [{ op: "rippleDelete", start: 5, end: 23 }], "later");
+    }
+    expect(f.rows()).toEqual([]);
+  });
 });

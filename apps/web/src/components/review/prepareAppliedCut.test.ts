@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { applyOps, crossfadeJoins, pictureSyncOps, timelineFromKeepRanges, type Change, type MediaAsset, type TimeRange } from "@scarlet/timeline";
+import { applyOps, crossfadeJoins, makeMediaClip, pictureSyncOps, timelineFromKeepRanges, type Change, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { appliedCutClock } from "../../lib/appliedCutPlayback";
 import { cutAudition } from "../../lib/cutAudition";
@@ -159,4 +159,82 @@ it("keeps a verified join clock for an applied cut after a later picture-sync sh
   expect(clock?.toMedia(12)).toBeCloseTo(10, 5);
   expect(clock?.toMedia(16)).toBeCloseTo(12, 5);
   expect(clock?.toView(10)).toBeCloseTo(14, 5);
+});
+
+it("ignores floating-point duplicate seam edges at a crossfaded 29.97fps cut", () => {
+  const fps = 29.970077760785664;
+  const media: MediaAsset[] = [{ id: "camera", kind: "video", name: "Cam", path: "cam.mp4", duration: 150, hasAudio: true }];
+  const longBefore = timeline("long-before", [{ start: 0, end: 150 }]);
+  // An earlier cut shifts this cut's `after` join by an irrational frame count, reproducing 1e-14 rounding drift at the seam.
+  const earlier = { start: 40.207, end: 42.175 };
+  const cut = { start: 91.15758797178312, end: 93.69345059471706 };
+  const afterCuts = applyOps(longBefore, [{ op: "rippleDelete", ...cut }, { op: "rippleDelete", ...earlier }]);
+  const joinAt = cut.start - (earlier.end - earlier.start);
+  const crossfaded = { ...crossfadeJoins(afterCuts, media, [joinAt], 2 / fps).timeline, version: "long-after" };
+  const clock = appliedCutClock(longBefore, crossfaded, undefined, fps, cut, cutAudition(cut, "after", 150));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(cut.start - 1)).toBeCloseTo(joinAt - 1, 5);
+  expect(clock?.toMedia((cut.start + cut.end) / 2)).toBeCloseTo(joinAt, 5);
+  expect(clock?.toMedia(cut.end + 1)).toBeCloseTo(joinAt + 1, 5);
+});
+
+it("keeps an applied cut matched when an unrelated section elsewhere in the video was reordered", () => {
+  const longBefore = timeline("reorder-before", [{ start: 0, end: 100 }]);
+  const cut = { start: 30, end: 33 };
+  // Move 80..90 to the front while keeping the cut at 30..33 intact later in the video.
+  const reordered = timeline("reorder-after", [
+    { start: 80, end: 90 },
+    { start: 0, end: 30 },
+    { start: 33, end: 80 },
+    { start: 90, end: 100 },
+  ]);
+  const clock = appliedCutClock(longBefore, reordered, undefined, 30, cut, cutAudition(cut, "after", 100));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(28)).toBeCloseTo(38, 5);
+  expect(clock?.toMedia(31.5)).toBeCloseTo(40, 5);
+  expect(clock?.toMedia(35)).toBeCloseTo(42, 5);
+  expect(clock?.toView(40)).toBeCloseTo(33, 5);
+});
+
+it("ignores a neighboring cut that grazes the end of the audition window within half a frame", () => {
+  const cut = { start: 10, end: 12 };
+  const listen = cutAudition(cut, "after", 30); // ends at 15.0
+  // Next cut starts 0.4 frames before listen.end: sub-frame rounding at the window edge should not break the clock.
+  const after = timeline("grazed", [{ start: 0, end: 10 }, { start: 12, end: listen.end - 0.4 / 30 }, { start: 18, end: 30 }]);
+  const clock = appliedCutClock(before, after, undefined, 30, cut, listen);
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(11)).toBeCloseTo(10, 5);
+});
+
+it("ignores a sub-millisecond seam sliver beside a cut when verifying After", () => {
+  const cut = { start: 10, end: 12 };
+  const beforeWithSliver: Timeline = {
+    ...before,
+    version: "before-sliver",
+    tracks: [
+      {
+        ...before.tracks[0]!,
+        clips: [
+          makeMediaClip("camera", 0, 9.9995, 0),
+          makeMediaClip("camera", 9.9995, 10, 9.9995),
+          makeMediaClip("camera", 10, 12, 10),
+          makeMediaClip("camera", 12, 30, 12),
+        ],
+      },
+      {
+        ...before.tracks[1]!,
+        clips: [
+          makeMediaClip("camera", 0, 9.9998, 0),
+          makeMediaClip("camera", 12 - 0.0002, 12, 9.9998),
+          makeMediaClip("camera", 10, 30, 10),
+        ],
+      },
+    ],
+  };
+  const afterCut = timeline("after-sliver", [{ start: 0, end: 9.9995 }, { start: 12, end: 30 }]);
+  const clock = appliedCutClock(beforeWithSliver, afterCut, undefined, 30, cut, cutAudition(cut, "after", 30));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(9)).toBeCloseTo(9, 4);
+  expect(clock?.toMedia(11)).toBeCloseTo(9.9995, 4);
+  expect(clock?.toMedia(13)).toBeCloseTo(10.9995, 4);
 });
