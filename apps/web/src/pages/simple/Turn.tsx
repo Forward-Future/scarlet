@@ -337,7 +337,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       case "answer":
         return <div key={i} className="simple-msg from-you"><span className="simple-who">You</span><Said text={entry.text} /></div>;
       case "agent":
-        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} trail={trail} /></div>;
+        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} trail={trail} full={!!beta} /></div>;
       case "change":
         // An applied change with no request behind it says what it did once: in the sentence over its edits.
         if (entry.change.state === "approved" && (hasRows || !listLoaded)) return null;
@@ -601,11 +601,11 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const pillOnReply = !!jumpPill && (closingEntries.length > 0 || lastInlineAgentIdx >= 0);
     mine.forEach((e, i) => {
       if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
-      // All of what Scarlet said: folded it keeps to two lines (four in the new layout), and a click opens the rest.
+      // All of what Scarlet said: shown in full in the three-column layout; in Classic layout it folds at two lines.
       if (e.kind === "agent") {
         if (!quiet && !(e.onNote && closed)) {
           told = true;
-          if (!listing) said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} />);
+          if (!listing) said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} full={!!beta} />);
         }
       }
       // In the new layout a question still waiting isn't in the chat: it sits on top of the message box, which answers

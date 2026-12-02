@@ -131,21 +131,17 @@
 [data-new-layout] .simple-pin > .unit > .unit-msg { padding-top: 8px; }
 [data-new-layout] .simple-pin:has(> .unit:not([hidden])) + .composer-dock { border-top: 0; padding-top: 9px; }
 [data-new-layout] .req-say.is-yours { display: block; -webkit-line-clamp: unset; overflow: visible; width: fit-content; max-width: 86%; margin-left: auto; padding: 9px 14px; border-left: 0; border-radius: 14px; background: var(--bubble); color: var(--color-fg); }
-/* Scarlet's reply reads on up to four lines before it folds (the editor's ask, 2026-11-28). */
-[data-new-layout] .req-say.said:not(.is-yours),
-[data-new-layout] .simple-msg.from-scarlet .said { -webkit-line-clamp: 4; }
-/* Unclipped replies carrying an inline jump pill switch to block layout after measuring so WebKit's line-clamp
-   doesn't count the button's internal line box and paint a phantom ellipsis on 4-line replies. */
-[data-new-layout] .said.is-fit { display: block; }
+/* Scarlet's closing summary shows in full without collapsing (the editor's ask, 2026-12-01). */
+[data-new-layout] .req-said:not(.req-lead) > .req-say.said:not(.is-yours),
+[data-new-layout] .simple-msg.from-scarlet .said { display: block; -webkit-line-clamp: unset; overflow: visible; }
 /* The one sentence Scarlet said before it began still folds at three. */
 [data-new-layout] .req-lead .req-say.said { -webkit-line-clamp: 3; }
 
-/* Inline jump pill at the end of Scarlet's finished reply: quiet monochrome chip with a play mark,
-   showing the edit's timestamp (`▶ 3:23`) or count (`▶ 4 edits`). Kept compact inside Scarlet's 1.6 line box
-   so WebKit -webkit-line-clamp never adds a phantom ellipsis on 4-line replies. */
+/* Jump pill below Scarlet's finished reply: quiet monochrome chip with a play mark,
+   showing the edit's timestamp (`▶ 3:23`) or count (`▶ 4 edits`). */
 [data-new-layout] .reply-jump-pill {
-  display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline;
-  margin-left: 5px; padding: 0 7px 0 5.5px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 7px 0 5.5px;
   border: 1px solid rgb(255 255 255 / 12%); border-radius: 999px;
   background: rgb(255 255 255 / 5%); color: var(--color-muted);
   font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums;
@@ -161,10 +157,8 @@
 }
 [data-new-layout] .reply-jump-play { width: 8px; height: 8px; flex: none; opacity: .78; }
 [data-new-layout] .reply-jump-pill:is(:hover, :focus-visible, .is-active) .reply-jump-play { opacity: 1; }
-[data-new-layout] .said-trail { margin-top: 6px; }
-[data-new-layout] .req-said > .said-trail { margin-top: 0; }
-[data-new-layout] .said-trail > .reply-jump-pill,
-[data-new-layout] .simple-pass-line > .reply-jump-pill { margin-left: 0; }
+[data-new-layout] .said-trail { display: flex; align-items: center; margin-top: 10px; }
+[data-new-layout] .req-said > .said-trail { margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) {
   [data-new-layout] .reply-jump-pill { transition: none; }
 }

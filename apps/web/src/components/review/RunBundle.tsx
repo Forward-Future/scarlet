@@ -24,73 +24,28 @@ const voicePhase: Record<SpeakerProgress["phase"], string> = {
 };
 
 /**
- * Scarlet's words in the chat: two lines at most. A longer reply opens in full on a click and folds again on the
- * next, as a card's note does: there is no button, only the pointer changes over it, and the reply ends in an ellipsis
- * while it's folded. However much Scarlet writes, a request stays a few lines tall.
+ * Scarlet's words in the chat. When `full` is set (the default three-column workspace), the summary reads in full
+ * without collapsing. Otherwise it folds to a couple of lines, opening on a click and folding again on the next.
  */
-export function Said({ text, lead, trail, className, fixed, children }: { text: string; lead?: ReactNode;
-  /** Optional inline control placed at the end of the reply (moves below if clamped so it is never hidden). */
+export function Said({ text, lead, trail, className, fixed, full, children }: { text: string; lead?: ReactNode;
+  /** Optional control shown on its own row below the reply (for example, the edits jump pill). */
   trail?: ReactNode; className?: string;
   /** A request's heading: its words stay folded, and a press there is the heading's. Resting on them says them whole. */
-  fixed?: boolean; children?: ReactNode }) {
-  const hasTrail = !!trail;
-  // When a reply fits without overflowing and carries an inline trail button, switch to `display: block` (`is-fit`)
-  // after measuring so WebKit's `-webkit-line-clamp` doesn't count the button's internal line box and paint a phantom `…`
-  // on 4-line replies. Re-measure whenever width changes.
-  const [fitState, setFitState] = useState<{ text: string; width: number }>();
-  const [measureSeq, setMeasureSeq] = useState(0);
-  const { ref, clipped, open, opens, toggle } = useClippedExpand<HTMLParagraphElement>(text, 1, `${hasTrail ? 1 : 0}:${measureSeq}`);
-  // Prevent ResizeObserver oscillation if moving `trail` out of the clamped `<p>` causes scrollHeight to drop back below clientHeight.
-  const clippedAtWidth = useRef<{ text: string; width: number } | undefined>(undefined);
-  const trailOutside = (() => {
-    if (!hasTrail || open) { clippedAtWidth.current = undefined; return false; }
-    if (clipped) {
-      const w = ref.current?.clientWidth ?? 0;
-      clippedAtWidth.current = { text, width: w };
-      return true;
-    }
-    const prev = clippedAtWidth.current;
-    if (prev && prev.text === text && (ref.current?.clientWidth ?? 0) <= prev.width + 4) return true;
-    clippedAtWidth.current = undefined;
-    return false;
-  })();
-  const fitMatched = fitState?.text === text ? fitState.width : undefined;
-  useLayoutEffect(() => {
-    if (fixed || !hasTrail || open || trailOutside) { setFitState(undefined); return; }
-    const el = ref.current;
-    if (!el) return;
-    const width = el.clientWidth;
-    if (fitMatched !== undefined && Math.abs(width - fitMatched) > 1) {
-      setFitState(undefined);
-      setMeasureSeq(n => n + 1);
-      return;
-    }
-    if (!clipped && fitMatched === undefined && width > 0) setFitState({ text, width });
-    else if (clipped && fitMatched !== undefined) setFitState(undefined);
-  }, [fixed, hasTrail, open, trailOutside, clipped, fitMatched, text, ref]);
-  useLayoutEffect(() => {
-    if (fixed || !hasTrail || open || fitMatched === undefined || typeof ResizeObserver === "undefined") return;
-    const el = ref.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      if (Math.abs(el.clientWidth - fitMatched) > 1) {
-        setFitState(undefined);
-        setMeasureSeq(n => n + 1);
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [fixed, hasTrail, open, fitMatched, ref]);
+  fixed?: boolean;
+  /** Show the reply in full without collapsing or click-to-expand. */
+  full?: boolean; children?: ReactNode }) {
+  const { ref, clipped, open, opens, toggle } = useClippedExpand<HTMLParagraphElement>(full ? "" : text);
   if (fixed) return <p ref={ref} className={`${className ? `${className} ` : ""}said`} title={clipped ? text : undefined}>{lead}{children ?? text}</p>;
-  const fit = hasTrail && !open && !trailOutside && !clipped && fitMatched !== undefined;
-  // An address in the words is a link that opens in the browser; the rest of the words fold and open as before.
-  const p = <p ref={ref} className={`${className ? `${className} ` : ""}said${open ? " is-open" : clipped ? " is-clipped" : fit ? " is-fit" : ""}`}
-    title={clipped && !open ? "Show all of it" : undefined} aria-expanded={opens ? open : undefined}
-    onClick={opens ? e => {
-      if ((e.target as Element).closest("button, a")) return;
-      toggle();
-    } : undefined}>{lead}{children ?? <Linked text={text} />}{trail && !trailOutside ? <>{" "}{trail}</> : null}</p>;
-  return trailOutside ? <>{p}<div className="said-trail">{trail}</div></> : p;
+  // An address in the words is a link that opens in the browser; unless `full` is set, longer words fold and open on click.
+  const p = full
+    ? <p className={`${className ? `${className} ` : ""}said`}>{lead}{children ?? <Linked text={text} />}</p>
+    : <p ref={ref} className={`${className ? `${className} ` : ""}said${open ? " is-open" : clipped ? " is-clipped" : ""}`}
+        title={clipped && !open ? "Show all of it" : undefined} aria-expanded={opens ? open : undefined}
+        onClick={opens ? e => {
+          if ((e.target as Element).closest("button, a")) return;
+          toggle();
+        } : undefined}>{lead}{children ?? <Linked text={text} />}</p>;
+  return trail ? <>{p}<div className="said-trail">{trail}</div></> : p;
 }
 
 /**

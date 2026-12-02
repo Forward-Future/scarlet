@@ -605,7 +605,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
   });
 
-  it("always shows full text in beta editor bubbles while keeping Scarlet replies at four lines and default layout unchanged", async () => {
+  it("always shows full text in beta editor bubbles and Scarlet replies without collapsing while leaving Classic layout unchanged", async () => {
     const db = buildDb(true);
     const project = db.projects.find(p => p.id === PRJ)!;
     const now = new Date().toISOString();
@@ -636,6 +636,19 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       instruction: "Also add subtle punch-ins whenever a key stat appears on screen and tighten any dead air around those transitions.",
       context: { version: project.head! },
     };
+    const inlineReplyTask = {
+      ...baseTask,
+      id: "task_inline_reply_beta",
+      state: "done" as const,
+      createdAt: now,
+      startedAt: now,
+      finishedAt: now,
+      summary: "Checked the whole timeline and confirmed all levels sit right around -14 LUFS with no clipped peaks or awkward pauses left to fix.",
+      changeIds: [],
+      question: null,
+      instruction: "Double-check the audio levels before export.",
+      context: { version: project.head! },
+    };
     const data: ProjectData = {
       id: PRJ,
       project,
@@ -644,7 +657,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       changes: db.changes,
       notes: db.notes,
       renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), answeredTask, queuedTask],
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), inlineReplyTask, answeredTask, queuedTask],
       taskEvents: {
         ...db.taskEvents,
         task_answered_beta: [
@@ -693,13 +706,16 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Both Scarlet reply shapes in the beta chat (.req-say.said and .simple-msg.from-scarlet .said) clamp at 4 lines.
+    // Both Scarlet reply shapes in the beta chat (.req-said:not(.req-lead) > .req-say.said and .simple-msg.from-scarlet .said)
+    // show in full without clamping (2026-12-01), while Scarlet's opening lead sentence (.req-lead) still folds at 3 lines.
     const scarletClosing = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said")!;
-    const scarletReq = container.querySelector<HTMLElement>(".req-say.said:not(.is-yours)")!;
+    const scarletReq = container.querySelector<HTMLElement>(".req-said:not(.req-lead) > .req-say.said:not(.is-yours)")!;
+    const scarletLead = container.querySelector<HTMLElement>(".req-lead .req-say.said")!;
     expect(scarletClosing).not.toBeNull();
     expect(scarletReq).not.toBeNull();
-    // Four lines, the editor's ask of 2026-11-28.
-    expect([foldsAt(scarletClosing), foldsAt(scarletReq)]).toEqual([4, 4]);
+    expect(scarletLead).not.toBeNull();
+    expect([foldsAt(scarletClosing), foldsAt(scarletReq), foldsAt(scarletLead)]).toEqual([undefined, undefined, 3]);
+    expect([scarletClosing.getAttribute("aria-expanded"), scarletReq.getAttribute("aria-expanded")]).toEqual([null, null]);
 
     // Every editor text bubble shape in the beta layout shows its full text without clamping (finished, live, collapsed, loose, answer, and queued).
     const requestBubbles = [...container.querySelectorAll<HTMLElement>(".unit-msg .unit-bubble > p")];
@@ -2824,6 +2840,8 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const multiPill = [...turnOf(multiChange.threadId).querySelectorAll<HTMLButtonElement>(".reply-jump-pill")].find(pill => pill.textContent === "2 edits")!;
     expect(singlePill?.textContent).toBe("3:23");
     expect(multiPill?.textContent).toBe("2 edits");
+    expect(singlePill.parentElement?.classList.contains("said-trail")).toBe(true);
+    expect(multiPill.parentElement?.classList.contains("said-trail")).toBe(true);
     // No duplicate standalone "See edit" button when the inline jump pill is shown.
     expect([...turnOf("thr_single_pill").querySelectorAll("button")].some(b => b.textContent?.trim() === "See edit")).toBe(false);
     // Question-only reply has no jump pill.

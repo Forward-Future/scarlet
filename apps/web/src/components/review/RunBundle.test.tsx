@@ -781,37 +781,49 @@ it("leaves Scarlet's opening sentence out of a request under a row: the row says
   own.unmount(); under.unmount();
 });
 
-it("keeps a reply trail inline when unclipped, moves it below when clipped, and does not fold on trail clicks", () => {
+it("places a reply trail on its own row below the text, never folds when full is set, and does not toggle collapse on trail clicks", () => {
   const onJump = vi.fn();
   const pill = <button type="button" className="reply-jump-pill" onClick={onJump}>3:23</button>;
 
-  // Unclipped reply: trail stays inline inside <p class="said">.
+  // Trail sits in .said-trail below <p class="said"> even for short replies.
   const short = render(<Said text="Moved the sponsor lead-in." trail={pill} />);
-  expect(short.host.querySelector("p.said .reply-jump-pill")).not.toBeNull();
-  expect(short.host.querySelector(".said-trail")).toBeNull();
+  expect(short.host.querySelector("p.said .reply-jump-pill")).toBeNull();
+  const shortBtn = short.host.querySelector<HTMLButtonElement>(".said-trail .reply-jump-pill")!;
+  expect(shortBtn).not.toBeNull();
+  act(() => shortBtn.click());
+  expect(onJump).toHaveBeenCalledOnce();
   short.unmount();
 
-  // Clipped reply: trail moves into .said-trail below <p class="said"> so line-clamp never hides it,
-  // and expanding the reply puts it back inline without button clicks toggling collapse.
   const tooLong = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(240);
   try {
-    const long = render(<Said text="A long reply that runs past four lines." trail={pill} />);
+    // Full reply (three-column default): never collapses or becomes clickable even when tall, with trail below.
+    const fullReply = render(<Said text="A five-line reply that stays visible in full." trail={pill} full />);
+    expect(fullReply.host.querySelector("p.said.is-clipped")).toBeNull();
+    expect(fullReply.host.querySelector("p.said")?.getAttribute("aria-expanded")).toBeNull();
+    expect(fullReply.host.querySelector<HTMLElement>("p.said")?.title).toBe("");
+    const fullBtn = fullReply.host.querySelector<HTMLButtonElement>(".said-trail .reply-jump-pill")!;
+    expect(fullBtn).not.toBeNull();
+    act(() => fullBtn.click());
+    expect(onJump).toHaveBeenCalledTimes(2);
+    fullReply.unmount();
+
+    // Collapsible reply (Classic layout / other callers): still folds when clipped, and trail stays below without toggling collapse.
+    const long = render(<Said text="A long reply that runs past two lines." trail={pill} />);
     expect(long.host.querySelector("p.said.is-clipped")).not.toBeNull();
     expect(long.host.querySelector("p.said .reply-jump-pill")).toBeNull();
     const belowBtn = long.host.querySelector<HTMLButtonElement>(".said-trail .reply-jump-pill")!;
     expect(belowBtn).not.toBeNull();
     act(() => belowBtn.click());
-    expect(onJump).toHaveBeenCalledOnce();
+    expect(onJump).toHaveBeenCalledTimes(3);
     expect(long.host.querySelector("p.said.is-open")).toBeNull();
 
-    // Expanding the paragraph moves the trail inline; clicking the pill inside does not collapse it back.
+    // Expanding the paragraph keeps the trail on its own row below; clicking the pill does not collapse it back.
     act(() => long.host.querySelector<HTMLElement>("p.said")!.click());
     expect(long.host.querySelector("p.said.is-open")).not.toBeNull();
-    expect(long.host.querySelector(".said-trail")).toBeNull();
-    const inlineBtn = long.host.querySelector<HTMLButtonElement>("p.said.is-open .reply-jump-pill")!;
-    expect(inlineBtn).not.toBeNull();
-    act(() => inlineBtn.click());
-    expect(onJump).toHaveBeenCalledTimes(2);
+    const openBtn = long.host.querySelector<HTMLButtonElement>(".said-trail .reply-jump-pill")!;
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn.click());
+    expect(onJump).toHaveBeenCalledTimes(4);
     expect(long.host.querySelector("p.said.is-open")).not.toBeNull();
     long.unmount();
   } finally {
