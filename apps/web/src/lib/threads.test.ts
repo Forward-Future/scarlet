@@ -266,6 +266,10 @@ it("says why a run failed when its host or model gave a reason that reads, and n
   expect(said("You’ve hit your usage limit · resets 3pm")).toBe("You’ve hit your usage limit · resets 3pm.");
   expect(said("claude exited with code 1: Warning: no stdin\nError: Credit balance is too low")).toBe("Credit balance is too low.");
   expect(failureReason("codex exited with code 1: not signed in to Codex")).toBe("Not signed in to Codex.");
+  expect(said("Couldn’t reach Gemini: check your internet connection, then try again."))
+    .toBe("Couldn’t reach Gemini: check your internet connection, then try again.");
+  expect(said("Not signed in to Gemini. Sign in to Gemini in Settings, then try again."))
+    .toBe("Not signed in to Gemini. Sign in to Gemini in Settings, then try again.");
   // A code alone, a command, a path or a tool's output says nothing to the editor: the heading's word stands alone.
   for (const error of [undefined, "claude exited with code 1", "render failed", "gemini exited with code 2: at run (/opt/agy/dist/cli.js:41:9)",
     "codex exited with code 1: {\"type\":\"error\",\"status\":529}", "npm ERR! missing script"]) {

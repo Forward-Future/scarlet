@@ -8,7 +8,8 @@ import type { AgentUsage } from "@scarlet/shared";
 import { windowsAclShell } from "../private-files.js";
 import { runClaude } from "./claude.js";
 import { codexHomeDir, runCodex } from "./codex.js";
-import { reportSteps, runGemini } from "./gemini.js";
+import { reportSteps, runGemini, runGeminiWithRetry } from "./gemini.js";
+import { agyLogShowsNetworkError, captureLogSnapshot, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR } from "./geminiOffline.js";
 import { cacheMiss, stepsReport } from "./geminiTranscript.js";
 import { runAgent, runnerFor } from "./index.js";
 import type { RunAgentFn, RunAgentOptions, RunnerEvent } from "./types.js";
@@ -105,8 +106,31 @@ rl.on("line", line => {
   // agy 1.5 says it takes the session's own system prompt (systemPrompt.append).
   if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: process.env.FAKE_ACP_NO_PROMPT_META ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } } } });
   if (method === "authenticate") return send({ id, result: {} });
-  if (method === "session/new") return send({ id, result: { sessionId: "g1", configOptions } });
-  if (method === "session/resume") {
+  if (method === "session/new" || method === "session/resume") {
+    const failTimes = Number(process.env.FAKE_ACP_FAIL_AUTH_TIMES || "0");
+    if (failTimes > 0) {
+      const countFile = join(dir, "auth-attempts");
+      let n = 0;
+      try { n = Number(readFileSync(countFile, "utf8")) || 0; } catch {}
+      n += 1;
+      writeFileSync(countFile, String(n));
+      if (n <= failTimes) {
+        if (process.env.FAKE_ACP_LOG_OFFLINE_AUTH) {
+          const geminiDirAt = process.argv.indexOf("--gemini-dir");
+          const gDir = geminiDirAt > 0 ? process.argv[geminiDirAt + 1] : null;
+          if (gDir) {
+            const logDir = join(gDir, "antigravity-cli", "log");
+            mkdirSync(logDir, { recursive: true });
+            writeFileSync(
+              join(logDir, "acp-server-" + n + ".log"),
+              'W1201 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\\n',
+            );
+          }
+        }
+        return send({ id, error: { code: -32000, message: "Authentication required" } });
+      }
+    }
+    if (method === "session/new") return send({ id, result: { sessionId: "g1", configOptions } });
     if (params.sessionId === "g1") return send({ id, result: { sessionId: "g1", configOptions } });
     return send({ id, error: { code: -32602, message: "session not found: " + params.sessionId } });
   }
@@ -1086,6 +1110,127 @@ describe("runGemini", { timeout: 20_000 }, () => {
     } finally {
       await rm(fakeHome, { recursive: true, force: true });
     }
+  });
+
+  it("detects agy auth network errors in fresh logs only", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-log-"));
+    try {
+      const logDir = join(dir, "antigravity-cli", "log");
+      await mkdir(logDir, { recursive: true });
+      await writeFile(
+        join(logDir, "acp-server-1.log"),
+        'I1201 keyring.go:64] keyringAuth: loaded token\nE1201 server.go:5103] Failed to shutdown telemetry client: Post "https://play.googleapis.com/log": dial tcp: lookup play.googleapis.com: no such host\n',
+      );
+      expect(await agyLogShowsNetworkError(dir, new Map())).toBe(false);
+
+      const before = await captureLogSnapshot(dir);
+      await writeFile(
+        join(logDir, "acp-server-2.log"),
+        'W1201 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\n',
+      );
+      expect(await agyLogShowsNetworkError(dir, before)).toBe(true);
+
+      const after = await captureLogSnapshot(dir);
+      expect(await agyLogShowsNetworkError(dir, after)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("waits and retries when agy reports Authentication required while offline, and reports plain errors when offline or signed out", async () => {
+    const geminiBin = bins.get(runGemini) ?? bin;
+    // 1. Offline auth error recorded in agy's log -> emits connection notice, waits, retries, succeeds.
+    let probes = 0;
+    const recovered = await run(
+      (opts) => runGeminiWithRetry(opts, {
+        budgetMs: 2_000,
+        pollIntervalMs: 10,
+        settleDelayMs: 0,
+        maxRetries: 2,
+        probe: async () => ++probes >= 2,
+      }),
+      { acp: true, lines: [upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered." } })] },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "1", FAKE_ACP_LOG_OFFLINE_AUTH: "1" } },
+    );
+    expect(recovered.result).toMatchObject({ ok: true, summary: "Recovered." });
+    expect(recovered.events).toContainEqual({
+      type: "log",
+      text: "Waiting for internet connection to reach Gemini…",
+      data: { kind: "connection" },
+    });
+    expect(recovered.events.some((e) => e.type === "error")).toBe(false);
+
+    // 2. Stays offline past retry budget -> plain offline error.
+    const stayedOffline = await run(
+      (opts) => runGeminiWithRetry(opts, {
+        budgetMs: 40,
+        pollIntervalMs: 10,
+        settleDelayMs: 0,
+        maxRetries: 2,
+        probe: async () => false,
+      }),
+      { acp: true },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+    );
+    expect(stayedOffline.result).toMatchObject({ ok: false, error: GEMINI_OFFLINE_ERROR });
+    expect(stayedOffline.events).toContainEqual({ type: "error", text: GEMINI_OFFLINE_ERROR });
+
+    // 3. Online genuine sign-in failure -> fails immediately with plain sign-in message (no wait).
+    let onlineProbes = 0;
+    const signedOut = await run(
+      (opts) => runGeminiWithRetry(opts, {
+        budgetMs: 5_000,
+        pollIntervalMs: 50,
+        settleDelayMs: 0,
+        maxRetries: 2,
+        probe: async () => { onlineProbes++; return true; },
+      }),
+      { acp: true },
+      { agent: "gemini", bin: geminiBin, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+    );
+    expect(signedOut.result).toMatchObject({ ok: false, error: GEMINI_NOT_SIGNED_IN_ERROR });
+    expect(onlineProbes).toBe(1);
+    expect(signedOut.events.some((e) => e.data?.kind === "connection")).toBe(false);
+
+    // 4. Resumed session recovers across a transient offline drop without setting resumeFailed.
+    let resumeProbes = 0;
+    const resumedOffline = await run(
+      (opts) => runGeminiWithRetry(opts, {
+        budgetMs: 2_000,
+        pollIntervalMs: 10,
+        settleDelayMs: 0,
+        maxRetries: 2,
+        probe: async () => ++resumeProbes >= 2,
+      }),
+      { acp: true, lines: [upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Resumed ok." } })] },
+      { agent: "gemini", bin: geminiBin, resumeSession: "g1", env: { FAKE_ACP_FAIL_AUTH_TIMES: "1" } },
+    );
+    expect(resumedOffline.result).toMatchObject({ ok: true, summary: "Resumed ok.", sessionId: "g1" });
+    expect(resumedOffline.result.resumeFailed).toBeUndefined();
+
+    // 5. Aborting while waiting for internet cancels promptly.
+    const ac = new AbortController();
+    const started = Date.now();
+    const cancelled = await run(
+      (opts) => runGeminiWithRetry({
+        ...opts,
+        onEvent: (ev) => {
+          opts.onEvent(ev);
+          if (ev.data?.kind === "connection") setTimeout(() => ac.abort("user-cancelled"), 15);
+        },
+      }, {
+        budgetMs: 10_000,
+        pollIntervalMs: 1_000,
+        settleDelayMs: 0,
+        maxRetries: 2,
+        probe: async () => false,
+      }),
+      { acp: true },
+      { agent: "gemini", bin: geminiBin, signal: ac.signal, env: { FAKE_ACP_FAIL_AUTH_TIMES: "5" } },
+    );
+    expect(cancelled.result.aborted).toBe(true);
+    expect(cancelled.result.error).toBe("cancelled");
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
 

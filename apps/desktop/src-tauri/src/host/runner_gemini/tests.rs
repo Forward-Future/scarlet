@@ -919,3 +919,265 @@ done
     assert!(!res.ok);
     assert_eq!(res.error.as_deref(), Some("Gemini set_effort failed: thought level unsupported for model"));
 }
+
+#[test]
+fn detects_agy_auth_network_errors_in_fresh_logs_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_dir = dir.path().join("antigravity-cli").join("log");
+    std::fs::create_dir_all(&log_dir).unwrap();
+
+    // Healthy startup + shutdown telemetry error must not count as an auth network error.
+    let healthy = log_dir.join("acp-server-1.log");
+    std::fs::write(
+        &healthy,
+        "I1201 14:55:15 keyring.go:64] keyringAuth: loaded token, expiry=2026-12-01 15:54:48 expired=false\n\
+         E1201 14:55:15 server.go:5103] Failed to shutdown telemetry client: Post \"https://play.googleapis.com/log\": dial tcp: lookup play.googleapis.com: no such host\n",
+    )
+    .unwrap();
+    assert!(!agy_log_shows_network_error(Some(dir.path()), &LogSnapshot::default()));
+
+    // Real agy offline OAuth refresh failure matches cleanly.
+    let before = LogSnapshot::capture(Some(dir.path()));
+    let offline = log_dir.join("acp-server-2.log");
+    std::fs::write(
+        &offline,
+        "I1201 14:52:18 keyring.go:64] keyringAuth: loaded token, expiry=2026-12-01 14:54:51 expired=false\n\
+         W1201 14:52:18 browser.go:256] token refresh failed due to network error: Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host\n\
+         W1201 14:52:18 keyring.go:74] keyringAuth: token validation failed due to network error (token may still be valid)\n",
+    )
+    .unwrap();
+    assert!(agy_log_shows_network_error(Some(dir.path()), &before));
+
+    // Once snapshotted, a subsequent attempt must not mistake the prior attempt's log for its own.
+    let after = LogSnapshot::capture(Some(dir.path()));
+    assert!(!agy_log_shows_network_error(Some(dir.path()), &after));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retries_after_offline_agy_auth_error_and_succeeds_when_connection_returns() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = task_dir(&dir);
+    let attempts_file = dir.path().join("attempts");
+    let script = dir.path().join("fake-agy-offline-then-ok");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+count=0
+if [ -f '{attempts}' ]; then count=$(cat '{attempts}'); fi
+count=$((count + 1))
+printf '%s' "$count" > '{attempts}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      if [ "$count" -eq 1 ]; then
+        mkdir -p "$gemini_dir/antigravity-cli/log"
+        printf 'W1201 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\n' > "$gemini_dir/antigravity-cli/log/acp-server-1.log"
+        echo '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32000,"message":"Authentication required"}}}}'
+      else
+        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-recovered","configOptions":[]}}}}'
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s-recovered","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"All done."}}}}}}}}'
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            attempts = attempts_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Probe stays offline once, then comes back online on the second check.
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probes_clone = probes.clone();
+    let policy = StartupRetryPolicy {
+        budget: Duration::from_secs(2),
+        poll_interval: Duration::from_millis(10),
+        settle_delay: Duration::from_millis(0),
+        max_retries: 2,
+        probe: Arc::new(move || {
+            let n = probes_clone.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { n >= 1 })
+        }),
+    };
+
+    let (opts, events) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
+    let res = run_gemini_with(opts, policy).await;
+    assert!(res.ok, "expected retry to succeed, got {:?}", res.error);
+    assert_eq!(res.summary, "All done.");
+    assert_eq!(std::fs::read_to_string(&attempts_file).unwrap(), "2");
+
+    let evs = events.lock().unwrap().clone();
+    assert!(evs.iter().any(|e| e.kind == "log" && e.data == Some(json!({ "kind": "connection" }))));
+    assert!(!evs.iter().any(|e| e.kind == "error"), "transient offline retry must not emit an error event: {evs:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reports_plain_offline_or_sign_in_errors_and_cancels_offline_wait() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fake-agy-auth-fail");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+      ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Computer stays offline past budget -> reports plain offline error, not "Authentication required".
+    let offline_policy = StartupRetryPolicy {
+        budget: Duration::from_millis(40),
+        poll_interval: Duration::from_millis(10),
+        settle_delay: Duration::from_millis(0),
+        max_retries: 2,
+        probe: Arc::new(|| Box::pin(async { false })),
+    };
+    let (opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
+    let res = run_gemini_with(opts, offline_policy).await;
+    assert!(!res.ok);
+    assert_eq!(res.error.as_deref(), Some(GEMINI_OFFLINE_ERROR));
+    assert!(events.lock().unwrap().iter().any(|e| e.kind == "error" && e.text == GEMINI_OFFLINE_ERROR));
+
+    // 2. Computer is online -> genuine sign-in failure fails immediately with a plain sign-in message (no wait).
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probes_clone = probes.clone();
+    let online_policy = StartupRetryPolicy {
+        budget: Duration::from_secs(5),
+        poll_interval: Duration::from_millis(50),
+        settle_delay: Duration::from_millis(0),
+        max_retries: 2,
+        probe: Arc::new(move || {
+            probes_clone.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { true })
+        }),
+    };
+    let (opts, events) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
+    let res = run_gemini_with(opts, online_policy).await;
+    assert!(!res.ok);
+    assert_eq!(res.error.as_deref(), Some(GEMINI_NOT_SIGNED_IN_ERROR));
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    assert!(!events.lock().unwrap().iter().any(|e| e.data == Some(json!({ "kind": "connection" }))));
+
+    // 3. Cancelled while waiting for internet -> returns aborted promptly without waiting out the budget.
+    let cancel_policy = StartupRetryPolicy {
+        budget: Duration::from_secs(10),
+        poll_interval: Duration::from_secs(1),
+        settle_delay: Duration::from_millis(0),
+        max_retries: 2,
+        probe: Arc::new(|| Box::pin(async { false })),
+    };
+    let (mut opts, _) = crate::host::runner::testing::options("gemini", &task_dir(&dir), Some(script.to_string_lossy().into_owned()));
+    let cancel = opts.cancel.clone();
+    let prev_sink = opts.on_event.clone();
+    opts.on_event = Arc::new(move |ev| {
+        if ev.data == Some(json!({ "kind": "connection" })) {
+            cancel.cancel();
+        }
+        prev_sink(ev);
+    });
+    let started = Instant::now();
+    let res = run_gemini_with(opts, cancel_policy).await;
+    assert!(res.aborted, "expected aborted result, got {res:?}");
+    assert_eq!(res.error.as_deref(), Some("cancelled"));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preserves_resumed_session_across_transient_offline_drop() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = task_dir(&dir);
+    let attempts_file = dir.path().join("resume-attempts");
+    let script = dir.path().join("fake-agy-resume-offline");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+count=0
+if [ -f '{attempts}' ]; then count=$(cat '{attempts}'); fi
+count=$((count + 1))
+printf '%s' "$count" > '{attempts}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/resume"'*)
+      if [ "$count" -eq 1 ]; then
+        echo '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32000,"message":"Authentication required"}}}}'
+      else
+        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-prev","configOptions":[]}}}}'
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s-prev","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Resumed."}}}}}}}}'
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            attempts = attempts_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probes_clone = probes.clone();
+    let policy = StartupRetryPolicy {
+        budget: Duration::from_secs(2),
+        poll_interval: Duration::from_millis(10),
+        settle_delay: Duration::from_millis(0),
+        max_retries: 2,
+        probe: Arc::new(move || {
+            let n = probes_clone.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { n >= 1 })
+        }),
+    };
+    let (mut opts, _) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
+    opts.resume_session = Some("s-prev".into());
+    let res = run_gemini_with(opts, policy).await;
+    assert!(res.ok, "expected resumed session to recover after offline drop, got {:?}", res.error);
+    assert!(!res.resume_failed);
+    assert_eq!(res.session_id.as_deref(), Some("s-prev"));
+    assert_eq!(res.summary, "Resumed.");
+}

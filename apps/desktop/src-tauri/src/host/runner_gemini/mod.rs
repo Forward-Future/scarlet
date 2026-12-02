@@ -6,6 +6,7 @@
 //! `resume_failed`, and the run starts afresh with the recap.
 
 mod acp_parse;
+mod offline;
 mod transcript;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ pub use acp_parse::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -29,6 +30,10 @@ use super::spawn::spawn_interactive;
 use super::types::{brief_input, non_empty_str, tail_summary, RunResult, RunnerEvent};
 use super::usage::{add_usage, gemini_usage, AgentUsage};
 use acp_parse::{extract_tool_name, flush_streams};
+use offline::{
+    agy_log_shows_network_error, is_network_error, is_session_auth_error, probe_connectivity, wait_for_connectivity,
+    LogSnapshot, StartupRetryPolicy, WaitOutcome, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,
+};
 use transcript::TranscriptUsageTailer;
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -106,12 +111,19 @@ fn find_config_option<'a>(configs: &'a [Value], category: &str, ids: &[&str]) ->
     })
 }
 
+#[derive(Debug, Clone)]
+struct StartupFailure {
+    step: Step,
+    code: Option<i64>,
+    detail: String,
+}
+
 struct AcpSession {
     input: Option<mpsc::UnboundedSender<String>>,
     request_id: u64,
     step: Step,
     tried_api_key_auth: bool,
-    resume_failed: bool,
+    startup_failure: Option<StartupFailure>,
     cancel_sent: bool,
     has_api_key: bool,
     cwd: String,
@@ -370,18 +382,12 @@ impl AcpSession {
             if self.step == Step::SessionOpen
                 && !self.tried_api_key_auth
                 && self.has_api_key
-                && (code == Some(-32000) || detail.to_ascii_lowercase().contains("auth"))
+                && is_session_auth_error(code, &detail)
             {
                 self.tried_api_key_auth = true;
                 self.step = Step::Authenticate;
                 self.send_request("authenticate", json!({ "methodId": "gemini-api-key" }));
                 return false;
-            }
-            if self.step == Step::SessionOpen && self.resume_session.is_some() {
-                self.resume_failed = true;
-                self.st.failed = Some(format!("Gemini could not resume session: {detail}"));
-                self.stop_session();
-                return true;
             }
             // Nobody asked for an effort: the run goes on with agy's own rather than failing over Scarlet's default.
             if self.step == Step::SetEffort && self.effort_override.is_none() {
@@ -391,6 +397,13 @@ impl AcpSession {
                 ));
                 self.send_prompt();
                 return false;
+            }
+            // Defer startup errors until agy exits and flushes its log so we can distinguish an offline drop
+            // (which agy reports as "Authentication required") from a genuine sign-in failure or missing session.
+            if matches!(self.step, Step::Initialize | Step::Authenticate | Step::SessionOpen | Step::SetModel) {
+                self.startup_failure = Some(StartupFailure { step: self.step, code, detail });
+                self.stop_session();
+                return true;
             }
             self.fail_session(format!("Gemini {} failed: {detail}", self.step.label()));
             return true;
@@ -557,23 +570,15 @@ pub fn gemini_dir(run_dir: &Path) -> PathBuf {
     run_dir.with_file_name(format!("{name}.gemini"))
 }
 
-pub async fn run_gemini(opts: RunOptions) -> RunResult {
-    let bin = match opts.resolve_bin("agy") {
-        Ok(b) => b,
-        Err(e) => return RunResult::failed(format!("{e:#}")),
-    };
-    let gemini_dir = gemini_dir(&opts.cwd);
-    let gemini_dir = match crate::config::private_directory(&gemini_dir) {
-        Ok(()) => Some(gemini_dir),
-        Err(e) => {
-            (opts.on_event)(RunnerEvent::new(
-                "log",
-                format!("Gemini runs with the user's own settings: its own folder couldn't be made ({e})."),
-            ));
-            None
-        }
-    };
-    let cmd = build_gemini_command(&bin, gemini_dir.as_deref());
+struct AttemptOutcome {
+    result: RunResult,
+    startup_failure: Option<StartupFailure>,
+    logs_before: LogSnapshot,
+}
+
+async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>) -> AttemptOutcome {
+    let logs_before = LogSnapshot::capture(gemini_dir);
+    let cmd = build_gemini_command(bin, gemini_dir);
 
     let (input, lines) = mpsc::unbounded_channel();
     let has_api_key = has_api_key("gemini", &opts.env);
@@ -583,12 +588,12 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
         request_id: 1,
         step: Step::Initialize,
         tried_api_key_auth: false,
-        resume_failed: false,
+        startup_failure: None,
         cancel_sent: false,
         has_api_key,
         cwd: opts.cwd.to_string_lossy().into_owned(),
         env: opts.env.clone(),
-        gemini_dir,
+        gemini_dir: gemini_dir.map(Path::to_path_buf),
         mcp_server: acp_mcp_server(&opts.mcp),
         model_override: opts.model.clone(),
         effort_override: opts.effort.clone(),
@@ -656,10 +661,16 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
     poll_handle.abort();
     let outcome = match spawn_res {
         Ok(o) => o,
-        Err(e) => return RunResult::failed(format!("{e:#}")),
+        Err(e) => {
+            return AttemptOutcome {
+                result: RunResult::failed(format!("{e:#}")),
+                startup_failure: None,
+                logs_before,
+            };
+        }
     };
 
-    let (st, resume_failed) = {
+    let (st, startup_failure) = {
         let mut sess = state.lock().unwrap();
         let mut remaining = Vec::new();
         flush_streams(&mut sess.st, &mut remaining);
@@ -671,31 +682,34 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
         if let Some(report) = sess.transcript.report() {
             report_steps(&report, &sess.on_event);
         }
-        (sess.st.clone(), sess.resume_failed)
+        (sess.st.clone(), sess.startup_failure.take())
     };
 
     let usage = st.usage.clone().map(|u| u.or_model(opts.model.as_deref()));
-    if resume_failed {
-        return RunResult {
-            ok: false,
-            summary: String::new(),
-            error: st.failed,
-            resume_failed: true,
-            exit_code: outcome.code,
-            usage,
-            ..Default::default()
-        };
-    }
     let base = RunResult {
         session_id: st.session_id.clone(),
         usage: usage.clone(),
         ..Default::default()
     };
     if let Some(result) = cut_short(&st.texts, st.question.as_ref(), st.question_posted, &outcome, &base) {
-        return result;
+        return AttemptOutcome { result, startup_failure: None, logs_before };
+    }
+    if startup_failure.is_some() {
+        return AttemptOutcome {
+            result: RunResult {
+                ok: false,
+                summary: String::new(),
+                exit_code: outcome.code,
+                session_id: st.session_id,
+                usage,
+                ..Default::default()
+            },
+            startup_failure,
+            logs_before,
+        };
     }
     let ok = st.failed.is_none() && st.completed;
-    RunResult {
+    let result = RunResult {
         ok,
         summary: st.last_message.unwrap_or_else(|| tail_summary(&st.texts)),
         error: if ok {
@@ -707,5 +721,120 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
         session_id: st.session_id,
         usage,
         ..Default::default()
+    };
+    AttemptOutcome { result, startup_failure: None, logs_before }
+}
+
+pub async fn run_gemini(opts: RunOptions) -> RunResult {
+    run_gemini_with(opts, StartupRetryPolicy::default()).await
+}
+
+async fn run_gemini_with(opts: RunOptions, policy: StartupRetryPolicy) -> RunResult {
+    let bin = match opts.resolve_bin("agy") {
+        Ok(b) => b,
+        Err(e) => return RunResult::failed(format!("{e:#}")),
+    };
+    let gemini_dir = gemini_dir(&opts.cwd);
+    let gemini_dir = match crate::config::private_directory(&gemini_dir) {
+        Ok(()) => Some(gemini_dir),
+        Err(e) => {
+            (opts.on_event)(RunnerEvent::new(
+                "log",
+                format!("Gemini runs with the user's own settings: its own folder couldn't be made ({e})."),
+            ));
+            None
+        }
+    };
+
+    let budget = opts.timeout.map_or(policy.budget, |t| policy.budget.min(t));
+    let mut deadline: Option<Instant> = None;
+    let mut notified_waiting = false;
+
+    for attempt in 0..=policy.max_retries {
+        let mut attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref()).await;
+        let Some(failure) = attempt_out.startup_failure else {
+            return attempt_out.result;
+        };
+
+        let is_auth_err = matches!(failure.step, Step::SessionOpen | Step::Authenticate)
+            && is_session_auth_error(failure.code, &failure.detail);
+
+        let (is_offline, already_probed_offline) = if is_network_error(&failure.detail) {
+            (true, false)
+        } else if is_auth_err {
+            if agy_log_shows_network_error(gemini_dir.as_deref(), &attempt_out.logs_before) {
+                (true, false)
+            } else {
+                match probe_connectivity(&policy, &opts.cancel, None).await {
+                    None => {
+                        return RunResult {
+                            ok: false,
+                            aborted: true,
+                            error: Some("cancelled".into()),
+                            ..attempt_out.result
+                        };
+                    }
+                    Some(false) => (true, true),
+                    Some(true) => (false, false),
+                }
+            }
+        } else {
+            (false, false)
+        };
+
+        if is_offline {
+            let dl = *deadline.get_or_insert_with(|| Instant::now() + budget);
+            if attempt < policy.max_retries && Instant::now() < dl && !opts.cancel.is_cancelled() {
+                if !notified_waiting {
+                    notified_waiting = true;
+                    (opts.on_event)(RunnerEvent::with(
+                        "log",
+                        "Waiting for internet connection to reach Gemini…",
+                        json!({ "kind": "connection" }),
+                    ));
+                }
+                log::info!(
+                    "agy startup failed while offline (attempt {}); waiting for internet connection",
+                    attempt + 1
+                );
+                match wait_for_connectivity(&policy, dl, &opts.cancel, already_probed_offline).await {
+                    WaitOutcome::Online => {
+                        log::info!("Internet connection restored; retrying Gemini (attempt {})", attempt + 2);
+                        continue;
+                    }
+                    WaitOutcome::Cancelled => {
+                        return RunResult {
+                            ok: false,
+                            aborted: true,
+                            error: Some("cancelled".into()),
+                            ..attempt_out.result
+                        };
+                    }
+                    WaitOutcome::StillOffline => {}
+                }
+            }
+            (opts.on_event)(RunnerEvent::new("error", GEMINI_OFFLINE_ERROR));
+            attempt_out.result.error = Some(GEMINI_OFFLINE_ERROR.to_string());
+            return attempt_out.result;
+        }
+
+        if failure.step == Step::SessionOpen && opts.resume_session.is_some() && !is_auth_err {
+            attempt_out.result.resume_failed = true;
+            attempt_out.result.error = Some(format!("Gemini could not resume session: {}", failure.detail));
+            return attempt_out.result;
+        }
+
+        let msg = if is_auth_err {
+            GEMINI_NOT_SIGNED_IN_ERROR.to_string()
+        } else if failure.step == Step::SessionOpen {
+            format!("Gemini couldn’t start a session: {}", failure.detail)
+        } else {
+            format!("Gemini {} failed: {}", failure.step.label(), failure.detail)
+        };
+        (opts.on_event)(RunnerEvent::new("error", msg.clone()));
+        attempt_out.result.error = Some(msg);
+        return attempt_out.result;
     }
+
+    RunResult::failed(GEMINI_OFFLINE_ERROR)
 }
