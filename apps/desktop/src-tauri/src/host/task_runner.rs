@@ -357,6 +357,11 @@ impl HostRuntime {
                 let exit = result.exit_code.map(|n| format!(" exitCode={n}")).unwrap_or_default();
                 log::warn!("[host] task-failed task={} provider={} code={code}{exit}", task.id, task.agent);
                 let model_unavailable = is_model_unavailable_error(&error);
+                let auth_failed = is_auth_error(&error);
+                let error = plain_auth_error(&task.agent, &error).unwrap_or(error);
+                if auth_failed {
+                    self.mark_agent_signed_out(&task.agent).await;
+                }
                 self.post_event(&task, "error", error.clone(), None).await;
                 self.finish_attempt(&task, "failed", summary, Some(error), stopped, run.as_ref()).await;
                 model_unavailable
@@ -402,6 +407,33 @@ impl HostRuntime {
         });
         Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
     }
+
+    /// Mark a CLI assistant signed out immediately after a run fails with an auth error so this host stops claiming
+    /// doomed tasks for it, side-check listeners stop choosing it, and Settings/picker offer sign-in right away.
+    pub(super) async fn mark_agent_signed_out(&self, agent_id: &str) {
+        if !super::types::CLI_AGENTS.contains(&agent_id) {
+            return;
+        }
+        let changed = {
+            let mut agents = self.agents.write().await;
+            match agents.iter_mut().find(|a| a.id == agent_id && a.installed) {
+                Some(agent) if agent.logged_in != Some(false) || agent.quota.is_some() => {
+                    agent.logged_in = Some(false);
+                    agent.quota = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.last_quota_at.lock().unwrap().remove(agent_id);
+            log::warn!("[host] auth-invalidated provider={agent_id}");
+            if !self.cancel.is_cancelled() {
+                self.heartbeat().await;
+                self.emit_status();
+            }
+        }
+    }
 }
 
 pub(super) fn log_completion(task_id: &str, request: &CompleteTaskRequest, ack: Option<&api::CompletionAck>, elapsed_ms: u128) {
@@ -433,6 +465,88 @@ fn log_question(task: &Task, outcome: &str) {
     let level = if outcome == "undelivered" { log::Level::Warn } else { log::Level::Info };
     let attempt = task.started_at.as_deref().unwrap_or("unknown");
     log::log!(level, "[host] question task={} attempt={attempt} outcome={outcome}", task.id);
+}
+
+/// True when `haystack` contains `needle` as a standalone ASCII word (not embedded inside digits or letters).
+fn has_ascii_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let after = abs + needle.len();
+        let after_ok = after == bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + needle.len();
+    }
+    false
+}
+
+/// True when an agent error indicates the CLI is signed out or its token/credentials were rejected.
+/// Mirrors `agent_not_signed_in` in `apps/server/src/telemetry/failureReason.ts`.
+pub(super) fn is_auth_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    const PHRASES: &[&str] = &[
+        "not logged in",
+        "not signed in",
+        "please run /login",
+        "please log in",
+        "please login",
+        "please sign in",
+        "log in again",
+        "login again",
+        "sign in again",
+        "run /login",
+        "run agy login",
+        "run codex login",
+        "run claude login",
+        "invalid api key",
+        "invalid api_key",
+        "invalid api-key",
+        "invalid x-api-key",
+        "invalid bearer",
+        "invalid authentication",
+        "authentication_error",
+        "authentication required",
+        "authentication failed",
+        "authentication error",
+        "failed to authenticate",
+        "unauthenticated",
+        "not authenticated",
+        "unauthorized",
+        "unauthorised",
+        "missing bearer or basic authentication",
+        "token has expired",
+        "token expired",
+        "token has been revoked",
+        "token is invalid",
+        "credentials are missing",
+        "credentials are invalid",
+        "credentials are expired",
+        "credentials missing",
+        "credentials invalid",
+        "credentials expired",
+    ];
+    PHRASES.iter().any(|needle| lower.contains(needle))
+        || has_ascii_word(&lower, "401")
+        || lower.contains(" /login")
+        || lower.starts_with("/login")
+}
+
+/// Replace raw CLI/HTTP auth dumps with a clear sentence telling the editor which model to sign back in to.
+pub(super) fn plain_auth_error(agent: &str, error: &str) -> Option<String> {
+    if !is_auth_error(error) {
+        return None;
+    }
+    let name = match agent {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        _ => return None,
+    };
+    Some(format!("Not signed in to {name}. Sign in to {name} in Settings, then try again."))
 }
 
 /// True when an agent error reports that the selected model isn't available for this account/CLI.

@@ -27,7 +27,8 @@ const TRANSCRIPTION: readonly Rule[] = [
     /missing its uhm runtime/,
     /model checksum mismatch|model exceeds expected size/,
     /crisperwhisper installation changed/,
-    /^spawn .*ENOENT/,
+    /failed to (?:open|load) model|failed to open.*ggml/,
+    /(?:^|failed to start: )spawn .*ENOENT/,
   ].map(re => re.source).join("|"), "i")],
   ["media_unreadable", new RegExp([
     /failed to read audio|no complete pcm audio|recording unavailable|recording's alignment store/,
@@ -69,8 +70,9 @@ const LAST: readonly Rule[] = [
   ].map(re => re.source).join("|"), "i")],
   ["provider_error", /overloaded|internal server error|service unavailable|bad gateway|gateway time-?out|\bapi error\b|\b(?:500|502|503|504|529)\b/i],
   ["crashed", new RegExp([
-    /exited with code|exit code|exited unexpectedly|ended without|ended with stopreason|returned no result/,
+    /exited with (?:code|signal)|exit code|exited unexpectedly|ended without|ended with stopreason|returned no result/,
     /\bkilled\b|\bsignal\b|SIG(?:KILL|SEGV|ABRT|TERM|BUS|ILL)\b|panick?ed|crash|stopped (?:taking input|before it answered)|device lost/,
+    /failed to start|whisper_full failed|failed to initialize whisper|failed to allocate|out of memory|bad_alloc|access violation|whisper[- ]cli(?:\.exe)? failed/,
     /^agent failed$|app server/,
   ].map(re => re.source).join("|"), "i")],
 ];
@@ -79,9 +81,9 @@ function match(rules: readonly Rule[], text: string): FailureReason | undefined 
   return rules.find(([, pattern]) => pattern.test(text))?.[0];
 }
 
-/** For a task that ended `failed`. */
-export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupted" | "lostWorker">): FailureReason {
-  const error = task.error?.trim() ?? "";
+/** For a task that ended `failed`. Reads underlying helper details too, where the editor-facing sentence says less. */
+export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupted" | "lostWorker">, errorDetail?: string): FailureReason {
+  const error = [task.error?.trim(), errorDetail?.trim()].filter(Boolean).join("\n");
   const early = match([HOST_STOPPED, OUT_OF_DISK], error);
   if (early) return early;
   // The host or the engine stopped the run: a quit, a pause, or a worker that went missing while Scarlet stayed open.

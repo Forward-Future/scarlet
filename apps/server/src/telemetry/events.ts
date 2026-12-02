@@ -16,8 +16,8 @@ export function recordTaskRequested(ctx: Recorder, task: Task): void {
 }
 
 /** For a task that has just reached done, failed or cancelled. */
-export function recordTaskFinished(ctx: Recorder, task: Task): void {
-  const reason = task.state === "failed" ? taskFailureReason(task) : undefined;
+export function recordTaskFinished(ctx: Recorder, task: Task, errorDetail?: string): void {
+  const reason = task.state === "failed" ? taskFailureReason(task, errorDetail) : undefined;
   // Normal interruptions (media pause, project trash, app quit/update) are stored as interrupted failed rows so
   // Scarlet can resume them later, not because anything broke. Report them as cancelled with interrupted: true so
   // `state: "failed"` reflects real errors only.

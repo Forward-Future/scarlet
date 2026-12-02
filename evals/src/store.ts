@@ -97,7 +97,12 @@ export async function startEngine(data: string, opts: { detached?: boolean } = {
   const log = join(data, "..", "engine.log");
   const fd = openSync(log, "a", 0o600);
   const child = spawn(process.execPath, [cliPath, "serve", "--solo", "--port", "0", "--data", data], {
-    env: { ...process.env, ...(bin && { SCARLET_BIN_DIR: bin, PATH: `${bin}:${process.env.PATH ?? ""}` }) },
+    env: {
+      ...process.env,
+      SCARLET_TELEMETRY_ENABLED: process.env.SCARLET_TELEMETRY_ENABLED ?? "false",
+      SCARLET_TELEMETRY_CHANNEL: process.env.SCARLET_TELEMETRY_CHANNEL ?? "dev",
+      ...(bin && { SCARLET_BIN_DIR: bin, PATH: `${bin}:${process.env.PATH ?? ""}` }),
+    },
     stdio: ["ignore", fd, fd], detached: !!opts.detached,
   });
   closeSync(fd);

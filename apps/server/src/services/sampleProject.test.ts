@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { resolveTimeline } from "./timeline.js";
@@ -23,7 +23,9 @@ afterEach(async () => {
 
 it("makes the sample once: its clip transcribed, on the timeline, and one finished request whose cuts are applied", async () => {
   const { ctx } = workspace;
+  const recorded = vi.spyOn(ctx.telemetry, "record");
   const { project, threadId } = await openSampleProject(ctx);
+  expect(recorded.mock.calls.filter(([event]) => event === "task.requested")).toHaveLength(0);
   expect(project.name).toBe("Sample: Scott Kelly on bullying");
   expect(project.settings).toMatchObject({ width: 1280, height: 720 });
   const [media] = ctx.repos.projects.listMedia(project.id);

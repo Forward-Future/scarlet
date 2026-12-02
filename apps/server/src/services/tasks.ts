@@ -55,6 +55,18 @@ const ASSISTANT_FAILURE_CANCEL_LEARNING: ReadonlySet<string> = new Set([
   "crashed",
 ]);
 
+/** Failure categories where further listen/watch helper checks on the same assistant/model cannot succeed. */
+export const ASSISTANT_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
+  "agent_not_installed",
+  "agent_not_signed_in",
+  "agent_incompatible",
+  "rate_limited",
+  "model_unavailable",
+]);
+
+const CLI_AGENT_IDS: ReadonlySet<string> = new Set(["claude", "codex", "gemini"]);
+const HOST_ONLINE_MS = 90_000;
+
 /** Requests that can edit a project's video. */
 export const PROJECT_EDIT_KINDS = `(${PROJECT_EDIT_TASK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 
@@ -160,6 +172,8 @@ export function createTask(
     cutConflict?: Task["cutConflict"];
     /** Words already read for a rule when the editor first sent them: a Retry or Resume of a request isn't read again. */
     wordsRead?: boolean;
+    /** Skip `task.requested` telemetry for synthetic pre-built tasks (e.g., the sample project's demo turn). */
+    skipTelemetry?: boolean;
   },
 ): Task {
   // "api" names the engine's own jobs, such as transcription. No host claims an editor's request for it.
@@ -195,7 +209,7 @@ export function createTask(
   });
   ctx.bus.publish({ type: "task.updated", projectId: task.projectId, task });
   if (task.state === "queued") ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
-  recordTaskRequested(ctx, task);
+  if (!input.skipTelemetry) recordTaskRequested(ctx, task);
   ctx.log(`[task] ${task.id} ${task.state}: ${task.kind} for ${task.agent}${task.model ? `/${task.model}` : ""}${task.effort ? ` (${task.effort})` : ""}` +
     ` in ${task.projectId}${task.context.threadId !== task.id ? `, thread ${task.context.threadId}` : ""}${task.resumeRootId ? `, resuming ${task.resumeRootId}` : ""}`);
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
@@ -436,14 +450,37 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   recordTaskFinished(ctx, saved);
   dropWaitingLooks(ctx, saved);
   // If the request failed because the assistant/model itself is broken, unavailable or rate-limited,
-  // cancel its sibling learning check AND any other queued learning checks waiting on the same failing assistant
+  // cancel its sibling learning check AND any other queued learning/listen checks waiting on the same failing assistant
   // so a burst of queued checks doesn't fail one by one with the same error.
   if (saved.state === "failed") {
     const reason = taskFailureReason(saved);
+    if (reason === "agent_not_signed_in" && saved.hostId && CLI_AGENT_IDS.has(saved.agent)) {
+      const host = ctx.repos.hosts.get(saved.hostId);
+      const current = host?.agents.find(a => a.id === saved.agent && a.installed);
+      if (host && current && (current.loggedIn !== false || current.quota)) {
+        const updated = ctx.repos.hosts.put({
+          ...host,
+          agents: host.agents.map(a => {
+            if (a.id !== saved.agent) return a;
+            const { quota: _drop, ...rest } = a;
+            return { ...rest, loggedIn: false };
+          }),
+        });
+        const online = updated.lastSeenAt ? Date.now() - Date.parse(updated.lastSeenAt) < HOST_ONLINE_MS : false;
+        ctx.bus.publish({ type: "host.updated", host: { ...updated, online } });
+      }
+    }
     if (ASSISTANT_FAILURE_CANCEL_LEARNING.has(reason)) {
       for (const check of openChecks(ctx, saved, "learning_check")) cancelTask(ctx, check);
       const queuedChecks = ctx.repos.tasks.select("kind = 'learning_check' AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedChecks) {
+        if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
+        cancelTask(ctx, check);
+      }
+    }
+    if (ASSISTANT_UNAVAILABLE_REASONS.has(reason)) {
+      const queuedListens = ctx.repos.tasks.select("kind = 'listen_check' AND state = 'queued' AND agent = ?", [saved.agent]);
+      for (const check of queuedListens) {
         if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
         cancelTask(ctx, check);
       }

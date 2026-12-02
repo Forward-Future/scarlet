@@ -197,3 +197,28 @@ export function briefInput(input: unknown, max = 160): string {
   }
   return s.length > max ? `${cutText(s, max - 1)}…` : s;
 }
+
+const AUTH_ERROR = new RegExp([
+  /not logged in|not signed in|please (?:run \/login|log ?in|sign in)|run (?:\w+ )?login\b|\/login\b|log ?in again|sign in again/,
+  /invalid (?:api[ _-]?key|x-api-key|bearer|authentication)|authentication(?:_error| required| failed| error)|failed to authenticate/,
+  /unauthenticated|not authenticated|unauthori[sz]ed|missing bearer or basic authentication|\b401\b/,
+  /token (?:has )?(?:expired|been revoked|is invalid)|oauth access token is invalid|credentials? (?:are |is )?(?:missing|invalid|expired)/,
+].map((re) => re.source).join("|"), "i");
+
+/** True when a runner error indicates the CLI is signed out or its credentials were rejected. */
+export function isAuthError(error: string | undefined): boolean {
+  return !!error && AUTH_ERROR.test(error);
+}
+
+const CLI_AUTH_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini",
+};
+
+/** Replace raw CLI/HTTP auth dumps with a clear sentence naming the model to sign back in to. */
+export function plainAuthError(agent: string, error: string | undefined): string | undefined {
+  if (!isAuthError(error)) return undefined;
+  const label = CLI_AUTH_LABELS[agent];
+  return label ? `Not signed in to ${label}. Sign in to ${label} in Settings, then try again.` : undefined;
+}

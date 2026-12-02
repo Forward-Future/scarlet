@@ -1500,3 +1500,73 @@ fn mcp_spec_points_at_the_engine_mcp_subcommand() {
     let gem = runner_gemini::acp_mcp_server(&spec);
     assert_eq!(gem["args"], json!(spec.args));
 }
+
+#[test]
+fn classifies_and_rewrites_auth_errors_into_plain_sign_in_messages() {
+    assert!(task_runner::is_auth_error("Not logged in · Please run /login"));
+    assert!(task_runner::is_auth_error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"));
+    assert!(task_runner::is_auth_error("Reconnecting... 1/5 (401 Unauthorized)"));
+    assert!(!task_runner::is_auth_error("segment 4010 failed to render"));
+    assert!(!task_runner::is_auth_error("network timeout while streaming"));
+
+    assert_eq!(
+        task_runner::plain_auth_error("claude", "Not logged in · Please run /login").as_deref(),
+        Some("Not signed in to Claude Code. Sign in to Claude Code in Settings, then try again."),
+    );
+    assert_eq!(
+        task_runner::plain_auth_error("codex", "unexpected status 401 Unauthorized").as_deref(),
+        Some("Not signed in to Codex. Sign in to Codex in Settings, then try again."),
+    );
+    assert_eq!(
+        task_runner::plain_auth_error("gemini", "Please sign in with agy login").as_deref(),
+        Some("Not signed in to Gemini. Sign in to Gemini in Settings, then try again."),
+    );
+    assert_eq!(task_runner::plain_auth_error("openrouter", "401 Unauthorized"), None);
+    assert_eq!(task_runner::plain_auth_error("claude", "rate limit exceeded"), None);
+}
+
+#[tokio::test]
+async fn marks_a_cli_agent_signed_out_and_notifies_engine_and_window() {
+    let engine = api::fake::engine(|_, _| (200, r#"{"cancelled":[]}"#.into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sent) = runtime(&engine.url, dir.path());
+    *rt.agents.write().await = vec![
+        AgentAvailability {
+            id: "codex".into(),
+            installed: true,
+            logged_in: Some(true),
+            quota: Some(types::SubscriptionQuota {
+                plan: None,
+                buckets: vec![],
+                unlimited: None,
+                fetched_at: "2026-12-01T00:00:00Z".into(),
+            }),
+            ..Default::default()
+        },
+        AgentAvailability {
+            id: "openrouter".into(),
+            installed: true,
+            logged_in: Some(true),
+            ..Default::default()
+        },
+    ];
+    rt.last_quota_at.lock().unwrap().insert("codex".into(), std::time::Instant::now());
+
+    rt.mark_agent_signed_out("codex").await;
+    let agents = rt.agents.read().await;
+    assert_eq!(agents[0].logged_in, Some(false));
+    assert!(agents[0].quota.is_none());
+    assert!(!rt.last_quota_at.lock().unwrap().contains_key("codex"));
+    let heartbeats = engine.bodies("POST /api/hosts/host_1/heartbeat");
+    assert_eq!(heartbeats.len(), 1);
+    assert_eq!(heartbeats[0]["agents"][0]["loggedIn"], json!(false));
+    assert!(heartbeats[0]["agents"][0].get("quota").is_none());
+    assert_eq!(sent.lock().unwrap().last().map(|(e, _)| e.as_str()), Some("host://status"));
+
+    // Calling again is a no-op, and non-CLI providers are ignored.
+    drop(agents);
+    rt.mark_agent_signed_out("codex").await;
+    rt.mark_agent_signed_out("openrouter").await;
+    assert_eq!(engine.bodies("POST /api/hosts/host_1/heartbeat").len(), 1);
+    assert_eq!(rt.agents.read().await[1].logged_in, Some(true));
+}

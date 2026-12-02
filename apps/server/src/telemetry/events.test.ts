@@ -73,6 +73,20 @@ describe("task.finished", () => {
       kind: "transcribe", agent: "api", state: "cancelled", changeCount: 0, interrupted: true,
     });
   });
+
+  it("uses underlying errorDetail for transcription failures without sending raw stderr", () => {
+    const { ctx, record } = recorder();
+    recordTaskFinished(
+      ctx,
+      task({ kind: "transcribe", agent: "api", state: "failed", error: "Scarlet couldn’t transcribe this recording." }),
+      "C:\\Users\\ed\\whisper-cli.exe failed: whisper_full failed",
+    );
+    expect(record).toHaveBeenCalledWith("task.finished", expect.objectContaining({
+      kind: "transcribe", state: "failed", failureReason: "crashed",
+    }));
+    expect(JSON.stringify(record.mock.calls)).not.toContain("whisper-cli");
+    expect(JSON.stringify(record.mock.calls)).not.toContain("Users");
+  });
 });
 
 describe("render.finished and export.finished", () => {

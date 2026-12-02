@@ -591,6 +591,30 @@ fn gives_a_request_its_shell_a_look_at_pictures_the_live_web_and_reads_of_its_pr
     assert!(is_mxc_unavailable("failed to prepare fs sandbox: failed to prepare MXC sandbox: native MXC is unavailable on this executor (code -32603)"));
     assert!(is_mxc_unavailable("Error loading config.toml: unknown variant `mxc`, expected one of `elevated`, `unelevated`"));
     assert!(is_terminal_codex_error("failed to prepare MXC sandbox: native MXC is unavailable on this executor"));
+    assert!(is_terminal_codex_error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"));
+    assert!(is_terminal_codex_error("Not logged in"));
+}
+
+#[test]
+fn stops_immediately_on_codex_auth_errors_even_during_reconnect_notices() {
+    let mut st = CodexState::default();
+    let msg = "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)";
+    let evs = parse_codex_line(&serde_json::json!({"type": "error", "message": msg}).to_string(), &mut st);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].kind, "error");
+    assert_eq!(st.failed.as_deref(), Some(msg));
+    assert!(st.should_stop);
+
+    let mut st2 = CodexState::default();
+    let item_msg = "unexpected status 401 Unauthorized";
+    let evs2 = parse_codex_line(
+        &serde_json::json!({"type": "item.completed", "item": {"id": "e1", "type": "error", "message": item_msg}}).to_string(),
+        &mut st2,
+    );
+    assert_eq!(evs2.len(), 1);
+    assert_eq!(evs2[0].kind, "error");
+    assert_eq!(st2.failed.as_deref(), Some(item_msg));
+    assert!(st2.should_stop);
 }
 
 #[test]

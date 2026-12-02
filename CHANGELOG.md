@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 1, 2026
 
+- Signed-out or expired Claude Code, Codex, and Gemini sessions now fail right away with a plain sign-in message, switch straight to showing Sign in, and stop retrying audio or video helper checks while unavailable.
 - Reviewing a cut’s After no longer goes blank when nearby edits or reordered footage changed around it: cuts that still line up now play cleanly, cuts whose surroundings genuinely changed fall back to playing your current video with a quiet note and a Show Before button, and old cuts whose whole section was later removed or replaced clear automatically from review.
 - Closing Scarlet on Windows no longer pops up the Scarlet Setup installer automatically; updates now install only when you choose Restart to update.
 - Scarlet's chat summaries now show in full without collapsing (and the model aims for 4 lines max, or 5 if needed), with the edits jump button sitting cleanly below the text with extra breathing room above it.

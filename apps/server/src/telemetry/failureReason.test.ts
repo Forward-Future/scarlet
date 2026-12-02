@@ -94,6 +94,16 @@ describe("a failed request's reason", () => {
     expect(transcription("Transcription was interrupted.")).toBe("interrupted");
   });
 
+  it("classifies wrapped transcription failures using the underlying helper error detail", () => {
+    const plain = "Scarlet couldn’t transcribe this recording.";
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "/app/ffmpeg exited with code 1: Invalid data found when processing input")).toBe("media_unreadable");
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "C:\\Scarlet\\whisper-cli.exe failed to start: spawn C:\\Scarlet\\whisper-cli.exe ENOENT")).toBe("transcription_model_missing");
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "whisper-cli.exe failed: failed to load model 'ggml-base.bin'")).toBe("transcription_model_missing");
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "whisper-cli.exe failed: whisper_full failed")).toBe("crashed");
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "whisper-cli.exe exited with signal SIGSEGV")).toBe("crashed");
+    expect(taskFailureReason({ kind: "transcribe", error: plain }, "ffmpeg exited with code 1: No space left on device")).toBe("out_of_disk");
+  });
+
   it("only ever names a listed reason", () => {
     for (const error of ["", "anything at all", "/Users/me/Secret film.mov", "claude exited with code 1"]) {
       expect(FAILURE_REASONS).toContain(agentTask(error));

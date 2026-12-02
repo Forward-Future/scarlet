@@ -280,3 +280,57 @@ it("hears and watches a background mix's own latest version, and files its helpe
   expect(ctx.repos.tasks.select("kind = 'listen_check'").find(c => c.context.checksTaskId === open.id)?.context)
     .toMatchObject({ branch: "main", listenCheck: { version: mainHead } });
 });
+
+it("stops spawning listen and watch checks after a non-retryable assistant failure", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"] }]);
+  const claude = request("claude");
+  ctx.repos.projects.putMedia(claude.projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+
+  // Rate-limited helper: cancels queued checks on the same agent and returns unavailable on later asks instead of looping.
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+  expect(await listenFor(ctx, claude.id, { ...ask, from: 10, to: 20 }, 0)).toMatchObject({ state: "listening" });
+  const [first, queued] = ctx.repos.tasks.select("kind = 'listen_check'", [], "created_at ASC, rowid ASC");
+  expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(first!.id);
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "failed", error: "Rate limit exceeded (429)" });
+  expect(ctx.repos.tasks.get(queued!.id)?.state).toBe("cancelled");
+  expect(await listenFor(ctx, claude.id, { ...ask, from: 30, to: 40 }, 0)).toEqual({
+    state: "unavailable",
+    reason: "Rate limit exceeded (429)",
+  });
+  expect(await watchFor(ctx, claude.id, { mediaId: "cam", from: 1, to: 5, question: "What happens?" }, 0)).toEqual({
+    state: "unavailable",
+    reason: "Rate limit exceeded (429)",
+  });
+  // No new listen_check tasks were spawned after the rate-limit failure.
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
+});
+
+it("marks the host's assistant signed out immediately when a task fails with a sign-in error", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"] }]);
+  const claude = request("claude");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+  const hostUpdates: AgentHost[] = [];
+  ctx.bus.on("ws", ev => { if (ev.type === "host.updated") hostUpdates.push(ev.host); });
+  await listenFor(ctx, claude.id, ask, 0);
+  const check = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check'", [claude.projectId])[0]!;
+  expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(check.id);
+  completeTask(ctx, ctx.repos.tasks.get(check.id)!, {
+    state: "failed",
+    error: "Not signed in to Gemini. Sign in to Gemini in Settings, then try again.",
+  });
+  expect(ctx.repos.hosts.get(host.id)?.agents.find(a => a.id === "gemini")?.loggedIn).toBe(false);
+  expect(hostUpdates.at(-1)?.agents.find(a => a.id === "gemini")?.loggedIn).toBe(false);
+  expect(listenerFor(ctx, claude)).toBeUndefined();
+});
+
+it("still retries transient listen failures like crashes", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true }]);
+  const claude = request("claude");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+  await listenFor(ctx, claude.id, ask, 0);
+  const [first] = ctx.repos.tasks.select("kind = 'listen_check'");
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "failed", error: "gemini exited with code 1" });
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
+});
