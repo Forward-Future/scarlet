@@ -1490,8 +1490,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     });
   }, [gapsShown, beta, ordered, rail, railVersion, backgroundReview, head]); // eslint-disable-line react-hooks/exhaustive-deps
   const {
-    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
+    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
+    otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   } = useAppliedCut({ current, reviewingEdit, focusThread, threadTimeline, threadEdits, head, timeline, fps, cutSide, setCutSide,
     preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls, everyEdit });
@@ -1508,7 +1509,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // so the hover note only says how much it took and Scarlet's words for it. On Before they play, so they're only
   // outlined. Either way a click opens that cut's edit instead of scrubbing (the editor asked for it on 2026-11-30); one
   // with no edit known plays in Before from that point.
-  const gaps: TimelineGap[] = otherEdits.map(({ at, label, removed, edit, thread }) => ({ start: removed.start, end: removed.end,
+  const gaps: TimelineGap[] = afterFallback ? [] : otherEdits.map(({ at, label, removed, edit, thread }) => ({ start: removed.start, end: removed.end,
     title: `Cut at ${at} · ${lengthLabel(removed.end - removed.start)}`, summary: label, label: `Cut at ${at}`, shortLabel: at,
     skipped: appliedSide === "after",
     open: edit && thread ? () => actions.openEdit(thread, edit, undefined, true) : undefined }));
@@ -1520,7 +1521,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       title: `Cut at ${labelAt} · ${lengthLabel(c.removed.end - c.removed.start)}`, summary: "Waits for your call",
       label: `Cut at ${labelAt}`, shortLabel: labelAt, skipped, call: true, open: c.open };
   };
-  const stagedGaps = cutKey ? stagedAround.map(c => stagedGap(c, appliedSide === "after"))
+  const stagedGaps = cutKey && !afterFallback ? stagedAround.map(c => stagedGap(c, appliedSide === "after"))
     : !callView ? stagedCalls.map(c => stagedGap(c, true)) : [];
   // A call shown where the cuts around it still have their footage marks them the same way, by their time on the
   // working cut and with Scarlet's words for the one that made each.
@@ -1553,7 +1554,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     setCutSide(prev => ({ key: cutKey, side: "before", take: (prev?.key === cutKey ? prev.take : 0) + 1, at: time, picked: true }));
   };
   // The shaded passage takes a click only while the playing side steps over it. On Before it plays, and scrubs as any footage.
-  const onBand = cutKey ? (appliedSide === "after" ? hearCutFrom : undefined)
+  const onBand = cutKey && !afterFallback ? (appliedSide === "after" ? hearCutFrom : undefined)
     : openCall && !conflict && listening?.side === "after" ? (time: number) => {
       notifyMonitor("Switched to Before", "playing removed footage");
       listenFrom(callView ? callView.toWorking.toMedia(time) : time);
@@ -1665,6 +1666,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     : undefined;
   const lineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
     : places.length ? suggestionLine
+    : appliedCut && afterFallback && fallbackAt !== undefined ? focusAround({ start: fallbackAt, end: fallbackAt }, afterDuration,
+      `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, key: `${cutKey}:after-current` })
     : appliedCut ? focusAround(appliedCut, beforeDuration, `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, playbackEnd: afterListen?.end, key: cutKey })
     // Until the earlier version arrives, a line marks the join in the working cut and says how much came out there.
     : shownEdit?.beforeCut ? focusAround({ start: shownAt!, end: shownAt! }, cutDuration ?? 0,
@@ -3081,8 +3084,8 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
       return;
     }
     if (editOpen && reviewingEdit && shownChange && focusThread) {
-      const version = appliedCut ? beforeCut!.version : draftVersion ?? head;
-      const inEdit = !words.mediaId && words.version === version && (appliedCut
+      const version = appliedCut && !afterFallback ? beforeCut!.version : afterFallback ? (afterSource?.version ?? head) : draftVersion ?? head;
+      const inEdit = !words.mediaId && words.version === version && (appliedCut && !afterFallback
         ? overlaps(appliedCut) || (!!appliedListen && overlaps(appliedListen) && !otherCuts.some(overlaps))
         : overlaps(openContinuousBroll?.range ?? reviewingEdit.range));
       settleAim.current(inEdit ? "take" : "new");
@@ -3601,17 +3604,19 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     wasRewording.current = rewordingOn;
     if (was && !rewordingOn) settleAim.current("moved");
   }, [rewordingOn]);
-  const previewVersion = appliedCut ? beforeCut!.version : callView ? callView.version : pinnedCallVersion ?? draftVersion;
+  const previewVersion = appliedCut
+    ? (afterFallback ? (afterSource?.version === head ? undefined : afterSource?.version) : beforeCut!.version)
+    : callView ? callView.version : pinnedCallVersion ?? draftVersion;
   // The player is on the working cut's own clock: nothing open that plays another version or a clip.
-  const onWorkingClock = !source && !draftVersion && !appliedCut && !listening;
+  const onWorkingClock = !source && !draftVersion && (!appliedCut || (afterFallback && afterSource?.version === head)) && !listening;
   useLayoutEffect(() => {
     showingWorkingCut(onWorkingClock);
     return () => showingWorkingCut(false);
   }, [onWorkingClock]);
   // An applied cut or callView draws an earlier timeline so removed cut footage stays visible as bands and gaps.
   // Map displayed times back to the current working video's clock so the ruler, clock, and list rows always agree.
-  const displayViewTimeline = !source ? (appliedCut ? beforeTimeline : callView?.timeline) : undefined;
-  const displayWorkingTimeline = !source ? (appliedCut ? (workingAfter ?? timeline) : callView ? timeline : undefined) : undefined;
+  const displayViewTimeline = !source ? (appliedCut && !afterFallback ? beforeTimeline : callView?.timeline) : undefined;
+  const displayWorkingTimeline = !source ? (appliedCut && !afterFallback ? (workingAfter ?? timeline) : callView ? timeline : undefined) : undefined;
   const displayClock = useMemo(
     () => buildDisplayClock(displayViewTimeline, displayWorkingTimeline, fps),
     [displayViewTimeline, displayWorkingTimeline, fps],
@@ -3667,7 +3672,9 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     // Replying to the open cut keeps it open: the time is on the working video, drawn on the earlier version.
     seekFromMessage.current?.(displayClock ? (displayClock.toView(time, usePlayerStore.getState().time) ?? time) : time);
   }, [replyTo, source, cutKey, callView, pinnedCallVersion, threadTimeline, displayClock]);
-  const previewTimeline = appliedCut ? beforeTimeline : callView ? callView.timeline : pinnedCallVersion ? callTimeline : draft;
+  const previewTimeline = appliedCut
+    ? (afterFallback ? (afterSource?.version === head ? undefined : afterTimeline) : beforeTimeline)
+    : callView ? callView.timeline : pinnedCallVersion ? callTimeline : draft;
   const workingTimeline = timeline?.version === head ? timeline : undefined;
   const useWorkingMessageClock = !replyTo && !source && (!!cutKey || !!callView || !!pinnedCallVersion);
   const messageTimeline = displayClock ? displayWorkingTimeline : useWorkingMessageClock ? workingTimeline : previewVersion ? previewTimeline : workingTimeline;
@@ -4153,7 +4160,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     projectId: current.id, branch: activeBranch, branchId: current.project.branchId, head, timeline, media, fps,
     focusThread, shownChange: threadTimeline.originalChange ?? shownChange, reviewingEdit: editSentBack ? undefined : reviewingEdit,
     selectedMoment: !!threadTimeline.selectedMoment || (!!openContinuousBroll && openContinuousBroll.members.length > 1), hasReviewRange: !!reviewRange, singleEdit: threadTimeline.single, leaving: threadTimeline.leaving,
-    cutKey, appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide,
+    cutKey, appliedCut: afterFallback ? undefined : appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide,
     onEngineLeave: asked => asked ? beginEngineReject() : cancelEngineReject(),
     onAppliedRejected: version => finishAfterReject(version),
     ...(adjustName && { cutName: tagOf(adjustName) }),
@@ -4263,15 +4270,23 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
-            notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} /> : undefined,
+            notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
+              : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
+                <span>{afterSource?.version === head
+                  ? "Footage around this cut changed later — playing your current video"
+                  : "Footage around this cut changed later — playing this cut’s saved video"}</span>
+                <span aria-hidden="true">·</span>
+                <button type="button" title="Play Before (\)" onClick={() => chooseCutSide("before")}>Show Before</button>
+              </div> : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
-            gaps: cutKey ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
-            skippedRanges: cutKey || callView || !stagedCalls.length
+            gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
+            skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
+              : cutKey || callView || !stagedCalls.length
               ? joinedPlayer?.clock.removed && playedListen !== appliedListen ? [...joinedPlayer.clock.removed, ...stagedAround.map(c => c.removed)]
                 : joinedPlayer?.clock.removed ?? stepsOver(playedListen ?? playedAudition)
               : stagedCalls.map(c => c.removed),
-            passageSkips: !cutKey && !callView && stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined,
-            nextCutPlayback, cutPlayback: appliedListen && beforeTimeline && cutKey && appliedCut
+            passageSkips: (!cutKey || afterFallback) && !callView && stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined,
+            nextCutPlayback, cutPlayback: appliedListen && beforeTimeline && cutKey && appliedCut && !afterFallback
               ? { key: editPlaybackKey(reviewingEdit!, appliedAfterVersion, cutBase), start: appliedListen.start, side: appliedSide,
                 beforeWindow: preparedEdit?.before.window, afterWindow: preparedAfter?.window,
                 beforeFile: preparedEdit?.before.file, afterFile: preparedAfter?.file }
@@ -4288,6 +4303,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             questionPassage: activeQuestionSpot ? { key: `${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`, range: activeQuestionSpot.range } : undefined,
             ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); setOpenList(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
+            draftFile={appliedCut ? (afterFallback ? (afterSource?.version === head ? undefined : appliedCache?.url) : beforeCacheUrl) : undefined}
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}
             draftFailed={openingJoin ? !!single.error || (!!single.preview && !listenJoined) : pinnedCallVersion ? !!savedBefore.error : !appliedCut && draftFailed}
             onRetryDraft={openingJoin ? single.retry : pinnedCallVersion ? savedBefore.retry : retryDraft} source={source} autoPlaySource={sourceChoice.play && source === chosenSource} hasCut={hasCut}

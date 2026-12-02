@@ -1,12 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { makeTimeMap, sameContent, timelineDuration, type TimeRange } from "@scarlet/timeline";
+import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, makeTimeMap, sameContent, timelineDuration, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { usePlaybackCache } from "../../components/player/usePlaybackCache";
 import type { PreparedCut } from "../../components/review/usePrepareNextCut";
 import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import type { useThreadTimeline } from "../../components/review/useThreadTimeline";
 import { clock as clockLabel } from "../../lib/format";
-import { player } from "../../lib/player";
+import { player, type Audition } from "../../lib/player";
 import { appliedCutClock, appliedCutSource, cutChange } from "../../lib/appliedCutPlayback";
 import { cutAudition } from "../../lib/cutAudition";
 import { besides, removedSince } from "../../lib/removedSince";
@@ -203,17 +203,8 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     const clock = appliedCutClock(beforeTimeline, afterTimeline, rebasedCut ? undefined : afterSource.removed, fps, appliedCut, appliedListen);
     return clock ? { version: afterSource.version, timeline: afterTimeline, clock } : undefined;
   }, [appliedListen, appliedCut, afterSource, beforeTimeline, afterTimeline, fps]); // eslint-disable-line react-hooks/exhaustive-deps
-  // What plays: the listen, with the waiting calls' cuts stepped over on After. The join's clock is made without
-  // them, since their footage is in the file it plays.
-  // One inside the listen is a skip; one outside it is stepped over once the editor plays on, as other removed footage is.
-  const playedListen = useMemo(() => {
-    if (!appliedListen || appliedSide !== "after" || !stagedAround.length) return appliedListen;
-    const inside = (r: TimeRange) => r.end > appliedListen.start && r.start < appliedListen.end;
-    const within = stagedAround.filter(c => inside(c.removed)).map(c => ({ ...c.removed, removed: true }));
-    const outside = stagedAround.filter(c => !inside(c.removed)).map(c => c.removed);
-    return { ...appliedListen, ...within.length && { skips: [...appliedListen.skips, ...within] },
-      ...outside.length && { beyond: [...appliedListen.beyond ?? [], ...outside] } };
-  }, [appliedListen, appliedSide, stagedAround]);
+  const beforeFile = usePlaybackCache(current.project, { version: rebasing ? undefined : beforeCut?.version, settingsRevision: current.renderSettingsRevision });
+  const beforeCacheUrl = beforeFile.cache?.url ?? (preparedEdit?.before.version === beforeCut?.version ? preparedEdit?.before.file : undefined);
   const appliedFile = usePlaybackCache(current.project, { version: appliedAfterVersion, settingsRevision: current.renderSettingsRevision });
   // Wait for the version the cut made, and to know whether it has a saved file, before starting After, so the listen
   // doesn't change players partway.
@@ -221,16 +212,49 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     ? { url: preparedEdit.after.file, state: preparedEdit.after.file ? "ready" : "uncached" } : undefined);
   // A file or window prepared ahead belongs to one version. It plays only under the clock made for that version.
   const preparedAfter = appliedJoined && preparedEdit?.after.version === appliedJoined.version ? preparedEdit.after : undefined;
-  // A later version can change the actual join or move one of its sides elsewhere. Never present the original
-  // timeline as After when the current video's passage cannot be placed on the open cut's ruler.
-  // Identical timelines may still audition a historical cut by stepping over its range on the shared footage.
-  const unmatched = useMemo(() => appliedSide === "after" && !!appliedListen && !!afterSource
+  // A later edit can change the footage around this cut enough that the earlier pre-cut ruler cannot lock onto the
+  // current video. Instead of showing a dead screen, play the current video directly around where this cut sits now
+  // (with a quiet note and a one-click switch back to Before). Identical timelines still audition by stepping over
+  // the cut's range on the shared footage.
+  const afterFallback = useMemo(() => appliedSide === "after" && !!appliedListen && !!afterSource
     && !!beforeTimeline && !!afterTimeline && !appliedJoined && !sameContent(beforeTimeline, afterTimeline),
   [appliedSide, appliedListen, afterSource, beforeTimeline, afterTimeline, appliedJoined]);
-  const joinPending = unmatched || appliedSide === "after" && !!afterSource && (!afterTimeline || (!!appliedJoined && !appliedCache));
+  const afterDuration = useMemo(() => afterTimeline ? timelineDuration(afterTimeline) : 0, [afterTimeline]);
+  const fallbackAt = useMemo(() => {
+    if (!afterFallback || !afterTimeline || !appliedCut) return undefined;
+    if (afterSource?.version === head && reviewingEdit?.at !== undefined) {
+      return Math.min(afterDuration, Math.max(0, reviewingEdit.at));
+    }
+    const map = beforeTimeline ? makeTimeMap(beforeTimeline, afterTimeline, fps) : undefined;
+    const mapped = map?.(appliedCut.start, "left") ?? map?.(appliedCut.end, "right");
+    const raw = mapped ?? reviewingEdit?.at ?? reviewingEdit?.range.start ?? 0;
+    return Math.min(afterDuration, Math.max(0, raw));
+  }, [afterFallback, afterTimeline, appliedCut, afterSource?.version, head, reviewingEdit?.at, reviewingEdit?.range.start, afterDuration, beforeTimeline, fps]);
+  const fallbackListen = useMemo((): Audition | undefined => {
+    if (!afterFallback || fallbackAt === undefined || afterDuration <= 0) return undefined;
+    const start = Math.max(0, fallbackAt - CUT_LEAD_SECONDS);
+    const end = Math.min(afterDuration, Math.max(start, fallbackAt + CUT_TAIL_SECONDS));
+    const base: Audition = { start, end, skips: [] };
+    if (shownSide?.at === undefined || shownSide.visit) return base;
+    const from = Math.min(afterDuration, Math.max(0, shownSide.at));
+    return shownSide.picked ? { ...base, from, through: true } : { ...base, from };
+  }, [afterFallback, fallbackAt, afterDuration, shownSide?.at, shownSide?.picked, shownSide?.visit]);
+  // What plays: on After fallback, the current video directly around the join; otherwise the pre-cut listen with
+  // any waiting calls stepped over on After (since their footage is still in the file After plays).
+  const playedListen = useMemo(() => {
+    if (afterFallback) return fallbackListen;
+    if (!appliedListen || appliedSide !== "after" || !stagedAround.length) return appliedListen;
+    const inside = (r: TimeRange) => r.end > appliedListen.start && r.start < appliedListen.end;
+    const within = stagedAround.filter(c => inside(c.removed)).map(c => ({ ...c.removed, removed: true }));
+    const outside = stagedAround.filter(c => !inside(c.removed)).map(c => c.removed);
+    return { ...appliedListen, ...within.length && { skips: [...appliedListen.skips, ...within] },
+      ...outside.length && { beyond: [...appliedListen.beyond ?? [], ...outside] } };
+  }, [afterFallback, fallbackListen, appliedListen, appliedSide, stagedAround]);
+  const joinPending = appliedSide === "after" && !!afterSource
+    && (!afterTimeline || ((!!appliedJoined || afterSource.version !== head) && !appliedCache));
   const cutLoadError = cutBefore.error ? { message: "Couldn’t open Before.", reason: cutBefore.error, retry: cutBefore.retry }
     : appliedSide === "after" && cutAfter.error ? { message: "Couldn’t open After.", reason: cutAfter.error, retry: cutAfter.retry }
-    : unmatched ? { message: "This cut’s After passage could not be matched to the current video." } : undefined;
+    : undefined;
   // As with a call, only the editor starts the listen. A new working cut landing under it leaves it where it is, and
   // so does a revision of the open cut: it is taken up as it was, paused if the editor paused it, also when its new
   // version takes a moment to arrive. `heardPick` is shared with the player's own passage, which plays an edit that
@@ -252,17 +276,18 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
       quietOpen.current = false;
       playedApplied.current = { pick: openPick, chosen };
       heardPick.current = openPick;
+      const activeTimeline = afterFallback ? afterTimeline : beforeTimeline;
       const was = playedOn.current?.pick === openPick ? playedOn.current.timeline : undefined;
-      if (again && was && beforeTimeline && was.version !== beforeTimeline.version) {
+      if (again && was && activeTimeline && was.version !== activeTimeline.version) {
         const time = usePlayerStore.getState().time;
-        const onto = makeTimeMap(was, beforeTimeline, fps);
+        const onto = makeTimeMap(was, activeTimeline, fps);
         const at = onto(time, "right") ?? onto(time, "left") ?? playedListen.from ?? playedListen.start;
         if (Math.abs(at - time) > 1e-6) player.seek(at, true);
       }
-      playedOn.current = beforeTimeline && { pick: openPick, timeline: beforeTimeline };
+      playedOn.current = activeTimeline ? { pick: openPick, timeline: activeTimeline } : undefined;
       return again ? player.audition(playedListen, fps, true) : paused ? player.audition(playedListen, fps, false, true) : player.audition(playedListen, fps);
     });
-  }, [playedListen, fps, joinPending, appliedJoined?.version, openPick, shownSide?.take]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playedListen, fps, joinPending, appliedJoined?.version, afterFallback, openPick, shownSide?.take]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pressing the side on screen again plays it from the top. Back to After from another cut's footage picks up at
   // that cut's join, so it plays as the edit does.
   const chooseCutSide = (side: Side) => {
@@ -272,8 +297,9 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     setCutSide(prev => ({ key: cutKey, side, take: (prev?.key === cutKey ? prev.take : 0) + 1, at }));
   };
   return {
-    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
+    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
+    otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   };
 }

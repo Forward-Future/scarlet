@@ -632,9 +632,29 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     .filter(found => found.seconds > 0.5 / fps)
     .sort((x, y) => y.seconds - x.seconds || (from === undefined ? 0 : Math.abs(x.spot.start - from) - Math.abs(y.spot.start - from)))[0]?.spot;
   // A cut the working cut has no frame beside, or one that sits inside a clip, is at the join its footage is missing at.
+  // If a later edit from another request removed or replaced the whole surrounding section (or pushed an interior cut
+  // off the start/end of the video) and this request has no surviving cut at that join, retire the outdated cut so the
+  // editor isn't asked to review footage that is no longer in the video.
+  const threadChangeIds = new Set(thread.changes.map(c => c.id));
+  const originChangeById = new Map(thread.changes.map(c => [c.id, c]));
+  const hasLaterOutsideChange = (cut: Omit<ThreadEdit, "at">) => {
+    if (!projectChanges?.length) return false;
+    const origin = originChangeById.get(cut.changeId);
+    if (!origin) return false;
+    return projectChanges.some(other => !threadChangeIds.has(other.id) && other.state === "approved"
+      && visible(other.appliedVersion ?? other.toVersion) && isAfter(other, origin));
+  };
   for (const cut of adrift) {
     const spot = nearest(cut, spots);
     if (!spot) continue;
+    const ownCutAtSpot = listed.some(other => other.beforeCut && other.at !== undefined && !other.rejected && spotAt(other.at) === spot);
+    if (!ownCutAtSpot) {
+      const beforeTl = cut.beforeCut ? read(cut.beforeCut.version) : undefined;
+      const beforeDur = beforeTl ? timelineDuration(beforeTl) : 0;
+      const wasInterior = !!cut.beforeCut && cut.beforeCut.removed.start > 0.5 / fps && beforeDur > 0 && cut.beforeCut.removed.end < beforeDur - 0.5 / fps;
+      const edgeSpot = spot.start <= 0.5 / fps || spot.end >= duration - 0.5 / fps;
+      if (hasLaterOutsideChange(cut) || (wasInterior && edgeSpot)) continue;
+    }
     const placed: ThreadEdit = { ...cut, at: spot.start };
     moveTo(placed, spot);
     listed.push(placed);

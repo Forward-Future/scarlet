@@ -82,6 +82,7 @@ interface PreviewProps {
   workingCache: ReturnType<typeof usePlaybackCache>;
   draftVersion?: string;
   draft?: Timeline;
+  draftFile?: string;
   draftFailed?: boolean;
   openingJoin?: boolean;
   cutLoadError?: { message: string; reason?: string; retry?(): void };
@@ -172,7 +173,7 @@ const REACH_AFTER_SECONDS = 2;
 /** How long the full-screen controls and pointer stay up after the pointer stops moving. */
 const FULLSCREEN_IDLE_MS = 2000;
 
-export function CutPreview({ threadView, workingCache, draftVersion, draft, draftFailed, openingJoin, cutLoadError, onRetryDraft, source, autoPlaySource, hasCut, change, spot, approval = false, playChange, active,
+export function CutPreview({ threadView, workingCache, draftVersion, draft, draftFile, draftFailed, openingJoin, cutLoadError, onRetryDraft, source, autoPlaySource, hasCut, change, spot, approval = false, playChange, active,
   onMedia, simple, joined }: PreviewProps) {
   const current = useProjectStore(useShallow(s => {
     if (!s.current) return null;
@@ -227,7 +228,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     if (cut && displayedTimeline) lastLanes.current = { projectId: current.id, branch: shownCut.branch, timeline: displayedTimeline, strip: previewStrip };
   }, [cut, displayedTimeline, previewStrip, current.id, shownCut.branch]);
   const readyUrl = joined ? joined.file ?? (IS_MOCK ? api.renderFileUrl(joined.version) : undefined)
-    : cache?.url ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
+    : cache?.url ?? (draftVersion ? draftFile : undefined) ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
   const selection = joined ? `joined:${joined.version}` : source?.id ?? cacheVersion;
   const displayed = useRef<{ selection?: string; url?: string }>(undefined);
   // A cache completing in the background must not replace a running decoder mid-sentence.

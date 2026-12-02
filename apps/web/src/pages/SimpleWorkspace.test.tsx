@@ -8930,14 +8930,21 @@ it.each([true, false])("plays the current shot in the lead-in to an older cut wi
   else expect(preview.mock.lastCall?.[0].joined?.file).toBeUndefined();
 });
 
-it("keeps the earlier footage on Before when the current video no longer has a matching join", async () => {
-  const { before } = await openCutWithLaterEdit("unrelated", true);
-  expect(container.querySelector(".cut-load-error [role=alert]")?.textContent).toContain("could not be matched");
-  expect(player.element()).toBeNull();
-  await press("\\");
+it("plays the current video with a quiet notice when a cut's After can't lock onto the old ruler, and still switches cleanly to Before", async () => {
+  const { before, working } = await openCutWithLaterEdit("unrelated", true);
+  expect(container.querySelector(".cut-load-error")).toBeNull();
+  const fallback = container.querySelector(".cut-fallback-notice");
+  expect(fallback?.textContent).toContain("Footage around this cut changed later — playing your current video");
+  expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${working.version}`));
+  await click(fallback!.querySelector("button")!);
   expect(onVideo()).toContain("Before");
+  expect(container.querySelector(".cut-fallback-notice")).toBeNull();
   expect(container.querySelector(".cut-load-error")).toBeNull();
   expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${before.version}`));
+  await press("\\");
+  expect(onVideo()).toContain("After");
+  expect(container.querySelector(".cut-fallback-notice")).not.toBeNull();
+  expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${working.version}`));
 });
 
 it("reopens a marked frame on its own side after switching sides or closing the cut", async () => {
@@ -9182,11 +9189,12 @@ it("starts an applied cut's After once, on the player it stays on, and plays not
 it("greys out the pass's other cuts on After, and a click into one opens its edit", async () => {
   // Two cuts from one pass on v_before: this one at 10–12.4 s, and the cut at 0:06, at 6–7 s, which After doesn't have either.
   const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
+  const other = { op: "rippleDelete" as const, start: 6, end: 7 };
   const before = { ...data.timeline!, version: "v_before" };
-  const working = { ...applyOps(before, [cut]), version: data.project.head! };
+  const working = { ...applyOps(before, [cut, other]), version: data.project.head! };
   data = { ...data, timeline: working, changes: data.changes.map(c => c.id === "chg_approved_2"
-    ? { ...c, ops: [cut], fromVersion: "v_before", toVersion: working.version, appliedVersion: working.version,
-      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...cut, reason: "Keep the image test" }] } : c) };
+    ? { ...c, ops: [cut, other], fromVersion: "v_before", toVersion: working.version, appliedVersion: working.version,
+      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...cut, reason: "Keep the image test" }, { ...other, reason: "Drop the false start" }] } : c) };
   useProjectStore.setState({ current: data });
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
     { changeId: "chg_approved_2", spot: 0, label: "Keep the image test", range: { start: 8.5, end: 11.5 }, at: 10,
