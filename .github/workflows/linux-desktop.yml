@@ -9,6 +9,9 @@ on:
       version:
         required: true
         type: string
+    secrets:
+      SCARLET_YOUTUBE_CLIENT_SECRET:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -72,11 +75,18 @@ jobs:
             apps/desktop/src-tauri/binaries/.pinned-chrome.json
           key: pinned-chrome-${{ env.TARGET }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
 
-      - name: Build packages and engine sidecar
+      - name: Build packages
         run: |
           pnpm install --frozen-lockfile
           pnpm -r build
-          pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
+
+      - name: Build the engine sidecar (Node SEA)
+        env:
+          SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
+        run: pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
+
+      - name: Build native runtimes
+        run: |
           node apps/desktop/scripts/build-whisper.mjs
           node apps/desktop/scripts/build-net.mjs
 

@@ -282,10 +282,11 @@ function resolveClientConfig(ctx: Ctx, store = readStore(ctx)): {
       source: "custom",
     };
   }
-  if (DEFAULT_YOUTUBE_CLIENT_ID) {
+  const builtInSecret = DEFAULT_YOUTUBE_CLIENT_SECRET || ctx.env.youtubeClientSecret;
+  if (DEFAULT_YOUTUBE_CLIENT_ID && builtInSecret) {
     return {
       clientId: DEFAULT_YOUTUBE_CLIENT_ID,
-      clientSecret: DEFAULT_YOUTUBE_CLIENT_SECRET || undefined,
+      clientSecret: builtInSecret,
       source: "env",
     };
   }
@@ -648,8 +649,16 @@ async function exchangeCodeForTokens(
   const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || typeof json.access_token !== "string") {
     const errCode = typeof json.error === "string" ? json.error : "token_exchange_failed";
+    const errDesc = typeof json.error_description === "string" ? json.error_description.toLowerCase() : "";
     if (errCode === "invalid_client") {
       throw new HttpError(400, "youtube_invalid_client", "Google didn’t accept this Google app. Check its Client ID and secret in Settings and try again.");
+    }
+    if (errCode === "invalid_request" && errDesc.includes("client_secret")) {
+      throw new HttpError(
+        400,
+        "youtube_missing_client_secret",
+        "Google requires this app’s Client secret to finish sign-in. Paste both the Client ID and Client secret in Settings and try again.",
+      );
     }
     throw new HttpError(502, errCode, "Couldn’t complete Google sign-in. Try connecting again.");
   }

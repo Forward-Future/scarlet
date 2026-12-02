@@ -112,11 +112,18 @@ export function YouTubeSettings() {
     }
   };
 
+  const needsSecret = !status?.hasCustomClientSecret;
+  const canSaveConfig = Boolean(clientIdDraft.trim() && (!needsSecret || clientSecretDraft.trim()));
+
   const saveOAuthConfig = async () => {
     const id = clientIdDraft.trim();
     const secret = clientSecretDraft.trim();
     if (!id) {
       setActionError("Paste your Google app’s Client ID.");
+      return;
+    }
+    if (!secret && needsSecret) {
+      setActionError("Paste your Google app’s Client secret. Google requires both for Desktop apps.");
       return;
     }
     setBusy(true);
@@ -285,7 +292,7 @@ export function YouTubeSettings() {
           role="group"
           aria-label="Your own Google app"
           onKeyDown={e => {
-            if (e.key === "Enter" && !busy && clientIdDraft.trim()) {
+            if (e.key === "Enter" && !busy && canSaveConfig) {
               e.preventDefault();
               void saveOAuthConfig();
             }
@@ -293,8 +300,8 @@ export function YouTubeSettings() {
         >
           <p className="text-[12px] text-muted leading-relaxed">
             {configured
-              ? "Sign in with your own Google app instead: paste its Client ID below."
-              : "This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID below."}
+              ? "Sign in with your own Google app instead: paste its Client ID and Client secret below."
+              : "This build can’t sign in to YouTube by itself yet. Use your own Google app: paste its Client ID and Client secret below."}
             {" "}In Google Cloud Console, make a <strong className="text-fg font-medium">Desktop app</strong> client with the YouTube Data API turned on. It is saved on this computer only.
           </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -311,14 +318,14 @@ export function YouTubeSettings() {
               />
             </div>
             <div>
-              <div className="label">Client secret (optional)</div>
+              <div className="label">Client secret</div>
               <input
                 aria-label="Client secret"
                 type="password"
                 className="field font-mono text-[12px]"
                 value={clientSecretDraft}
                 onChange={e => setClientSecretDraft(e.target.value)}
-                placeholder={status?.hasCustomClientSecret ? "Saved (leave blank to keep)" : "Optional"}
+                placeholder={status?.hasCustomClientSecret ? "Saved (leave blank to keep)" : "Paste client secret"}
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -336,7 +343,7 @@ export function YouTubeSettings() {
             <button
               type="button"
               className="btn-primary text-[12px]"
-              disabled={busy || !clientIdDraft.trim()}
+              disabled={busy || !canSaveConfig}
               onClick={() => void saveOAuthConfig()}
             >
               {busy && <Spinner className="size-3" />} Save

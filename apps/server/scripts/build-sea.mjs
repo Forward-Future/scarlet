@@ -36,6 +36,9 @@ if (!existsSync(entry)) {
 
 // 1. Bundle. `import.meta.url` is rewritten to the executable's own URL so the
 // few places that use it (seed-dir lookup) behave sensibly inside the SEA.
+// When packaged with Scarlet's YouTube Desktop OAuth secret in the build env,
+// bake it into the engine bundle so it stays out of the public git repository.
+const builtInYouTubeSecret = process.env.SCARLET_YOUTUBE_CLIENT_SECRET?.trim() || "";
 const bundle = resolve(buildDir, "engine.cjs");
 await build({
   entryPoints: [entry],
@@ -49,7 +52,10 @@ await build({
   keepNames: true,
   legalComments: "none",
   logLevel: "warning",
-  define: { "import.meta.url": "__scarlet_import_meta_url" },
+  define: {
+    "import.meta.url": "__scarlet_import_meta_url",
+    __SCARLET_BUILT_IN_YOUTUBE_CLIENT_SECRET__: JSON.stringify(builtInYouTubeSecret),
+  },
   banner: {
     js: `const __scarlet_import_meta_url = require("node:url").pathToFileURL(process.execPath).href;`,
   },

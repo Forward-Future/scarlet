@@ -113,14 +113,20 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_checks_and_native_builds_have_read_only_repository_access
+    youtube_secret = {"SCARLET_YOUTUBE_CLIENT_SECRET" => "${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}"}
     assert_equal({"contents" => "read"}, @entry.fetch("permissions"))
     %w[build version].each { |name| refute @jobs.fetch(name).key?("permissions") }
     refute @build.key?("permissions")
-    refute @jobs.fetch("build").key?("secrets")
-    refute @jobs.fetch("linux").key?("secrets")
+    assert_equal youtube_secret, @jobs.fetch("build").fetch("secrets")
+    assert_equal youtube_secret, @jobs.fetch("linux").fetch("secrets")
     refute @jobs.fetch("linux").key?("permissions")
     assert_equal({"contents" => "read"}, @linux_workflow.fetch("permissions"))
-    refute_includes @linux_workflow.to_s, "secrets."
+    linux_secrets = @linux_workflow.to_s.scan(/secrets\.[A-Z0-9_]+/).uniq
+    assert_equal ["secrets.SCARLET_YOUTUBE_CLIENT_SECRET"], linux_secrets
+    linux_secret_steps = @linux.fetch("steps").select { |step| step.to_s.include?("secrets.") }
+    assert_equal ["Build the engine sidecar (Node SEA)"], linux_secret_steps.map { |step| step.fetch("name") }
+    build_youtube_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.SCARLET_YOUTUBE_CLIENT_SECRET") }
+    assert_equal ["Build the engine sidecar (Node SEA)"], build_youtube_steps.map { |step| step.fetch("name") }
     assert_equal "${{ #{STABLE_RELEASE} }}", @jobs.dig("build", "with", "release")
     assert_equal "${{ !inputs.release || (!inputs.early_access && #{MAIN_PUSH}) }}", @build.fetch("if")
     assert_equal "${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}", @build.fetch("environment")
